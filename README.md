@@ -21,11 +21,11 @@ Built in Rust &amp; GPUI, combining a native global launcher, customizable gestu
 
 **One cohesive desktop workflow.** File browsing, a native `Alt+Space` global launcher, dual-pane comparison, and an API v1 plugin host live inside a single native application—no juggling separate background utilities or mismatched window styles.
 
-**Instant search built for power users and multilingual workflows.** Iris keeps an NTFS filename index (with optional background MFT + USN Change Journal updates) paired with Chinese Pinyin and Shuangpin matching, `+` / `-` / `"exact phrase"` / regex-style query syntax, and a live preview pane right inside the launcher.
+**Instant search built for power users.** Iris maintains an NTFS filename index (with optional background MFT + USN Change Journal updates) paired with `+` / `-` / `"exact phrase"` / regex-style query syntax, PDF/Office content search, and a live preview pane right inside the launcher.
 
 **Effortless navigation and gesture control.** Navigate with right-button mouse gestures (complete with a live visual trail HUD and customizable folder jumps), precision touchpad two-finger swipes (with reversible direction), Explorer-compatible marquee selection from unselected items, vertical pinned tabs, and split panes with bottom-right folder comparison toasts.
 
-**Faster daily file work and clearer organization.** Batch rename files cleanly with Find/Replace, pure sequential numbering independent of original names, ISO 8601 date/time tokens, and photo EXIF metadata. Organize frequent locations using Chrome-style Favorites groups with custom per-group folder colors.
+**Faster daily file work and clearer organization.** Batch rename files cleanly with Find/Replace, pure sequential numbering independent of original names, ISO 8601 date/time tokens, and photo EXIF metadata. Organize frequent locations using custom Favorites groups with per-group folder colors.
 
 **Elegant, native, and respectful.** Hardware-accelerated GPUI rendering meets Light/Dark/Dim themes, translucent Mica/Acrylic materials, startup-cached Windows "New" context menu entries, 9 UI languages, optional portable mode (`portable.txt`), zero telemetry, and Minisign-verified automatic updates.
 
@@ -48,15 +48,15 @@ If Iris is useful to you, a ⭐ on GitHub helps other people find it.
   </tr>
   <tr>
     <td><b>Enhanced Batch Rename (`F2`):</b> Switch seamlessly between Find &amp; Replace and Sequential numbering; insert ISO 8601 dates or photo EXIF camera/lens/resolution tokens with real-time preview.</td>
-    <td><b>Custom Colored Favorites Groups:</b> Organize folders into Chrome-style bookmark groups on Home and in the sidebar, with per-group custom folder colors and JSON import/export.</td>
+    <td><b>Custom Colored Favorites Groups:</b> Organize folders into bookmark groups on Home and in the sidebar, with per-group custom folder colors and JSON import/export.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/context-menu.png" alt="Iris dark theme Details view with multi-selection statistics and crisp context menu"></td>
-    <td width="50%"><img src=".github/assets/icons-light.png" alt="Iris light theme Icons view with frosted Mica sidebar and right-side Preview pane"></td>
+    <td width="50%"><img src=".github/assets/quick%20look.png" alt="Iris Quick Look floating preview showing an image, sibling file list, and zoom indicator"></td>
   </tr>
   <tr>
     <td><b>Fast Context Menu &amp; Dark Theme:</b> Quick Cut/Copy/Batch rename/Delete action bar, startup-cached Windows "New" submenu items, and a multi-selection type/size summary pane.</td>
-    <td><b>Frosted Light Theme &amp; Preview Pane:</b> Crisp high-DPI thumbnails paired with an adjustable Preview pane (kept visible even in split mode) showing full image dimensions and timestamps.</td>
+    <td><b>Instant Quick Look (`Space`):</b> Floating full-resolution preview for images, PDFs, Office documents, and code—complete with a sibling file list, `↑`/`↓` switching, and `Enter` to open.</td>
   </tr>
 </table>
 
@@ -79,13 +79,13 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 **Native Global Launcher (`Alt+Space`)**
 - Integrated directly into Iris and highlighted in the animated Setup Guide. Remains reachable anytime while Iris runs in the background tray, with configurable hotkeys, result sources, and search scope under **Settings → Launcher**.
 
-**Search, Pinyin & Shuangpin**
+**Search & Instant Indexing**
 - Type-ahead search scoped to current folder, subfolders, or This PC, supporting fuzzy matching, PDF/Office content search, and `+` / `-` / `"exact phrase"` / regex-style query filtering.
-- Full Chinese Pinyin and initials filename indexing out of the box, plus selectable Shuangpin layouts in **Settings → Search → Pinyin input**.
+- Built-in NTFS filename index with optional background MFT + USN Change Journal updates under **Settings → Search** for instant PC-wide results.
 
 **File Engine, Properties & Favorites**
 - Asynchronous per-disk file queue with progress cards, pause/resume, undo/redo, copy verification, "Move to new folder", and custom Properties (`Alt+Enter`) with fast folder-space breakdown and SHA-256 verification.
-- Chrome-style **Settings → Favorites** manager to search, reorder, rename, assign custom colors per user-created group, and import/export JSON backups.
+- Dedicated **Settings → Favorites** manager to search, reorder, rename, assign custom colors per user-created group, and import/export JSON backups.
 
 **Native Windows Integration**
 - Startup-cached Windows Explorer **"New"** context menu entries, extended ISO 8601 and Windows regional short/long date/time formats, optional **always display sizes in KB**, isolated third-party shell extensions, full Narrator/NVDA UI Automation support, and **9 UI languages** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
@@ -107,7 +107,7 @@ Under **Settings → Search → Live updates**, you can install a lightweight Wi
 
 ## Search Syntax
 
-Press `Ctrl+F` (`Ctrl+Shift+F` for subfolders, `Ctrl+K` for This PC). Combine `+`, `-`, `"exact phrase"`, regex-style terms, and Pinyin/Shuangpin with filters directly in the query:
+Press `Ctrl+F` (`Ctrl+Shift+F` for subfolders, `Ctrl+K` for This PC). Combine `+`, `-`, `"exact phrase"`, and regex-style terms with filters directly in the query:
 
 | Filter | Examples | Meaning |
 | --- | --- | --- |
@@ -239,7 +239,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/core` | Platform-independent listing, sorting, filtering, search, Pinyin, NTFS index engine |
+| `crates/core` | Platform-independent listing, sorting, filtering, search, and NTFS index engine |
 | `crates/formats` | Office, Markdown, EXIF, PDF, encoding, and syntax highlighting parsers |
 | `crates/app` | GPUI UI, native global launcher, plugin host runtime, Settings, Windows views |
 | `crates/platform` | OS layer: file operations, Windows shell context menus, drives, fast Recycle Bin |
@@ -253,6 +253,8 @@ cargo build --locked --profile release-fast -p iris-app
 ## Privacy, Credits & License
 
 Iris sends **no telemetry**. Network connections only occur when opening your configured network/SFTP/WebDAV locations or checking GitHub Releases (hourly when enabled, or through your optional custom mirror/proxy route in **Settings → About → Updates**, strictly gated by Minisign signature verification).
+
+**About the Name**: Named after Iris from Greek mythology—the twin sister of Arke; both are winged messengers.
 
 **Credits**: Based on and grateful to [Arke](https://github.com/Koimsurai/Arke).
 

@@ -21,11 +21,11 @@ Développé en Rust &amp; GPUI, réunissant un lanceur global natif, des gestes 
 
 **Un flux de travail bureautique unifié.** La navigation dans les fichiers, un lanceur global natif `Alt+Space`, la comparaison en double volet et un hôte de plugins API v1 cohabitent au sein d'une seule application native — sans jongler entre des utilitaires d'arrière-plan distincts ni subir des styles de fenêtres disparates.
 
-**Une recherche instantanée conçue pour les utilisateurs avancés et les flux multilingues.** Iris maintient un index des noms de fichiers NTFS (avec mises à jour optionnelles en arrière-plan via MFT + USN Change Journal) associé à la correspondance chinoise Pinyin et Shuangpin, à une syntaxe de requête `+` / `-` / `"exact phrase"` / de type regex, ainsi qu'à un volet d'aperçu en direct directement dans le lanceur.
+**Une recherche instantanée conçue pour les utilisateurs avancés.** Iris maintient un index des noms de fichiers NTFS (avec mises à jour optionnelles en arrière-plan via MFT + USN Change Journal) associé à une syntaxe de requête `+` / `-` / `"exact phrase"` / de type regex, à la recherche dans le contenu des fichiers PDF/Office, ainsi qu'à un volet d'aperçu en direct directement dans le lanceur.
 
 **Navigation fluide et contrôle par gestes.** Naviguez grâce aux gestes à la souris par bouton droit (accompagnés d'un HUD de tracé visuel en direct et de raccourcis directs vers des dossiers), aux balayages à deux doigts sur pavé tactile de précision (avec sens inversible), à la sélection au lasso compatible avec l'Explorateur depuis les éléments non sélectionnés, aux onglets verticaux épinglés et aux volets scindés avec notifications de comparaison de dossiers en bas à droite.
 
-**Travail quotidien plus rapide et organisation plus claire.** Renommez des fichiers par lot proprement avec Rechercher/Remplacer, une numérotation séquentielle pure indépendante des noms d'origine, des jetons date/heure ISO 8601 et les métadonnées photo EXIF. Organisez vos emplacements fréquents grâce à des groupes de favoris de type Chrome avec des couleurs de dossier personnalisées par groupe.
+**Travail quotidien plus rapide et organisation plus claire.** Renommez des fichiers par lot proprement avec Rechercher/Remplacer, une numérotation séquentielle pure indépendante des noms d'origine, des jetons date/heure ISO 8601 et les métadonnées photo EXIF. Organisez vos emplacements fréquents grâce à des groupes de favoris personnalisés avec couleurs de dossier propres à chaque groupe.
 
 **Élégant, natif et respectueux.** Le rendu GPUI accéléré par le matériel s'allie aux thèmes Clair/Sombre/Atténué, aux matériaux translucides Mica/Acrylic, aux entrées du menu contextuel Windows « Nouveau » mises en cache au démarrage, à 9 langues d'interface, au mode portable optionnel (`portable.txt`), à zéro télémétrie et aux mises à jour automatiques vérifiées par Minisign.
 
@@ -48,15 +48,15 @@ Si Iris vous est utile, une ⭐ sur GitHub aide d'autres personnes à le découv
   </tr>
   <tr>
     <td><b>Renommage par lot avancé (`F2`) :</b> Basculez aisément entre Rechercher et remplacer et la numérotation séquentielle ; insérez des dates ISO 8601 ou des jetons EXIF d'appareil photo/objectif/résolution avec aperçu en temps réel.</td>
-    <td><b>Groupes de favoris colorés personnalisés :</b> Classez vos dossiers dans des groupes de signets façon Chrome sur la page d'accueil et dans la barre latérale, avec couleurs de dossier personnalisées par groupe et import/export JSON.</td>
+    <td><b>Groupes de favoris colorés personnalisés :</b> Classez vos dossiers dans des groupes de favoris sur la page d'accueil et dans la barre latérale, avec couleurs de dossier personnalisées par groupe et import/export JSON.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/context-menu.png" alt="Vue Détails en thème sombre d'Iris avec statistiques de sélection multiple et menu contextuel net"></td>
-    <td width="50%"><img src=".github/assets/icons-light.png" alt="Vue Icônes en thème clair d'Iris avec barre latérale Mica givrée et volet d'aperçu à droite"></td>
+    <td width="50%"><img src=".github/assets/quick%20look.png" alt="Aperçu flottant Quick Look d'Iris affichant une image, la liste des fichiers du dossier et l'indicateur de zoom"></td>
   </tr>
   <tr>
     <td><b>Menu contextuel rapide et thème sombre :</b> Barre d'actions rapides Couper/Copier/Renommer par lot/Supprimer, éléments du sous-menu Windows « Nouveau » mis en cache au démarrage et volet récapitulatif des types et de la taille pour les sélections multiples.</td>
-    <td><b>Thème clair givré et volet d'aperçu :</b> Miniatures haute définition associées à un volet d'aperçu ajustable (conservé visible même en mode scindé) affichant les dimensions complètes des images et les horodatages.</td>
+    <td><b>Quick Look instantané (`Espace`) :</b> Aperçu flottant en pleine résolution pour images, PDF, documents Office et code — avec liste latérale des fichiers voisins, navigation par `↑`/`↓` et ouverture via `Entrée`.</td>
   </tr>
 </table>
 
@@ -79,13 +79,13 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 **Lanceur global natif (`Alt+Space`)**
 - Intégré directement dans Iris et présenté dans le guide de configuration animé. Reste accessible à tout moment pendant qu'Iris s'exécute dans la zone de notification, avec raccourcis, sources de résultats et portée de recherche configurables dans **Settings → Launcher**.
 
-**Recherche, Pinyin et Shuangpin**
+**Recherche et indexation instantanée**
 - Recherche au fil de la frappe limitée au dossier actif, aux sous-dossiers ou à Ce PC, avec correspondance approximative, recherche dans le contenu des fichiers PDF/Office et filtrage par requête `+` / `-` / `"exact phrase"` / de type regex.
-- Indexation complète des noms de fichiers en Pinyin chinois et initiales prête à l'emploi, ainsi que dispositions Shuangpin sélectionnables dans **Settings → Search → Pinyin input**.
+- Index intégré des noms de fichiers NTFS avec mises à jour optionnelles en arrière-plan via MFT + USN Change Journal sous **Paramètres → Recherche** pour des résultats instantanés sur tout le PC.
 
 **Moteur de fichiers, Propriétés et Favoris**
 - File d'opérations sur fichiers asynchrone par disque avec cartes de progression, pause/reprise, annuler/rétablir, vérification de copie, « Déplacer vers un nouveau dossier » et fenêtre Propriétés personnalisée (`Alt+Enter`) offrant une répartition rapide de l'espace des dossiers et la vérification SHA-256.
-- Gestionnaire **Settings → Favorites** de type Chrome pour rechercher, réordonner, renommer, attribuer des couleurs personnalisées par groupe créé par l'utilisateur et importer/exporter des sauvegardes JSON.
+- Gestionnaire dédié **Paramètres → Favoris** pour rechercher, réordonner, renommer, attribuer des couleurs personnalisées par groupe créé par l'utilisateur et importer/exporter des sauvegardes JSON.
 
 **Intégration Windows native**
 - Entrées du menu contextuel **« Nouveau »** de l'Explorateur Windows mises en cache au démarrage, formats date/heure ISO 8601 étendus et formats régionaux Windows court/long, option **toujours afficher les tailles en Ko**, extensions shell tierces isolées, prise en charge complète de UI Automation pour Narrateur/NVDA et **9 langues d'interface** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
@@ -107,7 +107,7 @@ Dans **Settings → Search → Live updates**, vous pouvez installer un service 
 
 ## Syntaxe de recherche
 
-Appuyez sur `Ctrl+F` (`Ctrl+Shift+F` pour les sous-dossiers, `Ctrl+K` pour Ce PC). Combinez `+`, `-`, `"exact phrase"`, termes de type regex et Pinyin/Shuangpin avec des filtres directement dans la requête :
+Appuyez sur `Ctrl+F` (`Ctrl+Shift+F` pour les sous-dossiers, `Ctrl+K` pour Ce PC). Combinez `+`, `-`, `"exact phrase"` et des expressions de type regex avec des filtres directement dans la requête :
 
 | Filtre | Exemples | Signification |
 | --- | --- | --- |
@@ -239,7 +239,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 | Crate | Rôle |
 | --- | --- |
-| `crates/core` | Listage, tri, filtrage, recherche, Pinyin et moteur d'index NTFS indépendants de la plateforme |
+| `crates/core` | Listage, tri, filtrage, recherche et moteur d'index NTFS indépendants de la plateforme |
 | `crates/formats` | Analyseurs Office, Markdown, EXIF, PDF, d'encodage et de coloration syntaxique |
 | `crates/app` | Interface GPUI, lanceur global natif, moteur hôte de plugins, Paramètres et vues Windows |
 | `crates/platform` | Couche OS : opérations sur fichiers, menus contextuels shell Windows, lecteurs, Corbeille rapide |
@@ -253,6 +253,8 @@ cargo build --locked --profile release-fast -p iris-app
 ## Confidentialité, crédits et licence
 
 Iris n'envoie **aucune télémétrie**. Les connexions réseau n'ont lieu que lors de l'ouverture de vos emplacements réseau/SFTP/WebDAV configurés ou lors de la vérification des versions sur GitHub Releases (toutes les heures lorsque l'option est activée, ou via votre route miroir/proxy personnalisée optionnelle dans **Settings → About → Updates**, strictement soumise à la vérification de signature Minisign).
+
+**Origine du nom** : Le nom provient d'Iris dans la mythologie grecque, sœur jumelle d'Arke ; toutes deux sont des messagères ailées.
 
 **Crédits** : Basé sur et reconnaissant envers [Arke](https://github.com/Koimsurai/Arke).
 

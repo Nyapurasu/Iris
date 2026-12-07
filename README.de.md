@@ -21,11 +21,11 @@ Entwickelt in Rust &amp; GPUI – vereint einen nativen globalen Starter, anpass
 
 **Ein nahtloser Desktop-Workflow.** Dateibrowsing, ein nativer globaler `Alt+Leertaste`-Starter, zweigeteilte Vergleichsansicht und ein API-v1-Plugin-Host laufen in einer einzigen nativen Anwendung – kein Jonglieren mit separaten Hintergrundtools oder uneinheitlichen Fensterstilen.
 
-**Sofortsuche für Power-User und mehrsprachige Arbeitsabläufe.** Iris führt einen NTFS-Dateinamenindex (optional mit Hintergrund-Updates über MFT + USN Change Journal), kombiniert mit chinesischem Pinyin- und Shuangpin-Abgleich, Abfragesyntax mit `+` / `-` / `"exakte Phrase"` / Regex-ähnlichen Ausdrücken sowie einem Live-Vorschaubereich direkt im Starter.
+**Sofortsuche für Power-User.** Iris führt einen NTFS-Dateinamenindex (optional mit Hintergrund-Updates über MFT + USN Change Journal), kombiniert mit Abfragesyntax über `+` / `-` / `"exakte Phrase"` / Regex-ähnliche Ausdrücke, PDF-/Office-Inhaltssuche sowie einem Live-Vorschaubereich direkt im Starter.
 
 **Mühelose Navigation und Gestensteuerung.** Navigieren Sie mit Rechtsklick-Mausgesten (inklusive visuellem Pfad-HUD und anpassbaren Ordnersprüngen), Zwei-Finger-Wischgesten auf Präzisions-Touchpads (mit umkehrbarer Richtung), Explorer-kompatibler Rahmenauswahl ab nicht ausgewählten Elementen, vertikalen angehefteten Tabs und geteilten Ansichten mit Benachrichtigungen zum Ordnervergleich unten rechts.
 
-**Schnelleres tägliches Arbeiten und klarere Struktur.** Benennen Sie Dateien sauber im Stapel per Suchen/Ersetzen, reiner fortlaufender Nummerierung unabhängig vom Originalnamen, ISO-8601-Datums-/Zeit-Tokens und Foto-EXIF-Metadaten um. Organisieren Sie häufig genutzte Orte in Favoritengruppen im Chrome-Stil mit individuellen Gruppen-Ordnerfarben.
+**Schnelleres tägliches Arbeiten und klarere Struktur.** Benennen Sie Dateien sauber im Stapel per Suchen/Ersetzen, reiner fortlaufender Nummerierung unabhängig vom Originalnamen, ISO-8601-Datums-/Zeit-Tokens und Foto-EXIF-Metadaten um. Organisieren Sie häufig genutzte Orte in benutzerdefinierten Favoritengruppen mit individuellen Gruppen-Ordnerfarben.
 
 **Elegant, nativ und respektvoll.** Hardwarebeschleunigtes GPUI-Rendering trifft auf die Designs Hell/Dunkel/Gedimmt, transluzente Mica-/Acrylic-Materialien, beim Start zwischengespeicherte Windows-Einträge im Kontextmenü „Neu“, 9 Oberflächensprachen, optionalen portablen Modus (`portable.txt`), null Telemetrie und durch Minisign verifizierte automatische Updates.
 
@@ -48,15 +48,15 @@ Wenn Ihnen Iris weiterhilft, hilft ein ⭐ auf GitHub anderen dabei, das Projekt
   </tr>
   <tr>
     <td><b>Erweiterte Stapelumbenennung (`F2`):</b> Wechseln Sie nahtlos zwischen Suchen &amp; Ersetzen und fortlaufender Nummerierung; fügen Sie ISO-8601-Daten oder Foto-EXIF-Tokens für Kamera/Objektiv/Auflösung mit Echtzeitvorschau ein.</td>
-    <td><b>Farbige benutzerdefinierte Favoritengruppen:</b> Organisieren Sie Ordner auf der Startseite und in der Seitenleiste in Lesezeichengruppen im Chrome-Stil, inklusive eigener Ordnerfarben pro Gruppe und JSON-Import/-Export.</td>
+    <td><b>Farbige benutzerdefinierte Favoritengruppen:</b> Organisieren Sie Ordner auf der Startseite und in der Seitenleiste in benutzerdefinierten Favoritengruppen, inklusive eigener Ordnerfarben pro Gruppe und JSON-Import/-Export.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/context-menu.png" alt="Detailansicht im dunklen Design von Iris mit Mehrfachauswahl-Statistik und scharfem Kontextmenü"></td>
-    <td width="50%"><img src=".github/assets/icons-light.png" alt="Symbolansicht im hellen Design von Iris mit mattierter Mica-Seitenleiste und rechtem Vorschaubereich"></td>
+    <td width="50%"><img src=".github/assets/quick%20look.png" alt="Schwebende Quick-Look-Vorschau in Iris mit Bildansicht, Dateiliste rechts und Zoom-Anzeige"></td>
   </tr>
   <tr>
     <td><b>Schnelles Kontextmenü &amp; Dunkles Design:</b> Schnellaktionsleiste für Ausschneiden/Kopieren/Stapelumbenennung/Löschen, beim Start zwischengespeicherte Windows-Einträge im Untermenü „Neu“ und eine Typ-/Größenzusammenfassung für Mehrfachauswahlen.</td>
-    <td><b>Mattiertes helles Design &amp; Vorschaubereich:</b> Gestochen scharfe High-DPI-Miniaturansichten kombiniert mit einem anpassbaren Vorschaubereich (auch im geteilten Modus sichtbar), der vollständige Bildabmessungen und Zeitstempel anzeigt.</td>
+    <td><b>Sofortiges Quick Look (`Leertaste`):</b> Schwebende Vollauflösungsvorschau für Bilder, PDFs, Office-Dokumente und Code – inklusive Liste benachbarter Dateien, Wechsel per `↑`/`↓` und Öffnen mit `Eingabe`.</td>
   </tr>
 </table>
 
@@ -79,13 +79,13 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 **Nativer globaler Starter (`Alt+Leertaste`)**
 - Direkt in Iris integriert und im animierten Einrichtungsassistenten vorgestellt. Jederzeit erreichbar, während Iris im Hintergrund im Infobereich läuft, mit konfigurierbaren Tastenkürzeln, Ergebnisquellen und Suchbereich unter **Einstellungen → Starter**.
 
-**Suche, Pinyin & Shuangpin**
+**Suche & Sofortindexierung**
 - Sofortsuche beim Tippen für den aktuellen Ordner, Unterordner oder Dieser PC, mit Unterstützung für unscharfe Suche (Fuzzy Matching), Inhaltssuche in PDF-/Office-Dateien sowie Filterung über `+` / `-` / `"exakte Phrase"` / Regex-ähnliche Abfragesyntax.
-- Vollständige Dateinamen-Indizierung für chinesisches Pinyin und Initialen direkt ab Werk sowie wählbare Shuangpin-Layouts unter **Einstellungen → Suche → Pinyin-Eingabe**.
+- Integrierter NTFS-Dateinamenindex mit optionalen Hintergrund-Updates per MFT + USN Change Journal unter **Einstellungen → Suche** für sofortige Ergebnisse auf dem gesamten PC.
 
 **Datei-Engine, Eigenschaften & Favoriten**
 - Asynchrone Dateiwarteschlange pro Laufwerk mit Fortschrittskarten, Pause/Fortsetzen, Rückgängig/Wiederherstellen, Kopierüberprüfung, „In neuen Ordner verschieben“ und eigenen Eigenschaften (`Alt+Eingabe`) mit schneller Ordnergrößen-Aufschlüsselung und SHA-256-Prüfung.
-- **Einstellungen → Favoriten**-Manager im Chrome-Stil zum Durchsuchen, Neuanordnen, Umbenennen, Zuweisen eigener Farben pro benutzererstellter Gruppe sowie Importieren/Exportieren von JSON-Sicherungen.
+- Dedizierter Manager unter **Einstellungen → Favoriten** zum Durchsuchen, Neuanordnen, Umbenennen, Zuweisen eigener Farben pro benutzererstellter Gruppe sowie Importieren/Exportieren von JSON-Sicherungen.
 
 **Native Windows-Integration**
 - Beim Start zwischengespeicherte Windows-Explorer-Kontextmenüeinträge unter **„Neu“**, erweiterte ISO-8601- sowie regionale kurze/lange Windows-Datums- und Zeitformate, optional **Größen immer in KB anzeigen**, isolierte Shell-Erweiterungen von Drittanbietern, vollständige Unterstützung für Sprachausgabe/NVDA über UI Automation und **9 Oberflächensprachen** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
@@ -107,7 +107,7 @@ Unter **Einstellungen → Suche → Live-Updates** können Sie einen schlanken W
 
 ## Suchsyntax
 
-Drücken Sie `Strg+F` (`Strg+Umschalt+F` für Unterordner, `Strg+K` für Dieser PC). Kombinieren Sie `+`, `-`, `"exakte Phrase"`, Regex-ähnliche Ausdrücke und Pinyin/Shuangpin direkt in der Suchanfrage mit Filtern:
+Drücken Sie `Strg+F` (`Strg+Umschalt+F` für Unterordner, `Strg+K` für Dieser PC). Kombinieren Sie `+`, `-`, `"exakte Phrase"` und Regex-ähnliche Ausdrücke direkt in der Suchanfrage mit Filtern:
 
 | Filter | Beispiele | Bedeutung |
 | --- | --- | --- |
@@ -239,7 +239,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 | Crate | Zweck |
 | --- | --- |
-| `crates/core` | Plattformunabhängiges Auflisten, Sortieren, Filtern, Suchen, Pinyin, NTFS-Index-Engine |
+| `crates/core` | Plattformunabhängiges Auflisten, Sortieren, Filtern, Suchen und NTFS-Index-Engine |
 | `crates/formats` | Parser für Office, Markdown, EXIF, PDF, Zeichenkodierung und Syntaxhervorhebung |
 | `crates/app` | GPUI-Oberfläche, nativer globaler Starter, Plugin-Host-Laufzeit, Einstellungen, Windows-Ansichten |
 | `crates/platform` | Betriebssystemschicht: Dateioperationen, Windows-Shell-Kontextmenüs, Laufwerke, schneller Papierkorb |
@@ -253,6 +253,8 @@ cargo build --locked --profile release-fast -p iris-app
 ## Datenschutz, Danksagungen & Lizenz
 
 Iris sendet **keine Telemetrie**. Netzwerkverbindungen entstehen ausschließlich beim Öffnen Ihrer konfigurierten Netzwerk-/SFTP-/WebDAV-Speicherorte oder beim Prüfen auf GitHub-Releases (stündlich, sofern aktiviert, oder über Ihre optionale benutzerdefinierte Mirror-/Proxy-Route unter **Einstellungen → Info → Updates**, streng abgesichert durch Minisign-Signaturprüfung).
+
+**Herkunft des Namens**: Benannt nach Iris aus der griechischen Mythologie – der Zwillingsschwester von Arke; beide sind geflügelte Götterbotinnen.
 
 **Danksagungen**: Basiert auf und bedankt sich bei [Arke](https://github.com/Koimsurai/Arke).
 
