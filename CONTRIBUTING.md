@@ -1,26 +1,37 @@
 # Contributing
 
-Bug reports, ideas and feedback are very welcome as
-[issues](https://github.com/Koimsurai/Arke/issues). The notes below are for building Arke yourself
-or working on a fork.
+Bug reports, feature ideas, UI suggestions, and pull requests are welcome on
+[Nyapurasu/Iris](https://github.com/Nyapurasu/Iris). The notes below cover our pull request
+review policy, building Iris yourself, and the conventions enforced by CI.
 
-## Pull requests
+## Pull Request Policy
 
-I'm not accepting pull requests right now; they are closed automatically. Arke is a one-person
-project, and I want to be able to stand behind every line in it: understand it, test it on my own
-machine, and keep the same standard everywhere. Reviewing outside code properly takes me longer
-than writing it, and it's hard to tell whether a contributor understands the code they're sending.
-I plan to open them around 1.0.
+Pull requests are accepted **after maintainer review and approval** (`@Nyapurasu`). Before opening
+a pull request, please review the boundaries below so your effort is not wasted:
 
-What helps most is an issue: a bug with the steps to reproduce it (Settings › About › Report a
-problem copies the version and the recent log for you), or an idea with what you are trying to do.
-If you have found the cause in the code, say where in the issue; that is often most of the fix.
+- **Maintainer review required:** Every PR is reviewed and tested manually before merging. Keep
+  changes focused, small, and easy to audit, with a clear description of what changed and why.
+- **No UI change PRs:** Pull requests that alter UI layout, visual styling, themes, spacing, or
+  interface components are **not accepted**. If you have UI suggestions or visual feedback, please
+  open an [Issue](https://github.com/Nyapurasu/Iris/issues) to discuss ideas instead.
+- **No unsolicited administrator elevation:** Do **not** add code that proactively requests or
+  triggers administrator privileges / UAC elevation (for example manifests, auto-relaunch as admin,
+  or unprompted elevated COM/service actions). Existing opt-in system actions only elevate when
+  explicitly triggered by the user.
+- **No unsolicited network connections:** Do **not** add telemetry, analytics, crash reporting
+  uploads, remote API calls, or background network requests. Network access in Iris is strictly
+  limited to user-initiated remote locations (SMB / SFTP / WebDAV) and the existing
+  Minisign-verified GitHub Releases update check.
+
+If you are reporting a bug, opening an [Issue](https://github.com/Nyapurasu/Iris/issues) with
+reproduction steps (note: **Settings → About → Report a problem** copies the version and recent log
+for you) is always appreciated.
 
 ## Development
 
 ```bash
-cargo arke                     # run
-cargo nextest run --workspace  # tests (GPUI UI tests run headless)
+cargo iris                     # run
+bash .github/run-iris-tests.sh # active Iris test suite (requires cargo-nextest)
 cargo lint                     # clippy with -D warnings
 cargo fmt --all
 ```
@@ -34,8 +45,9 @@ tests and `cargo deny`. Run the same checks locally with `typos` and `cargo shea
 Lints are set once in the workspace `Cargo.toml` (`clippy::pedantic` on, with a short list of
 documented exceptions) and the rest of clippy's configuration in `clippy.toml` (std's locks are
 disallowed in favor of `parking_lot`). `todo!`, `dbg!`, `println!`, `mod.rs` files and unsafe
-blocks without a `// SAFETY:` comment or with more than one unsafe operation fail the build. A lint exception in code is `#[expect(..., reason = "...")]`,
-not `#[allow]`, so one the code no longer needs is reported. Comments explain why, not what.
+blocks without a `// SAFETY:` comment or with more than one unsafe operation fail the build. A lint
+exception in code is `#[expect(..., reason = "...")]`, not `#[allow]`, so one the code no longer
+needs is reported. Comments explain why, not what.
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
 `feat(search): add size filter`, `fix(dnd): keep selection after drop`. Keep the subject under
@@ -46,42 +58,41 @@ Ground rules for the code:
 
 - Nothing slow on the UI thread: file system, shell and network calls run on background
   threads and report back.
-- The registry is only written by the opt-in "Open folders in Arke" setting, only under
+- The registry is only written by the opt-in "Open folders in Iris" setting, only under
   `HKEY_CURRENT_USER\Software\Classes`, through `iris_core::folder_handler` (previous values
-  backed up and restored exactly when the setting is turned off). The one exception is Arke's
+  backed up and restored exactly when the setting is turned off). The one exception is Iris's
   COM class for programs running as administrator, under `HKEY_LOCAL_MACHINE\Software\Classes`
   (`iris_core::folder_handler::machine`), written and removed only by a short elevated run of the
-  exe the user approved (`--register-elevated`, `--unregister-elevated`). Tests use the in-memory
-  registry, never the real one. The optional index service is installed only when the user asks,
-  with administrator approval (the Service Control Manager then records it under
+  exe that the user explicitly approved (`--register-elevated`, `--unregister-elevated`). Tests use
+  the in-memory registry, never the real one. The optional index service is installed only when the
+  user asks, with administrator approval (the Service Control Manager then records it under
   `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services`).
-- Third-party shell extensions are never loaded into the Arke process; the Windows context
+- Third-party shell extensions are never loaded into the Iris process; the Windows context
   menu is read in a separate `--shell-host` process.
 - UI text lives in `crates/app/locales/app.yml` and `crates/core/locales/core.yml`
-  (English, Traditional Chinese and Simplified Chinese).
-- Anything Arke leaves on the system outside its own folders (a shortcut, a Credential Manager
-  entry, the jump list, the search service) must also be undone by "Remove Arke from this PC"
-  (`crates/app/src/uninstall.rs`). Try `arke --uninstall` only on a copy of the exe with
-  `APPDATA` and `LOCALAPPDATA` pointing into `%TEMP%` and `ARKE_UNINSTALL_SANDBOX=1`, which leaves
+  (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
+- Anything Iris leaves on the system outside its own folders (a shortcut, a Credential Manager
+  entry, the jump list, the search service) must also be undone by "Remove Iris from this PC"
+  (`crates/app/src/uninstall.rs`). Try `iris --uninstall` only on a copy of the exe with
+  `APPDATA` and `LOCALAPPDATA` pointing into `%TEMP%` and `IRIS_UNINSTALL_SANDBOX=1`, which leaves
   out the service, saved passwords and the jump list; `--dry-run` only lists the steps.
 - "Report a problem" passes the log through `iris_core::scrub`, which hides the profile folder,
   account, computer and server names. Still never log passwords or file contents.
-- Tests must not touch real user files; use `FakeFs` or a temp directory made with the `tempfile` crate (`tempfile::tempdir()`, deleted on drop, also when a test panics), not a name of your own under `%TEMP%`.
-- Files under `%APPDATA%\Arke` and `%LOCALAPPDATA%\Arke` are located only through `crates/platform/src/paths.rs`.
-- Calls into the operating system go in `crates/platform` (iris-platform), one module per system
-  (`windows` so far). It never depends on iris-app or GPUI: what it needs of the app (settings,
+- Tests must not touch real user files; use `FakeFs` or a temp directory made with the `tempfile`
+  crate (`tempfile::tempdir()`, deleted on drop, also when a test panics), not a name of your own
+  under `%TEMP%`.
+- Files under `%APPDATA%\Iris` and `%LOCALAPPDATA%\Iris` are located only through
+  `crates/platform/src/paths.rs`.
+- Calls into the operating system go in `crates/platform` (`iris-platform`), one module per system
+  (`windows` so far). It never depends on `iris-app` or GPUI: what it needs of the app (settings,
   translated words, the version) is passed in, and the text users see for its errors is the app's
   (`crates/app/src/shell.rs`). Only the glue that needs the app stays in
   `crates/app/src/platform/`.
 - `render` only draws: no system calls, no file writes, and no copy of the state built only to
   compare it with the last frame's (compare a revision or the fields in place).
-- Buttons, switches, checkboxes, links, cards, menu rows, dropdown lists and dialogs come from
-  `iris_ui::components`, not a local copy in the module that needs one; a look they don't have
-  yet is added there as a variant ([docs/architecture.md](docs/architecture.md#components)).
-- Colors, sizes, type, motion, focus and copy follow the design rules in
-  [docs/design.md](docs/design.md).
-- How the crates depend on each other, the shared helpers to use instead of a new copy, and what
-  the source checks enforce: [docs/architecture.md](docs/architecture.md).
+- UI layout, component styling, and design rules live in `iris_ui::components` and
+  [docs/design.md](docs/design.md); see also [docs/architecture.md](docs/architecture.md) for crate
+  dependencies and source checks.
 - GPUI's code in `third_party/` changes only with a patch in `third_party/patches/`
   (`cargo xtask gpui-patches export`, then `check`; see
   [third_party/README.md](third_party/README.md)).
@@ -89,7 +100,7 @@ Ground rules for the code:
 
 ## Releases
 
-Arke ships as a single executable. There are three channels:
+Iris ships as a single executable (and installer). There are three channels:
 
 | Channel | Version | When |
 | --- | --- | --- |
@@ -109,7 +120,7 @@ cargo xtask status
 
 `patch` is a fix, `minor` a feature, `major` a breaking change. The files in `.changeset/` use
 the same format as changesets and knope, with the two translations added (see
-`.changeset/README.md`): Arke shows each version's notes in the user's language, from the three
+`.changeset/README.md`): Iris shows each version's notes in the user's language, from the
 changelogs built into the exe.
 
 Stable release:
@@ -126,8 +137,8 @@ The release workflow fails if the tag isn't the version xtask would publish (the
 version for stable, the next version plus `-rc.N` for an RC). Tests and the build run with a
 read-only token; only the final job, which uploads what was built, can write to the repo.
 
-`cargo xtask build <nightly|rc|stable>` packages locally into `dist/` (`arke-<version>.exe` for
-x64 and `arke-<version>-arm64.exe`, each with a `.sha256` used by the updater, release notes and
+`cargo xtask build <nightly|rc|stable>` packages locally into `dist/` (`iris-<version>.exe` for
+x64 and `iris-<version>-arm64.exe`, each with a `.sha256` used by the updater, release notes and
 `THIRD_PARTY_LICENSES.md`). It first regenerates `THIRD_PARTY_LICENSES.md`, the full license texts
 of everything in the exe, with [cargo-about](https://github.com/EmbarkStudios/cargo-about)
 (`cargo install cargo-about --locked --features cli`; `about.toml` mirrors the `deny.toml`

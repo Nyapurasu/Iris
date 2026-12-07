@@ -4,7 +4,7 @@
 [default]
 # Translations in the locale files are other languages, not English typos (the English lines are
 # still checked).
-extend-ignore-re = ["(?m)^  (ja|de|es|pt-BR): .*$"]
+extend-ignore-re = ["(?m)^  (ja|de|es|pt-BR|fr|ru): .*$"]
 
 [default.extend-words]
 # Windows shell API: FOF_* flags of SHFILEOPSTRUCT, and the `fo` variable holding one
@@ -45,4 +45,10 @@ extend-exclude = [
   "README.de.md",
   "README.es.md",
   "README.pt-BR.md",
+  "README.fr.md",
+  "README.ru.md",
+  "README.zh-CN.md",
+  "README.zh-TW.md",
+  "CHANGELOG.zh-CN.md",
+  "CHANGELOG.zh-TW.md",
 ]
