@@ -63,10 +63,12 @@
 ### 动态交互演示
 
 <p align="center"><b>即时检索与实时预览</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Iris 即时搜索、过滤与结果预览动态演示"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>鼠标右键手势与可视化指示 HUD</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Iris 按住鼠标右键滑动触发手势与轨迹指示 HUD 动态演示"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **浏览、框选与手势交互**
 - 提供详细信息（支持就地展开目录、多列排序、调整列序、显示链接目标与分组折叠）、图标（`Ctrl+滚轮` 自由缩放至 256 px）与分栏三种视图，每个文件夹独立记住自己的布局和排序。

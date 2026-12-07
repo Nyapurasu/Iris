@@ -63,10 +63,12 @@ Si Iris te resulta útil, una ⭐ en GitHub ayuda a que más personas lo descubr
 ### Demostraciones interactivas de búsqueda y gestos
 
 <p align="center"><b>Búsqueda instantánea de archivos e índice</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Demostración de búsqueda instantánea de archivos, filtrado y navegación de resultados en Iris"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>Gestos con el botón derecho y HUD visual</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Demostración de estela de gestos con el botón derecho e indicador HUD visual de acciones en Iris"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **Navegación, selección por marco y gestos**
 - Tres vistas: Detalles (expansión de carpetas en línea, ordenación multicolumna, columnas reordenadas, destinos de enlaces y agrupación plegable), Iconos (escalables hasta 256 px con `Ctrl+Rueda`) y Columnas (anchos ajustables). Cada carpeta recuerda su propio diseño y orden de clasificación.

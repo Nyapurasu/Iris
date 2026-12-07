@@ -63,10 +63,12 @@ If Iris is useful to you, a ⭐ on GitHub helps other people find it.
 ### Interactive Search & Gesture Demos
 
 <p align="center"><b>Instant File &amp; Index Search</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Iris instant file search, filtering, and result navigation demo"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>Right-Button Mouse Gestures &amp; Visual HUD</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Iris right-button mouse gesture trail and visual HUD action indicator demo"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **Browsing, Marquee & Gestures**
 - Three views: Details (inline folder expansion, multi-column sorting, reordered columns, link targets, and collapsible grouping), Icons (scalable up to 256 px with `Ctrl+Wheel`), and Columns (adjustable widths). Every folder remembers its own layout and sort order.

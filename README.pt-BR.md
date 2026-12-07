@@ -63,10 +63,12 @@ Se o Iris for útil para você, uma ⭐ no GitHub ajuda outras pessoas a encontr
 ### Demonstrações interativas de pesquisa e gestos
 
 <p align="center"><b>Pesquisa instantânea de arquivos e índice</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Demonstração de pesquisa instantânea de arquivos, filtragem e navegação de resultados no Iris"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>Gestos com o botão direito do mouse e HUD visual</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Demonstração de rastro de gestos com o botão direito do mouse e indicador visual de ação no HUD do Iris"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **Navegação, seleção por caixa e gestos**
 - Três modos de visualização: Detalhes (expansão de pastas em linha, ordenação por múltiplas colunas, colunas reordenadas, destinos de links e agrupamento recolhível), Ícones (escaláveis até 256 px com `Ctrl+Roda do mouse`) e Colunas (larguras ajustáveis). Cada pasta lembra seu próprio layout e ordem de classificação.

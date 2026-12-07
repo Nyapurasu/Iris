@@ -63,10 +63,12 @@ Iris がお役に立ちましたら、GitHub で ⭐ を付けていただける
 ### インタラクティブ検索・ジェスチャーのデモ
 
 <p align="center"><b>高速ファイル＆インデックス検索</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Iris の高速ファイル検索、フィルタリング、結果ナビゲーションのデモ"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>マウス右ボタンジェスチャー＆ビジュアル HUD</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Iris のマウス右ボタンジェスチャーの軌跡とビジュアル HUD アクション表示のデモ"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **ブラウジング、マーキー選択、ジェスチャー**
 - 3 種類の表示モード：詳細（インラインのフォルダー展開、複数列ソート、列の並び替え、リンク先の表示、折りたたみ可能なグループ化）、アイコン（`Ctrl+ホイール` で最大 256 px まで拡大縮小可能）、カラム（幅の調整可能）。各フォルダーは独自のレイアウトと並び順を記憶します。

@@ -63,10 +63,12 @@
 ### 互動搜尋與手勢示範
 
 <p align="center"><b>即時檔案與索引搜尋</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Iris 即時檔案搜尋、篩選與結果導覽示範"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>滑鼠右鍵手勢與視覺化 HUD</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Iris 按住滑鼠右鍵滑動手勢軌跡與視覺化 HUD 動作指示示範"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **瀏覽、框選與手勢控制**
 - 三種檢視模式：詳細資料（支援資料夾就地展開、多欄排序、調整欄位順序、連結目標顯示與可收合分組）、圖示（支援 `Ctrl+滾輪` 縮放至最高 256 px）與直欄（可調整欄寬）。每個資料夾皆會獨立記住各自的版面配置與排序方式。

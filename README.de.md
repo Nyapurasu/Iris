@@ -63,10 +63,12 @@ Wenn Ihnen Iris weiterhilft, hilft ein ⭐ auf GitHub anderen dabei, das Projekt
 ### Interaktive Such- & Gestendemos
 
 <p align="center"><b>Sofortige Datei- &amp; Indexsuche</b></p>
-<p align="center"><img src=".github/assets/Search.gif" alt="Demo zu Sofortsuche, Filterung und Ergebnisnavigation in Iris"></p>
+
+https://github.com/user-attachments/assets/a4744555-c2d2-426f-826d-1d9b57bd9532
 
 <p align="center"><b>Rechtsklick-Mausgesten &amp; visuelles HUD</b></p>
-<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Demo zu Rechtsklick-Mausgestenpfad und visuellem HUD-Aktionsindikator in Iris"></p>
+
+https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **Browsing, Rahmenauswahl & Gesten**
 - Drei Ansichten: Details (Inline-Ordnererweiterung, mehrspaltige Sortierung, umsortierbare Spalten, Verknüpfungsziele und einklappbare Gruppierung), Symbole (mit `Strg+Mausrad` bis 256 px skalierbar) und Spalten (anpassbare Breite). Jeder Ordner merkt sich sein eigenes Layout und seine Sortierreihenfolge.
