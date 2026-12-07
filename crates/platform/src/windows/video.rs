@@ -308,15 +308,21 @@ impl Player {
             _com: com,
         };
         player.wait_for_metadata()?;
-        player.native = player.native_size()?;
-        let (width, height) = player.display_size()?;
-        player.width = width;
-        player.height = height;
-        let handles = player.make_ring()?;
         // SAFETY: plain getters on the engine.
         let duration = unsafe { player.engine.GetDuration() };
         // SAFETY: as above.
         let has_audio = unsafe { player.engine.HasAudio() }.as_bool();
+        // SAFETY: plain getter on the initialized media engine.
+        let has_video = unsafe { player.engine.HasVideo() }.as_bool();
+        let (width, height, handles) = if has_audio && !has_video {
+            (0, 0, Vec::new())
+        } else {
+            player.native = player.native_size()?;
+            let (width, height) = player.display_size()?;
+            player.width = width;
+            player.height = height;
+            (width, height, player.make_ring()?)
+        };
         let opened = Opened {
             width,
             height,
@@ -609,6 +615,9 @@ impl Player {
             )
         };
         if hr.0 != 0 {
+            return None;
+        }
+        if self.ring.is_empty() && self.native == (0, 0) {
             return None;
         }
         self.follow_size();

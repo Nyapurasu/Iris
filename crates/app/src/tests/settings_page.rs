@@ -27,6 +27,16 @@ fn accent_hex_field_applies_complete_codes(cx: &mut TestAppContext) {
     set(cx, Accent::Color(0x8e_4ec6));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
+    settings_category(cx, &t!("settings.appearance"));
+    let first = cx.debug_bounds("accent-0").unwrap();
+    let next = cx.debug_bounds("accent-1").unwrap();
+    assert_eq!(next.left() - first.right(), crate::theme::s_4());
+    let custom = cx
+        .debug_bounds("custom-accent")
+        .expect("custom accent button");
+    cx.simulate_click(custom.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("accent-code").is_some());
     let input = read_settings(&ws, cx, |p, _| p.accent_input_for_test())
         .expect("settings page should have a hex field");
     assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#8E4EC6");
@@ -44,16 +54,80 @@ fn accent_hex_field_applies_complete_codes(cx: &mut TestAppContext) {
     );
     cx.simulate_input("4");
     cx.run_until_parked();
-    assert_eq!(chosen(cx), Accent::Color(0x0078d4));
-
-    // Changed elsewhere (swatch) while not typing: the hex field follows.
+    assert_eq!(chosen(cx), Accent::Color(0x8e_4ec6));
     cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(chosen(cx), Accent::Color(0x0078d4));
+    assert!(cx.debug_bounds("accent-code").is_none());
+
+    // A pointer selection updates the draft and Escape discards it.
+    cx.simulate_click(custom.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    for id in ["accent-spectrum", "accent-brightness"] {
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    assert_ne!(input.update(cx, |i, _| i.text().to_string()), "#0078D4");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("accent-code").is_none());
+    assert_eq!(chosen(cx), Accent::Color(0x0078d4));
+    // Done commits the color shown by the picker.
+    cx.simulate_click(custom.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let spectrum = cx.debug_bounds("accent-spectrum").unwrap();
+    cx.simulate_click(spectrum.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let expected = input.update(cx, |i, _| Accent::parse_hex(&i.committed_text()).unwrap());
+    let done = cx.debug_bounds("close-accent").unwrap();
+    cx.simulate_click(done.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(chosen(cx), Accent::Color(expected));
+    assert!(cx.debug_bounds("accent-code").is_none());
+    // The closed hex field follows swatch changes.
     set(cx, Accent::Color(0x2e_8b3a));
     assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#2E8B3A");
     set(cx, Accent::Color(0x0000_67c1));
-    assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#0067C0");
+    assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#0067C1");
     set(cx, Accent::IrisPurple);
     assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#595BE8");
+}
+
+#[gpui::test]
+fn tint_picker_is_independent_and_all_theme_choices_are_available(cx: &mut TestAppContext) {
+    use crate::settings::{SettingsStore, ThemeMode, Tint};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\o");
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(1800.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.appearance"));
+    let settings = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.clone())
+    };
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let bounds = cx.debug_bounds(id).expect(id);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "theme-1");
+    assert_eq!(settings(cx).theme, ThemeMode::Dark);
+    click(cx, "theme-3");
+    assert_eq!(settings(cx).theme, ThemeMode::System);
+    let accent = settings(cx).accent;
+    click(cx, "custom-tint");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("#3377aa");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(settings(cx).tint, Tint::Color(0x3377aa));
+    assert_eq!(settings(cx).accent, accent);
+    click(cx, "tint-strength");
+    assert!((45..=55).contains(&settings(cx).tint_strength));
+    click(cx, "tint-1");
+    assert_eq!(settings(cx).tint, Tint::Accent);
 }
 
 /// "Show in folder" of other programs only reaches Iris through the folder handler setting, so its
@@ -134,7 +208,7 @@ fn settings_export_import_and_undo(cx: &mut TestAppContext) {
     set_density(cx, Density::Compact);
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    settings_category(cx, &t!("settings.about"));
+    settings_category(cx, &t!("settings.general"));
     expand_card(cx, &t!("backup.title"));
     press_as(cx, "Button", &t!("backup.export"));
     wait_note(cx, "export", &|n| n.starts_with(exported_prefix.as_str()));
@@ -170,7 +244,7 @@ fn settings_export_import_and_undo(cx: &mut TestAppContext) {
     let other = sandbox.join("package.json");
     std::fs::write(&other, br#"{"name": "x"}"#).unwrap();
     browse_to_import(cx, &shell, other);
-    wait_note(cx, "rejected", &|n| n.contains(&*t!("backup.not_arke")));
+    wait_note(cx, "rejected", &|n| n.contains(&*t!("backup.not_iris")));
     assert_eq!(density(cx), Density::Comfortable);
 }
 
@@ -251,6 +325,72 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn frequent_folders_are_ranked_and_excluded_only_on_click(cx: &mut TestAppContext) {
+    use crate::global_search::{GlobalSearch, Roots};
+    use crate::settings::SettingsStore;
+    let root = Path::new(r"C:\indexed");
+    let fs = FakeFs::new();
+    fs.insert_dir(root, vec![dir("busy"), dir("other"), dir("boundary")]);
+    fs.insert_dir(r"C:\view", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, fs.clone(), shell.clone(), r"C:\view");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    cx.update(|_, cx| {
+        GlobalSearch::init(
+            fs.clone(),
+            shell,
+            Roots::Fixed(vec![root.to_owned()]),
+            None,
+            cx,
+        );
+        SettingsStore::global(cx)
+            .update(cx, |store, cx| store.update(|s| s.global_search = true, cx));
+    });
+    wait_until(cx, &view, "live index watcher", |_| {
+        fs.watcher_count(root) > 0
+    });
+    fs.emit_changed(root, &[r"boundary\file"; 200]);
+    fs.emit_changed(root, &[r"busy\file"; 207]);
+    fs.emit_changed(root, &[r"other\file"; 201]);
+    let busy = root.join("busy");
+    let other = root.join("other");
+    cx.update(|_, cx| {
+        assert_eq!(
+            GlobalSearch::global(cx)
+                .unwrap()
+                .read(cx)
+                .frequent_folders(),
+            [(busy.clone(), 207), (other.clone(), 201)]
+        );
+    });
+    assert!(settings(cx).search_excluded.is_empty());
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(2200.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.search"));
+    let bounds = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let status = bounds(cx, "index-update-now").center();
+    let first = bounds(cx, r"exclude-frequent-C:\indexed\busy").center();
+    let second = bounds(cx, r"exclude-frequent-C:\indexed\other").center();
+    let excluded = bounds(cx, "index-exclude-add").center();
+    assert!(status.y < first.y && first.y < second.y && second.y < excluded.y);
+    cx.simulate_click(first, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(settings(cx).search_excluded, [busy]);
+    assert!(
+        cx.debug_bounds(r"exclude-frequent-C:\indexed\busy")
+            .is_none()
+    );
+    assert!(
+        cx.debug_bounds(r"exclude-frequent-C:\indexed\other")
+            .is_some()
+    );
+}
+
 /// Settings › Search: a service installed by another version of Iris offers Update next to
 /// Remove, and says why; an up-to-date one shows only Remove.
 #[gpui::test]
@@ -314,7 +454,7 @@ fn admin_programs_line_offers_a_fix_while_the_setting_is_on(cx: &mut TestAppCont
     let jobs = cx.update(|_, cx| set_admin_programs_for_test(missing, cx));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    settings_category(cx, &t!("settings.startup"));
+    settings_category(cx, &t!("settings.general"));
     cx.run_until_parked();
     assert!(!settings(cx).open_folders_in_iris, "off by default");
     assert!(

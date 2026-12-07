@@ -3,7 +3,7 @@
 use super::*;
 
 #[gpui::test]
-fn pin_folders_favorites_and_expand_the_tree(cx: &mut TestAppContext) {
+fn pinned_folders_open_directly_from_favorites(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\p", vec![dir("a"), dir("b"), file("f.txt", 1)]);
     fs.insert_dir(
@@ -53,42 +53,26 @@ fn pin_folders_favorites_and_expand_the_tree(cx: &mut TestAppContext) {
         Some(vec![PathBuf::from(r"C:\home\Desktop")])
     );
 
-    // Tree: expanding b lists subfolders (no files) in the background, in case-insensitive natural
-    // order. Folders without subfolders are detected up front (no expand chevron).
-    // Pinned to the list, b's row has a chevron to click.
+    // This folder has children, but a favorite opens it directly and has no chevron.
     let pin = b.clone();
     cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx)
-            .update(cx, |s, cx| s.update(move |st| st.pinned = vec![pin], cx));
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                move |st| {
+                    st.tab_layout = crate::settings::TabLayout::Horizontal;
+                    st.pinned = vec![pin];
+                },
+                cx,
+            );
+        });
     });
-    let chevron: &'static str = format!("fchev-0-{}", b.display()).leak();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while cx.debug_bounds(chevron).is_none() {
-        assert!(Instant::now() < deadline, "{chevron} never drawn");
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-    }
-    click_drawn(cx, chevron);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        cx.run_until_parked();
-        if let Some(children) = ws.update(cx, |ws, cx| {
-            ws.sidebar().read(cx).tree().children(&b).cloned().flatten()
-        }) {
-            assert_eq!(*children, [b.join("x"), b.join("y"), b.join("Z")]);
-            ws.update(cx, |ws, cx| {
-                assert!(
-                    !ws.sidebar().read(cx).tree().is_leaf(&b.join("x")),
-                    "x has subfolders"
-                );
-                assert!(ws.sidebar().read(cx).tree().is_leaf(&b.join("y")));
-                assert!(ws.sidebar().read(cx).tree().is_leaf(&b.join("Z")));
-            });
-            break;
-        }
-        assert!(Instant::now() < deadline, "subfolders not listed");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar b").is_some());
+    assert!(cx.debug_bounds(r"fchev-0-C:\p\b").is_none());
+    click_drawn(cx, "sidebar b");
+    wait_until(cx, &view, "favorite opens", loaded(r"C:\p\b"));
+    assert!(cx.debug_bounds(r"fchev-0-C:\p\b").is_none());
+    assert!(!ws.update(cx, |ws, cx| ws.sidebar().read(cx).tree().is_open(&b, true)));
 
     // Entering a folder records it in Recent (for Ctrl+T).
     view.update(cx, |v, cx| {
@@ -121,7 +105,12 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
         screen::Screen::read(cx)
             .in_order()
             .into_iter()
-            .filter(|n| n.role() == "Button" && n.element().contains("\"home-recent\""))
+            .filter(|n| {
+                n.role() == "Button"
+                    && n.made_as("home-recent")
+                    && !n.made_as("home-pin")
+                    && !n.made_as("home-reveal")
+            })
             .map(|n| n.label().split(", ").next().unwrap_or_default().to_owned())
             .collect()
     };

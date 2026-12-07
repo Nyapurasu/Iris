@@ -1268,7 +1268,11 @@ impl Shell for RemoteShell {
     fn custom_drive_icon(&self, root: &Path, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
         self.inner.custom_drive_icon(root, px)
     }
-    fn video_thumbnail(
+    fn has_thumbnail_handler(&self, extension: &str) -> bool {
+        self.inner.has_thumbnail_handler(extension)
+    }
+
+    fn shell_thumbnail(
         &self,
         path: &Path,
         max_side: u32,
@@ -1276,7 +1280,7 @@ impl Shell for RemoteShell {
         if remote(path).is_some() {
             return Ok(None);
         }
-        self.inner.video_thumbnail(path, max_side)
+        self.inner.shell_thumbnail(path, max_side)
     }
     fn media_details(
         &self,
@@ -1351,6 +1355,12 @@ impl Shell for RemoteShell {
         index: u32,
     ) -> Result<Vec<crate::shell::ShellMenuEntry>, ShellError> {
         self.inner.fill_shell_submenu(session, index)
+    }
+    fn packaged_commands_of_type(&self, kind: &str) -> Vec<String> {
+        self.inner.packaged_commands_of_type(kind)
+    }
+    fn blocked_shell_extensions(&self) -> Arc<[String]> {
+        self.inner.blocked_shell_extensions()
     }
     fn shell_menu_kind(&self, paths: &[PathBuf], background: bool) -> Option<String> {
         if paths.iter().any(|p| remote(p).is_some()) {

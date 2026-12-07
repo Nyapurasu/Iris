@@ -46,6 +46,13 @@ fn package_manifest(package: &str) -> Option<String> {
 
 /// Every packaged app's context menu command (`{...}`) with the item types it is for, from the
 /// manifests of the packages that registered COM classes (a few dozen on a typical PC).
+pub fn commands_kept() -> &'static [(String, Vec<String>)] {
+    static COMMANDS: std::sync::LazyLock<Vec<(String, Vec<String>)>> =
+        std::sync::LazyLock::new(commands);
+    &COMMANDS
+}
+
+/// Reads packaged command registrations from Windows.
 pub fn commands() -> Vec<(String, Vec<String>)> {
     let mut seen_packages: HashSet<String> = HashSet::new();
     let mut packages: Vec<String> = Vec::new();

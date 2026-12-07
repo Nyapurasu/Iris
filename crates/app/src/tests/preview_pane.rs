@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::explorer::{PreviewBody, PreviewData};
+use crate::theme;
 
 /// The preview pane shows the selection, not the keyboard cursor: once nothing is selected
 /// (Esc here), it goes back to its empty state.
@@ -96,6 +97,44 @@ fn quick_look_buttons_move_and_open(cx: &mut TestAppContext) {
     click(cx, "ql-open");
     wait_until(cx, &view, "entered", loaded(r"C:\q\sub"));
     assert!(!view.update(cx, |v, _| v.quick_look.open));
+}
+
+/// Quick Look renders system type and per-file icons at the sizes of its own controls.
+#[gpui::test]
+fn quick_look_uses_windows_file_icons(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let plan = file("floor.dwg", 7);
+    let program = file("program.exe", 7);
+    let dir = Path::new(r"C:\quick-look-icons");
+    fs.insert_dir(dir, vec![plan.clone(), program.clone()]);
+    let (view, cx) = setup(
+        cx,
+        fs,
+        Arc::new(FakeShell::default()),
+        dir.to_str().unwrap(),
+    );
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    cx.simulate_keystrokes("down space");
+    let scale = cx.update(|window, _| window.scale_factor());
+    let type_icon = |size: gpui::Pixels| {
+        crate::media::MediaKey::windows_entry(&plan, || dir.join(&*plan.name), size.into(), scale).0
+    };
+    let drawer = crate::media::MediaKey::windows_entry(
+        &program,
+        || dir.join(&*program.name),
+        theme::icon_sm().into(),
+        scale,
+    )
+    .1
+    .unwrap();
+    let title = type_icon(theme::icon_lg());
+    let fallback = type_icon(theme::icon_hero());
+    wait_until_app(cx, &view, "Windows icons for Quick Look", |view, cx| {
+        let media = view.media.read(cx);
+        [title.clone(), fallback.clone(), drawer.clone()]
+            .iter()
+            .all(|key| media.has_image(key))
+    });
 }
 
 /// Ctrl+Shift+Enter in Quick Look is its Open with button: the app chooser for the file. On a

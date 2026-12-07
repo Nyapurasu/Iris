@@ -957,27 +957,6 @@ impl FileDrag {
         })
     }
 
-    /// Whether the favorites can add what is dragged, as the drop policy says for a place that
-    /// only adds to them.
-    pub(crate) fn adds_favorites(&self) -> bool {
-        let decision = policy::decide(&DropInput {
-            source: self.source,
-            payload: Payload {
-                folders: self.folders,
-                in_temp: self.in_temp,
-                volume: self.volume.as_deref(),
-            },
-            allowed: self.allowed,
-            target: Target::FavoritesGap,
-            zone: Zone::Middle,
-            dest: None,
-            keys: Keys::default(),
-            button: Button::Left,
-            drag_default: DragDefault::Explorer,
-        });
-        decision.op == Op::AddFavorite
-    }
-
     /// Whether a drop on `target`, showing `dest`, would do anything ([`Dest::useful`]), and
     /// whether the dragged items are all in `dest` already ([`Dest::here`]).
     fn useful(&self, target: Target, dest: &Path) -> (bool, bool) {
@@ -1030,15 +1009,6 @@ pub(crate) enum Look {
     Not,
 }
 
-/// Which edges of a place are its [`Zone::EdgeBefore`] and [`Zone::EdgeAfter`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Edges {
-    /// Left and right (a tile).
-    LeftRight,
-    /// Top and bottom (a row).
-    TopBottom,
-}
-
 /// How thick the bands at a favorite's edges are that add to the favorites, in unscaled pixels.
 const EDGE_BAND: f32 = 6.;
 
@@ -1063,7 +1033,7 @@ pub(crate) struct DropPlace {
     /// for an area that only says nothing takes the drop there.
     tab: Option<crate::spring::Target>,
     look: Look,
-    edges: Option<Edges>,
+    vertical_edges: bool,
     /// Names the place: its countdown, and the edge the pointer is at.
     key: SharedString,
     /// Which item of which of its owner's lists it is, for the owner's insertion marks.
@@ -1116,7 +1086,7 @@ impl DropPlace {
             dest: None,
             tab: Some(tab),
             look: Look::Itself,
-            edges: None,
+            vertical_edges: false,
             key: format!("{target:?}").into(),
             item: None,
             levels: None,
@@ -1134,7 +1104,7 @@ impl DropPlace {
             dest: None,
             tab: None,
             look: Look::Not,
-            edges: None,
+            vertical_edges: false,
             key: format!("{target:?}").into(),
             item: None,
             levels: None,
@@ -1151,8 +1121,8 @@ impl DropPlace {
     }
 
     /// Its `edges` add the dragged folders to the favorites ([`Zone`]).
-    pub(crate) fn edges(mut self, edges: Edges) -> Self {
-        self.edges = Some(edges);
+    pub(crate) fn vertical_edges(mut self) -> Self {
+        self.vertical_edges = true;
         self
     }
 
@@ -1206,24 +1176,20 @@ impl DropPlace {
 
     /// The part of it at `pos`, for a place drawn at `bounds`.
     fn zone_at(&self, bounds: Bounds<Pixels>, pos: Point<Pixels>) -> Zone {
-        let Some(edges) = self.edges else {
+        if !self.vertical_edges {
             return Zone::Middle;
-        };
-        let (start, end, at) = match edges {
-            Edges::LeftRight => (bounds.left(), bounds.right(), pos.x),
-            Edges::TopBottom => (bounds.top(), bounds.bottom(), pos.y),
-        };
+        }
         edge_zone(
-            f32::from(start),
-            f32::from(end),
-            f32::from(at),
+            f32::from(bounds.top()),
+            f32::from(bounds.bottom()),
+            f32::from(pos.y),
             f32::from(crate::theme::scaled_px(EDGE_BAND)),
         )
     }
 
     /// The part of it the last move found the pointer in: where a drop now goes.
     fn zone(&self, window: &Window, cx: &App) -> Zone {
-        if self.edges.is_none() {
+        if !self.vertical_edges {
             return Zone::Middle;
         }
         hovered_at(window.mouse_position(), cx)
@@ -1259,7 +1225,7 @@ impl DropPlace {
     /// Whether it may add the dragged folders to the favorites, which needs to know which of
     /// another program's paths are folders.
     fn adds_favorites(&self) -> bool {
-        self.edges.is_some() || self.target == Target::FavoritesGap
+        self.vertical_edges || self.target == Target::FavoritesGap
     }
 }
 

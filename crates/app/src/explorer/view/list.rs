@@ -625,24 +625,37 @@ impl Explorer {
             .media
             .update(cx, |media, cx| media.window_icons(view, &keys, cx));
         if let Some(px) = thumb_px {
-            let key = |index: usize| {
-                MediaKey::sized(dir, &entries[index], Some(px)).filter(|key| key.kind.is_picture())
-            };
-            let wanted = range
-                .clone()
-                .filter_map(key)
-                .chain((range.end..(range.end + range.len()).min(entries.len())).filter_map(key))
+            let preview_folders = self.icons.size >= super::super::icons::IconSize::LARGE;
+            let media = self.media.read(cx);
+            let visible: Vec<_> = entries[range.clone()]
+                .iter()
+                .zip(&keys)
+                .map(|(entry, (_, exact))| {
+                    if entry.is_dir_like() && exact.as_ref().is_some_and(|key| media.has_image(key))
+                    {
+                        return None;
+                    }
+                    media.grid_picture(dir, entry, px, preview_folders)
+                })
+                .collect();
+            let ahead = |index: usize| MediaKey::prefetched_picture(dir, &entries[index], px);
+            let wanted = visible
+                .iter()
+                .flatten()
+                .cloned()
+                .chain((range.end..(range.end + range.len()).min(entries.len())).filter_map(ahead))
                 .chain(
                     (range.start.saturating_sub(range.len())..range.start)
                         .rev()
-                        .filter_map(key),
+                        .filter_map(ahead),
                 )
                 .collect();
+            let active = !self.icons.thumbnail_scroll.paused();
             self.media
-                .update(cx, |media, cx| media.want(view, wanted, cx));
+                .update(cx, |media, cx| media.want_grid(view, wanted, active, cx));
             let media = self.media.read(cx);
-            for (image, index) in images.iter_mut().zip(range) {
-                if let Some(thumbnail) = key(index).and_then(|key| media.get_or_nearby(&key)) {
+            for (image, picture) in images.iter_mut().zip(visible) {
+                if let Some(thumbnail) = picture.and_then(|picture| media.get_or_nearby(&picture)) {
                     *image = Some(thumbnail);
                 }
             }
@@ -661,14 +674,15 @@ impl Explorer {
     ) -> Vec<Option<Arc<RenderImage>>> {
         use super::super::icons::ZoomTarget;
         let scale = self.measured.ui_scale;
-        let (logical, thumb_px) = match source {
-            ZoomTarget::Details => (f32::from(theme::icon()), None),
+        let (logical, thumb_px, preview_folders) = match source {
+            ZoomTarget::Details => (f32::from(theme::icon()), None, false),
             ZoomTarget::Icons(size) => {
                 let tile = size.tile();
                 let thumb = self.display.show_thumbnails && local;
                 (
                     f32::from(tile.icon),
                     thumb.then(|| iris_core::thumbs::source_size(f32::from(tile.image), scale)),
+                    size >= super::super::icons::IconSize::LARGE,
                 )
             }
         };
@@ -677,12 +691,16 @@ impl Explorer {
         let mut output = Vec::with_capacity(range.len());
         for entry in range.filter_map(|index| entries.get(index)) {
             let best = {
-                let picture = thumb_px
-                    .and_then(|px| MediaKey::sized(dir, entry, Some(px)))
-                    .filter(|key| key.kind.is_picture());
+                let picture =
+                    thumb_px.and_then(|px| media.grid_picture(dir, entry, px, preview_folders));
                 let (fallback, exact) =
                     MediaKey::windows_entry(entry, || dir.join(&*entry.name), logical, scale);
-                [picture, exact, Some(fallback)]
+                let ordered = if entry.is_dir_like() {
+                    [exact, picture, Some(fallback)]
+                } else {
+                    [picture, exact, Some(fallback)]
+                };
+                ordered
                     .into_iter()
                     .flatten()
                     .find_map(|key| media.get(&key).map(|image| (key, image)))
@@ -798,7 +816,22 @@ impl Explorer {
             .max(start);
         let names = names_in(&entries, start..end);
         let cut = self.cut_flags(&names, cx);
-        let images = self.media_for(&entries, start..end, true, cx);
+        let mut visible_ranges: Vec<Range<usize>> = Vec::new();
+        for row in &rows {
+            if let Some(last) = visible_ranges
+                .last_mut()
+                .filter(|last| last.end == row.start)
+            {
+                last.end = row.end;
+            } else {
+                visible_ranges.push(row.clone());
+            }
+        }
+        let images: Vec<_> = visible_ranges
+            .into_iter()
+            .flat_map(|range| self.media_for(&entries, range, true, cx))
+            .collect();
+        let mut images = images.into_iter();
         let cursor = self.cursor;
         let shares = lists_shares(self.current_path());
         let single = self.selection.len() <= 1;
@@ -819,7 +852,7 @@ impl Explorer {
                             .as_ref()
                             .filter(|(name, _)| *name == entry.name)
                             .map(|(_, rename)| rename.clone());
-                        let image = images.get(k).cloned().flatten();
+                        let image = images.next().flatten();
                         let play = self.play_mark(entry, image.as_deref(), shares, tile);
                         let label = self.tile_label(ix, entry, rename_input, cx);
                         // Folder compare badge (top-right) and check box (top-left)
@@ -920,12 +953,22 @@ impl Explorer {
             "grid",
             count + tail_items(item_h),
             cx.processor(
-                move |this, range: Range<usize>, _window, cx| match this.grid_groups() {
-                    Some(groups) => this.render_grouped_grid(&groups, range, focused, cx),
-                    None => this.render_grid_rows(range, focused, cx),
+                move |this, range: Range<usize>, window, cx| {
+                    if let Some(model) = &this.model {
+                        let offset = this.scroll.0.borrow().base_handle.offset().y;
+                        this.icons.thumbnail_scroll.update(model.generation, offset, cx);
+                    }
+                    if !window.is_visible() {
+                        return range.map(|_| div().h(item_h).into_any_element()).collect();
+                    }
+                    match this.grid_groups() {
+                        Some(groups) => this.render_grouped_grid(&groups, range, focused, cx),
+                        None => this.render_grid_rows(range, focused, cx),
+                    }
                 },
             ),
         )
+        .with_fixed_item_size(gpui::size(px(0.), item_h))
         .track_scroll(&self.scroll)
         // A sideways swipe is back or forward (#70), not a scroll down the list.
         .map(sideways_is_not_down)
@@ -1581,6 +1624,7 @@ impl Explorer {
                 accept_drops_into(d, here, cx)
             })
             .on_action(cx.listener(Self::open_context_menu_action))
+            .on_action(cx.listener(Self::open_extended_context_menu_action))
             .on_key_down(cx.listener(Self::on_list_key_down))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
@@ -1599,6 +1643,7 @@ impl Explorer {
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::open_in_new_tab))
+            .on_action(cx.listener(Self::open_in_split))
             .on_action(cx.listener(Self::show_properties))
             .on_action(cx.listener(Self::open_location))
             .on_action(cx.listener(Self::move_left))

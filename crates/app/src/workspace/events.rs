@@ -179,6 +179,9 @@ impl Workspace {
             ExplorerEvent::OpenInNewTab { path, activate } => {
                 self.open_child_tab(tab_ix, path.clone(), *activate, window, cx);
             }
+            ExplorerEvent::OpenInSplit { path } => {
+                self.open_in_split(tab_ix, pane_ix, path.clone(), window, cx);
+            }
             ExplorerEvent::LockedNav { path, select } => {
                 self.open_child_tab(tab_ix, path.clone(), true, window, cx);
                 if !select.is_empty() {

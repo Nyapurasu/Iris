@@ -599,6 +599,37 @@ impl Preview {
     }
 }
 
+const EXTERNAL_SWITCH_DELAY: Duration = Duration::from_millis(120);
+
+/// The external preview program's preview, as Iris believes it to be: it can't ask the program,
+/// and the program closes its own preview by Esc, so this is only what Iris sent (Space toggles).
+#[derive(Default)]
+pub(crate) struct ExternalLook {
+    /// Open: the item Iris last told the program about.
+    pub(crate) told: Option<PathBuf>,
+    /// The item the selection rests on now, once the pause is over (the timer sends it).
+    wanted: Option<PathBuf>,
+    /// Counts the selection changes, so that only the last pause sends.
+    changes: u64,
+}
+
+impl ExternalLook {
+    /// Space went to the program: the toggle opens its preview, or closes the one it showed.
+    fn toggled(&mut self, item: PathBuf) {
+        let changes = self.changes.wrapping_add(1);
+        *self = if self.told.is_some() {
+            Self::default()
+        } else {
+            Self {
+                told: Some(item),
+                ..Self::default()
+            }
+        };
+
+        self.changes = changes;
+    }
+}
+
 impl Explorer {
     /// The item to preview: the cursor item when it's selected, otherwise the only selected item.
     /// With nothing selected (Esc, a click on empty space, back from another folder) there's
@@ -720,24 +751,15 @@ impl Explorer {
         index: usize,
         page_offset: usize,
         cx: &gpui::App,
-    ) -> Option<(Arc<str>, iris_core::filetype::FileKind)> {
-        use iris_core::filetype::file_kind;
+    ) -> Option<(PathBuf, Entry)> {
         if let Some(page) = &self.quick_look.page {
-            let (_, entry) = page.target(page_offset + index, cx)?;
-            let icon = file_kind(&entry);
-            return Some((entry.name, icon));
+            return page.target(page_offset + index, cx);
         }
         if self.quick_look.target.is_some() {
-            let entry = &self.draft_hit(index)?.entry;
-            return Some((Arc::clone(&entry.name), file_kind(entry)));
+            let hit = self.draft_hit(index)?;
+            return Some((hit.path.clone(), hit.entry.clone()));
         }
-        if self.search.mode {
-            let hit = self.search_hit(Some(index))?;
-            return Some((Arc::clone(&hit.entry.name), file_kind(&hit.entry)));
-        }
-        let view = self.view()?;
-        let entry = view.get(index)?;
-        Some((Arc::clone(&entry.name), file_kind(entry)))
+        self.item_target_at(index)
     }
 
     /// Hands the preview this pane's state; it redraws only if that changed.
@@ -805,6 +827,7 @@ impl Explorer {
     /// Called on every render: when the preview is open and the cursor moved to another item,
     /// the preview reads it.
     pub(super) fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        self.follow_external_preview(cx);
         self.push_preview_props(cx);
         if !(self.quick_look.open || self.preview_shown() || self.hosts_shared_preview()) {
             return;
@@ -1042,6 +1065,8 @@ impl Explorer {
                 return;
             }
         };
+        self.external_look.toggled(item.clone());
+        let change = self.external_look.changes;
         let shell = Arc::clone(&self.services.shell);
         let (tx, rx) = flume::bounded(1);
         spawn_thread("external-preview", move || {
@@ -1053,12 +1078,75 @@ impl Explorer {
             };
             log::info!("the external preview program did not start, Quick Look: {err}");
             let _ = this.update(cx, |this, cx| {
+                if this.external_look.changes != change {
+                    return;
+                }
+                this.external_look = ExternalLook::default();
                 if !this.quick_look.open {
                     this.toggle_quick_look(cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// While the external preview is open, a selection that moved to another item is told to the
+    /// program, once it rests (the "message on selection change" setting; empty: nothing is
+    /// sent). Called on every render, so it costs nothing while the preview is closed.
+    fn follow_external_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(told) = self.external_look.told.as_ref() else {
+            return;
+        };
+        let store = crate::settings::SettingsStore::global(cx).read(cx);
+        if store.settings.external_preview_switch.trim().is_empty() {
+            return;
+        }
+        let Some((path, _)) = self
+            .item_target(true)
+            .filter(|(path, _)| !iris_core::remote::is_remote(path))
+        else {
+            return;
+        };
+        let look = &self.external_look;
+        if look.wanted.as_ref().unwrap_or(told) == &path {
+            return;
+        }
+        let look = &mut self.external_look;
+        look.wanted = Some(path);
+        look.changes += 1;
+        let change = look.changes;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EXTERNAL_SWITCH_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.send_external_switch(change, cx));
+        })
+        .detach();
+    }
+
+    /// The pause after selection change number `change` is over: tells the external preview
+    /// program, unless the selection moved again (a later pause sends) or the preview closed.
+    fn send_external_switch(&mut self, change: u64, cx: &mut Context<Self>) {
+        let look = &mut self.external_look;
+        if look.changes != change || look.told.is_none() {
+            return;
+        }
+        let Some(path) = look.wanted.take() else {
+            return;
+        };
+        if look.told.as_ref() == Some(&path) {
+            return;
+        }
+        look.told = Some(path.clone());
+        let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+        let message = settings.external_preview_switch.clone();
+        let Some(Ok(program)) = crate::external::Preview::parse(&settings.external_preview) else {
+            return;
+        };
+        let shell = Arc::clone(&self.services.shell);
+        spawn_thread("external-preview-switch", move || {
+            if let Err(err) = program.switch(&*shell, &message, &path) {
+                log::debug!("the external preview program wasn't told of the selection: {err}");
+            }
+        });
     }
 
     /// Space: toggle Quick Look. Closing fades the card out; the item (and zoom) stay until the

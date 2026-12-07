@@ -7,7 +7,7 @@
 //! drawn with room around it for the shadow, and the window is
 //! sized to it. Only the panel takes the mouse: a press on the room for the shadow acts on what is
 //! below it, as beside a Windows menu. It can reach past the main window, up to the edge of the
-//! monitor's work area, like a Windows menu. Dropdowns fade with a short vertical offset.
+//! monitor's work area, like a Windows menu. Dropdowns open at their final position and close with their window.
 //!
 //! Placement is done in physical screen pixels, so monitors with different scales line up:
 //! - at a point (a right-click): below and right of it, flipped up or left only where it doesn't
@@ -24,9 +24,9 @@
 #[cfg(windows)]
 pub use crate::win_popup::move_popup;
 
+use crate::motion::{DropdownPose, DropdownTransition};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
 
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
 
@@ -252,6 +252,8 @@ pub type Dismiss = Rc<dyn Fn(&mut App)>;
 
 /// An open popup: where it is and which way it opened.
 pub struct PopupState {
+    main: AnyWindowHandle,
+    hwnd: Cell<Option<isize>>,
     anchor: Anchor,
     /// The monitor it is on: where it opened, or where a moved popup is now.
     monitor: Cell<Monitor>,
@@ -271,44 +273,33 @@ pub struct PopupState {
     passing: Cell<Option<MouseButton>>,
     /// Windows Acrylic blur is active on this popup window (tight bounds, native DWM corners).
     blur: bool,
-    dropdown_hidden: Cell<bool>,
-    dropdown_motion: Cell<Option<DropdownMotion>>,
-    dropdown_frame_pending: Cell<bool>,
+    visibility: Cell<PopupVisibility>,
+    transition: Cell<Option<DropdownTransition>>,
+    dropdown_key: RefCell<Option<gpui::SharedString>>,
 }
 
-#[derive(Clone, Copy)]
-struct DropdownMotion {
-    started: Instant,
-    from: f32,
-    closing: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PopupVisibility {
+    Preparing,
+    Visible,
+    Closing,
+    Dismissed,
 }
 
-impl DropdownMotion {
-    fn sample(self, now: Instant) -> (f32, bool) {
-        let duration = if self.closing {
-            crate::motion::EXIT
-        } else {
-            Duration::from_millis(120)
-        };
-        let t = crate::motion::progress(now.saturating_duration_since(self.started), duration);
-        let eased = if self.closing {
-            t
-        } else {
-            crate::motion::ease_out_soft(t)
-        };
-        let to = if self.closing { 0. } else { 1. };
-        (self.from + (to - self.from) * eased, t >= 1.)
+impl PopupVisibility {
+    /// A late first-frame callback may only reveal a popup still waiting for that frame.
+    fn reveal(state: &Cell<Self>) -> bool {
+        if state.get() != Self::Preparing {
+            return false;
+        }
+        state.set(Self::Visible);
+        true
     }
 }
 
-fn dropdown_offset(panel: ScreenRect, control: ScreenRect, opacity: f32, scale: f32) -> f32 {
-    let direction = if panel.top < control.top && panel.bottom <= control.bottom {
-        1.
-    } else {
-        -1.
-    };
-    direction * f32::from(crate::theme::scaled_px(crate::motion::NUDGE)) * scale * (1. - opacity)
-}
+#[derive(Default)]
+struct ClosingDropdowns(std::collections::HashMap<AnyWindowHandle, Weak<PopupState>>);
+impl gpui::Global for ClosingDropdowns {}
 
 /// Where a moved popup goes (physical screen pixels): its top-left corner at `at`, or, where it
 /// doesn't fit, its far corner at `flip` (the other side of the pointer, so it never covers it).
@@ -482,6 +473,12 @@ impl PopupState {
 
     /// After the panel was laid out at `bounds` in its window: moves the window where it goes.
     fn drawn(self: &Rc<Self>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
+        if matches!(
+            self.visibility.get(),
+            PopupVisibility::Dismissed | PopupVisibility::Closing
+        ) {
+            return;
+        }
         self.panel.set(Some(bounds));
         let Some((panel, left)) = self.target(bounds.size) else {
             return;
@@ -492,9 +489,7 @@ impl PopupState {
         let is_first_placement = self.placed.get().is_none();
         let scale = self.monitor.get().scale;
         let (shadow_x, shadow_top, shadow_bottom) = self.shadow_margins();
-        // The panel's resting place in its window, not `bounds.origin`: a panel that slides in is
-        // first drawn off that place, and a window fitted to that first frame would leave the
-        // panel short of its target once the slide ends (a dropdown a few pixels too low).
+        // Fit the native window to the final panel bounds plus its shadow.
         let frame = ScreenRect {
             left: panel.left - phys(shadow_x, scale),
             top: panel.top - phys(shadow_top, scale),
@@ -505,9 +500,13 @@ impl PopupState {
         self.frame.set(Some(frame));
         self.left.set(left);
         if let Some(hwnd) = hwnd_of(window) {
+            self.hwnd.set(Some(hwnd));
             let opening_dropdown =
                 matches!(self.anchor, Anchor::Below { .. }) && is_first_placement;
-            if self.blur && !self.dropdown_hidden.get() && self.dropdown_motion.get().is_none() {
+            if self.blur
+                && self.visibility.get() == PopupVisibility::Visible
+                && self.transition.get().is_none()
+            {
                 crate::win_popup::configure_acrylic_popup(hwnd, crate::theme::is_dark());
             }
             // Only the panel takes the mouse: a press on the room around it for the shadow
@@ -524,38 +523,49 @@ impl PopupState {
             // Not now: the window answers the move at once, and GPUI is drawing it.
             cx.spawn(async move |cx| {
                 if !opening_dropdown {
-                    if !state.dropdown_hidden.get() {
+                    if state.visibility.get() == PopupVisibility::Visible {
                         crate::win_popup::move_popup(hwnd, frame);
                     }
                     return;
                 }
-                crate::win_popup::size_popup(hwnd, state.frame.get().unwrap_or(frame));
-                let animate = crate::motion::enabled();
-                if state.blur && animate {
-                    // The native blur sits behind the DirectComposition scene. Bring it back
-                    // when the card is visible so the backdrop alone cannot flash on screen.
-                    crate::win_popup::clear_popup_backdrop(hwnd);
+                if state.visibility.get() != PopupVisibility::Preparing {
+                    return;
                 }
+                crate::win_popup::disable_dropdown_system_transition(hwnd);
+                crate::win_popup::size_popup(hwnd, state.frame.get().unwrap_or(frame));
                 let ready = handle.update(cx, |_, window, cx| {
                     // Fitting the window replaces the swap chain buffers. Fill the new buffer
                     // while it is hidden so DWM never gets to show a backdrop without the rows.
                     window.draw(cx).clear(cx);
-                    window.present_if_needed();
-                    if animate && state.dropdown_motion.get().is_none() {
-                        state.dropdown_motion.set(Some(DropdownMotion {
-                            started: Instant::now(),
-                            from: 0.,
-                            closing: false,
-                        }));
+                    if state.visibility.get() != PopupVisibility::Preparing {
+                        return;
                     }
-                    if state.draw_dropdown_frame(hwnd) {
-                        state.schedule_dropdown_frame(window);
-                    } else if state.blur && !animate {
+                    window.present_if_needed();
+                    let main = state.main;
+                    let previous = cx.default_global::<ClosingDropdowns>().0.remove(&main);
+                    let now = cx.background_executor().now();
+                    let mut from = DropdownPose::HIDDEN;
+                    if let Some(old) = previous.and_then(|weak| weak.upgrade()) {
+                        if state.dropdown_key.borrow().is_some()
+                            && *old.dropdown_key.borrow() == *state.dropdown_key.borrow()
+                            && let Some(transition) = old.transition.get()
+                        {
+                            from = transition.sample(now);
+                        }
+                        old.finish(cx);
+                    }
+                    let motion = DropdownTransition {
+                        from,
+                        open: true,
+                        started: now,
+                    };
+                    if crate::motion::enabled() && state.animate(hwnd, motion) {
+                        state.finish_after(motion, cx);
+                    } else if state.blur {
                         crate::win_popup::configure_acrylic_popup(hwnd, crate::theme::is_dark());
                     }
                 });
-                state.dropdown_hidden.set(false);
-                if ready.is_ok() {
+                if ready.is_ok() && PopupVisibility::reveal(&state.visibility) {
                     crate::win_popup::show_popup(hwnd);
                 }
             })
@@ -564,40 +574,91 @@ impl PopupState {
         self.group.refresh(cx);
     }
 
-    fn schedule_dropdown_frame(self: &Rc<Self>, window: &Window) {
-        if self.dropdown_frame_pending.replace(true) {
-            return;
-        }
-        let state = Rc::clone(self);
-        // Animate the rendered surface without requesting a GPUI redraw or resizing its window.
-        window.on_next_frame(move |window, _| {
-            state.dropdown_frame_pending.set(false);
-            if let Some(hwnd) = hwnd_of(window)
-                && state.draw_dropdown_frame(hwnd)
-            {
-                state.schedule_dropdown_frame(window);
-            }
-        });
-    }
-
-    fn draw_dropdown_frame(&self, hwnd: isize) -> bool {
-        let (Some(motion), Some(panel), Anchor::Below { control, .. }) =
-            (self.dropdown_motion.get(), self.placed.get(), &self.anchor)
-        else {
+    fn animate(&self, hwnd: isize, motion: DropdownTransition) -> bool {
+        let (Some(panel), Anchor::Below { control, .. }) = (self.placed.get(), &self.anchor) else {
             return false;
         };
-        let (opacity, done) = motion.sample(Instant::now());
-        let offset = dropdown_offset(panel, *control, opacity, self.monitor.get().scale);
-        let applied = gpui_windows::set_popup_visual(hwnd, opacity, offset);
-        if !applied || done {
-            self.dropdown_motion.set(None);
-            if motion.closing {
-                crate::win_popup::hide_popup(hwnd);
-            } else if self.blur {
-                crate::win_popup::configure_acrylic_popup(hwnd, crate::theme::is_dark());
-            }
+        let above = panel.top < control.top && panel.bottom <= control.bottom;
+        let distance = f32::from(crate::theme::scaled_px(crate::motion::NUDGE))
+            * self.monitor.get().scale
+            * if above { 1. } else { -1. };
+        let end = motion.target();
+        let (alpha, travel) = motion.curves();
+        let channel = |a, b, [c1, c2, c3]: [f32; 3]| [a, b, c1, c2, c3];
+        crate::win_popup::dropdown_frame(hwnd, false);
+        if self.blur {
+            crate::win_popup::clear_popup_backdrop(hwnd);
         }
-        applied && !done
+        let applied = gpui_windows::animate_popup(
+            hwnd,
+            motion.duration(),
+            channel(motion.from.opacity, end.opacity, alpha),
+            channel(distance * motion.from.offset, distance * end.offset, travel),
+            !motion.open,
+        );
+        if !applied {
+            crate::win_popup::dropdown_frame(hwnd, true);
+        }
+        self.transition.set(applied.then_some(motion));
+        applied
+    }
+
+    fn finish(self: &Rc<Self>, cx: &mut App) {
+        self.visibility.set(PopupVisibility::Dismissed);
+        self.transition.set(None);
+        let Some(handle) = self.window() else { return };
+        let close = |_: gpui::AnyView, window: &mut Window, _: &mut App| {
+            if let Some(hwnd) = hwnd_of(window) {
+                crate::win_popup::hide_popup(hwnd);
+            }
+            window.remove_window();
+        };
+        if handle.update(cx, close).is_err() {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, close);
+            });
+        }
+    }
+
+    fn finish_after(self: &Rc<Self>, motion: DropdownTransition, cx: &mut App) {
+        let state = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(motion.duration()).await;
+            cx.update(|cx| {
+                let Some(state) = state.upgrade() else { return };
+                if !state
+                    .transition
+                    .get()
+                    .is_some_and(|m| m.started == motion.started && m.open == motion.open)
+                {
+                    return;
+                }
+                if motion.open {
+                    state.transition.set(None);
+                    if state.visibility.get() == PopupVisibility::Visible
+                        && let Some(handle) = state.window()
+                    {
+                        let _ = handle.update(cx, |_, w, _| {
+                            if let Some(hwnd) = hwnd_of(w) {
+                                crate::win_popup::dropdown_frame(hwnd, true);
+                                if state.blur {
+                                    crate::win_popup::configure_acrylic_popup(
+                                        hwnd,
+                                        crate::theme::is_dark(),
+                                    );
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    cx.default_global::<ClosingDropdowns>().0.retain(|_, old| {
+                        old.strong_count() != 0 && !old.ptr_eq(&Rc::downgrade(&state))
+                    });
+                    state.finish(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Whether `position` (in its window) is on the panel.
@@ -722,8 +783,13 @@ fn open_with_blur(
         }
         Anchor::Beside { parent, .. } => parent.upgrade()?.monitor.get(),
     };
-    let dropdown_hidden = matches!(anchor, Anchor::Below { .. });
+    let visibility = if matches!(anchor, Anchor::Below { .. }) {
+        PopupVisibility::Preparing
+    } else {
+        PopupVisibility::Visible
+    };
     let state = Rc::new(PopupState {
+        main: owner,
         anchor,
         monitor: Cell::new(monitor),
         panel: Cell::new(None),
@@ -735,9 +801,10 @@ fn open_with_blur(
         moved_to: Cell::new(None),
         passing: Cell::new(None),
         blur,
-        dropdown_hidden: Cell::new(dropdown_hidden),
-        dropdown_motion: Cell::new(None),
-        dropdown_frame_pending: Cell::new(false),
+        visibility: Cell::new(visibility),
+        transition: Cell::new(None),
+        hwnd: Cell::default(),
+        dropdown_key: RefCell::default(),
     });
     // Made hidden over the monitor's work area, where it gets that monitor's scale, and large
     // enough for the panel's natural size; its first frame fits and places it, and shows it.
@@ -807,6 +874,7 @@ fn open_with_blur(
 /// menu, the dropdowns that are menus), kept in the owner's state next to the menu. A new menu gets
 /// a new one; the window of the one before closes itself.
 pub struct Single {
+    dropdown_key: Option<gpui::SharedString>,
     serial: u64,
     owner: Option<AnyWindowHandle>,
     state: Option<Rc<PopupState>>,
@@ -827,12 +895,21 @@ impl Single {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            dropdown_key: None,
             serial: NEXT.fetch_add(1, Ordering::Relaxed),
             owner: None,
             state: None,
             opening: false,
             failed: false,
             watch: Vec::new(),
+        }
+    }
+
+    /// Stable identity of a dropdown trigger across consecutive invocations.
+    pub fn dropdown(key: impl Into<gpui::SharedString>) -> Self {
+        Self {
+            dropdown_key: Some(key.into()),
+            ..Self::new()
         }
     }
 
@@ -901,6 +978,46 @@ impl Single {
         self.open_once(anchor, slot, content, false, close, window, cx);
     }
 
+    /// Freeze the last presented scene so closing never rebuilds rows against the next selection.
+    pub fn dismiss_dropdown(&self, cx: &mut App) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        if !crate::motion::enabled() || state.visibility.get() != PopupVisibility::Visible {
+            state.finish(cx);
+            return;
+        }
+        state.visibility.set(PopupVisibility::Closing);
+        let now = cx.background_executor().now();
+        let from = state
+            .transition
+            .get()
+            .map_or(DropdownPose::SHOWN, |m| m.sample(now));
+        let motion = DropdownTransition {
+            from,
+            open: false,
+            started: now,
+        };
+        // A row can dismiss itself during dispatch inside this HWND. Freeze its current
+        // swap-chain image here, before GPUI has a chance to render the empty owner slot.
+        if state.hwnd.get().is_some_and(|hwnd| {
+            crate::win_popup::pass_mouse_through(hwnd);
+            state.animate(hwnd, motion)
+        }) {
+            if let Some(previous) = cx
+                .default_global::<ClosingDropdowns>()
+                .0
+                .insert(state.main, Rc::downgrade(state))
+                .and_then(|p| p.upgrade())
+            {
+                previous.finish(cx);
+            }
+            state.finish_after(motion, cx);
+        } else {
+            state.finish(cx);
+        }
+    }
+
     /// This menu's number, different for every menu.
     pub const fn serial(&self) -> u64 {
         self.serial
@@ -925,9 +1042,18 @@ impl Single {
         }
         self.opening = true;
         let (serial, owner, anchor) = (self.serial, window.window_handle(), anchor());
+        let key = self.dropdown_key.clone();
         let this = cx.weak_entity();
         // Not now: the popup draws its content as it opens, which may read the owner.
         App::defer(cx, move |cx| {
+            if !this
+                .update(cx, |owner, _| {
+                    slot(owner).is_some_and(|single| single.serial == serial)
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
             let dismiss: Dismiss = {
                 let this = this.clone();
                 Rc::new(move |cx| {
@@ -945,6 +1071,9 @@ impl Single {
                 reads_owner,
                 cx,
             );
+            if let Some(state) = &state {
+                *state.dropdown_key.borrow_mut() = key;
+            }
             let _ = this.update(cx, |owner, cx| {
                 if let Some(single) = slot(owner).filter(|single| single.serial == serial) {
                     single.opening = false;
@@ -997,6 +1126,9 @@ pub struct PopupView {
 
 impl Render for PopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.state.visibility.get() == PopupVisibility::Closing {
+            return div().into_any_element();
+        }
         // GPUI takes the last window that drew a view for the window it lives in: events it emits
         // are handled there, and closing that window leaves it with none. Drawing the owner's
         // window again after this one keeps that window the views' own.
@@ -1006,6 +1138,12 @@ impl Render for PopupView {
             });
         }
         let Some(content) = (self.content)(self.state.max_height(), window, cx) else {
+            if matches!(self.state.anchor, Anchor::Below { .. }) {
+                self.state.visibility.set(PopupVisibility::Dismissed);
+                if let Some(hwnd) = hwnd_of(window) {
+                    crate::win_popup::hide_popup(hwnd);
+                }
+            }
             window.remove_window();
             return div().into_any_element();
         };
@@ -1104,35 +1242,6 @@ pub fn pass_mouse_through(window: &Window) {
     }
 }
 
-/// Starts the dropdown's fade out and lets pointer input reach the owner immediately.
-/// The owner keeps its existing exit snapshot alive until the transition ends.
-pub fn retract_dropdown(popup: AnyWindowHandle, cx: &mut App) {
-    let Some(popup) = popup.downcast::<PopupView>() else {
-        return;
-    };
-    let _ = popup.update(cx, |popup, window, _| {
-        let state = &popup.state;
-        let Some(hwnd) = hwnd_of(window) else { return };
-        crate::win_popup::pass_mouse_through(hwnd);
-        if state.blur {
-            crate::win_popup::clear_popup_backdrop(hwnd);
-        }
-        let now = Instant::now();
-        let from = state
-            .dropdown_motion
-            .get()
-            .map_or(1., |motion| motion.sample(now).0);
-        state.dropdown_motion.set(Some(DropdownMotion {
-            started: now,
-            from,
-            closing: true,
-        }));
-        if state.draw_dropdown_frame(hwnd) {
-            state.schedule_dropdown_frame(window);
-        }
-    });
-}
-
 /// Like `cx.listener`, but `f` runs in window `main`, the one the popup belongs to, not in the
 /// popup the event arrived in: commands focus, open dialogs and place things there. Does nothing
 /// without a `main` window.
@@ -1196,23 +1305,21 @@ pub fn open_popups(cx: &App) -> Vec<gpui::WindowHandle<PopupView>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Monitor, ScreenRect, dropdown_offset, monitor_at, place_at, place_below, place_beside,
-    };
+    use super::{Monitor, ScreenRect, monitor_at, place_at, place_below, place_beside};
 
     const WORK: ScreenRect = ScreenRect::new(0, 0, 1920, 1040);
 
     #[test]
-    fn dropdown_drift_points_toward_its_anchor_and_scales_with_dpi() {
-        let control = ScreenRect::new(20, 240, 120, 30);
-        let below = ScreenRect::new(20, 274, 120, 150);
-        let above = ScreenRect::new(20, 86, 120, 150);
-        let low_dpi = dropdown_offset(below, control, 0., 1.);
-        let high_dpi = dropdown_offset(below, control, 0., 1.5);
-        assert!(low_dpi < 0.);
-        assert!((high_dpi - low_dpi * 1.5).abs() < f32::EPSILON);
-        assert!((dropdown_offset(above, control, 0., 1.) + low_dpi).abs() < f32::EPSILON);
-        assert!(dropdown_offset(above, control, 1., 1.).abs() < f32::EPSILON);
+    fn queued_first_frame_cannot_reveal_a_dismissed_dropdown_after_reopening() {
+        use super::PopupVisibility::{self, Dismissed, Preparing, Visible};
+        use std::cell::Cell;
+
+        let old = Cell::new(Preparing);
+        old.set(Dismissed);
+        let reopened = Cell::new(Preparing);
+        assert!(PopupVisibility::reveal(&reopened));
+        assert!(!PopupVisibility::reveal(&old));
+        assert!(old.get() == Dismissed && reopened.get() == Visible);
     }
 
     #[test]

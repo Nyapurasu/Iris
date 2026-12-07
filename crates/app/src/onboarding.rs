@@ -87,7 +87,7 @@ const EXPLORER: &[Item] = &[
     Item::Start(StartLocation::HomePage),
     Item::NavScope(NavScope::WithinTab),
     Item::SidebarFollow(false),
-    Item::Checkboxes(false),
+    Item::ExplorerCheckboxes,
     Item::ConfirmRecycle(false),
 ];
 
@@ -159,7 +159,7 @@ pub(crate) enum Item {
     Start(StartLocation),
     NavScope(NavScope),
     SidebarFollow(bool),
-    Checkboxes(bool),
+    ExplorerCheckboxes,
     ConfirmRecycle(bool),
     DragDefault(DragDefault),
 }
@@ -206,7 +206,7 @@ impl Item {
             Self::Start(v) => s.start_location = v,
             Self::NavScope(v) => s.nav_scope = v,
             Self::SidebarFollow(v) => s.sidebar_follow = v,
-            Self::Checkboxes(v) => s.show_checkboxes = v,
+            Self::ExplorerCheckboxes => s.show_checkboxes = None,
             Self::ConfirmRecycle(v) => s.confirm_recycle = v,
             Self::DragDefault(v) => s.drag_default = v,
         }
@@ -232,7 +232,7 @@ impl Item {
             Self::Start(v) => s.start_location == v,
             Self::NavScope(v) => s.nav_scope == v,
             Self::SidebarFollow(v) => s.sidebar_follow == v,
-            Self::Checkboxes(v) => s.show_checkboxes == v,
+            Self::ExplorerCheckboxes => s.show_checkboxes.is_none(),
             Self::ConfirmRecycle(v) => s.confirm_recycle == v,
             Self::DragDefault(v) => s.drag_default == v,
         }
@@ -258,7 +258,7 @@ impl Item {
             Self::Start(_) => t!("settings.start"),
             Self::NavScope(_) => t!("settings.nav_scope"),
             Self::SidebarFollow(_) => t!("settings.sidebar_follow"),
-            Self::Checkboxes(_) => t!("settings.checkboxes"),
+            Self::ExplorerCheckboxes => t!("settings.checkboxes"),
             Self::ConfirmRecycle(_) => t!("settings.confirm_recycle"),
             Self::DragDefault(_) => t!("settings.drag_default"),
         }
@@ -276,8 +276,8 @@ impl Item {
             | Self::AttributesColumn(v)
             | Self::FolderSizes(v)
             | Self::SidebarFollow(v)
-            | Self::Checkboxes(v)
             | Self::ConfirmRecycle(v) => on_off(v),
+            Self::ExplorerCheckboxes => on_off(crate::platform::sys::system_item_checkboxes()),
             Self::Folders(FolderOrder::First) => t!("settings.folders_first"),
             Self::Folders(FolderOrder::AlwaysFirst) => t!("settings.folders_always_first"),
             Self::Folders(FolderOrder::Mixed) => t!("settings.folders_mixed"),
@@ -454,7 +454,7 @@ mod tests {
             Item::Start(_) => &["start_location"],
             Item::NavScope(_) => &["nav_scope"],
             Item::SidebarFollow(_) => &["sidebar_follow"],
-            Item::Checkboxes(_) => &["show_checkboxes"],
+            Item::ExplorerCheckboxes => &["show_checkboxes"],
             Item::ConfirmRecycle(_) => &["confirm_recycle"],
             Item::DragDefault(_) => &["drag_default"],
         }

@@ -319,7 +319,7 @@ fn flash_color(t: f32) -> gpui::Rgba {
     let left = if t < FLASH_HOLD {
         1.
     } else {
-        (1. - (t - FLASH_HOLD) / (1. - FLASH_HOLD)).max(0.)
+        1. - crate::motion::ease_out_soft(((t - FLASH_HOLD) / (1. - FLASH_HOLD)).clamp(0., 1.))
     };
     color.a *= left;
     color

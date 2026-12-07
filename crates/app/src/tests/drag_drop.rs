@@ -420,35 +420,41 @@ fn dragging_files_onto_a_tab_switches_to_it_after_a_pause(cx: &mut TestAppContex
     assert_eq!(ws.update(cx, |ws, _| ws.active), 1);
 }
 
-/// Dragging a favorite tile over another moves it there right away (like tabs) and saves the order;
+/// Dragging a favorite row over another moves it there right away (like tabs) and saves the order;
 /// releasing keeps it.
 #[gpui::test]
-fn dragging_a_tile_reorders_the_tiles_live(cx: &mut TestAppContext) {
+fn dragging_a_favorite_row_reorders_the_sidebar_live(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point, px};
     let fs = FakeFs::new();
     fs.insert_dir(r"C:", vec![dir("a"), dir("b"), dir("c"), dir("d")]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:"));
-    let tiles: Vec<PathBuf> = ["a", "b", "c", "d"]
+    let rows: Vec<PathBuf> = ["a", "b", "c", "d"]
         .iter()
         .map(|n| PathBuf::from(r"C:").join(n))
         .collect();
     let order = |names: &[usize]| -> Option<Vec<PathBuf>> {
-        Some(names.iter().map(|&i| tiles[i].clone()).collect())
+        Some(names.iter().map(|&i| rows[i].clone()).collect())
     };
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.favorites = order(&[0, 1, 2, 3]), cx);
+            s.update(
+                |st| {
+                    st.favorites = order(&[0, 1, 2, 3]);
+                    st.tab_layout = crate::settings::TabLayout::Horizontal;
+                },
+                cx,
+            );
         });
     });
     cx.run_until_parked();
     let slot = |cx: &mut VisualTestContext, selector| {
-        cx.debug_bounds(selector).expect("the tile should be drawn")
+        cx.debug_bounds(selector).expect("the row should be drawn")
     };
-    let (first, third) = (slot(cx, "tile-slot-0"), slot(cx, "tile-slot-2"));
+    let (first, third) = (slot(cx, "pin-row-0"), slot(cx, "pin-row-2"));
 
-    // Pick up the first tile and move within it: nothing moves yet.
+    // Pick up the first row and move within it: nothing moves yet.
     cx.simulate_mouse_down(first.center(), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
         first.center() + point(px(6.), px(4.)),
@@ -459,30 +465,46 @@ fn dragging_a_tile_reorders_the_tiles_live(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert!(cx.has_active_drag()));
     assert_eq!(settings(cx).favorites, order(&[0, 1, 2, 3]));
 
-    // Entering the third tile moves it there while the drag is still going.
-    cx.simulate_mouse_move(third.center(), Some(MouseButton::Left), Modifiers::none());
+    // Entering the third row moves it there while the drag is still going.
+    cx.simulate_mouse_move(
+        third.center() + point(px(0.), px(3.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
     cx.run_until_parked();
     cx.update(|_, cx| assert!(cx.has_active_drag(), "still dragging"));
     assert_eq!(
         settings(cx).favorites,
         order(&[1, 2, 0, 3]),
-        "the dragged tile should take the slot under the cursor"
+        "the dragged row should take the slot under the cursor"
     );
     // Back over the first slot (now b): moves back.
-    cx.simulate_mouse_move(first.center(), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(
+        first.center() - point(px(0.), px(3.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
     cx.run_until_parked();
     assert_eq!(settings(cx).favorites, order(&[0, 1, 2, 3]));
     // And forward again, then drop: the order stays.
-    cx.simulate_mouse_move(third.center(), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(
+        third.center() + point(px(0.), px(3.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
     cx.run_until_parked();
-    cx.simulate_mouse_up(third.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(
+        third.center() + point(px(0.), px(3.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
     cx.run_until_parked();
     cx.update(|_, cx| assert!(!cx.has_active_drag()));
     assert_eq!(settings(cx).favorites, order(&[1, 2, 0, 3]));
     assert_eq!(
         view.read_with(cx, |v, _| v.display_path().map(Path::to_path_buf)),
         Some(PathBuf::from(r"C:")),
-        "dropping a tile does not open it"
+        "dropping a row does not open it"
     );
 }
 

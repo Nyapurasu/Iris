@@ -1,9 +1,10 @@
 Allow the popup host to present the prepared frame before showing its window
 
 diff --git a/src/window.rs b/src/window.rs
+index 1ee693c930ca1665ad86d23024e0acb15cdc0b6f..2dbdd6cd758f67cec684a51b8bfd9e874f6530e1 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -4056,7 +4056,6 @@ impl Window {
+@@ -4043,7 +4043,6 @@ impl Window {
      }
  
      /// Presents the most recently drawn frame if it hasn't been presented yet.

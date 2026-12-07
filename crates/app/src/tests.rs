@@ -294,8 +294,10 @@ pub(crate) struct FakeShell {
     type_icons: Mutex<Vec<String>>,
     /// The sizes those type icons were asked at, in the same order.
     type_icon_sizes: Mutex<Vec<u32>>,
-    /// Videos asked for a thumbnail; ones named `broken*` have none.
+    /// Files asked for a shell thumbnail; ones named 'broken*' have none.
     video_thumbs: Mutex<Vec<PathBuf>>,
+    folder_thumbs: Mutex<Vec<PathBuf>>,
+    thumbnail_handler_queries: Mutex<Vec<String>>,
     /// Files asked for their details; ones named `silent*` have none.
     detail_reads: Mutex<Vec<PathBuf>>,
     /// Videos played in Quick Look (`Shell::open_video`), by the fake host below.
@@ -315,6 +317,7 @@ pub(crate) struct FakeShell {
     menu_extended: Mutex<Vec<bool>>,
     /// Packaged apps' commands: class id and the item types their manifest names.
     packaged_types: Mutex<Vec<(String, Vec<String>)>>,
+    blocked_shell_commands: Mutex<Vec<String>>,
     /// Items added at the end of the whole Windows menu.
     extra_menu: Mutex<Vec<crate::shell::ShellMenuEntry>>,
     /// While set, reading one source's menu waits for a message on it (a slow source).
@@ -1259,6 +1262,21 @@ impl Shell for FakeShell {
             .collect()
     }
 
+    fn packaged_commands_of_type(&self, kind: &str) -> Vec<String> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.packaged_types
+            .lock()
+            .iter()
+            .filter(|(_, types)| types.iter().any(|item| item.eq_ignore_ascii_case(kind)))
+            .map(|(clsid, _)| clsid.clone())
+            .collect()
+    }
+
+    fn blocked_shell_extensions(&self) -> Arc<[String]> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.blocked_shell_commands.lock().clone().into()
+    }
+
     fn shell_menu_handlers(
         &self,
         _paths: &[PathBuf],
@@ -1690,14 +1708,22 @@ impl Shell for FakeShell {
         })
     }
 
-    fn video_thumbnail(
+    fn has_thumbnail_handler(&self, extension: &str) -> bool {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.thumbnail_handler_queries
+            .lock()
+            .push(extension.to_owned());
+        matches!(extension, "opju" | "psd" | "custompreview")
+    }
+
+    fn shell_thumbnail(
         &self,
         path: &Path,
         max_side: u32,
     ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
         assert!(
             !iris_core::fs::is_ui_thread(),
-            "video_thumbnail called on the UI thread"
+            "shell_thumbnail called on the UI thread"
         );
         self.video_thumbs.lock().push(path.to_path_buf());
         let name = path
@@ -1711,6 +1737,24 @@ impl Shell for FakeShell {
                 width: max_side,
                 height: max_side * 9 / 16,
                 rgba: vec![128; (max_side * (max_side * 9 / 16) * 4) as usize],
+            }),
+        )
+    }
+
+    fn folder_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.folder_thumbs.lock().push(path.to_path_buf());
+        Ok(
+            (path.file_name() == Some(std::ffi::OsStr::new("Photos"))).then(|| {
+                iris_core::thumbs::Thumbnail {
+                    width: max_side,
+                    height: max_side,
+                    rgba: vec![128; (max_side * max_side * 4) as usize],
+                }
             }),
         )
     }
@@ -2117,6 +2161,9 @@ fn middle_click_drawn(cx: &mut VisualTestContext, selector: &'static str) {
 
 /// Opens Home from the sidebar's Home row; `new_tab`: with Ctrl held, in a new tab.
 fn open_home(cx: &mut VisualTestContext, new_tab: bool) {
+    if cx.debug_bounds("open-home").is_none() {
+        click_drawn(cx, "more-locations");
+    }
     // Ctrl alone opens it behind (#591): Ctrl+Shift opens it in front.
     let modifiers = if new_tab {
         gpui::Modifiers::control_shift()
@@ -2332,14 +2379,14 @@ fn loaded_media(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> Vec<(Pat
 }
 
 fn right_click(view: &Entity<Explorer>, cx: &mut VisualTestContext, row: Option<usize>) {
-    let event = gpui::MouseDownEvent {
-        button: gpui::MouseButton::Right,
-        position: gpui::point(gpui::px(300.), gpui::px(200.)),
-        modifiers: gpui::Modifiers::default(),
-        click_count: 1,
-        first_mouse: false,
-    };
-    cx.update(|window, cx| {
+    let release = cx.update(|window, cx| {
+        let event = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: gpui::point(gpui::px(300.), gpui::px(200.)),
+            modifiers: window.modifiers(),
+            click_count: 1,
+            first_mouse: false,
+        };
         view.update(cx, |v, cx| match row {
             // Item menus open on release, so the press can still become a right-button drag.
             Some(ix) => {
@@ -2348,8 +2395,19 @@ fn right_click(view: &Entity<Explorer>, cx: &mut VisualTestContext, row: Option<
             }
             None => v.on_list_right_down(&event, window, cx),
         });
+        gpui::MouseUpEvent {
+            button: event.button,
+            position: event.position,
+            modifiers: event.modifiers,
+            click_count: event.click_count,
+        }
     });
     cx.run_until_parked();
+    if row.is_none() {
+        // Background gestures and marquee selection open the menu on release.
+        cx.simulate_event(release);
+        cx.run_until_parked();
+    }
 }
 
 #[expect(

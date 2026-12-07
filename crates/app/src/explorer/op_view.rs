@@ -100,6 +100,7 @@ struct Row {
     icon: Icon,
     title: TitleParts,
     detail: String,
+    names_open: bool,
     state: JobState,
     fraction: Option<f32>,
     stopping: bool,
@@ -187,7 +188,12 @@ impl Explorer {
                 id: job.id,
                 icon: crate::op_center::op_icon(job.verb),
                 title: job.title_parts(),
-                detail: job.detail(),
+                detail: if job.queued() {
+                    job.detail()
+                } else {
+                    job.transfer_detail(None).unwrap_or_else(|| job.detail())
+                },
+                names_open: job.names_open,
                 state: job.state.clone(),
                 fraction: job.fraction(),
                 stopping: job.progress.cancel.load(Ordering::Relaxed),
@@ -325,6 +331,7 @@ fn button(
     div()
         .id("op-center")
         .debug_selector(|| "op-center".to_owned())
+        .window_control_area(gpui::WindowControlArea::Client)
         .a11y_button(tip.clone())
         .a11y_open_close(open, cx.entity().downgrade(), |this, _, cx| {
             this.toggle_ops(cx);
@@ -543,6 +550,14 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
                         .text_color(tint)
                         .child(row.detail),
                 )
+                .when_some(
+                    row.progress
+                        .transfer_items
+                        .get()
+                        .filter(|names| names.len() > 1)
+                        .cloned(),
+                    |d, names| d.child(transfer_names(job, row.names_open, names, cx)),
+                )
                 .when_some(failures, |d, list| {
                     d.child(failures_toggle(ix, job, &list, cx))
                         .when(list.open, |d| d.child(failures_list(job, &list)))
@@ -571,6 +586,54 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
                 }),
         )
         .children(trailing)
+        .into_any_element()
+}
+
+/// Every source name in a batch, with the complete name available for long entries.
+fn transfer_names(
+    job: usize,
+    open: bool,
+    names: Arc<[String]>,
+    cx: &mut Context<Explorer>,
+) -> AnyElement {
+    let label = if open {
+        t!("ops.hide_names")
+    } else {
+        t!("ops.show_names", count = names.len())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            text_button(
+                ("op-center-names", job),
+                label.clone().into_owned(),
+                true,
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    OpCenter::toggle_names(cx, job as u64);
+                    cx.notify();
+                }),
+            )
+            .a11y_button(label)
+            .self_start(),
+        )
+        .when(open, |d| {
+            d.child(
+                div()
+                    .id(("op-center-source-list", job))
+                    .max_h(theme::scaled_px(160.))
+                    .overflow_y_scroll()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .children(names.iter().enumerate().map(|(ix, name)| {
+                        div()
+                            .id(ix)
+                            .truncate()
+                            .child(name.clone())
+                            .tooltip(crate::workspace::tooltip(name.clone()))
+                    })),
+            )
+        })
         .into_any_element()
 }
 
@@ -630,6 +693,7 @@ fn title_line(ix: usize, title: TitleParts) -> impl IntoElement {
     } = title;
     // A short name keeps its width: a minimum wider than the name would leave a gap after it.
     let long_name = name.chars().count() > NAME_KEEPS_CHARS;
+    let name_hint = name.clone();
     // No subject yet: the operation is the whole title and is cut short like one.
     let only_op = name.is_empty() && between.is_empty() && tail.is_empty();
     let piece = |text: String| (!text.is_empty()).then(|| div().child(text));
@@ -646,7 +710,11 @@ fn title_line(ix: usize, title: TitleParts) -> impl IntoElement {
             }
         }))
         .children(piece(name).map(|d| {
-            let d = d.debug_selector(move || format!("op-center-row-{ix}-name"));
+            let hint = name_hint.clone();
+            let d = d
+                .id(("op-center-name", ix))
+                .debug_selector(move || format!("op-center-row-{ix}-name"))
+                .tooltip(crate::workspace::tooltip(hint));
             if long_name {
                 d.flex_shrink(NAME_GIVES_WAY)
                     .min_w(theme::s_32())

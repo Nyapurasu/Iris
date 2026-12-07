@@ -363,6 +363,13 @@ impl Workspace {
                 PanelEvent::Deleted { ix, saved } => {
                     this.offer_workspace_undo(*ix, saved.clone(), cx);
                 }
+                PanelEvent::Updated { before, after } => {
+                    this.saved.shown = Some(ShownWorkspace {
+                        name: after.name.clone(),
+                        tabs: this.tabs.iter().map(|tab| tab.id).collect(),
+                    });
+                    this.offer_workspace_update_undo(before.clone(), after.clone(), cx);
+                }
                 PanelEvent::Closed => {
                     crate::motion::Leaving::start(
                         this,
@@ -393,6 +400,39 @@ impl Workspace {
                 run: std::rc::Rc::new(move |cx: &mut App| {
                     WorkspaceStore::global(cx).update(cx, |store, cx| {
                         store.update(|w| w.restore(ix, saved.clone()), cx);
+                    });
+                }),
+            });
+            cx.notify();
+        });
+    }
+
+    fn offer_workspace_update_undo(
+        &self,
+        before: SavedWorkspace,
+        after: SavedWorkspace,
+        cx: &mut Context<Self>,
+    ) {
+        let text = t!("workspaces.updated", name = after.name.as_str()).into_owned();
+        self.active_view().update(cx, |view, cx| {
+            view.notice.text = Some(text.clone());
+            view.notice.action = Some(crate::explorer::NoticeAction {
+                text,
+                label: t!("toast.undo").into_owned().into(),
+                run: std::rc::Rc::new(move |cx: &mut App| {
+                    WorkspaceStore::global(cx).update(cx, |store, cx| {
+                        store.update(
+                            |workspaces| {
+                                if workspaces.get(&after.name) == Some(&after) {
+                                    let _ = workspaces.save(
+                                        &before.name,
+                                        before.tabs.clone(),
+                                        before.active,
+                                    );
+                                }
+                            },
+                            cx,
+                        );
                     });
                 }),
             });
@@ -690,6 +730,10 @@ pub(crate) enum PanelEvent {
         ix: usize,
         saved: SavedWorkspace,
     },
+    Updated {
+        before: SavedWorkspace,
+        after: SavedWorkspace,
+    },
     Closed,
 }
 
@@ -780,6 +824,21 @@ impl WorkspacesPanel {
         }
     }
 
+    fn update_with_tabs(&mut self, name: &str, cx: &mut Context<Self>) {
+        let (tabs, active) = (self.tabs.clone(), self.active);
+        let changed = WorkspaceStore::global(cx).update(cx, |store, cx| {
+            let before = store.workspaces().get(name).cloned()?;
+            store
+                .update(|workspaces| workspaces.save(&before.name, tabs, active), cx)
+                .ok()?;
+            let after = store.workspaces().get(name).cloned()?;
+            Some((before, after))
+        });
+        if let Some((before, after)) = changed {
+            cx.emit(PanelEvent::Updated { before, after });
+        }
+    }
+
     fn start_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| TextInput::new(String::new(), cx).key_stop());
         input.update(cx, |input, cx| {
@@ -862,6 +921,7 @@ impl WorkspacesPanel {
         let group = SharedString::from(format!("ws-row-{ix}"));
         let open = saved.name.clone();
         let rename = saved.name.clone();
+        let update = saved.name.clone();
         let delete = saved.name.clone();
         let panes: usize = saved.tabs.iter().map(|t| t.panes.len()).sum();
         let detail = if panes > saved.tabs.len() {
@@ -913,6 +973,13 @@ impl WorkspacesPanel {
                     .gap(theme::s_2())
                     .invisible()
                     .group_hover(group, gpui::Styled::visible)
+                    .child(
+                        row_button(("ws-update", ix), Icon::Refresh, t!("workspaces.update"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.update_with_tabs(&update, cx);
+                            })),
+                    )
                     .child(
                         row_button(("ws-rename", ix), Icon::Rename, t!("workspaces.rename"))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

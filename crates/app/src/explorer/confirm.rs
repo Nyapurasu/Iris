@@ -51,6 +51,10 @@ enum ConfirmButton {
 
 /// Operation to run on confirm.
 pub(crate) enum ConfirmAction {
+    DeleteBatchPreset {
+        name: String,
+        return_focus: FocusHandle,
+    },
     /// File operation (delete, rename); `follow` decides the selection afterwards
     Op(FileOp, OpFollowUp),
     /// Recycle `recycle` and permanently delete `purge`, which are where there is no Recycle
@@ -93,7 +97,10 @@ impl ConfirmAction {
     fn cancel_label(&self) -> SharedString {
         match self {
             Self::DropProperties(_) => t!("conflict.skip"),
-            Self::Op(..) | Self::NoBin { .. } | Self::Elevate(_) => t!("confirm.cancel"),
+            Self::DeleteBatchPreset { .. }
+            | Self::Op(..)
+            | Self::NoBin { .. }
+            | Self::Elevate(_) => t!("confirm.cancel"),
         }
         .into_owned()
         .into()
@@ -176,8 +183,15 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let ok_focus = cx.focus_handle();
-        // The keyboard starts on the confirm button, as in File Explorer.
-        window.focus(&ok_focus, cx);
+        let cancel_focus = cx.focus_handle();
+        window.focus(
+            if matches!(action, ConfirmAction::DeleteBatchPreset { .. }) {
+                &cancel_focus
+            } else {
+                &ok_focus
+            },
+            cx,
+        );
         self.confirm_dialog.open = Some(Confirm {
             title: title.into(),
             body: body.into(),
@@ -186,7 +200,7 @@ impl Explorer {
             action,
             focus: cx.focus_handle(),
             ok_focus,
-            cancel_focus: cx.focus_handle(),
+            cancel_focus,
             space_down: None,
         });
         cx.notify();
@@ -507,6 +521,9 @@ impl Explorer {
         };
         window.focus(&self.list_focus, cx);
         match confirm.action {
+            ConfirmAction::DeleteBatchPreset { name, .. } => {
+                self.delete_batch_preset(&name, window, cx)
+            }
             ConfirmAction::Op(op, follow) => self.run_op(op, follow, cx),
             ConfirmAction::NoBin {
                 recycle,
@@ -648,11 +665,16 @@ impl Explorer {
             if let ConfirmAction::Op(_, follow) = &confirm.action {
                 follow.cancel_plugin(cx);
             }
+            let return_focus = match &confirm.action {
+                ConfirmAction::DeleteBatchPreset { return_focus, .. } => return_focus.clone(),
+                _ => self.list_focus.clone(),
+            };
             let skipped = match &mut confirm.action {
                 ConfirmAction::DropProperties(ask) => Some(std::mem::take(&mut ask.failed)),
-                ConfirmAction::Op(..) | ConfirmAction::NoBin { .. } | ConfirmAction::Elevate(_) => {
-                    None
-                }
+                ConfirmAction::DeleteBatchPreset { .. }
+                | ConfirmAction::Op(..)
+                | ConfirmAction::NoBin { .. }
+                | ConfirmAction::Elevate(_) => None,
             };
             crate::motion::Leaving::start(
                 self,
@@ -660,7 +682,7 @@ impl Explorer {
                 |this| &mut this.confirm_dialog.closing,
                 cx,
             );
-            window.focus(&self.list_focus, cx);
+            window.focus(&return_focus, cx);
             if let Some(failed) = skipped {
                 self.skip_without_properties(&failed, cx);
             }
@@ -792,7 +814,13 @@ impl Explorer {
                     ),
             ),
         )
-        .with_priority(2)
+        .with_priority(
+            if matches!(confirm.action, ConfirmAction::DeleteBatchPreset { .. }) {
+                4
+            } else {
+                2
+            },
+        )
         .into_any_element()
     }
 }

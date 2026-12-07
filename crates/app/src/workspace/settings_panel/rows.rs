@@ -422,10 +422,16 @@ pub(in crate::workspace) fn row_text(title: SharedString, desc: Option<AnyElemen
 
 /// Second line of a row: a short description or status.
 pub(in crate::workspace) fn row_desc(text: Cow<'static, str>) -> AnyElement {
+    let text = text.trim_end();
+    let text = if text.ends_with("...") {
+        text
+    } else {
+        text.trim_end_matches(['.', '。', '．'])
+    };
     div()
         .text_size(theme::fs_12())
         .text_color(theme::text_subtle())
-        .child(SharedString::from(text.into_owned()))
+        .child(SharedString::from(text.to_owned()))
         .into_any_element()
 }
 
@@ -506,16 +512,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
                 .when_some(label_font, gpui::Styled::font_family)
                 .child(label),
         )
-        .child(
-            svg()
-                .path(Icon::ChevronRight.path())
-                .flex_none()
-                .size(theme::icon_sm())
-                .text_color(theme::text_subtle())
-                .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                    std::f32::consts::FRAC_PI_2,
-                ))),
-        );
+        .child(crate::components::DropdownChevron(open));
     // Hand the per-option actions to the keyboard handling: the open list's, and the closed
     // button's, whose arrow keys pick the neighbouring option as a Windows combo box does (#322).
     let appliers: std::rc::Rc<[Applier]> = options
@@ -543,7 +540,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
                     cursor: at,
                     keyboard,
                     options: appliers.to_vec(),
-                    popup: crate::popup::Single::new(),
+                    popup: crate::popup::Single::dropdown(id),
                 }),
                 cx,
             );

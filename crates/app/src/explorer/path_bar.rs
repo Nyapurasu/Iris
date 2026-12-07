@@ -194,8 +194,6 @@ pub(super) struct PathBar {
     pub(super) input: Entity<TextInput>,
     /// Folder dropdown opened from a breadcrumb chevron or the overflow button.
     popup: Option<PathPopup>,
-    /// Dismissed folder dropdown fading & sliding out while its popup window closes.
-    popup_closing: Option<crate::motion::Leaving<PathPopup>>,
     /// The folder dropdown a press outside it just closed.
     popup_dismissed: Option<Dismissed>,
     pub(super) address: super::address::Address,
@@ -227,7 +225,6 @@ impl PathBar {
         Self {
             input,
             popup: None,
-            popup_closing: None,
             popup_dismissed: None,
             address: super::address::Address::default(),
             bounds: PathBounds::default(),
@@ -384,10 +381,8 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> u64 {
         let request = next_request();
-        if let Some(closing) = self.path_bar.popup_closing.take()
-            && let Some(win) = closing.value.popup.window()
-        {
-            let _ = win.update(cx, |_, w, _| w.refresh());
+        if let Some(previous) = self.path_bar.popup.take() {
+            previous.popup.dismiss_dropdown(cx);
         }
         let bar = self.path_bar.bounds.get();
         let focus = cx.focus_handle();
@@ -395,6 +390,7 @@ impl Explorer {
         let highlighted = items
             .as_deref()
             .and_then(|items| current_row(items, current.as_deref()));
+        let popup = crate::popup::Single::dropdown(format!("path-{menu:?}-{at:?}-{current:?}"));
         self.path_bar.popup = Some(PathPopup {
             control: Bounds::from_corners(
                 point(at - theme::s_8(), bar.top()),
@@ -408,7 +404,7 @@ impl Explorer {
             drag: false,
             request,
             focus,
-            popup: crate::popup::Single::new(),
+            popup,
             scroll: gpui::ScrollHandle::new(),
             scrollbar: crate::scrollbar::ScrollbarDrag::default(),
         });
@@ -558,30 +554,7 @@ impl Explorer {
 
     pub(super) fn close_path_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = self.path_bar.popup.take() {
-            let win = (!popup.drag && crate::motion::enabled())
-                .then(|| popup.popup.window())
-                .flatten();
-            if let Some(win) = win {
-                crate::motion::Leaving::start(
-                    self,
-                    popup,
-                    |this| &mut this.path_bar.popup_closing,
-                    cx,
-                );
-                crate::popup::retract_dropdown(win, cx);
-                let _ = win.update(cx, |_, w, _| w.refresh());
-                cx.spawn(async move |_, cx| {
-                    cx.background_executor()
-                        .timer(crate::motion::EXIT + std::time::Duration::from_millis(30))
-                        .await;
-                    cx.update(|cx| {
-                        let _ = win.update(cx, |_, w, _| w.refresh());
-                    });
-                })
-                .detach();
-            } else if let Some(win) = popup.popup.window() {
-                let _ = win.update(cx, |_, w, _| w.refresh());
-            }
+            popup.popup.dismiss_dropdown(cx);
             self.path_bar_done(window, cx);
             cx.notify();
         }
@@ -1503,9 +1476,14 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.path_bar.editing && self.path_bar.address.open {
+        if self.path_bar.editing && self.path_bar.address.open
+            || (self.path_bar.bookmark.is_none()
+                && self.path_bar.bookmark_closing.is_none()
+                && self.path_bar.popup.is_none())
+        {
             return self.render_address_overlay(self.path_bar.bounds.get(), window, cx);
         }
+        self.path_bar.address.motion.clear();
         if self.path_bar.bookmark.is_some() {
             return self.render_bookmark_popover(window, cx);
         }
@@ -2096,18 +2074,7 @@ impl Explorer {
                 control,
                 align_right: false,
             },
-            |this: &mut Self| {
-                this.path_bar
-                    .popup
-                    .as_mut()
-                    .map(|p| &mut p.popup)
-                    .or_else(|| {
-                        this.path_bar
-                            .popup_closing
-                            .as_mut()
-                            .map(|g| &mut g.value.popup)
-                    })
-            },
+            |this: &mut Self| this.path_bar.popup.as_mut().map(|p| &mut p.popup),
             Self::path_popup_panel,
             Self::close_path_popup,
             window,
@@ -2181,12 +2148,7 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let popup = self.path_bar.popup.as_ref().or_else(|| {
-            self.path_bar
-                .popup_closing
-                .as_ref()
-                .map(|ghost| &ghost.value)
-        })?;
+        let popup = self.path_bar.popup.as_ref()?;
         let owner = popup.popup.owner();
         let body: AnyElement = match &popup.items {
             None => note(t!("info.loading").into_owned()),

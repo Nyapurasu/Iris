@@ -1,5 +1,5 @@
 diff --git a/src/platform.rs b/src/platform.rs
-index 4533e08..2fcca46 100644
+index 4533e08fc6546b3e63f4c1d5e7df6479ce184bbd..2fcca467d5abaf441c8a02b3cd6b1b2f919d40e3 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
 @@ -2957,6 +2957,14 @@ pub enum WindowKind {

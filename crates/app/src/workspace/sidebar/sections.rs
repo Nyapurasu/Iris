@@ -139,13 +139,14 @@ impl Sidebar {
                     }),
                 )
             });
-        self.nav_row(
+        let row = self.nav_row(
             header,
             SharedString::from(format!("section-{id}")),
             false,
             move || heading_row(section, collapsed),
             self.workspace.clone(),
-        )
+        );
+        self.editable_section(section, row)
     }
 
     /// Collapses a section or expands it again (remembered). This PC expanded again catches up
@@ -208,7 +209,7 @@ pub(super) fn section_rule(id: &'static str) -> AnyElement {
 }
 
 /// A section heading's element id (also its debug selector and hover group) and title.
-pub(super) fn section_id(section: SidebarSection) -> (&'static str, SharedString) {
+pub(in crate::workspace) fn section_id(section: SidebarSection) -> (&'static str, SharedString) {
     let (id, title) = match section {
         // Home has its row, not a heading.
         SidebarSection::Home => ("open-home", t!("home.title")),
@@ -224,7 +225,7 @@ pub(super) fn section_id(section: SidebarSection) -> (&'static str, SharedString
 
 /// The icon before a section's title: a pin for what was pinned, a drive for This PC, a globe
 /// for the network.
-const fn section_icon(section: SidebarSection) -> Icon {
+pub(in crate::workspace) const fn section_icon(section: SidebarSection) -> Icon {
     match section {
         SidebarSection::Home => Icon::KfHome,
         SidebarSection::Favorites => Icon::Pin,

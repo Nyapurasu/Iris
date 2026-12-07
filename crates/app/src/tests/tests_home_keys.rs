@@ -66,7 +66,12 @@ fn recent_rows(cx: &mut VisualTestContext) -> Vec<String> {
     screen
         .in_order()
         .into_iter()
-        .filter(|n| n.role() == "Button" && n.element().contains("\"home-recent\""))
+        .filter(|n| {
+            n.role() == "Button"
+                && n.made_as("home-recent")
+                && !n.made_as("home-pin")
+                && !n.made_as("home-reveal")
+        })
         .map(|n| n.label().split(", ").next().unwrap_or_default().to_owned())
         .collect()
 }
@@ -108,11 +113,12 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<FakeShell>, &mut V
     wait_until(cx, &view, "load", |v| {
         loaded(r"C:\work")(v) && v.places.len() > 2
     });
-    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
             s.update(
                 |st| {
+                    st.tab_layout = crate::settings::TabLayout::Horizontal;
                     st.favorites = Some(vec![
                         PathBuf::from(r"C:\music"),
                         PathBuf::from(r"C:\work"),
@@ -161,33 +167,22 @@ fn arrows_move_between_the_home_cards(cx: &mut TestAppContext) {
     assert_eq!(cursor(&ws, cx).as_deref(), Some(RECENT_A));
     assert!(cx.debug_bounds("home-focus-ring").is_some(), "a ring");
     key(cx, "home");
-    assert_eq!(cursor(&ws, cx).as_deref(), Some(MUSIC));
-    assert!(
-        ring_on(cx, "home-favorite music"),
-        "a ring on the first card"
-    );
+    assert_eq!(cursor(&ws, cx).as_deref(), Some(DRIVE_C));
+    assert!(ring_on(cx, "home-card Local Disk (C:)"));
 
     let walk = [
-        ("right", WORK),
-        ("right", GAMES),
-        // The end of the section: Right goes no further.
-        ("right", GAMES),
-        ("left", WORK),
-        // Down: the nearest drive under it.
-        ("down", DRIVE_C),
         ("right", DRIVE_D),
-        ("right", DRIVE_D),
-        // Up from D: the favorite above it, not the first one.
-        ("up", GAMES),
-        ("down", DRIVE_D),
-        // On into the recent files, a column: Left and Right do nothing there.
-        ("down", RECENT_A),
+        ("right", RECENT_A),
         ("down", RECENT_B),
         ("down", RECENT_B),
         ("right", RECENT_B),
         ("up", RECENT_A),
+        ("left", DRIVE_D),
+        ("home", DRIVE_C),
+        ("down", MUSIC),
+        ("right", WORK),
+        ("right", GAMES),
         ("up", DRIVE_D),
-        ("home", MUSIC),
         ("end", RECENT_B),
     ];
     for (keys, to) in walk {
@@ -209,9 +204,92 @@ fn arrows_move_between_the_home_cards(cx: &mut TestAppContext) {
         Some(RECENT_A),
         "the last section"
     );
-    key(cx, "up");
+    key(cx, "left");
     assert_eq!(cursor(&ws, cx).as_deref(), Some(DRIVE_D));
     assert!(ring_on(cx, "home-card Local Disk (D:)"));
+}
+
+#[gpui::test]
+fn home_places_drives_above_favorites_and_pins_recent_files(cx: &mut TestAppContext) {
+    let (ws, _shell, cx) = window(cx);
+    let drive = bounds(cx, "home-card Local Disk (C:)");
+    let favorite = bounds(cx, "home-favorite music");
+    let recent = bounds(cx, "home-recent-column");
+    assert!(drive.bottom() < favorite.top());
+    assert!(recent.left() > drive.right());
+    assert!(recent.top() < favorite.top());
+
+    let pin = bounds(cx, "home-pin-file-1").center();
+    cx.simulate_click(pin, gpui::Modifiers::none());
+    refresh(cx);
+    assert_eq!(recent_rows(cx), [RECENT_B, RECENT_A]);
+    let saved = serde_json::to_vec(&settings(cx)).unwrap();
+    let restored: crate::settings::Settings = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        restored.home_pinned_files,
+        [PathBuf::from(r"C:\work\b.txt")]
+    );
+    let unpin = bounds(cx, "home-pin-file-0").center();
+    cx.simulate_click(unpin, gpui::Modifiers::none());
+    refresh(cx);
+    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
+    assert!(settings(cx).home_pinned_files.is_empty());
+
+    key(cx, "end shift-f10");
+    let menu = ws.update(cx, |ws, _| ws.menu_labels()).unwrap();
+    assert_eq!(menu[2], t!("home.pin_file"));
+    key(cx, "home down down enter");
+    assert_eq!(recent_rows(cx), [RECENT_B, RECENT_A]);
+
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(900.)));
+    refresh(cx);
+    assert!(bounds(cx, "home-recent-column").top() > bounds(cx, "home-favorite music").bottom());
+}
+
+#[gpui::test]
+fn home_recent_column_remembers_the_dragged_width(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px, size};
+
+    let (_ws, _shell, cx) = window(cx);
+    let initial = bounds(cx, "home-recent-column").size.width;
+    let preference = settings(cx).home_recent_width;
+    let start = bounds(cx, "home-recent-divider").center();
+    let end = point(start.x - px(65.), start.y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    refresh(cx);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    refresh(cx);
+    let resized = bounds(cx, "home-recent-column").size.width;
+    assert!(resized > initial + px(60.));
+    assert_eq!(settings(cx).home_recent_width, preference);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    refresh(cx);
+    let preference_after_drag = settings(cx).home_recent_width;
+    assert!(preference_after_drag > preference);
+    let saved = serde_json::to_vec(&settings(cx)).unwrap();
+    let restored: crate::settings::Settings = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.home_recent_width, preference_after_drag);
+
+    cx.simulate_resize(size(px(640.), px(900.)));
+    refresh(cx);
+    assert!(cx.debug_bounds("home-recent-divider").is_none());
+    assert_eq!(settings(cx).home_recent_width, preference_after_drag);
+    cx.simulate_resize(size(px(1500.), px(900.)));
+    refresh(cx);
+    assert_eq!(bounds(cx, "home-recent-column").size.width, resized);
+
+    let at = bounds(cx, "home-recent-divider").center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    refresh(cx);
+    assert_eq!(settings(cx).home_recent_width, preference);
+    assert_eq!(bounds(cx, "home-recent-column").size.width, initial);
 }
 
 /// Enter opens the card under the ring, in double-click mode too (the click setting is about
@@ -232,9 +310,9 @@ fn enter_opens_the_home_card(cx: &mut TestAppContext) {
     });
     assert!(cursor(&ws, cx).is_some(), "Home stays");
 
-    key(cx, "home right");
+    key(cx, "home down right");
     assert_eq!(cursor(&ws, cx).as_deref(), Some(WORK));
-    key(cx, "home");
+    key(cx, "left");
     key(cx, "enter");
     wait_until(cx, &view, "the folder", loaded(r"C:\music"));
     assert!(shown_page(cx).is_none(), "Home gave way to the folder");
@@ -250,10 +328,10 @@ fn the_first_key_shows_the_ring(cx: &mut TestAppContext) {
         shown_page(cx) == Some(t!("home.title").into_owned()),
         "Home is still open"
     );
-    assert_eq!(cursor(&ws, cx).as_deref(), Some(MUSIC));
-    assert!(ring_on(cx, "home-favorite music"));
+    assert_eq!(cursor(&ws, cx).as_deref(), Some(DRIVE_C));
+    assert!(ring_on(cx, "home-card Local Disk (C:)"));
     key(cx, "down");
-    assert_eq!(cursor(&ws, cx).as_deref(), Some(DRIVE_C), "now it moves");
+    assert_eq!(cursor(&ws, cx).as_deref(), Some(MUSIC), "now it moves");
 }
 
 /// Shift+F10 (or the Menu key) opens the card's menu, the one its right click opens, and Esc
@@ -264,8 +342,7 @@ fn shift_f10_opens_the_home_cards_menu(cx: &mut TestAppContext) {
     let menu = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
         ws.update(cx, |ws, _| ws.menu_labels())
     };
-    key(cx, "home");
-    key(cx, "right");
+    key(cx, "home down right");
     assert_eq!(menu(&ws, cx), None);
     key(cx, "shift-f10");
     let labels = menu(&ws, cx).expect("the favorite's menu");
@@ -284,12 +361,12 @@ fn at(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
     }
 }
 
-/// Tab from the sidebar enters the page on the first section, favorites, and walks on in the
-/// order the sections are drawn: drives, recent files, then out of the page. Shift+Tab from the
+/// Tab from the sidebar enters the page on the first section, drives, and walks on in the
+/// order the sections are drawn: favorites, recent files, then out of the page. Shift+Tab from the
 /// first section goes back to the sidebar. When the mouse moved after Tab came in, so the ring
 /// isn't on screen, the next Tab shows the first card instead of walking past it (#322).
 #[gpui::test]
-fn tab_enters_the_home_page_on_favorites(cx: &mut TestAppContext) {
+fn tab_enters_the_home_page_on_drives(cx: &mut TestAppContext) {
     let (ws, _shell, cx) = window(cx);
     key(cx, "shift-tab");
     assert_eq!(stop(&ws, cx), "sidebar");
@@ -303,8 +380,8 @@ fn tab_enters_the_home_page_on_favorites(cx: &mut TestAppContext) {
     assert_eq!(
         went,
         [
-            page(MUSIC),
             page(DRIVE_C),
+            page(MUSIC),
             page(RECENT_A),
             "sidebar".to_owned()
         ]
@@ -312,13 +389,13 @@ fn tab_enters_the_home_page_on_favorites(cx: &mut TestAppContext) {
 
     // Shift+Tab from the first section leaves the page.
     key(cx, "tab");
-    assert_eq!(at(&ws, cx), page(MUSIC));
+    assert_eq!(at(&ws, cx), page(DRIVE_C));
     key(cx, "shift-tab");
     assert_eq!(stop(&ws, cx), "sidebar");
 
-    // The mouse moves after Tab came in: the ring is gone, and Tab brings it back on favorites.
+    // The mouse moves after Tab came in: the ring is gone, and Tab brings it back on the drives.
     key(cx, "tab");
-    assert_eq!(at(&ws, cx), page(MUSIC));
+    assert_eq!(at(&ws, cx), page(DRIVE_C));
     cx.simulate_mouse_move(
         gpui::point(gpui::px(900.), gpui::px(800.)),
         None,
@@ -327,13 +404,13 @@ fn tab_enters_the_home_page_on_favorites(cx: &mut TestAppContext) {
     refresh(cx);
     assert!(cx.debug_bounds("home-focus-ring").is_none(), "no ring");
     key(cx, "tab");
-    assert_eq!(at(&ws, cx), page(MUSIC), "the first card, not the drives");
-    assert!(ring_on(cx, "home-favorite music"));
+    assert_eq!(at(&ws, cx), page(DRIVE_C), "the first card");
+    assert!(ring_on(cx, "home-card Local Disk (C:)"));
     key(cx, "tab");
-    assert_eq!(at(&ws, cx), page(DRIVE_C));
+    assert_eq!(at(&ws, cx), page(MUSIC));
 }
 
-/// Tab walks the page's sections (favorites, drives, recent files), then leaves it for the
+/// Tab walks the page's sections (drives, favorites, recent files), then leaves it for the
 /// sidebar, and Shift+Tab walks them back: a round visits more than two stops, and the arrow keys
 /// still move inside a section (#322).
 #[gpui::test]
@@ -341,7 +418,7 @@ fn tab_walks_the_home_sections_then_leaves_the_page(cx: &mut TestAppContext) {
     let (ws, _shell, cx) = window(cx);
     // The ring is up on the first card.
     key(cx, "home");
-    assert_eq!(at(&ws, cx), format!("page {MUSIC}"));
+    assert_eq!(at(&ws, cx), format!("page {DRIVE_C}"));
     let mut forward = Vec::new();
     for _ in 0..4 {
         key(cx, "tab");
@@ -351,15 +428,15 @@ fn tab_walks_the_home_sections_then_leaves_the_page(cx: &mut TestAppContext) {
     assert_eq!(
         forward,
         [
-            page(DRIVE_C),
+            page(MUSIC),
             page(RECENT_A),
             "sidebar".to_owned(),
-            page(MUSIC)
+            page(DRIVE_C)
         ]
     );
     // The arrow keys stay inside the section.
     key(cx, "right");
-    assert_eq!(at(&ws, cx), page(WORK));
+    assert_eq!(at(&ws, cx), page(DRIVE_D));
 
     let mut back = Vec::new();
     for _ in 0..5 {
@@ -371,8 +448,8 @@ fn tab_walks_the_home_sections_then_leaves_the_page(cx: &mut TestAppContext) {
         [
             "sidebar".to_owned(),
             page(RECENT_A),
-            page(DRIVE_C),
             page(MUSIC),
+            page(DRIVE_C),
             "sidebar".to_owned()
         ]
     );

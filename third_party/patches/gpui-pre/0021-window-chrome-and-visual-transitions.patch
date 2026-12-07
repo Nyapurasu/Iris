@@ -1,0 +1,827 @@
+Changes not in any patch yet: move each into the patch it belongs to (third_party/README.md).
+
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index f6a517d7f96b77d5fd48fc546f2800e49f1a38f7..fcb81fe4e0f463404822d70e232b1258a472489e 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -1663,6 +1663,15 @@ pub trait StatefulInteractiveElement: InteractiveElement {
+         self
+     }
+ 
++    /// Fade a stateful control's background and optional foreground on hover and left press.
++    fn interaction_ink(mut self, ink: InteractionInk) -> Self
++    where
++        Self: Sized,
++    {
++        self.interactivity().ink = Some(ink);
++        self
++    }
++
+     /// Set the given styles to be applied when this element's group is active.
+     fn group_active(
+         mut self,
+@@ -2301,6 +2310,7 @@ pub struct Interactivity {
+     pub(crate) hover_style: Option<Box<StyleRefinement>>,
+     pub(crate) group_hover_style: Option<GroupStyle>,
+     pub(crate) active_style: Option<Box<StyleRefinement>>,
++    pub(crate) ink: Option<InteractionInk>,
+     pub(crate) group_active_style: Option<GroupStyle>,
+     pub(crate) drag_over_styles: Vec<(
+         TypeId,
+@@ -2543,7 +2553,10 @@ impl Interactivity {
+                         let clicked_state = clicked_state.borrow();
+                         self.active = Some(clicked_state.element);
+                     }
+-                    if self.hover_style.is_some() || self.group_hover_style.is_some() {
++                    if self.hover_style.is_some()
++                        || self.group_hover_style.is_some()
++                        || self.ink.is_some()
++                    {
+                         element_state
+                             .hover_state
+                             .get_or_insert_with(Default::default);
+@@ -2594,6 +2607,7 @@ impl Interactivity {
+             || self.scroll_offset.is_some()
+             || self.tracked_focus_handle.is_some()
+             || self.hover_style.is_some()
++            || self.ink.is_some()
+             || self.group_hover_style.is_some()
+             || self.hover_listener.is_some()
+             || !self.mouse_up_listeners.is_empty()
+@@ -2712,7 +2726,35 @@ impl Interactivity {
+                 let mut element_state =
+                     element_state.map(|element_state| element_state.unwrap_or_default());
+ 
+-                let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
++                let mut style =
++                    self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
++                if let (Some(ink), Some(hitbox), Some(state)) =
++                    (self.ink, hitbox, element_state.as_mut())
++                {
++                    let mouse_inside = window.is_window_hovered();
++                    let hovered = mouse_inside
++                        && !window.last_input_was_touch()
++                        && !cx.has_active_drag()
++                        && hitbox.is_hovered(window);
++                    let pressed = state.ink_pressed.as_ref().is_some_and(|held| {
++                        if !mouse_inside || cx.has_active_drag() {
++                            held.set(false);
++                        }
++                        held.get()
++                    });
++                    let now = cx.background_executor().now();
++                    let animate = ink.animate && !cx.reduce_motion();
++                    let (hover, hover_moving) =
++                        state.ink_hover.advance(hovered, now, animate, 105, 155);
++                    let (press, press_moving) =
++                        state
++                            .ink_press
++                            .advance(hovered && pressed, now, animate, 85, 110);
++                    if hover_moving || press_moving {
++                        window.request_animation_frame();
++                    }
++                    ink.paint(&mut style, hover, press);
++                }
+ 
+                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+                 if let Some(debug_selector) = &self.debug_selector {
+@@ -2772,7 +2814,11 @@ impl Interactivity {
+                                                 GroupHitboxes::push(group, hitbox.id, cx);
+                                             }
+ 
+-                                            if let Some(area) = self.window_control {
++                                            let area = self.window_control.or_else(|| {
++                                                (hitbox.behavior == HitboxBehavior::BlockMouse)
++                                                    .then_some(WindowControlArea::Client)
++                                            });
++                                            if let Some(area) = area {
+                                                 window.insert_window_control_hitbox(
+                                                     area,
+                                                     hitbox.clone(),
+@@ -2989,7 +3035,7 @@ impl Interactivity {
+     fn paint_mouse_listeners(
+         &mut self,
+         hitbox: &Hitbox,
+-        element_state: Option<&mut InteractiveElementState>,
++        mut element_state: Option<&mut InteractiveElementState>,
+         window: &mut Window,
+         cx: &mut App,
+     ) {
+@@ -3081,16 +3127,18 @@ impl Interactivity {
+         }
+ 
+         if self.hover_style.is_some()
++            || self.ink.is_some()
+             || self.base_style.mouse_cursor.is_some()
+             || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
+         {
+             let hitbox = hitbox.clone();
+-            let hover_state = self.hover_style.as_ref().and_then(|_| {
++            let hover_state = if self.hover_style.is_some() || self.ink.is_some() {
+                 element_state
+                     .as_ref()
+-                    .and_then(|state| state.hover_state.as_ref())
+-                    .cloned()
+-            });
++                    .and_then(|state| state.hover_state.clone())
++            } else {
++                None
++            };
+             let current_view = window.current_view();
+ 
+             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+@@ -3130,6 +3178,35 @@ impl Interactivity {
+             }
+         }
+ 
++        // Observe presses without consuming them, including native caption presses.
++        if self.ink.is_some()
++            && let Some(state) = element_state.as_mut()
++        {
++            let held = state.ink_pressed.get_or_insert_with(Rc::default).clone();
++            if cx.has_active_drag() {
++                held.set(false);
++            }
++            let down = held.clone();
++            let hitbox = hitbox.clone();
++            let view = window.current_view();
++            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
++                if phase == DispatchPhase::Capture
++                    && event.button == MouseButton::Left
++                    && down.replace(hitbox.is_hovered(window)) != down.get()
++                {
++                    cx.notify(view);
++                }
++            });
++            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
++                if phase == DispatchPhase::Capture
++                    && event.button == MouseButton::Left
++                    && held.replace(false)
++                {
++                    cx.notify(view);
++                }
++            });
++        }
++
+         let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
+ 
+         let mut drag_listener = mem::take(&mut self.drag_listener);
+@@ -3848,12 +3925,131 @@ impl Interactivity {
+     }
+ }
+ 
++/// Colors for a stateful control's hover and left-press feedback.
++#[derive(Clone, Copy)]
++pub struct InteractionInk {
++    /// Background under a resting pointer.
++    pub hover: crate::Rgba,
++    /// Background under a pressed pointer.
++    pub press: crate::Rgba,
++    /// Optional resting and highlighted foreground colors.
++    pub foreground: Option<(crate::Rgba, crate::Rgba)>,
++    /// Whether to interpolate changing colors.
++    pub animate: bool,
++}
++
++impl InteractionInk {
++    fn paint(self, style: &mut Style, hover: f32, press: f32) {
++        let strength = hover.max(press);
++        if strength == 0. {
++            return;
++        }
++        let color = lerp_ink(self.hover, self.press, press / strength).opacity(strength);
++        let base = style
++            .background
++            .as_ref()
++            .and_then(|fill| fill.color())
++            .and_then(|color| color.as_solid())
++            .map(crate::Rgba::from);
++        style.background = Some(base.map_or(color, |base| composite_ink(base, color)).into());
++        if let Some((rest, highlight)) = self.foreground {
++            style.text.color = Some(lerp_ink(rest, highlight, strength).into());
++        }
++    }
++}
++
++fn composite_ink(base: crate::Rgba, ink: crate::Rgba) -> crate::Rgba {
++    let alpha = ink.a + base.a * (1. - ink.a);
++    if alpha <= f32::EPSILON {
++        return base;
++    }
++    let result = lerp_ink(base, ink, ink.a / alpha);
++    crate::Rgba { a: alpha, ..result }
++}
++
++fn lerp_ink(a: crate::Rgba, b: crate::Rgba, t: f32) -> crate::Rgba {
++    crate::Rgba {
++        r: a.r + (b.r - a.r) * t,
++        g: a.g + (b.g - a.g) * t,
++        b: a.b + (b.b - a.b) * t,
++        a: a.a + (b.a - a.a) * t,
++    }
++}
++
++#[derive(Default)]
++struct InkTransition {
++    target: bool,
++    from: f32,
++    started: Option<std::time::Instant>,
++}
++
++impl InkTransition {
++    fn advance(
++        &mut self,
++        target: bool,
++        now: std::time::Instant,
++        animate: bool,
++        enter_ms: u64,
++        leave_ms: u64,
++    ) -> (f32, bool) {
++        let sample = |state: &Self| {
++            let to = f32::from(u8::from(state.target));
++            let Some(started) = state.started else {
++                return (to, false);
++            };
++            let duration = Duration::from_millis(if state.target { enter_ms } else { leave_ms });
++            let t = (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32())
++                .min(1.);
++            (to + (state.from - to) * (1. - t).powi(3), t < 1.)
++        };
++        if !animate {
++            self.started = None;
++            self.target = target;
++            return sample(self);
++        }
++        if target != self.target {
++            self.from = sample(self).0;
++            self.started = Some(now);
++            self.target = target;
++        }
++        let value = sample(self);
++        if !value.1 {
++            self.started = None;
++        }
++        value
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn interaction_ink_reverses_without_jumping_and_stops_at_the_target() {
++    let now = std::time::Instant::now();
++    let mut ink = InkTransition::default();
++    let enter = now + Duration::from_millis(50);
++    let leave = now + Duration::from_millis(100);
++    assert_eq!(ink.advance(true, now, true, 105, 155), (0., true));
++    let (first, moving) = ink.advance(true, enter, true, 105, 155);
++    assert!(moving && first > 0. && first < 1.);
++    assert_eq!(ink.advance(false, enter, true, 105, 155), (first, true));
++    let (second, _) = ink.advance(false, leave, true, 105, 155);
++    assert!(second < first);
++    assert_eq!(ink.advance(true, leave, true, 105, 155), (second, true));
++    assert_eq!(
++        ink.advance(true, leave + Duration::from_secs(1), true, 105, 155),
++        (1., false)
++    );
++    assert_eq!(ink.advance(false, leave, false, 105, 155), (0., false));
++}
++
+ /// The per-frame state of an interactive element. Used for tracking stateful interactions like clicks
+ /// and scroll offsets.
+ #[derive(Default)]
+ pub struct InteractiveElementState {
+     pub(crate) focus_handle: Option<FocusHandle>,
+     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
++    ink_pressed: Option<Rc<Cell<bool>>>,
++    ink_hover: InkTransition,
++    ink_press: InkTransition,
+     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
+     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
+     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
+diff --git a/src/elements/svg.rs b/src/elements/svg.rs
+index 8183abe4dd69c7edf6445d2850e81ceaa7235ff2..de10390632c78be056046b2207b15030dad6bc2b 100644
+--- a/src/elements/svg.rs
++++ b/src/elements/svg.rs
+@@ -18,6 +18,7 @@ use gpui_util::ResultExt;
+ /// An SVG element.
+ pub struct Svg {
+     interactivity: Interactivity,
++    inherit_text_color: bool,
+     transformation: Option<TimedTransformation>,
+     path: Option<SharedString>,
+     external_path: Option<SharedString>,
+@@ -30,6 +31,7 @@ pub struct Svg {
+ pub fn svg() -> Svg {
+     Svg {
+         interactivity: Interactivity::new(),
++        inherit_text_color: false,
+         transformation: None,
+         path: None,
+         external_path: None,
+@@ -39,6 +41,12 @@ pub fn svg() -> Svg {
+ }
+ 
+ impl Svg {
++    /// Use the surrounding text color when this SVG does not specify one.
++    pub fn inherit_text_color(mut self) -> Self {
++        self.inherit_text_color = true;
++        self
++    }
++
+     /// Set the path to the SVG file for this element.
+     pub fn path(mut self, path: impl Into<SharedString>) -> Self {
+         self.path = Some(path.into());
+@@ -174,8 +182,12 @@ impl Element for Svg {
+                     None => pose.map_or(1., |pose| pose.alpha_factor()),
+                 };
+ 
++                let color = style
++                    .text
++                    .color
++                    .or_else(|| self.inherit_text_color.then(|| window.text_style().color));
+                 if let Some((data, path)) = self.data.as_ref().zip(self.data_path.as_ref()) {
+-                    if let Some(color) = style.text.color {
++                    if let Some(color) = color {
+                         window
+                             .paint_animated_svg(
+                                 bounds,
+@@ -188,9 +200,7 @@ impl Element for Svg {
+                             )
+                             .log_err();
+                     }
+-                } else if let Some((path, color)) =
+-                    self.external_path.as_ref().zip(style.text.color)
+-                {
++                } else if let Some((path, color)) = self.external_path.as_ref().zip(color) {
+                     let Some(bytes) = window
+                         .use_asset::<SvgAsset>(path, cx)
+                         .and_then(|asset| asset.log_err())
+@@ -209,7 +219,7 @@ impl Element for Svg {
+                             cx,
+                         )
+                         .log_err();
+-                } else if let Some((path, color)) = self.path.as_ref().zip(style.text.color) {
++                } else if let Some((path, color)) = self.path.as_ref().zip(color) {
+                     window
+                         .paint_animated_svg(
+                             bounds,
+diff --git a/src/interactive.rs b/src/interactive.rs
+index cfb1410c78830fde3f501c303c72d3251a2ec0e9..3dc5edabd7de607cdc80dc6ef8befeee86d669a9 100644
+--- a/src/interactive.rs
++++ b/src/interactive.rs
+@@ -549,6 +549,10 @@ pub enum ScrollSource {
+     /// apart from wheel notches.
+     #[default]
+     Pointer,
++    /// Physical movement from a Windows precision touchpad.
++    PrecisionTouchpad,
++    /// Windows precision touchpad scrolling after the user lifted their fingers.
++    PrecisionTouchpadMomentum,
+     /// A pan of a finger on a touchscreen, recognized by GPUI, including the
+     /// momentum GPUI synthesizes after the finger lifts.
+     Touch,
+diff --git a/src/platform.rs b/src/platform.rs
+index 2fcca467d5abaf441c8a02b3cd6b1b2f919d40e3..540159ef42bd78c4be2a77f6127870260dbc8201 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1371,7 +1371,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     /// outside of any window update.
+     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
+-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
++    /// Arke: the callback is asked which window control (if any) is at a point of the window
++    /// (logical, window coordinates), as the system asks for that point (#658).
++    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>);
+     fn on_close(&self, callback: Box<dyn FnOnce()>);
+ 
+     /// Adds a platform view beneath the window's rendered content, hidden
+diff --git a/src/platform/test/window.rs b/src/platform/test/window.rs
+index 67948e6a60ac90f7849e5939bce1fc5440c4cb30..0a0d932b5343aa03008794b829708f81a058590f 100644
+--- a/src/platform/test/window.rs
++++ b/src/platform/test/window.rs
+@@ -32,7 +32,7 @@ pub(crate) struct TestWindowState {
+     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
+     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
+     close_callback: Option<Box<dyn FnOnce()>>,
+-    hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
++    hit_test_window_control_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>>,
+     attached_native_views: Rc<Cell<usize>>,
+     focused_native_view: Option<NativeViewId>,
+     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
+@@ -663,7 +663,7 @@ impl PlatformWindow for TestWindow {
+         self.0.lock().close_callback = Some(callback);
+     }
+ 
+-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>) {
+         self.0.lock().hit_test_window_control_callback = Some(callback);
+     }
+ 
+diff --git a/src/scene.rs b/src/scene.rs
+index 2e74977d1032caec543695b8b8d0d8d5572bb2c1..39a480aa1c010344042a58f5a19082ea6cc35072 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -55,6 +55,7 @@ pub struct Scene {
+     primitive_bounds: BoundsTree<ScaledPixels>,
+     layer_stack: Vec<usize>,
+     layers: VecDeque<Layer>,
++    pub backdrop_blurs: Vec<BackdropBlur>,
+     pub shadows: Vec<Shadow>,
+     pub quads: Vec<Quad>,
+     pub paths: Vec<PaintedPath>,
+@@ -75,6 +76,7 @@ impl Scene {
+         self.layer_stack.clear();
+         self.layers.clear();
+         self.paths.clear();
++        self.backdrop_blurs.clear();
+         self.shadows.clear();
+         self.quads.clear();
+         self.underlines.clear();
+@@ -137,7 +139,7 @@ impl Scene {
+         self.layers.push_back(Layer {
+             primitives: SmallVec::new(),
+             bounds: Bounds::default(),
+-            max_kind: PrimitiveKind::Shadow,
++            max_kind: PrimitiveKind::BackdropBlur,
+             max_shared_kind: PrimitiveKind::NativeView,
+             has_native_view: false,
+         });
+@@ -201,7 +203,7 @@ impl Scene {
+             return;
+         };
+         let mut bounds = first.clipped_bounds();
+-        let mut max_kind = PrimitiveKind::Shadow;
++        let mut max_kind = PrimitiveKind::BackdropBlur;
+         let mut max_shared_kind = PrimitiveKind::NativeView;
+         for primitive in &primitives {
+             let kind = primitive.kind();
+@@ -254,6 +256,9 @@ impl Scene {
+ 
+     fn push_primitive(&mut self, primitive: Primitive, order: DrawOrder) {
+         match primitive {
++            Primitive::BackdropBlur(blur) => {
++                self.backdrop_blurs.push(BackdropBlur { order, ..blur });
++            }
+             Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
+             Primitive::Quad(quad) => self.quads.push(Quad { order, ..quad }),
+             Primitive::Path(mut path) => {
+@@ -306,6 +311,7 @@ impl Scene {
+     pub fn finish(&mut self) {
+         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
+         let keys = &mut Vec::new();
++        sort_in_place(&mut self.backdrop_blurs, keys, |blur| (blur.order, 0));
+         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
+         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
+         self.paths.sort_by_key(|path| path.order);
+@@ -371,6 +377,8 @@ impl Scene {
+     )]
+     pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
+         BatchIterator {
++            backdrop_blurs_start: 0,
++            backdrop_blurs_iter: self.backdrop_blurs.iter().peekable(),
+             shadows_start: 0,
+             shadows_iter: self.shadows.iter().peekable(),
+             quads_start: 0,
+@@ -453,6 +461,7 @@ pub fn quad_depth(quad_id: u32, scale: f32) -> f32 {
+     allow(dead_code)
+ )]
+ pub(crate) enum PrimitiveKind {
++    BackdropBlur,
+     Shadow,
+     #[default]
+     Quad,
+@@ -474,6 +483,7 @@ impl PrimitiveKind {
+     /// one returned here. Otherwise, it needs a new draw order.
+     fn max_shared_kind(self) -> Self {
+         match self {
++            Self::BackdropBlur => Self::BackdropBlur,
+             Self::MonochromeSprite => Self::Underline,
+             Self::SubpixelSprite => Self::MonochromeSprite,
+             Self::PolychromeSprite => Self::SubpixelSprite,
+@@ -491,6 +501,7 @@ pub(crate) enum PaintOperation {
+ #[derive(Clone)]
+ #[expect(missing_docs)]
+ pub enum Primitive {
++    BackdropBlur(BackdropBlur),
+     Shadow(Shadow),
+     Quad(Quad),
+     Path(PaintedPath),
+@@ -506,6 +517,7 @@ pub enum Primitive {
+ impl Primitive {
+     pub(crate) fn kind(&self) -> PrimitiveKind {
+         match self {
++            Primitive::BackdropBlur(_) => PrimitiveKind::BackdropBlur,
+             Primitive::Shadow(_) => PrimitiveKind::Shadow,
+             Primitive::Quad(_) => PrimitiveKind::Quad,
+             Primitive::Path(_) => PrimitiveKind::Path,
+@@ -520,6 +532,7 @@ impl Primitive {
+ 
+     pub fn bounds(&self) -> &Bounds<ScaledPixels> {
+         match self {
++            Primitive::BackdropBlur(blur) => &blur.bounds,
+             Primitive::Shadow(shadow) => &shadow.bounds,
+             Primitive::Quad(quad) => &quad.bounds,
+             Primitive::Path(path) => &path.bounds,
+@@ -548,6 +561,7 @@ impl Primitive {
+ 
+     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
+         match self {
++            Primitive::BackdropBlur(blur) => &blur.content_mask,
+             Primitive::Shadow(shadow) => &shadow.content_mask,
+             Primitive::Quad(quad) => &quad.content_mask,
+             Primitive::Path(path) => &path.paint.content_mask,
+@@ -569,6 +583,8 @@ impl Primitive {
+     allow(dead_code)
+ )]
+ struct BatchIterator<'a> {
++    backdrop_blurs_start: usize,
++    backdrop_blurs_iter: Peekable<slice::Iter<'a, BackdropBlur>>,
+     shadows_start: usize,
+     shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
+     quads_start: usize,
+@@ -594,6 +610,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+ 
+     fn next(&mut self) -> Option<Self::Item> {
+         let mut orders_and_kinds = [
++            (
++                self.backdrop_blurs_iter.peek().map(|b| b.order),
++                PrimitiveKind::BackdropBlur,
++            ),
+             (
+                 self.shadows_iter.peek().map(|s| s.order),
+                 PrimitiveKind::Shadow,
+@@ -641,6 +661,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+         };
+ 
+         match batch_kind {
++            PrimitiveKind::BackdropBlur => {
++                let blurs_start = self.backdrop_blurs_start;
++                let mut blurs_end = blurs_start + 1;
++                self.backdrop_blurs_iter.next();
++                while self
++                    .backdrop_blurs_iter
++                    .next_if(|blur| (blur.order, batch_kind) < max_order_and_kind)
++                    .is_some()
++                {
++                    blurs_end += 1;
++                }
++                self.backdrop_blurs_start = blurs_end;
++                Some(PrimitiveBatch::BackdropBlurs(blurs_start..blurs_end))
++            }
+             PrimitiveKind::Shadow => {
+                 let shadows_start = self.shadows_start;
+                 let mut shadows_end = shadows_start + 1;
+@@ -804,6 +838,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+ )]
+ #[allow(missing_docs)]
+ pub enum PrimitiveBatch {
++    BackdropBlurs(Range<usize>),
+     Shadows(Range<usize>),
+     Quads(Range<usize>),
+     Paths(Range<usize>),
+@@ -829,6 +864,7 @@ impl PrimitiveBatch {
+     #[expect(missing_docs)]
+     pub fn label(&self) -> String {
+         match self {
++            Self::BackdropBlurs(range) => format!("backdrop blurs ({})", range.len()),
+             Self::Shadows(range) => format!("shadows ({})", range.len()),
+             Self::Quads(range) => format!("quads ({})", range.len()),
+             Self::Paths(range) => format!("paths ({})", range.len()),
+@@ -860,6 +896,25 @@ impl PrimitiveBatch {
+     }
+ }
+ 
++#[derive(Default, Debug, Copy, Clone)]
++#[repr(C)]
++#[expect(missing_docs)]
++pub struct BackdropBlur {
++    pub order: DrawOrder,
++    pub blur_radius: ScaledPixels,
++    pub bounds: Bounds<ScaledPixels>,
++    pub content_mask: ContentMask<ScaledPixels>,
++    pub corner_radii: Corners<ScaledPixels>,
++    pub opacity: f32,
++    pub pad: u32,
++}
++
++impl From<BackdropBlur> for Primitive {
++    fn from(blur: BackdropBlur) -> Self {
++        Primitive::BackdropBlur(blur)
++    }
++}
++
+ #[derive(Default, Debug, Copy, Clone)]
+ #[repr(C)]
+ #[expect(missing_docs)]
+diff --git a/src/style.rs b/src/style.rs
+index 323c79e004fef41ffce959ac67eee2600ab50d39..9e401326c28f3269379b47318b11eae1ceabe854 100644
+--- a/src/style.rs
++++ b/src/style.rs
+@@ -291,6 +291,9 @@ pub struct Style {
+     /// Box shadow of the element
+     pub box_shadow: Vec<BoxShadow>,
+ 
++    /// Gaussian blur radius applied to the backdrop behind this element's rounded bounds
++    pub backdrop_blur: Option<Pixels>,
++
+     /// The text style of this element
+     #[refineable]
+     pub text: TextStyleRefinement,
+@@ -708,6 +711,10 @@ impl Style {
+             .to_pixels(rem_size)
+             .clamp_radii_for_quad_size(bounds.size);
+ 
++        if let Some(blur_radius) = self.backdrop_blur.filter(|radius| radius.0 > 0.) {
++            window.paint_backdrop_blur(bounds, corner_radii, blur_radius);
++        }
++
+         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+ 
+         let background_color = self.background.as_ref().and_then(Fill::color);
+@@ -806,6 +813,7 @@ impl Default for Style {
+             border_style: BorderStyle::default(),
+             corner_radii: Corners::default(),
+             box_shadow: Default::default(),
++            backdrop_blur: None,
+             text: TextStyleRefinement::default(),
+             mouse_cursor: None,
+             opacity: None,
+diff --git a/src/styled.rs b/src/styled.rs
+index aa77a20a44750221ee06e7cabdb6972779bf9356..59abfd8db6f28e92176bcfefae261d4485ddb91d 100644
+--- a/src/styled.rs
++++ b/src/styled.rs
+@@ -2,7 +2,7 @@ use crate::{
+     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
+     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle,
+     FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length,
+-    SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
++    Pixels, SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
+     TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
+ };
+ pub use gpui_macros::{
+@@ -496,6 +496,12 @@ pub trait Styled: Sized {
+         self
+     }
+ 
++    /// Blurs the backdrop behind this element's rounded bounds with the given Gaussian blur radius.
++    fn backdrop_blur(mut self, radius: Pixels) -> Self {
++        self.style().backdrop_blur = Some(radius);
++        self
++    }
++
+     /// Sets the border style of the element.
+     fn border_dashed(mut self) -> Self {
+         self.style().border_style = Some(BorderStyle::Dashed);
+diff --git a/src/window.rs b/src/window.rs
+index 2dbdd6cd758f67cec684a51b8bfd9e874f6530e1..98f3fbc8888dc2c0e9fc7e73b03ff22fc9802c06 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -8,7 +8,7 @@ use crate::subscription::SingleSubscriberSet;
+ use crate::taffy::TaffyLayoutEngine;
+ use crate::{
+     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
+-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
++    AsyncWindowContext, AtlasTile, AvailableSpace, BackdropBlur, Background, BorderStyle, Bounds, BoxShadow,
+     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
+     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
+     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
+@@ -764,6 +764,8 @@ pub(crate) struct HitTest {
+ pub enum WindowControlArea {
+     /// An area that allows dragging of the platform window.
+     Drag,
++    /// A client control in a draggable area. It receives ordinary mouse input.
++    Client,
+     /// An area that allows closing of the platform window.
+     Close,
+     /// An area that allows maximizing of the platform window.
+@@ -1059,7 +1061,8 @@ pub(crate) struct Frame {
+     pub(crate) dispatch_tree: DispatchTree,
+     pub(crate) scene: Scene,
+     pub(crate) hitboxes: Vec<Hitbox>,
+-    pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
++    pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Bounds<Pixels>)>,
++    window_control_bounds: Option<Bounds<Pixels>>,
+     pub(crate) deferred_draws: Vec<DeferredDraw>,
+     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
+     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
+@@ -1116,6 +1119,7 @@ impl Frame {
+             scene: Scene::default(),
+             hitboxes: Vec::new(),
+             window_control_hitboxes: Vec::new(),
++            window_control_bounds: None,
+             deferred_draws: Vec::new(),
+             input_handlers: Vec::new(),
+             tooltip_requests: Vec::new(),
+@@ -1146,6 +1150,7 @@ impl Frame {
+         self.cursor_styles.clear();
+         self.hitboxes.clear();
+         self.window_control_hitboxes.clear();
++        self.window_control_bounds = None;
+         self.deferred_draws.clear();
+         self.tab_stops.clear();
+         self.focus = None;
+@@ -1178,6 +1183,13 @@ impl Frame {
+             .into_inner()
+     }
+ 
++    fn window_control_at(&self, position: Point<Pixels>) -> Option<WindowControlArea> {
++        if !self.window_control_bounds?.contains(&position) { return None; }
++        self.window_control_hitboxes.iter().rev().find_map(|(area, bounds)| {
++            bounds.contains(&position).then_some(*area)
++        })
++    }
++
+     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
+         let mut set_hover_hitbox_count = false;
+         let mut hit_test = HitTest::default();
+@@ -1217,6 +1229,11 @@ impl Frame {
+             }
+         }
+ 
++        if let Some(chrome) = self.window_control_bounds {
++            self.window_control_hitboxes.retain(|(_, bounds)| bounds.intersects(&chrome));
++        } else {
++            self.window_control_hitboxes.clear();
++        }
+         self.scene.finish();
+     }
+ }
+@@ -2298,15 +2315,10 @@ impl Window {
+         });
+         platform_window.on_hit_test_window_control({
+             let mut cx = cx.to_async();
+-            Box::new(move || {
++            Box::new(move |position| {
+                 handle
+                     .update(&mut cx, |_, window, _cx| {
+-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
+-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
+-                                return Some(*area);
+-                            }
+-                        }
+-                        None
++                        window.rendered_frame.window_control_at(position)
+                     })
+                     .with_context(|| {
+                         format!(
+@@ -4990,6 +5002,35 @@ impl Window {
+         result
+     }
+ 
++    /// Paint a Gaussian backdrop blur behind `bounds` clipped to `corner_radii`.
++    pub fn paint_backdrop_blur(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        blur_radius: Pixels,
++    ) {
++        self.invalidator.debug_assert_paint();
++
++        let opacity = self.element_opacity();
++        if opacity <= 0. || blur_radius.is_zero() {
++            return;
++        }
++        let scale_factor = self.scale_factor();
++        let bounds = self.snap_bounds(bounds);
++        if bounds.is_empty() {
++            return;
++        }
++        self.next_frame.scene.insert_primitive(BackdropBlur {
++            order: 0,
++            blur_radius: blur_radius.scale(scale_factor),
++            bounds,
++            content_mask: self.snapped_content_mask(),
++            corner_radii: corner_radii.scale(scale_factor),
++            opacity,
++            pad: 0,
++        });
++    }
++
+     /// Paint the drop (non-inset) shadows from `shadows` into the scene at the current
+     /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
+     /// after the element's background so they layer on top of the fill.
+@@ -5841,12 +5882,23 @@ impl Window {
+         hitbox
+     }
+ 
++    /// The native window-control area at a point in the last frame.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn window_control_at_for_test(&self, position: Point<Pixels>) -> Option<WindowControlArea> {
++        self.rendered_frame.window_control_at(position)
++    }
++
+     /// Set a hitbox which will act as a control area of the platform window.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
+     pub fn insert_window_control_hitbox(&mut self, area: WindowControlArea, hitbox: Hitbox) {
+         self.invalidator.debug_assert_paint();
+-        self.next_frame.window_control_hitboxes.push((area, hitbox));
++        let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
++        if area != WindowControlArea::Client {
++            let frame = &mut self.next_frame;
++            frame.window_control_bounds = Some(frame.window_control_bounds.map_or(bounds, |old| old.union(&bounds)));
++        }
++        self.next_frame.window_control_hitboxes.push((area, bounds));
+     }
+ 
+     /// Sets the key context for the current element. This context will be used to translate

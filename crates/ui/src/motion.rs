@@ -3,9 +3,11 @@
 //! Every animation in Iris uses one of these durations and easings:
 //!
 //! - [`FAST`] (120 ms): a control changing state in place (switch thumb, a chevron turning).
-//! - [`MENU`] (80 ms): a context menu, submenu, dropdown list or tooltip appearing. A short fade
+//! - [`MENU`] (80 ms): a context menu, submenu or tooltip appearing. A short fade
 //!   in place, no slide, like Windows 11 menus: a menu is opened to pick from right away, so it
 //!   shouldn't travel.
+//! - Dropdowns move by four logical pixels over 120 ms on entry and 100 ms on exit.
+//!   Both renderers use the opacity and travel curves in the dropdown timeline.
 //! - [`BASE`] (180 ms): a surface entering or moving: flyouts, dialogs, toasts, Quick Look,
 //!   panels, the sidebar expanding, a new split pane, the view switch crossfade, tabs and tiles
 //!   sliding after a reorder.
@@ -15,18 +17,18 @@
 //!
 //! Entering eases out ([`ease_out`]: fast start, soft landing). A panel sliding by its own width
 //! (the sidebar) eases out more gently ([`drawer`]), so the slide is seen. Leaving moves away
-//! eased in ([`ease_in`]) but fades linearly, so it visibly starts on the very next frame (an
+//! eased in ([`ease_in`]) while opacity falls quickly and settles, so it visibly starts on the very next frame (an
 //! eased-in fade stays near full opacity for its first half and reads as a delay).
 //! Offsets are [`NUDGE`] (flyouts dropping from their button), [`SLIDE`] (the palette) and
-//! [`SLIDE_LG`] (Quick Look card, preview pane, a new split pane). Menus, dropdown lists and
+//! [`SLIDE_LG`] (Quick Look card, preview pane, a new split pane). Context menus and
 //! tooltips don't move, entering or leaving; dialogs fade in and out where they are, with their
 //! veil: a modal over a veil is seen at once without travelling. Whatever moves is laid out in its
 //! final place at once: only its offset and opacity animate, so it can be used (and the content
 //! beside it has its new size) from the first frame.
 //!
 //! Nothing that should be instant is animated: folder switches, tab switches, list navigation,
-//! selection, typing, scrolling, resizing by drag. Hover and press styles are instant too (GPUI has
-//! no style transitions, and Windows list hover is immediate). The one thing that moves with a
+//! selection, typing, scrolling, resizing by drag. Controls ease their hover and press ink independently
+//! of the input action. The one thing that moves with a
 //! switch is the sidebar's highlight of the current folder or tab ([`Glide`]): the switch is done
 //! at once, the highlight travels to it over [`BASE`].
 //!
@@ -225,7 +227,7 @@ pub fn slide_out<E: Styled>(el: E, t: f32, dx: f32, dy: f32) -> E {
         return el;
     }
     let moved = ease_in(t);
-    el.opacity((1. - t).clamp(0., 1.))
+    el.opacity(1. - ease_out_soft(t.clamp(0., 1.)))
         .left(px(dx * moved))
         .top(px(dy * moved))
 }
@@ -243,44 +245,156 @@ where
         .into_any_element()
 }
 
-/// In-window dropdown motion. Native dropdown windows animate their composited surface.
-pub fn dropdown_enter(el: impl IntoElement, id: impl Into<ElementId>, upward: bool) -> AnyElement {
-    dropdown_motion(el, id, upward, false)
-}
-
-/// Retracts an already dismissed in-window dropdown toward the button that opened it.
-pub fn dropdown_exit(el: impl IntoElement, id: impl Into<ElementId>, upward: bool) -> AnyElement {
-    dropdown_motion(inert(el), id, upward, true)
-}
-
-fn dropdown_motion(
-    el: impl IntoElement,
+/// Fade in at the element's own coordinates, including anchored and absolutely placed panels.
+pub fn appear_in_place<E: Styled + IntoElement + 'static>(
+    el: E,
     id: impl Into<ElementId>,
-    upward: bool,
-    closing: bool,
 ) -> AnyElement {
-    if !enabled() {
-        return if closing {
-            div().into_any_element()
-        } else {
-            el.into_any_element()
-        };
-    }
-    let dy = if upward { NUDGE } else { -NUDGE };
-    let animation = if closing {
-        exit()
+    if enabled() {
+        el.with_animation(id, enter(), fade_in).into_any_element()
     } else {
-        transition(Duration::from_millis(120))
+        el.into_any_element()
     }
-    .with_easing(ease_out_soft);
-    div()
-        .child(div().child(el).with_animation(id, animation, move |d, t| {
-            let hidden = if closing { t } else { 1. - t };
-            d.relative()
-                .top(crate::theme::scaled_px(dy * hidden))
-                .opacity(1. - hidden)
-        }))
-        .into_any_element()
+}
+
+/// One timeline for popup HWNDs and menus drawn inside the owner window. Offset is a
+/// fraction of the distance from rest toward the control, independent of screen DPI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropdownPose {
+    pub(crate) opacity: f32,
+    pub(crate) offset: f32,
+}
+
+impl DropdownPose {
+    pub(crate) const HIDDEN: Self = Self {
+        opacity: 0.,
+        offset: 1.,
+    };
+    pub(crate) const SHOWN: Self = Self {
+        opacity: 1.,
+        offset: 0.,
+    };
+
+    /// Keep the layout and its anchor fixed; move the painted panel and its children together.
+    pub fn panel(self, el: impl IntoElement, above: bool) -> AnyElement {
+        div()
+            .child(
+                div()
+                    .relative()
+                    .top(crate::theme::scaled_px(if above {
+                        NUDGE * self.offset
+                    } else {
+                        -NUDGE * self.offset
+                    }))
+                    .opacity(self.opacity)
+                    .child(el),
+            )
+            .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DropdownTransition {
+    pub from: DropdownPose,
+    pub open: bool,
+    pub started: Instant,
+}
+
+impl DropdownTransition {
+    pub(crate) const fn duration(self) -> Duration {
+        if self.open {
+            Duration::from_millis(120)
+        } else {
+            Duration::from_millis(100)
+        }
+    }
+
+    pub(crate) const fn target(self) -> DropdownPose {
+        if self.open {
+            DropdownPose::SHOWN
+        } else {
+            DropdownPose::HIDDEN
+        }
+    }
+
+    /// Polynomial coefficients for t, t² and t³ in normalized time, also passed to DComp.
+    pub(crate) const fn curves(self) -> ([f32; 3], [f32; 3]) {
+        if self.open {
+            ([3., -3., 1.], [3., -3., 1.])
+        } else {
+            ([0., 3., -2.], [0., 1., 0.])
+        }
+    }
+
+    pub(crate) fn sample(self, now: Instant) -> DropdownPose {
+        let t = progress(now.saturating_duration_since(self.started), self.duration());
+        let target = self.target();
+        if t >= 1. {
+            return target;
+        }
+        let (alpha, travel) = self.curves();
+        let mix = |a: f32, b: f32, [c1, c2, c3]: [f32; 3]| {
+            a + (b - a) * (t * (c1 + t * (c2 + t * c3))).clamp(0., 1.)
+        };
+        DropdownPose {
+            opacity: mix(self.from.opacity, target.opacity, alpha),
+            offset: mix(self.from.offset, target.offset, travel),
+        }
+    }
+}
+
+/// Retain the displayed choice until its closing frame. A different key replaces it
+/// immediately, whereas reversing the same key starts at the current opacity and position.
+pub struct DropdownMotion<K: Copy> {
+    state: std::cell::Cell<Option<(K, DropdownTransition)>>,
+}
+
+impl<K: Copy> Default for DropdownMotion<K> {
+    fn default() -> Self {
+        Self {
+            state: std::cell::Cell::new(None),
+        }
+    }
+}
+
+impl<K: Copy + PartialEq> DropdownMotion<K> {
+    /// Discard a menu immediately when another surface replaces it.
+    pub fn clear(&self) {
+        self.state.set(None);
+    }
+
+    /// Sample the current pose and schedule the next frame while it is moving.
+    pub fn frame(&self, wanted: Option<K>, window: &Window, cx: &App) -> Option<(K, DropdownPose)> {
+        let now = cx.background_executor().now();
+        let (key, transition) = self.step(wanted, now)?;
+        let pose = transition.sample(now);
+        if pose != transition.target() {
+            window.request_animation_frame();
+        }
+        Some((key, pose))
+    }
+
+    fn step(&self, wanted: Option<K>, now: Instant) -> Option<(K, DropdownTransition)> {
+        let previous = self.state.get();
+        let key = wanted.or_else(|| previous.map(|(key, _)| key))?;
+        let open = wanted.is_some();
+        let transition = match previous {
+            Some((old, motion)) if old == key && motion.open == open => motion,
+            _ => DropdownTransition {
+                from: previous
+                    .filter(|(old, _)| *old == key)
+                    .map_or(DropdownPose::HIDDEN, |(_, motion)| motion.sample(now)),
+                open,
+                started: now,
+            },
+        };
+        if !open && transition.sample(now) == DropdownPose::HIDDEN {
+            self.clear();
+            return None;
+        }
+        self.state.set(Some((key, transition)));
+        Some((key, transition))
+    }
 }
 
 /// A dismissed surface fading out toward (`dx`, `dy`), drawn [`inert`].
@@ -369,6 +483,16 @@ impl Cue {
         if let Some(t) = self.progress_at(Instant::now()) {
             window.request_animation_frame();
             slide_in(el, ease(t), dx, dy)
+        } else {
+            el
+        }
+    }
+
+    /// Brighten changed content in place to preserve hit testing, scrolling and focus.
+    pub fn brighten<E: Styled>(&self, el: E, window: &Window) -> E {
+        if let Some(t) = self.progress() {
+            window.request_animation_frame();
+            el.opacity(0.4 + 0.6 * ease_out(t))
         } else {
             el
         }
@@ -517,6 +641,88 @@ impl Slide<(f32, f32)> {
         let r = remaining(now.saturating_duration_since(self.started));
         (self.from.0 * r, self.from.1 * r)
     }
+}
+
+/// A reversible transition between two visual states. Retargeting starts at the current frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reveal {
+    open: bool,
+    slide: Option<Slide<f32>>,
+}
+
+impl Reveal {
+    /// Start in the given state without playing an entrance animation.
+    pub fn settled(open: bool) -> Self {
+        Self { open, slide: None }
+    }
+
+    /// The requested state, including while the drawing is still catching up.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Portion visible at this frame, from zero to one.
+    pub fn fraction(&self, now: Instant) -> f32 {
+        f32::from(self.open) + self.slide.map_or(0., |slide| slide.left(now))
+    }
+
+    /// Move toward the requested state, continuing from the current visible portion.
+    pub fn set(&mut self, open: bool, now: Instant) {
+        if open == self.open {
+            return;
+        }
+        let from = self.fraction(now) - f32::from(open);
+        self.open = open;
+        self.slide = enabled().then_some(Slide { from, started: now });
+    }
+}
+
+/// A paint-only selection indicator. Scope it under the control's stable element id.
+/// The control keeps its actual selection, keyboard focus and hit area throughout.
+pub fn selection_mark(selected: bool, mark: gpui::Div) -> impl IntoElement {
+    SelectionMark { selected, mark }
+}
+
+#[derive(gpui::IntoElement)]
+struct SelectionMark {
+    selected: bool,
+    mark: gpui::Div,
+}
+
+impl gpui::RenderOnce for SelectionMark {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mark = self.mark.absolute().inset_0();
+        let fraction = control_fraction("selection-mark", self.selected, window, cx);
+        if fraction <= 0. {
+            mark.invisible()
+        } else {
+            mark.opacity(fraction)
+        }
+    }
+}
+
+/// Animate a control's visual state under its stable element id, starting settled on first draw.
+pub(crate) fn control_fraction(
+    key: &'static str,
+    target: bool,
+    window: &mut Window,
+    cx: &App,
+) -> f32 {
+    if !enabled() {
+        return f32::from(target);
+    }
+    let now = cx.background_executor().now();
+    let fraction = window.with_global_id(key.into(), |id, window| {
+        window.with_element_state(id, |previous: Option<Reveal>, _| {
+            let mut reveal = previous.unwrap_or_else(|| Reveal::settled(target));
+            reveal.set(target, now);
+            (reveal.fraction(now), reveal)
+        })
+    });
+    if (fraction - f32::from(target)).abs() > f32::EPSILON {
+        window.request_animation_frame();
+    }
+    fraction
 }
 
 /// Items of a list or a grid that slide to their new places when it changes under a drag,
@@ -987,6 +1193,64 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropdown_curves_reverse_and_replace_without_replaying_old_rows() {
+        force_for_test(true);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let state = DropdownMotion::default();
+        let (_, entry) = state.step(Some(1), start).unwrap();
+        assert_eq!(entry.sample(start), DropdownPose::HIDDEN);
+        assert_eq!(
+            entry.sample(at(60)),
+            DropdownPose {
+                opacity: 0.875,
+                offset: 0.125
+            }
+        );
+        assert_eq!(entry.sample(at(120)), DropdownPose::SHOWN);
+        let (_, exit) = state.step(None, at(120)).unwrap();
+        let halfway = exit.sample(at(170));
+        assert_eq!(
+            halfway,
+            DropdownPose {
+                opacity: 0.5,
+                offset: 0.25
+            }
+        );
+        let (_, resumed) = state.step(Some(1), at(170)).unwrap();
+        assert_eq!(resumed.sample(at(170)), halfway);
+        let (_, reversed) = state.step(None, at(190)).unwrap();
+        assert_eq!(reversed.from, resumed.sample(at(190)));
+        let (key, other) = state.step(Some(2), at(200)).unwrap();
+        assert_eq!(key, 2);
+        assert_eq!(other.from, DropdownPose::HIDDEN);
+        state.step(None, at(300));
+        assert!(state.step(None, at(400)).is_none());
+        force_for_test(false);
+        let (_, instant) = state.step(Some(1), at(400)).unwrap();
+        assert_eq!(instant.sample(at(400)), DropdownPose::SHOWN);
+        assert!(state.step(None, at(400)).is_none());
+    }
+
+    #[test]
+    fn reveal_reverses_from_the_current_frame_and_respects_reduced_motion() {
+        force_for_test(true);
+        let start = Instant::now();
+        let midway = start + BASE / 3;
+        let mut reveal = Reveal::settled(false);
+        reveal.set(true, start);
+        let at_turn = reveal.fraction(midway);
+        assert!(at_turn > 1. / 3. && at_turn < 1.);
+        reveal.set(false, midway);
+        assert!((reveal.fraction(midway) - at_turn).abs() < f32::EPSILON);
+        assert!(reveal.fraction(midway + BASE / 3) < at_turn);
+        assert_eq!(reveal.fraction(midway + BASE), 0.);
+        force_for_test(false);
+        reveal.set(true, midway);
+        assert_eq!(reveal.fraction(midway), 1.);
+    }
 
     #[test]
     fn animations_are_enabled_by_default_and_respect_explicit_choices() {

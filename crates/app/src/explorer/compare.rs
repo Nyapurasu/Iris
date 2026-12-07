@@ -62,13 +62,7 @@ impl Explorer {
             .gap(theme::s_4())
             // A pinned tab keeps both folders: synchronized browsing can't move them.
             .when(show_sync && !self.locked, |d| {
-                d.child(toggle(
-                    "toggle-sync",
-                    Icon::Link,
-                    self.pane.synced,
-                    format!("{} (Ctrl+Shift+S)", t!("compare.sync_tip")),
-                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSync)),
-                ))
+                d.child(self.sync_toggle(cx))
             })
             .child(toggle(
                 "toggle-compare",
@@ -77,6 +71,17 @@ impl Explorer {
                 format!("{} (Ctrl+Shift+D)", t!("compare.compare_tip")),
                 cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleCompare)),
             ))
+    }
+
+    pub(super) fn sync_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        toggle(
+            "toggle-sync",
+            Icon::Link,
+            self.pane.synced,
+            format!("{} (Ctrl+Shift+S)", t!("compare.sync_tip")),
+            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSync)),
+        )
+        .into_any_element()
     }
 
     /// The comparison mark of an item, if any.

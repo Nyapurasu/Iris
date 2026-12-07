@@ -23,8 +23,8 @@ use std::time::SystemTime;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Window, actions, canvas, div, point, prelude::*, px, svg,
+    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    ScrollHandle, SharedString, Stateful, Window, actions, canvas, div, point, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -39,8 +39,9 @@ use crate::explorer::scope::Scope;
 use crate::explorer::{DropPlace, TakesDrops as _, kind_icon, spawn_thread};
 use crate::page_filter::{FilterPage, FilterTarget, SearchBox, SearchBoxEvent};
 use crate::press_guard::is_double_click;
-use crate::settings::{SettingsStore, SidebarSection};
+use crate::settings::{Density, SettingsStore, SidebarSection};
 use crate::shell::{Place, PlaceKind, Shell};
+use crate::splitter::{DragEnd, Splitter};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
 
@@ -169,24 +170,49 @@ enum Move {
     Last,
 }
 
-/// Where an arrow key takes the cursor from spot `at`, given each spot's section and where it
-/// was drawn (in drawing order, which is reading order). Left and Right go to the card before or
-/// after in the same section (not in the recent files, a single column); Up and Down to the card
-/// nearest by its middle in the row above or below, going on into the next section at a
-/// section's edge, so every card can be reached. A spot not drawn yet goes by the order.
+/// The next spot in reading order or in the direction of the pressed arrow.
 fn step_to(spots: &[(Section, Option<Bounds<Pixels>>)], at: usize, step: Step) -> Option<usize> {
     let &(section, here) = spots.get(at)?;
+    let recent = section == Section::Recent;
+    let columns = spots
+        .iter()
+        .find_map(|(section, bounds)| (*section != Section::Recent).then_some(*bounds).flatten())
+        .zip(spots.iter().find_map(|(section, bounds)| {
+            (*section == Section::Recent).then_some(*bounds).flatten()
+        }))
+        .is_some_and(|(left, right)| left.right() <= right.left());
     let (down, other) = match step {
         Step::Left | Step::Right => {
-            if section == Section::Recent {
+            let next = if step == Step::Left {
+                at.checked_sub(1)
+            } else {
+                Some(at + 1)
+            };
+            if !recent
+                && let Some(next) = next
+                && spots.get(next).is_some_and(|spot| spot.0 == section)
+            {
+                return Some(next);
+            }
+            if !columns || (step == Step::Right) == recent {
                 return None;
             }
-            let to = if step == Step::Left {
-                at.checked_sub(1)?
-            } else {
-                at + 1
-            };
-            return (spots.get(to)?.0 == section).then_some(to);
+            let here = here?;
+            return spots
+                .iter()
+                .enumerate()
+                .filter(|(_, (section, _))| (*section == Section::Recent) != recent)
+                .filter_map(|(ix, (_, b))| {
+                    b.map(|b| {
+                        (
+                            ix,
+                            (b.center().y - here.center().y).abs(),
+                            (b.center().x - here.center().x).abs(),
+                        )
+                    })
+                })
+                .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)))
+                .map(|(ix, _, _)| ix);
         }
         Step::Up => (false, at.checked_sub(1)),
         Step::Down => (true, Some(at + 1).filter(|&ix| ix < spots.len())),
@@ -207,6 +233,7 @@ fn step_to(spots: &[(Section, Option<Bounds<Pixels>>)], at: usize, step: Step) -
     let beyond: Vec<(usize, Bounds<Pixels>, f32)> = spots
         .iter()
         .enumerate()
+        .filter(|(_, (section, _))| !columns || (*section == Section::Recent) == recent)
         .filter_map(|(ix, &(_, b))| {
             let b = b?;
             Some((ix, b, past(&b)?))
@@ -236,17 +263,58 @@ fn reveal_card(scroll: &ScrollHandle, card: Bounds<Pixels>, window: &mut Window)
 
 /// Recent files listed: enough to find today's work, few enough to stay a list and not a log.
 pub(crate) const RECENT_MAX: usize = 10;
+/// Widths in logical pixels at 100% UI scale.
+pub(crate) const RECENT_WIDTH_DEFAULT: u32 = 340;
+const RECENT_WIDTH_MIN: f32 = 260.;
+const FOLDERS_WIDTH_MIN: f32 = 388.;
+
+struct RecentResize {
+    start_x: Pixels,
+    start_width: Pixels,
+    width: Pixels,
+}
+
 /// Content column width; centered on wide windows like Settings.
 fn page_max_w() -> gpui::Pixels {
     crate::theme::scaled_px(1000.)
 }
-/// Quick access card size.
-fn quick_w() -> gpui::Pixels {
-    crate::theme::scaled_px(132.)
+/// Compact and standard favorites use short, wrapping rows. Comfortable rows fill the column.
+#[derive(Clone, Copy)]
+struct FavoriteRows {
+    width: Option<Pixels>,
+    height: Pixels,
+    gap: Pixels,
 }
-fn quick_h() -> gpui::Pixels {
-    crate::theme::scaled_px(88.)
+impl FavoriteRows {
+    fn current(cx: &App) -> Self {
+        let density = SettingsStore::try_global(cx)
+            .map_or(Density::Standard, |store| store.read(cx).settings.density);
+        let (width, height, gap) = match density {
+            Density::Compact => (Some(144.), 24., 4.),
+            Density::Standard => (Some(184.), 32., 6.),
+            Density::Comfortable => (None, 40., 8.),
+        };
+        Self {
+            width: width.map(theme::scaled_px),
+            height: theme::scaled_px(height),
+            gap: theme::scaled_px(gap),
+        }
+    }
+
+    fn list(self) -> gpui::Div {
+        div().flex().flex_wrap().gap(self.gap)
+    }
+
+    fn size<E: Styled>(self, row: E) -> E {
+        let row = row.h(self.height).max_w_full().flex_none();
+        if let Some(width) = self.width {
+            row.w(width)
+        } else {
+            row.w_full()
+        }
+    }
 }
+
 /// Drive and network card size.
 fn place_w() -> gpui::Pixels {
     crate::theme::scaled_px(260.)
@@ -303,6 +371,21 @@ fn usage_bar(used: f32) -> gpui::Div {
 /// What a card is known by while it is the picked one.
 fn card_key(id: (&str, usize)) -> String {
     format!("{}-{}", id.0, id.1)
+}
+
+pub(crate) fn set_file_pinned(path: &Path, pinned: bool, cx: &mut App) {
+    SettingsStore::global(cx).update(cx, |store, cx| {
+        store.update(
+            |settings| {
+                let files = &mut settings.home_pinned_files;
+                files.retain(|file| !iris_core::path::same(file, path));
+                if pinned {
+                    files.insert(0, path.to_path_buf());
+                }
+            },
+            cx,
+        );
+    });
 }
 
 /// One recent file.
@@ -363,6 +446,7 @@ pub(crate) struct DraggedCard {
 struct CardPreview {
     card: DraggedCard,
     grab: Point<Pixels>,
+    size: gpui::Size<Pixels>,
 }
 
 impl Render for CardPreview {
@@ -371,9 +455,8 @@ impl Render for CardPreview {
         let body = div()
             .size_full()
             .flex()
-            .flex_col()
             .items_center()
-            .justify_center()
+            .px(theme::s_8() * lift)
             .gap(theme::s_8() * lift)
             .rounded(theme::r_8() * lift)
             // A drag preview: the overlay, lifted, no border.
@@ -384,13 +467,13 @@ impl Render for CardPreview {
             .text_color(theme::text())
             .child(crate::assets::tinted(
                 self.card.icon,
-                card_icon() * lift,
+                theme::icon() * lift,
                 theme::text_muted(),
             ))
             .child(
                 div()
-                    .max_w_full()
-                    .px(theme::s_8() * lift)
+                    .min_w_0()
+                    .flex_1()
                     .truncate()
                     .child(self.card.label.clone()),
             );
@@ -399,8 +482,8 @@ impl Render for CardPreview {
                 .absolute()
                 .left(-(self.grab.x * (lift - 1.)))
                 .top(-(self.grab.y * (lift - 1.)))
-                .w(quick_w() * lift)
-                .h(quick_h() * lift)
+                .w(self.size.width * lift)
+                .h(self.size.height * lift)
                 .child(body),
         )
     }
@@ -440,6 +523,8 @@ pub(crate) struct HomePage {
     recent: Option<Vec<RecentFile>>,
     /// File Explorer's "Show recently used files" is on; off hides the recent section.
     show_recent: bool,
+    content_width: Rc<Cell<Pixels>>,
+    recent_resize: Option<RecentResize>,
     /// The sidebar's places, shared with the pane they come from (see `Explorer::places`).
     places: Arc<[Place]>,
     /// The sidebar's favorites, in its order with its names (edited there, not here).
@@ -637,6 +722,8 @@ impl HomePage {
             shell,
             recent: None,
             show_recent: true,
+            content_width: Rc::default(),
+            recent_resize: None,
             places,
             favorites,
             favorite_groups: Vec::new(),
@@ -995,7 +1082,6 @@ impl HomePage {
     fn render_group_item(
         &self,
         group_ix: usize,
-        ix: usize,
         path: &Path,
         label: &str,
         icon: Icon,
@@ -1004,48 +1090,13 @@ impl HomePage {
         let card_id = format!("home-group-{group_ix}-{}", path.display());
         let selected = self.selected_card.as_deref() == Some(card_id.as_str());
         let menu_path = path.to_path_buf();
-        let card = div()
-            .id(SharedString::from(card_id.clone()))
+        let card = self
+            .favorite_face(&card_id, path, label, icon, selected)
+            .map(|row| FavoriteRows::current(cx).size(row))
             .debug_selector({
                 let label = label.to_owned();
                 move || format!("home-group-favorite {label}")
-            })
-            .relative()
-            .a11y_lazy(gpui::Role::Button, || label.to_owned())
-            .w(quick_w())
-            .h(quick_h())
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(theme::s_8())
-            .rounded(theme::r_8())
-            .bg(card_bg(selected))
-            .border_1()
-            .border_color(theme::line())
-            .cursor_pointer()
-            .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
-            .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
-                crate::explorer::colored_folder_icon(rgb, card_icon())
-            } else {
-                match self.favorite_images.get(path) {
-                    Some(image) => gpui::img(Arc::clone(image))
-                        .size(card_icon())
-                        .flex_none()
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .into_any_element(),
-                    None => crate::assets::tinted(icon, card_icon(), theme::text_muted()),
-                }
-            })
-            .child(
-                div()
-                    .max_w_full()
-                    .px(theme::s_8())
-                    .truncate()
-                    .text_size(theme::fs_13())
-                    .child(label.to_owned()),
-            )
-            .tooltip(crate::workspace::tooltip(label.to_owned()));
+            });
         let card = Self::card_actions(
             card,
             card_id.clone(),
@@ -1062,7 +1113,6 @@ impl HomePage {
                 });
             }),
         );
-        let _ = ix;
         self.key_spot(
             card,
             || {
@@ -1095,12 +1145,10 @@ impl HomePage {
                 .child(t!("home.group_empty").into_owned())
                 .into_any_element()
         } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(theme::s_12())
-                .children(items.iter().enumerate().map(|(ix, (path, label, icon))| {
-                    self.render_group_item(group_ix, ix, path, label, *icon, cx)
+            FavoriteRows::current(cx)
+                .list()
+                .children(items.iter().map(|(path, label, icon)| {
+                    self.render_group_item(group_ix, path, label, *icon, cx)
                 }))
                 .into_any_element()
         };
@@ -1179,7 +1227,7 @@ impl HomePage {
         match &self.active_group {
             HomeFavTab::All => {
                 if !quick.is_empty() {
-                    body = body.child(div().flex().flex_wrap().gap(theme::s_12()).children(quick));
+                    body = body.child(FavoriteRows::current(cx).list().children(quick));
                 }
                 for (ix, (name, items)) in self.favorite_groups.iter().enumerate() {
                     body = body.child(self.render_group_block(ix, name, items, cx));
@@ -1196,7 +1244,7 @@ impl HomePage {
                             .child(t!("home.group_empty").into_owned()),
                     );
                 } else {
-                    body = body.child(div().flex().flex_wrap().gap(theme::s_12()).children(quick));
+                    body = body.child(FavoriteRows::current(cx).list().children(quick));
                 }
             }
             HomeFavTab::Group(target) => {
@@ -1341,12 +1389,77 @@ impl HomePage {
         }
     }
 
+    fn recent_divider(
+        &self,
+        width: Pixels,
+        max_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hit = div()
+            .absolute()
+            .top(theme::s_24())
+            .bottom_0()
+            .left(-theme::s_24() / 2. - theme::s_6())
+            .w(theme::s_12())
+            .flex()
+            .justify_center();
+        let line = div().w(px(1.)).h_full().bg(theme::line());
+        Splitter::new("home-recent-divider", gpui::CursorStyle::ResizeColumn)
+            .dragging(self.recent_resize.is_some())
+            .on_start(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.recent_resize = Some(RecentResize {
+                    start_x: event.position.x,
+                    start_width: width,
+                    width,
+                });
+                cx.notify();
+            }))
+            .on_drag(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                if let Some(resize) = &mut this.recent_resize {
+                    resize.width = (resize.start_width + resize.start_x - event.position.x)
+                        .clamp(theme::scaled_px(RECENT_WIDTH_MIN), max_width);
+                    cx.notify();
+                }
+            }))
+            .on_end(cx.listener(|this, _: &DragEnd, _, cx| {
+                if let Some(resize) = this.recent_resize.take() {
+                    if resize.width != resize.start_width {
+                        let width = (f32::from(resize.width) * 100. / theme::scale_pct() as f32)
+                            .round() as u32;
+                        SettingsStore::global(cx).update(cx, |store, cx| {
+                            store.update(|settings| settings.home_recent_width = width, cx);
+                        });
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_double_click(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.recent_resize = None;
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(
+                        |settings| settings.home_recent_width = RECENT_WIDTH_DEFAULT,
+                        cx,
+                    );
+                });
+                cx.notify();
+            }))
+            .render(hit, line)
+            .a11y(gpui::Role::Splitter, t!("home.resize_recent"))
+            .tooltip(crate::workspace::tooltip(t!("home.resize_recent")))
+            .into_any_element()
+    }
+
     /// Recent files: icon, name over a short folder, how long ago, and a reveal button on hover.
     #[expect(
         clippy::too_many_lines,
         reason = "Row layout kept together for easy comparison"
     )]
-    fn render_recent(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_recent(
+        &self,
+        pinned: &[PathBuf],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let note = |text: String| {
             div()
                 .px(theme::s_4())
@@ -1355,18 +1468,40 @@ impl HomePage {
                 .child(text)
                 .into_any_element()
         };
-        let Some(recent) = &self.recent else {
-            return note(t!("home.loading").into_owned());
-        };
-        if recent.is_empty() {
-            return note(t!("home.no_recent").into_owned());
+        let mut recent_by_path = HashMap::new();
+        let recent = self.recent.as_deref().unwrap_or_default();
+        for file in recent {
+            recent_by_path.insert(iris_core::path::key(&file.path), file.used);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        for path in pinned {
+            let key = iris_core::path::key(path);
+            if seen.insert(key.clone()) {
+                rows.push((path, recent_by_path.get(&key).copied(), true));
+            }
+        }
+        for file in recent {
+            if seen.insert(iris_core::path::key(&file.path)) {
+                rows.push((&file.path, Some(file.used), false));
+            }
+        }
+        if rows.is_empty() {
+            return note(
+                if self.recent.is_none() {
+                    t!("home.loading")
+                } else {
+                    t!("home.no_recent")
+                }
+                .into_owned(),
+            );
         }
         let icons = crate::media::MediaStore::existing(cx).map_or_else(Vec::new, |media| {
-            let keys: Vec<_> = recent
+            let keys: Vec<_> = rows
                 .iter()
-                .map(|file| {
+                .map(|(path, _, _)| {
                     crate::media::MediaKey::windows_recent(
-                        &file.path,
+                        path,
                         f32::from(theme::icon()),
                         window.scale_factor(),
                     )
@@ -1378,26 +1513,26 @@ impl HomePage {
                 media.window_icons(owner, &keys, cx)
             })
         });
-        let rows = recent.iter().enumerate().map(|(ix, file)| {
-            let name = file
-                .path
+        let rows = rows.into_iter().enumerate().map(|(ix, (path, used, pinned))| {
+            let name = path
                 .file_name()
                 .map_or_default(|n| n.to_string_lossy().into_owned());
-            let folder = file
-                .path
+            let folder = path
                 .parent()
                 .map_or_default(|p| short_folder(p, &self.named_places()));
-            let ext = file
-                .path
+            let ext = path
                 .extension()
                 .map_or_default(|e| e.to_string_lossy().to_lowercase());
-            let open = file.path.clone();
-            let reveal = file.path.clone();
-            let menu_path = file.path.clone();
-            let parent = file.path.parent().map(Path::to_path_buf);
+            let open = path.clone();
+            let reveal = path.clone();
+            let menu_path = path.clone();
+            let pin_path = path.clone();
+            let pin_label = if pinned { t!("home.unpin_file") } else { t!("home.pin_file") };
+            let parent = path.parent().map(Path::to_path_buf);
             let group = SharedString::from(format!("home-recent-{ix}"));
             let row = div()
                 .id(("home-recent", ix))
+                .debug_selector(move || format!("home-recent-row-{ix}"))
                 .a11y_lazy(gpui::Role::Button, || {
                     crate::a11y::item_label(&name, &[folder.as_str()])
                 })
@@ -1409,7 +1544,7 @@ impl HomePage {
                 .gap(theme::s_12())
                 .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
                 .cursor_pointer()
-                .when(self.selected_recent.as_ref() == Some(&file.path), |d| {
+                .when(self.selected_recent.as_ref() == Some(path), |d| {
                     d.bg(theme::selection())
                 })
                 .hover(|s| s.bg(theme::wash()))
@@ -1429,12 +1564,20 @@ impl HomePage {
                                 .child(folder),
                         ),
                 )
+                .when_some(used, |d, used| {
+                    d.child(div().flex_none().text_color(theme::text_subtle()).text_size(theme::fs_12()).child(self.time_label(used)))
+                })
                 .child(
-                    div()
-                        .flex_none()
-                        .text_color(theme::text_subtle())
-                        .text_size(theme::fs_12())
-                        .child(self.time_label(file.used)),
+                    IconButton::new(("home-pin", ix), Icon::Pin, pin_label.clone())
+                        .quiet()
+                        .selected(pinned)
+                        .into_div()
+                        .debug_selector(move || format!("home-pin-file-{ix}"))
+                        .tooltip(crate::workspace::tooltip(pin_label))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            set_file_pinned(&pin_path, !pinned, cx);
+                        }),
                 )
                 // Shown on hover: go to the file's folder.
                 .child(
@@ -1504,10 +1647,10 @@ impl HomePage {
                 row,
                 || {
                     KeySpot::new(
-                        Spot::Recent(file.path.clone()),
+                        Spot::Recent(path.clone()),
                         Section::Recent,
-                        Open::File(file.path.clone()),
-                        Some((MenuOf::File, file.path.clone())),
+                        Open::File(path.clone()),
+                        Some((MenuOf::File, path.clone())),
                     )
                 },
                 cx,
@@ -1587,6 +1730,19 @@ impl HomePage {
         ) else {
             return;
         };
+        let position = e.event.position;
+        let crossed = if FavoriteRows::current(cx).width.is_none() {
+            if from < to {
+                position.y >= e.bounds.center().y
+            } else {
+                position.y <= e.bounds.center().y
+            }
+        } else {
+            true
+        };
+        if !crossed {
+            return;
+        }
         // The cards in between slide over from where they are drawn.
         self.cards.moving();
         let moving = self.favorites.remove(from);
@@ -1598,6 +1754,58 @@ impl HomePage {
     /// Whether the card with this id is the one picked with a click.
     fn card_picked(&self, id: (&str, usize)) -> bool {
         self.selected_card.as_deref() == Some(card_key(id).as_str())
+    }
+
+    fn favorite_face(
+        &self,
+        card_id: &str,
+        path: &Path,
+        label: &str,
+        icon: Icon,
+        selected: bool,
+    ) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(card_id.to_owned()))
+            .relative()
+            .a11y_lazy(gpui::Role::Button, || label.to_owned())
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .px(theme::s_8())
+            .gap(theme::s_8())
+            .rounded(theme::r_8())
+            .bg(card_bg(selected))
+            .border_1()
+            .border_color(theme::line())
+            .cursor_pointer()
+            .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
+            .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
+                crate::explorer::colored_folder_icon(rgb, theme::icon())
+            } else {
+                match self.favorite_images.get(path) {
+                    // The folder's own icon from its desktop.ini, in its own colors.
+                    Some(image) => gpui::img(Arc::clone(image))
+                        .size(theme::icon())
+                        .flex_none()
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .into_any_element(),
+                    None => crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
+                }
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_size(theme::fs_13())
+                    .debug_selector({
+                        let label = label.to_owned();
+                        move || format!("home-favorite {label}")
+                    })
+                    .child(label.to_owned()),
+            )
+            .tooltip(crate::workspace::tooltip(label.to_owned()))
     }
 
     fn quick_card(
@@ -1618,49 +1826,7 @@ impl HomePage {
         let selected = self.selected_card.as_deref() == Some(card_id.as_str());
         // Known by its folder, not its place: after a reorder the card under the pointer is
         // another one, and its hover and tooltip must not carry over.
-        let card = div()
-            .id(SharedString::from(card_id.clone()))
-            .relative()
-            .a11y_lazy(gpui::Role::Button, || label.to_owned())
-            .w(quick_w())
-            .h(quick_h())
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(theme::s_8())
-            .rounded(theme::r_8())
-            .bg(card_bg(selected))
-            .border_1()
-            .border_color(theme::line())
-            .cursor_pointer()
-            .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
-            .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
-                crate::explorer::colored_folder_icon(rgb, card_icon())
-            } else {
-                match self.favorite_images.get(path) {
-                    // The folder's own icon from its desktop.ini, in its own colors.
-                    Some(image) => gpui::img(Arc::clone(image))
-                        .size(card_icon())
-                        .flex_none()
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .into_any_element(),
-                    None => crate::assets::tinted(icon, card_icon(), theme::text_muted()),
-                }
-            })
-            .child(
-                div()
-                    .max_w_full()
-                    .px(theme::s_8())
-                    .truncate()
-                    .text_size(theme::fs_13())
-                    .debug_selector({
-                        let label = label.to_owned();
-                        move || format!("home-favorite {label}")
-                    })
-                    .child(label.to_owned()),
-            )
-            .tooltip(crate::workspace::tooltip(label.to_owned()));
+        let card = self.favorite_face(&card_id, path, label, icon, selected);
         // Files dropped on a card go into its folder, as on any folder (the drop policy).
         let card = match &self.drop_tab {
             Some(tab) => {
@@ -1712,13 +1878,17 @@ impl HomePage {
     ) -> AnyElement {
         let home = cx.entity().downgrade();
         let key = drag.path.clone();
+        let size = Rc::new(Cell::new(gpui::Size::default()));
+        let measured = size.clone();
         // The cell holds still while its card slides (only the card's drawing moves): drag moves
         // are read against where the cells are, never against a card midway through a slide
         // (which threw reorders off).
         div()
             .id(("home-quick-cell", ix))
-            .w(quick_w())
-            .h(quick_h())
+            .map(|cell| FavoriteRows::current(cx).size(cell))
+            .relative()
+            .debug_selector(move || format!("home-favorite-row-{ix}"))
+            .child(canvas(move |bounds, _, _| measured.set(bounds.size), |_, (), _, _| {}).absolute().inset_0())
             .child(self.cards.item(key.clone(), card.into_any_element()))
             .on_drag(drag, move |card, grab, _, cx| {
                 let _ = home.update(cx, |home, cx| {
@@ -1730,6 +1900,7 @@ impl HomePage {
                 cx.new(|_| CardPreview {
                     card: card.clone(),
                     grab,
+                    size: size.get(),
                 })
             })
             .on_drag_move(cx.listener(
@@ -2027,7 +2198,7 @@ impl HomePage {
     }
 
     /// Tab (`forward`) or Shift+Tab inside the page: the first card of the next or previous
-    /// section (favorites, drives, network, recent files). `false` at the last or first section,
+    /// section (drives, favorites, network, recent files). `false` at the last or first section,
     /// where the keyboard goes on to the rest of the window.
     pub(crate) fn tab_section(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         // The ring isn't on screen (the mouse moved after Tab brought the keyboard here): the
@@ -2153,7 +2324,7 @@ impl HomePage {
 impl Render for HomePage {
     #[expect(
         clippy::too_many_lines,
-        reason = "Sections in reading order: title, quick access, drives, network, recent"
+        reason = "Sections in reading order: drives, favorites, network, recent"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
@@ -2183,15 +2354,6 @@ impl Render for HomePage {
             .read(cx)
             .settings
             .is_hidden(SidebarSection::Favorites);
-        let quick: Vec<AnyElement> = if favorites_hidden {
-            Vec::new()
-        } else {
-            self.favorites
-                .iter()
-                .enumerate()
-                .map(|(ix, (path, label, icon))| self.quick_card(ix, path, label, *icon, cx))
-                .collect()
-        };
         // Network hidden in the sidebar (#584) hides the block here too, as for Favorites (#539);
         // the mapped drives then stay in reach among the drives, as the sidebar keeps them under
         // This PC (#387). Collapsed is not hidden.
@@ -2259,6 +2421,44 @@ impl Render for HomePage {
             );
             drives.push(card.into_any_element());
         }
+        let quick: Vec<AnyElement> = if favorites_hidden {
+            Vec::new()
+        } else {
+            self.favorites
+                .iter()
+                .enumerate()
+                .map(|(ix, (path, label, icon))| self.quick_card(ix, path, label, *icon, cx))
+                .collect()
+        };
+        let cards =
+            |items: Vec<AnyElement>| div().flex().flex_wrap().gap(theme::s_12()).children(items);
+        let has_favorites_section =
+            !favorites_hidden && (!quick.is_empty() || !self.favorite_groups.is_empty());
+        let store = SettingsStore::global(cx);
+        let settings = &store.read(cx).settings;
+        let pinned = settings.home_pinned_files.clone();
+        let preferred_width = settings.home_recent_width;
+        let has_recent = self.show_recent || !pinned.is_empty();
+        let min_recent = theme::scaled_px(RECENT_WIDTH_MIN);
+        let max_recent =
+            self.content_width.get() - theme::scaled_px(FOLDERS_WIDTH_MIN) - theme::s_24();
+        let side_by_side = has_recent && max_recent >= min_recent;
+        if !side_by_side {
+            self.recent_resize = None;
+        }
+        let folders = div()
+            .debug_selector(|| "home-folders-column".to_owned())
+            .when(side_by_side, |d| d.flex_1())
+            .when(!side_by_side, |d| d.w_full().flex_none())
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .child(Self::section(t!("home.drives")))
+            .child(cards(drives))
+            .when(has_favorites_section, |d| {
+                d.child(self.render_favorites_section(quick, window, cx))
+            });
         // Network: mapped drives and recently opened shares
         let mut net: Vec<(String, PathBuf)> = self
             .places
@@ -2312,11 +2512,49 @@ impl Render for HomePage {
                 .into_any_element()
             })
             .collect();
-        let cards =
-            |items: Vec<AnyElement>| div().flex().flex_wrap().gap(theme::s_12()).children(items);
-        let has_favorites_section =
-            !favorites_hidden && (!quick.is_empty() || !self.favorite_groups.is_empty());
-        let has_net = !net.is_empty();
+        let folders = folders.when(!net.is_empty(), |d| {
+            d.child(Self::section(t!("home.network"))).child(cards(net))
+        });
+        let recent = has_recent.then(|| {
+            let mut section = div()
+                .debug_selector(|| "home-recent-column".to_owned())
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(Self::section(if self.show_recent {
+                    t!("home.recent")
+                } else {
+                    t!("home.pinned_files")
+                }))
+                .child(self.render_recent(&pinned, window, cx));
+            if side_by_side {
+                let width = self
+                    .recent_resize
+                    .as_ref()
+                    .map_or(theme::scaled_px(preferred_width as f32), |resize| {
+                        resize.width
+                    })
+                    .clamp(min_recent, max_recent);
+                section = section
+                    .w(width)
+                    .child(self.recent_divider(width, max_recent, cx));
+            } else {
+                section = section.w_full();
+            }
+            section
+        });
+        let content_width = self.content_width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                if content_width.replace(bounds.size.width) != bounds.size.width {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let page = div()
             .id("home-scroll")
             .key_context(CONTEXT)
@@ -2347,21 +2585,14 @@ impl Render for HomePage {
                         div()
                             .w_full()
                             .max_w(page_max_w())
+                            .relative()
                             .flex()
-                            .flex_col()
-                            // No heading: the path bar above the page already says "Home" (#479).
-                            .when(has_favorites_section, |d| {
-                                d.child(self.render_favorites_section(quick, window, cx))
-                            })
-                            .child(Self::section(t!("home.drives")))
-                            .child(cards(drives))
-                            .when(has_net, |d| {
-                                d.child(Self::section(t!("home.network"))).child(cards(net))
-                            })
-                            .when(self.show_recent, |d| {
-                                d.child(Self::section(t!("home.recent")))
-                                    .child(self.render_recent(window, cx))
-                            }),
+                            .when(!side_by_side, |d| d.flex_col())
+                            .items_start()
+                            .gap_x(theme::s_24())
+                            .child(measure)
+                            .child(folders)
+                            .children(recent),
                     ),
             );
         // The picked card is gone (a favorite removed, a drive unplugged): the ring goes back to

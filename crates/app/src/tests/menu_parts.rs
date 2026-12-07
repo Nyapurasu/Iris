@@ -100,6 +100,94 @@ fn rows_above_more_options(view: &Entity<Explorer>, cx: &mut VisualTestContext) 
     labels[..more].to_vec()
 }
 
+#[gpui::test]
+fn expanded_windows_menu_puts_shell_rows_at_the_main_level(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.expand_more_options = true, cx);
+        });
+    });
+    right_click(&view, cx, Some(0));
+    wait_until(cx, &view, "expanded shell menu", |v| {
+        v.context_menu
+            .open
+            .as_ref()
+            .is_some_and(|menu| menu.shell_state().0)
+    });
+    let labels = menu_labels(&view, cx).unwrap_or_default();
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.starts_with(t!("menu.more_options").as_ref()))
+    );
+    assert!(
+        labels.iter().any(|label| label.starts_with("Send to")),
+        "{labels:?}"
+    );
+    assert_eq!(shell.menu_extended.lock().len(), 1);
+}
+
+#[gpui::test]
+fn expanded_windows_menu_loads_packaged_commands_and_skips_blocked_ones(cx: &mut TestAppContext) {
+    const SCAN: &str = "{E25AB5B4-1B54-44BE-A311-9E9E3FEA666E}";
+    const BLOCKED: &str = "{AE787525-A569-46B2-BC47-09A49E5D2570}";
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let item = |label: &str, verb: &str| ShellMenuEntry::Item {
+        access: None,
+        id: 1,
+        verb: Some(verb.into()),
+        label: label.into(),
+        enabled: true,
+        checked: false,
+        default: false,
+        icon: None,
+    };
+    *shell.packaged_types.lock() = vec![
+        (SCAN.into(), vec![".txt".into()]),
+        (BLOCKED.into(), vec![".txt".into()]),
+    ];
+    *shell.blocked_shell_commands.lock() = vec![BLOCKED.into()];
+    *shell.extensions.lock() = vec![
+        (
+            MenuHandler::command(SCAN),
+            vec![item("Scan test file", SCAN)],
+        ),
+        (
+            MenuHandler::command(BLOCKED),
+            vec![item("Blocked command", BLOCKED)],
+        ),
+    ];
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.expand_more_options = true, cx);
+        });
+    });
+    right_click(&view, cx, Some(0));
+    wait_until(
+        cx,
+        &view,
+        "packaged command reached the main menu",
+        |view| {
+            view.context_menu
+                .open
+                .as_ref()
+                .is_some_and(|m| m.labels().iter().any(|label| label == "Scan test file"))
+        },
+    );
+    let labels = menu_labels(&view, cx).unwrap_or_default();
+    assert!(!labels.iter().any(|label| label == "Blocked command"));
+    assert_eq!(shell.extensions_read.lock().len(), 1);
+}
+
 /// The first menu with a pinned command learns, in the background, which extension it comes
 /// from (and that a command Windows registers itself comes from none). From then on the pinned
 /// command shows while the whole Windows menu is still being read, and runs in its extension's
@@ -227,17 +315,17 @@ fn shift_right_click_reads_the_extended_windows_menu(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\t");
     wait_until(cx, &view, "load", loaded(r"C:\t"));
 
-    right_click(&view, cx, None);
+    right_click(&view, cx, Some(0));
     wait_shell("plain menu", || shell.menu_extended.lock().len() == 1);
     cx.simulate_keystrokes("escape");
     cx.simulate_modifiers_change(gpui::Modifiers::shift());
-    right_click(&view, cx, None);
+    right_click(&view, cx, Some(0));
     wait_shell("extended menu", || shell.menu_extended.lock().len() == 2);
     assert_eq!(*shell.menu_extended.lock(), [false, true]);
 }
 
 /// From the keyboard the same: the menu key alone reads the plain menu, and with Shift held the
-/// extended one, as Shift+F10 does (#795).
+/// extended one. Shift+F10 still opens the regular menu (#795).
 #[gpui::test]
 fn shift_and_the_menu_key_read_the_extended_windows_menu(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -249,10 +337,15 @@ fn shift_and_the_menu_key_read_the_extended_windows_menu(cx: &mut TestAppContext
     cx.simulate_keystrokes("down menu");
     wait_shell("plain menu", || shell.menu_extended.lock().len() == 1);
     cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("shift-f10");
+    wait_shell("Shift+F10 opens the regular menu", || {
+        shell.menu_extended.lock().len() == 2
+    });
+    cx.simulate_keystrokes("escape");
     cx.simulate_modifiers_change(gpui::Modifiers::shift());
     cx.simulate_keystrokes("shift-menu");
-    wait_shell("extended menu", || shell.menu_extended.lock().len() == 2);
-    assert_eq!(*shell.menu_extended.lock(), [false, true]);
+    wait_shell("extended menu", || shell.menu_extended.lock().len() == 3);
+    assert_eq!(*shell.menu_extended.lock(), [false, false, true]);
 }
 
 const TERMINAL: &str = "{9F156763-7844-4DC4-B2B1-901F640F5155}";

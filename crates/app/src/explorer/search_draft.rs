@@ -30,21 +30,21 @@ pub(super) struct DraftSearch {
     computer: Option<Task<()>>,
     watch: Option<Subscription>,
     sections: [Vec<DraftHit>; 3],
-    pub(super) hits: Vec<DraftHit>,
+    pub(super) hits: Arc<Vec<DraftHit>>,
     task: Option<Task<()>>,
 }
 
 impl DraftSearch {
     fn replace(&mut self, section: usize, hits: Vec<DraftHit>) {
         self.sections[section] = hits;
-        self.hits.clear();
+        let merged = Arc::make_mut(&mut self.hits);
+        merged.clear();
         for item in self.sections.iter().flatten() {
-            if !self
-                .hits
+            if !merged
                 .iter()
                 .any(|hit| iris_core::path::same(&hit.path, &item.path))
             {
-                self.hits.push(item.clone());
+                merged.push(item.clone());
             }
         }
     }
@@ -90,7 +90,7 @@ impl Explorer {
             root: root.clone(),
             pending: [root.is_some(), root.is_some(), true],
             sections: std::array::from_fn(|_| Vec::new()),
-            hits: Vec::new(),
+            hits: Arc::default(),
             task: None,
             computer: None,
             watch: None,

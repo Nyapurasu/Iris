@@ -235,7 +235,10 @@ fn move_one(from: &Path, to: &Path) -> windows::core::Result<()> {
 /// Tells Explorer windows and the desktop about the renames: one by one up to
 /// [`NOTIFY_EACH_MAX`], else the destination and the folders the items came from once each.
 fn notify(renamed: &[Renamed], dest: &Path) {
-    use windows::Win32::UI::Shell::{SHCNE_RENAMEFOLDER, SHCNE_RENAMEITEM, SHCNE_UPDATEDIR};
+    use windows::Win32::UI::Shell::{
+        SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_RENAMEFOLDER, SHCNE_RENAMEITEM, SHCNE_RMDIR,
+        SHCNE_UPDATEDIR,
+    };
     if renamed.len() > NOTIFY_EACH_MAX {
         let mut seen = HashSet::new();
         send(SHCNE_UPDATEDIR, dest, None);
@@ -255,6 +258,21 @@ fn notify(renamed: &[Renamed], dest: &Path) {
             SHCNE_RENAMEITEM
         };
         send(event, &item.from, Some(&item.now));
+        // Some shell views, including the desktop, do not apply cross-folder renames.
+        if item
+            .from
+            .parent()
+            .zip(item.now.parent())
+            .is_some_and(|(from, to)| key(from) != key(to))
+        {
+            let (removed, created) = if item.is_dir {
+                (SHCNE_RMDIR, SHCNE_MKDIR)
+            } else {
+                (SHCNE_DELETE, SHCNE_CREATE)
+            };
+            send(removed, &item.from, None);
+            send(created, &item.now, None);
+        }
     }
 }
 

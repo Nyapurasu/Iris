@@ -215,7 +215,7 @@ fn rel_of(rels: &[Rel], suffix: &str) -> Option<String> {
 }
 
 /// A relationship target as an absolute part name (`..` resolved, no leading slash).
-fn resolve(dir: &str, target: &str) -> String {
+pub(crate) fn resolve(dir: &str, target: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let joined;
     let path = if let Some(abs) = target.strip_prefix('/') {
@@ -271,7 +271,7 @@ impl<'a> Xml<'a> {
 }
 
 /// An attribute by local name (the prefix is ignored), unescaped.
-fn attr(e: &BytesStart, name: &str) -> Option<String> {
+pub(crate) fn attr(e: &BytesStart, name: &str) -> Option<String> {
     let mut attrs = e.attributes();
     attrs.with_checks(false);
     attrs
@@ -1576,16 +1576,30 @@ fn parse_slide(part: &Part) -> Result<(Slide, bool), OfficeError> {
     Ok((slide, full))
 }
 
+/// Read only the thumbnail in an Office package, without parsing its slides or documents.
+pub fn read_embedded_thumbnail(reader: impl Read + Seek) -> Result<Option<Vec<u8>>, OfficeError> {
+    let mut pkg = Package::open(reader)?;
+    let root = pkg.rels("")?;
+    package_thumbnail(&mut pkg, &root)
+}
+
+fn package_thumbnail(
+    pkg: &mut Package<impl Read + Seek>,
+    root: &[Rel],
+) -> Result<Option<Vec<u8>>, OfficeError> {
+    let thumb = rel_of(root, "/thumbnail").unwrap_or_else(|| "docProps/thumbnail.jpeg".into());
+    Ok(pkg
+        .read(&thumb, MAX_THUMBNAIL)?
+        .filter(|p| !p.truncated)
+        .map(|p| p.bytes))
+}
+
 /// Reads a presentation's slide text (in show order) and its embedded thumbnail.
 pub fn read_presentation(reader: impl Read + Seek) -> Result<Presentation, OfficeError> {
     let mut pkg = Package::open(reader)?;
     let root = pkg.rels("")?;
     let main = rel_of(&root, "/officeDocument").unwrap_or_else(|| "ppt/presentation.xml".into());
-    let thumb = rel_of(&root, "/thumbnail").unwrap_or_else(|| "docProps/thumbnail.jpeg".into());
-    let thumbnail = pkg
-        .read(&thumb, MAX_THUMBNAIL)?
-        .filter(|p| !p.truncated)
-        .map(|p| p.bytes);
+    let thumbnail = package_thumbnail(&mut pkg, &root)?;
     let part = pkg.read(&main, MAX_META)?.ok_or(OfficeError::Malformed)?;
     let mut ids = Vec::new();
     let mut xml = Xml::new(&part);

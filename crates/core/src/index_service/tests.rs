@@ -38,7 +38,7 @@ fn opts(cache: Option<PathBuf>) -> IndexOptions {
         max_items: None,
         incremental: false,
         update: UpdatePolicy::default(),
-        auto_exclude: None,
+        folder_activity: None,
         hide_excluded: false,
     }
 }
@@ -105,7 +105,6 @@ fn changing_to_manual_releases_listener_with_outstanding_query_handles() {
     fs.insert_many(root, 1);
     let mut options = opts(None);
     options.refresh_after = Some(Duration::from_hours(24));
-    options.auto_exclude = Some(AutoExclusion::default());
     let realtime = Arc::new(IndexService::start(
         Arc::clone(&fs) as Arc<dyn Fs>,
         options,
@@ -116,9 +115,6 @@ fn changing_to_manual_releases_listener_with_outstanding_query_handles() {
     });
 
     realtime.stop();
-    wait("change tracker released", || {
-        realtime.shared.hot_folders.lock().is_none()
-    });
     let mut options = opts(None);
     options.update.realtime = false;
     let manual = IndexService::start_with_previous(

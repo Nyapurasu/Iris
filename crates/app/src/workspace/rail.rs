@@ -201,7 +201,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !Self::horizontal_tabs(cx) && self.narrow_fused_sidebar() {
+        if !self.tabs_horizontal(cx) && self.narrow_fused_sidebar() {
             self.narrow_sidebar_open = !self.narrow_sidebar_open;
             cx.notify();
             return;
@@ -304,7 +304,7 @@ impl Workspace {
         // Moving onto the manual toggle must not replace it with the moving peek button.
         if !hovered
             || window.mouse_position().y
-                < if Self::horizontal_tabs(cx) {
+                < if self.tabs_horizontal(cx) {
                     theme::h_tab_bar()
                 } else {
                     theme::h_bar()
@@ -439,7 +439,7 @@ impl Sidebar {
                                 self.on_window(|this, e: &MouseDownEvent, _, cx| {
                                     this.open_sidebar_menu(
                                         e.position,
-                                        Workspace::tab_layout_choices(cx).into(),
+                                        this.tab_layout_choices(cx).into(),
                                         cx,
                                     );
                                     cx.stop_propagation();
@@ -1105,8 +1105,8 @@ impl Sidebar {
             })
         })
     }
-    pub(super) fn peek_width(&self, cx: &App) -> gpui::Pixels {
-        if Workspace::horizontal_tabs(cx) {
+    pub(super) fn peek_width(&self, _cx: &App) -> gpui::Pixels {
+        if !self.props.vertical {
             theme::sidebar_full_width()
         } else {
             self.props.fusion_width

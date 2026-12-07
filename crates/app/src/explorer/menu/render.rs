@@ -287,15 +287,23 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let entries = menu.level(level);
-        // "More options" showing its one-time line: it doesn't come back.
-        if level == 1
-            && menu.pin_hint
-            && menu.open.first() == menu.shell_slot.as_ref()
+        let tip = level == 0 && menu.pin_tip;
+        // Each placement introduces pinning the first time it is shown.
+        if (tip || (level == 1 && menu.pin_hint && menu.open.first() == menu.shell_slot.as_ref()))
             && !menu.pin_hint_shown.replace(true)
         {
-            cx.defer(|cx| {
+            cx.defer(move |cx| {
                 SettingsStore::global(cx).update(cx, |s, cx| {
-                    s.update(|st| st.pin_hint_seen = true, cx);
+                    s.update(
+                        |st| {
+                            if tip {
+                                st.inline_pin_hint_seen = true;
+                            } else {
+                                st.pin_hint_seen = true;
+                            }
+                        },
+                        cx,
+                    );
                 });
             });
         }
@@ -355,6 +363,7 @@ impl Explorer {
                 .size_full(),
             )
             .when(!header.is_empty(), |d| d.child(div().flex_none().children(header)))
+            .when(tip, |d| d.child(div().flex_none().px(theme::s_12()).py(theme::s_8()).text_size(theme::fs_12()).text_color(theme::text_muted()).child(t!("menu.pin_hint").into_owned())))
             // Only rows in here, one child per entry, so `scroll_to_item` takes an entry's index.
             // The measuring canvas stays outside: inside, set off by the padding, it made a level
             // that fits scroll by that much.

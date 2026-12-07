@@ -290,13 +290,13 @@ fn a_metered_connection_skips_the_download(cx: &mut TestAppContext) {
     assert!(matches!(state(cx), UpdateState::Available(_)));
     assert!(drawn(cx, "update-notice-install"), "offered by hand");
 
-    cx.update(|_, cx| update_quiet::resume(cx));
+    cx.executor().advance_clock(Duration::from_hours(1));
     cx.run_until_parked();
     assert!(host.asked().is_empty(), "still metered");
     assert!(drawn(cx, "update-notice"), "the offer stays up meanwhile");
 
     host.metered.store(false, Ordering::Relaxed);
-    cx.update(|_, cx| update_quiet::resume(cx));
+    cx.executor().advance_clock(Duration::from_hours(1));
     cx.run_until_parked();
     assert_eq!(host.asked(), ["99.0.0"]);
 }

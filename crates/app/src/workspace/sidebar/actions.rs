@@ -105,14 +105,32 @@ impl Workspace {
                 }
             }
             SidebarAction::SetSidebarPeek(on) => Self::set_sidebar_peek(on, cx),
+            SidebarAction::SetTabLayout(layout, _) if self.layout_editor.is_some() => {
+                self.preview_tab_layout(layout, cx)
+            }
             SidebarAction::SetTabLayout(layout, _) => {
                 SettingsStore::global(cx).update(cx, |store, cx| {
                     store.update(|settings| settings.tab_layout = layout, cx);
                 });
             }
+            SidebarAction::HideSection(section) | SidebarAction::ShowSection(section, _)
+                if self.layout_editor.is_some() =>
+            {
+                if let Some(editor) = &mut self.layout_editor {
+                    if matches!(action, SidebarAction::ShowSection(_, false)) {
+                        editor.hidden_sections.retain(|&old| old != section);
+                    } else if !editor.hidden_sections.contains(&section) {
+                        editor.hidden_sections.push(section);
+                    }
+                    cx.notify();
+                }
+            }
             SidebarAction::HideSection(section) => Self::show_section(section, false, cx),
             SidebarAction::ShowSection(section, shown) => Self::show_section(section, !shown, cx),
             SidebarAction::ToggleFollow(on) => self.set_follow(!on, cx),
+            SidebarAction::SetHomeFilePinned(path, pinned) => {
+                crate::home::set_file_pinned(&path, pinned, cx);
+            }
             SidebarAction::OpenFile(path) => {
                 crate::search_history::SearchHistory::record(&path, false, cx);
                 let shell = Arc::clone(&self.services.shell);
@@ -215,6 +233,8 @@ impl Workspace {
             SidebarAction::CloseTab(ix) => self.close_tab(ix, window, cx),
             SidebarAction::DuplicateTab(ix) => self.duplicate_tab(ix, window, cx),
             SidebarAction::CloseOtherTabs(ix) => self.close_other_tabs(ix, window, cx),
+            SidebarAction::CloseTabsAfter(ix) => self.close_tabs_after(ix, window, cx),
+            SidebarAction::CloseDuplicateTabs => self.close_duplicate_tabs(window, cx),
             SidebarAction::CloseAllTabs => self.close_all_tabs(window, cx),
             SidebarAction::TogglePinTab(ix) => self.toggle_pin(ix, cx),
             SidebarAction::ReopenClosedTab => {

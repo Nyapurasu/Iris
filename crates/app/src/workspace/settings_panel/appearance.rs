@@ -14,20 +14,20 @@ use gpui::{
 use rust_i18n::t;
 
 use super::rows::{
-    OptionFont, Ui, card, choice, choice_with, expander, group, nested, nested_row, row, set,
-    switch, text_button,
+    OptionFont, Ui, card, choice, choice_with, expander, group, nested, nested_row, row, row_icon,
+    set, switch, text_button,
 };
-use super::tiles::{Held, THEME_TILE, look_tile, pick, radio_group, theme_tiles};
+use super::tiles::{THEME_TILE, pick, radio_group, swatch, theme_tiles};
 use super::{Browse, Page, SettingsEvent, SettingsPanel};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
 use crate::settings::{
-    Accent, DarkShade, Density, Language, LastTabAction, Material, NewTabAction, Settings,
-    SettingsStore, TabLayout, ThemeMode, Tint,
+    Accent, Density, LastTabAction, Material, NewTabAction, Settings, SettingsStore, TabLayout,
+    Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
-use crate::theme;
+use crate::theme::{self, PickerColor};
 use crate::workspace::chosen_accent;
 
 #[expect(
@@ -46,11 +46,11 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         let focused = focus.is_focused(window);
         (focused, focused && window.last_input_was_keyboard())
     };
-    let material = theme::mica_available().then(|| {
-        card(
-            Icon::Window,
-            t!("settings.material"),
-            Some(t!("settings.material_desc")),
+    let material = card(
+        Icon::Window,
+        t!("settings.backdrop"),
+        Some(t!("settings.material_desc")),
+        if theme::mica_available() {
             choice(
                 "material",
                 &[
@@ -62,23 +62,23 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 s.material,
                 |st, v| st.material = v,
                 ui,
-            ),
-        )
-    });
-    let theme_card = expander(
+            )
+        } else {
+            div()
+                .text_color(theme::text_muted())
+                .child(t!("material.solid").into_owned())
+                .into_any_element()
+        },
+    );
+    let theme_card = stacked_card(
         "theme",
         Icon::Theme,
         t!("settings.theme"),
-        t!("settings.theme_desc"),
-        text_summary(theme_label(s.theme, s.dark_shade)),
-        page.expanded.contains("theme"),
-        theme_body(s, &page.radios[0], keys(&page.radios[0])),
-        ui,
-        cx,
+        None,
+        theme_tiles(s, &page.radios[0], keys(&page.radios[0]), THEME_TILE),
     );
     let [
         accent,
-        tint,
         background,
         font,
         scale,
@@ -87,30 +87,8 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         tabs,
         sidebar_peek,
         sidebar_follow,
-        language,
     ] = [
-        expander(
-            "accent",
-            Icon::Accent,
-            t!("settings.accent"),
-            t!("settings.accent_desc"),
-            look_summary(theme::signal(), accent_label(s.accent)),
-            page.expanded.contains("accent"),
-            accent_body(s, &page.accent_input, &page.radios[1], window, cx),
-            ui,
-            cx,
-        ),
-        expander(
-            "tint",
-            Icon::Palette,
-            t!("settings.tint"),
-            t!("settings.tint_desc"),
-            look_summary(tint_swatch(s), tint_label(s.tint)),
-            page.expanded.contains("tint"),
-            tint_body(s, &page.radios[2], keys(&page.radios[2])),
-            ui,
-            cx,
-        ),
+        accent_card(s, page, window, cx),
         expander(
             "background",
             Icon::Image,
@@ -181,43 +159,37 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 st.sidebar_follow = !st.sidebar_follow;
             }),
         ),
-        card(
-            Icon::Globe,
-            t!("settings.language"),
-            None,
-            choice(
-                "language",
-                &[
-                    (Language::System, t!("settings.language_system")),
-                    // Language names are written in their own language, so every locale uses the same strings.
-                    (Language::ZhTw, t!("settings.language_zh")),
-                    (Language::ZhCn, t!("settings.language_zh_cn")),
-                    (Language::En, t!("settings.language_en")),
-                    (Language::Ja, t!("settings.language_ja")),
-                    (Language::De, t!("settings.language_de")),
-                    (Language::Es, t!("settings.language_es")),
-                    (Language::Fr, t!("settings.language_fr")),
-                    (Language::PtBr, t!("settings.language_pt_br")),
-                    (Language::Ru, t!("settings.language_ru")),
-                ],
-                s.language,
-                |st, v| st.language = v,
-                ui,
-            ),
-        ),
     ];
-    let mut colors = vec![theme_card];
-    colors.extend(material);
-    colors.extend([accent, tint, background]);
+    let colors = vec![
+        theme_card,
+        accent,
+        material,
+        tint_card(s, page, window, cx),
+        background,
+    ];
     vec![
         group(Some(t!("settings.group_colors")), colors),
         group(
             Some(t!("settings.group_layout")),
-            vec![font, scale, density, animations, language],
+            vec![font, scale, density, animations],
         ),
         group(
             Some(t!("settings.group_tabs_sidebar")),
-            vec![tabs, sidebar_peek, sidebar_follow],
+            vec![
+                tabs,
+                sidebar_peek,
+                sidebar_follow,
+                card(
+                    Icon::Sidebar,
+                    t!("settings.edit_layout"),
+                    None,
+                    text_button(
+                        "edit-layout",
+                        t!("settings.edit_layout"),
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::EditLayout)),
+                    ),
+                ),
+            ],
         ),
     ]
 }
@@ -240,8 +212,6 @@ fn slider_w() -> gpui::Pixels {
 }
 
 /// Hue strip step in degrees and number of steps.
-const HUE_STEP: f32 = 10.;
-const HUE_STEPS: usize = 36;
 
 /// Accent color for the hex input; defaults to Iris Purple.
 pub(super) fn accent_color(accent: Accent) -> u32 {
@@ -315,108 +285,33 @@ fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
 }
 
 /// Right side of an expander header: the current value as text.
-fn text_summary(label: String) -> AnyElement {
-    div()
-        .text_size(theme::fs_12())
-        .text_color(theme::text_muted())
-        .child(label)
-        .into_any_element()
-}
-
-/// Right side of an expander header: current color and name.
-fn look_summary(color: gpui::Rgba, label: String) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(theme::s_8())
-        .text_size(theme::fs_12())
-        .text_color(theme::text_muted())
-        .child(
-            div()
-                .size(theme::icon())
-                .rounded(theme::R_FULL)
-                .border_1()
-                .border_color(theme::line_strong())
-                .bg(color),
-        )
-        .child(label)
-        .into_any_element()
-}
-
-/// Theme options: light, dark, and follow Windows (half light, half dark).
-fn theme_body(s: &Settings, focus: &FocusHandle, held: Held) -> AnyElement {
-    theme_tiles(s, focus, held, THEME_TILE)
-}
-
-/// Right side of the Theme header: the current choice.
-fn theme_label(mode: ThemeMode, shade: DarkShade) -> String {
-    match (mode, shade) {
-        (ThemeMode::System, _) => t!("settings.theme_system"),
-        (ThemeMode::Light, _) => t!("settings.theme_light"),
-        (ThemeMode::Dark, DarkShade::Black) => t!("settings.theme_dark"),
-        (ThemeMode::Dark, DarkShade::Gray) => t!("settings.theme_gray"),
+fn tint_options(current: Tint) -> Vec<(Tint, Cow<'static, str>)> {
+    let mut options = vec![
+        (Tint::None, t!("tint.none")),
+        (Tint::Accent, t!("tint.accent")),
+        (Tint::Paper, t!("tint.paper")),
+    ];
+    options.extend(
+        theme::ACCENT_PRESETS
+            .iter()
+            .map(|&(name, color)| (Tint::Color(color), accent_name(name))),
+    );
+    if let Tint::Color(color) = current
+        && !options.iter().any(|(item, _)| *item == current)
+    {
+        options.push((current, Cow::Owned(Accent::hex(color))));
     }
-    .into_owned()
-}
-
-/// Name of the current accent: the swatch name, or the hex value for a custom color.
-fn accent_label(accent: Accent) -> String {
-    match accent {
-        Accent::IrisPurple => t!("accent.iris_purple").into_owned(),
-        Accent::Windows => t!("settings.accent_windows").into_owned(),
-        Accent::Color(color) => color_label(color),
-    }
-}
-
-fn color_label(color: u32) -> String {
-    theme::ACCENT_PRESETS
-        .iter()
-        .find(|&&(_, preset)| preset == color)
-        .map_or_else(
-            || Accent::hex(color),
-            |&(name, _)| accent_name(name).into_owned(),
-        )
-}
-
-fn tint_label(tint: Tint) -> String {
-    match tint {
-        Tint::None => t!("tint.none").into_owned(),
-        Tint::Accent => t!("tint.accent").into_owned(),
-        Tint::Paper => t!("tint.paper").into_owned(),
-        Tint::Color(color) => color_label(color),
-    }
-}
-
-/// Configured background tint color (`None` is neutral gray).
-fn tint_color(s: &Settings) -> Option<u32> {
-    match s.tint {
-        Tint::None | Tint::Paper => None,
-        Tint::Accent => Some(accent_color(s.accent)),
-        Tint::Color(color) => Some(color),
-    }
-}
-
-/// The frame's color the background tint gives, for its summary.
-fn tint_swatch(s: &Settings) -> gpui::Rgba {
-    if s.tint == Tint::Paper {
-        theme::paper_preview(None)
-    } else {
-        theme::tint_preview(tint_color(s))
-    }
+    options
 }
 
 /// Accent options: a preview tile per swatch, plus custom (hue strip and hex input).
-fn accent_body(
+fn accent_card(
     s: &Settings,
-    input: &Entity<TextInput>,
-    focus: &FocusHandle,
+    page: &SettingsPanel,
     window: &Window,
-    cx: &App,
+    cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
-    let frame = (
-        theme::tint_preview(tint_color(s)),
-        theme::paper_preview(tint_color(s)),
-    );
+    let focus = &page.radios[1];
     let current = s.accent;
     let focused = focus.is_focused(window);
     let held = (focused, focused && window.last_input_was_keyboard());
@@ -439,7 +334,8 @@ fn accent_body(
                 )
             }),
     );
-    if let Some(system) = crate::platform::sys::system_accent() {
+    if cfg!(windows) {
+        let system = crate::platform::sys::system_accent().unwrap_or(0x0078d7);
         options.push((
             ("accent-windows", 0),
             t!("settings.accent_windows").into_owned(),
@@ -459,7 +355,23 @@ fn accent_body(
             }
             let pick = pick(move |st| st.accent = accent, held, selected);
             picks.push(Rc::clone(&pick.0));
-            look_tile(id, label, selected, frame, preview, &pick)
+            let face = if accent == Accent::Windows {
+                let square = || div().size(theme::scaled_px(7.)).bg(preview);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(1.))
+                    .bg(theme::wash())
+                    .children(
+                        (0..2).map(|_| div().flex().gap(px(1.)).child(square()).child(square())),
+                    )
+            } else {
+                div().size_full().bg(preview)
+            };
+            swatch(id, label, selected, face.into_any_element(), &pick)
         })
         .collect();
     let tiles = radio_group(
@@ -469,85 +381,295 @@ fn accent_body(
         picks,
         at,
         tiles,
-    );
-    // A short code beside the swatches: a field at a small button's height and text size.
-    let code = crate::components::field(input, window, cx)
-        .debug_selector(|| "accent-code".to_owned())
-        .w(crate::theme::scaled_px(96.))
-        .h(theme::h_ctl_sm())
-        .text_size(theme::fs_12());
-    div()
+    )
+    .gap(theme::s_4());
+    stacked_card(
+        "accent",
+        Icon::Accent,
+        t!("settings.accent"),
+        Some(t!("settings.accent_desc")),
+        swatch_controls(
+            tiles,
+            picker_button(ColorTarget::Accent, accent_color(current), cx),
+        ),
+    )
+}
+
+fn stacked_card(
+    id: &'static str,
+    icon: Icon,
+    title: Cow<'static, str>,
+    desc: Option<Cow<'static, str>>,
+    control: AnyElement,
+) -> AnyElement {
+    let lit = super::search::note(&title, desc.as_deref());
+    let spoken = desc.as_ref().map(|d| SharedString::from(d.to_string()));
+    let card = div()
+        .debug_selector(move || id.to_owned())
+        .px(theme::s_16())
+        .py(theme::s_12())
         .flex()
         .flex_col()
-        .gap(theme::s_16())
-        .child(tiles)
+        .gap(theme::s_12())
+        .when(crate::a11y::active(), |d| {
+            d.child(crate::a11y::described_scope(
+                title.to_string().into(),
+                spoken,
+            ))
+        })
         .child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .gap(theme::s_12())
-                .child(
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_muted())
-                        .child(t!("settings.custom").into_owned()),
-                )
-                .child(hue_strip())
-                .child(code)
-                .child(text_button(
-                    "reset-accent",
-                    t!("settings.reset_accent"),
-                    |_, _, cx| {
-                        set(cx, |settings| settings.accent = Accent::default());
-                    },
+                .gap(theme::s_16())
+                .child(row_icon(icon, theme::text_muted()))
+                .child(super::rows::row_text(
+                    title.into_owned().into(),
+                    desc.map(super::rows::row_desc),
                 )),
         )
+        .child(control)
+        .when(crate::a11y::active(), |d| {
+            d.child(crate::a11y::end_label_scope())
+        });
+    super::search::light(card, lit)
+}
+
+fn swatch_controls(tiles: impl IntoElement, button: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(theme::s_8())
+        .child(tiles)
+        .child(button)
         .into_any_element()
 }
 
-/// Background tint options: neutral gray, follow accent, and a preview tile per swatch.
-fn tint_body(s: &Settings, focus: &FocusHandle, held: Held) -> AnyElement {
-    let accent = theme::signal();
-    let current = s.tint;
-    let surfaces = |color: Option<u32>| (theme::tint_preview(color), theme::paper_preview(color));
-    let mut options = vec![
-        (t!("tint.none").into_owned(), Tint::None, surfaces(None)),
-        (
-            t!("tint.accent").into_owned(),
-            Tint::Accent,
-            surfaces(Some(accent_color(s.accent))),
-        ),
-        // The sidebar and top bar as the file list, for whoever reads best on it (#576).
-        (
-            t!("tint.paper").into_owned(),
-            Tint::Paper,
-            (theme::paper_preview(None), theme::paper_preview(None)),
-        ),
-    ];
-    options.extend(theme::ACCENT_PRESETS.iter().map(|&(name, color)| {
-        (
-            accent_name(name).into_owned(),
-            Tint::Color(color),
-            surfaces(Some(color)),
-        )
-    }));
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ColorTarget {
+    Accent,
+    Tint,
+}
+impl ColorTarget {
+    fn title(self) -> Cow<'static, str> {
+        match self {
+            Self::Accent => t!("settings.accent"),
+            Self::Tint => t!("settings.tint"),
+        }
+    }
+}
+fn picker_button(target: ColorTarget, rgb: u32, cx: &Context<SettingsPanel>) -> AnyElement {
+    text_button(
+        if target == ColorTarget::Accent {
+            "custom-accent"
+        } else {
+            "custom-tint"
+        },
+        t!("settings.view_colors"),
+        cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.accent_closing = None;
+            this.picker_target = target;
+            this.custom_accent = Some(PickerColor::from_rgb(rgb));
+            this.accent_input
+                .update(cx, |input, cx| input.set_text(Accent::hex(rgb), cx));
+            window.focus(&this.accent_input.focus_handle(cx), cx);
+            cx.notify();
+        }),
+    )
+}
+
+fn tint_color(s: &Settings) -> u32 {
+    match s.tint {
+        Tint::Color(c) => c,
+        Tint::Paper => u32::from(theme::paper_preview(None)) >> 8,
+        Tint::None => u32::from(theme::tint_preview(None)) >> 8,
+        Tint::Accent => accent_color(s.accent),
+    }
+}
+
+fn tint_card(
+    s: &Settings,
+    page: &SettingsPanel,
+    window: &Window,
+    cx: &mut Context<SettingsPanel>,
+) -> AnyElement {
+    let focus = &page.radios[2];
+    let held = (
+        focus.is_focused(window),
+        focus.is_focused(window) && window.last_input_was_keyboard(),
+    );
     let mut picks = Vec::new();
     let mut at = None;
-    let tiles = options
+    let tiles = tint_options(s.tint)
         .into_iter()
         .enumerate()
-        .map(|(ix, (label, tint, look))| {
-            let selected = current == tint;
+        .map(|(ix, (tint, label))| {
+            let selected = tint == s.tint;
             if selected {
                 at = Some(ix);
             }
             let pick = pick(move |st| st.tint = tint, held, selected);
             picks.push(Rc::clone(&pick.0));
-            look_tile(("tint", ix), label, selected, look, accent, &pick)
+            let face = match tint {
+                Tint::Color(color) => div().size_full().bg(gpui::rgb(color)),
+                _ => {
+                    let (icon, base, ink) = match tint {
+                        Tint::None => (Icon::Close, theme::tint_preview(None), theme::text_muted()),
+                        Tint::Accent => (Icon::Accent, theme::wash(), theme::signal()),
+                        _ => (
+                            Icon::Window,
+                            theme::paper_preview(None),
+                            theme::text_muted(),
+                        ),
+                    };
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(base)
+                        .child(
+                            svg()
+                                .path(icon.path())
+                                .size(theme::icon_sm())
+                                .text_color(ink),
+                        )
+                }
+            };
+            swatch(
+                ("tint", ix),
+                label.into_owned(),
+                selected,
+                face.into_any_element(),
+                &pick,
+            )
         })
         .collect();
-    radio_group("tint-tiles", t!("settings.tint"), focus, picks, at, tiles).into_any_element()
+    let tiles =
+        radio_group("tint-tiles", t!("settings.tint"), focus, picks, at, tiles).gap(theme::s_4());
+    let value = s.tint_strength.min(100);
+    let strength_label = t!("settings.tint_strength");
+    let strength_match = super::search::note(&strength_label, None);
+    let controls = div()
+        .flex()
+        .flex_col()
+        .gap(theme::s_12())
+        .child(swatch_controls(
+            tiles,
+            picker_button(ColorTarget::Tint, tint_color(s), cx),
+        ))
+        .child(super::search::light(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::s_8())
+                .child(strength_label.into_owned())
+                .child(percent_slider(
+                    "tint-strength",
+                    t!("settings.tint_strength"),
+                    value,
+                    Rc::clone(&page.tint_slider_drag),
+                    |value, cx| set(cx, |st| st.tint_strength = value),
+                ))
+                .child(format!("{value}%")),
+            strength_match,
+        ));
+    stacked_card(
+        "tint-card",
+        Icon::Palette,
+        t!("settings.tint"),
+        None,
+        controls.into_any_element(),
+    )
+}
+
+pub(super) fn accent_dialog(
+    panel: &SettingsPanel,
+    window: &Window,
+    cx: &mut Context<SettingsPanel>,
+) -> Option<AnyElement> {
+    panel
+        .custom_accent
+        .or_else(|| panel.accent_closing.as_ref().map(|g| g.value))
+        .map(|color| {
+            let leaving = panel
+                .accent_closing
+                .as_ref()
+                .map(|g| g.id("color-picker-exit"));
+            let code = if leaving.is_some() {
+                crate::components::field_frame(false).child(format!("#{:06X}", color.rgb()))
+            } else {
+                crate::components::field(&panel.accent_input, window, cx)
+            }
+            .debug_selector(|| "accent-code".to_owned())
+            .w(theme::scaled_px(96.))
+            .h(theme::h_ctl_sm())
+            .text_size(theme::fs_12());
+
+            crate::components::Dialog::new("accent-picker", panel.picker_target.title())
+                .leaving(leaving)
+                .focus_scope(&panel.accent_picker_focus)
+                .on_dismiss(cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                    this.close_accent(window, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_12())
+                        .child(color_surface(color, false, cx))
+                        .child(color_surface(color, true, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(theme::s_8())
+                                .child(
+                                    div()
+                                        .w(theme::scaled_px(64.))
+                                        .h(theme::h_ctl_sm())
+                                        .rounded(theme::r_4())
+                                        .border_1()
+                                        .border_color(theme::line())
+                                        .bg(gpui::rgb(color.rgb())),
+                                )
+                                .child("HEX")
+                                .child(code),
+                        ),
+                )
+                .buttons(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(theme::s_8())
+                        .child(text_button(
+                            "cancel-accent",
+                            t!("confirm.cancel"),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_accent(window, cx)
+                            }),
+                        ))
+                        .child(
+                            crate::components::Button::new(
+                                "close-accent",
+                                t!("settings.layout_done").into_owned(),
+                            )
+                            .variant(crate::components::ButtonVariant::Primary)
+                            .key_stop()
+                            .disabled(
+                                Accent::parse_hex(&panel.accent_input.read(cx).committed_text())
+                                    .is_none(),
+                            )
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, window, cx| this.apply_accent(window, cx),
+                            )),
+                        ),
+                )
+                .into_any_element()
+        })
 }
 
 /// Font: every installed font, with the default first.
@@ -854,7 +976,13 @@ fn background_body(
                         .flex()
                         .items_center()
                         .gap(theme::s_12())
-                        .child(opacity_slider(opacity, Rc::clone(&page.slider_drag)))
+                        .child(percent_slider(
+                            "backdrop-opacity",
+                            t!("settings.background_opacity"),
+                            opacity,
+                            Rc::clone(&page.slider_drag),
+                            set_backdrop_opacity,
+                        ))
                         .child(
                             div()
                                 .w(crate::theme::scaled_px(40.))
@@ -881,25 +1009,29 @@ fn background_body(
 
 /// Opacity slider, 0 to 100 %. Press anywhere on it to jump there, drag to adjust; the setting
 /// (and the list behind) follows while dragging.
-fn opacity_slider(value: u8, dragging: std::rc::Rc<std::cell::Cell<bool>>) -> AnyElement {
+fn percent_slider(
+    id: &'static str,
+    label: Cow<'static, str>,
+    value: u8,
+    dragging: Rc<std::cell::Cell<bool>>,
+    update: fn(u8, &mut App),
+) -> AnyElement {
     let value = value.min(100);
     let track = crate::slider::slider(
         f32::from(value) / 100.,
         dragging,
         // 0 to 1 in, 0 to 100 out: the cast can't truncate.
-        std::rc::Rc::new(|fraction: f32, _: &mut Window, cx: &mut App| {
-            set_backdrop_opacity((fraction * 100.).round() as u8, cx);
+        std::rc::Rc::new(move |fraction: f32, _: &mut Window, cx: &mut App| {
+            update((fraction * 100.).round() as u8, cx);
         }),
     )
     .w(slider_w());
     // A tab stop of its own: Left and Right move it by 5, Page Up and Page Down by 20, Home and
     // End to either end, as a Windows slider (#322).
     div()
-        .id("backdrop-opacity")
-        .a11y(
-            gpui::Role::Slider,
-            t!("settings.background_opacity").into_owned(),
-        )
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .a11y(gpui::Role::Slider, label.into_owned())
         .a11y_node(move |node| {
             node.set_numeric_value(f64::from(value));
             node.set_min_numeric_value(0.);
@@ -922,7 +1054,7 @@ fn opacity_slider(value: u8, dragging: std::rc::Rc<std::cell::Cell<bool>>) -> An
                 _ => return,
             };
             cx.stop_propagation();
-            set_backdrop_opacity(to, cx);
+            update(to, cx);
         })
         .child(track)
         .into_any_element()
@@ -954,25 +1086,144 @@ fn accent_name(name: &str) -> Cow<'static, str> {
     }
 }
 
-/// Hue strip: 36 cells, click to pick that hue.
-fn hue_strip() -> impl IntoElement {
+fn color_surface(
+    color: PickerColor,
+    brightness: bool,
+    cx: &Context<SettingsPanel>,
+) -> impl IntoElement {
+    use gpui::{canvas, linear_color_stop, linear_gradient, relative};
+    let bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+    let measured = Rc::clone(&bounds);
+    let pick = move |panel: &mut SettingsPanel,
+                     point: gpui::Point<gpui::Pixels>,
+                     cx: &mut Context<SettingsPanel>| {
+        let rect: gpui::Bounds<gpui::Pixels> = bounds.get();
+        if rect.size.width <= px(0.) || rect.size.height <= px(0.) {
+            return;
+        }
+        let x = ((point.x - rect.origin.x) / rect.size.width).clamp(0., 1.);
+        let y = ((point.y - rect.origin.y) / rect.size.height).clamp(0., 1.);
+        let Some(mut current) = panel.custom_accent else {
+            return;
+        };
+        if brightness {
+            current.value = x;
+        } else {
+            current.hue = x;
+            current.saturation = 1. - y;
+        }
+        panel.custom_accent = Some(current);
+        panel.accent_input.update(cx, |input, cx| {
+            input.set_text(Accent::hex(current.rgb()), cx)
+        });
+        cx.notify();
+    };
+    let down = pick.clone();
+    let gradient = |angle, from, to| {
+        linear_gradient(
+            angle,
+            linear_color_stop(from, 0.),
+            linear_color_stop(to, 1.),
+        )
+    };
+    let id = if brightness {
+        "accent-brightness"
+    } else {
+        "accent-spectrum"
+    };
     div()
-        .flex()
-        .rounded(theme::R_FULL)
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .relative()
+        .w_full()
+        .h(if brightness {
+            theme::s_16()
+        } else {
+            theme::scaled_px(168.)
+        })
+        .rounded(theme::r_4())
         .overflow_hidden()
-        .children((0..HUE_STEPS).map(|ix| {
-            let color = theme::accent_from_hue(ix as f32 * HUE_STEP);
+        .flex()
+        .when(brightness, |d| {
+            d.bg(gradient(
+                90.,
+                gpui::black(),
+                gpui::rgb(PickerColor { value: 1., ..color }.rgb()).into(),
+            ))
+        })
+        .when(!brightness, |d| {
+            d.children((0..6).map(|ix| {
+                div().flex_1().h_full().bg(gradient(
+                    90.,
+                    PickerColor::hue_stop(ix as f32 / 6.),
+                    PickerColor::hue_stop((ix + 1) as f32 / 6.),
+                ))
+            }))
+            .child(div().absolute().inset_0().bg(gradient(
+                180.,
+                gpui::white().opacity(0.),
+                gpui::white(),
+            )))
+        })
+        .child(
             div()
-                .id(("accent-hue", ix))
-                .w(crate::theme::scaled_px(8.))
-                .h(crate::theme::scaled_px(16.))
-                .bg(theme::accent_preview(color))
-                .cursor_pointer()
-                .on_click(move |_, _, cx| set(cx, |s| s.accent = Accent::Color(color)))
+                .absolute()
+                .left(relative(if brightness { color.value } else { color.hue }))
+                .top(relative(if brightness {
+                    0.5
+                } else {
+                    1. - color.saturation
+                }))
+                .ml(-theme::s_6())
+                .mt(-theme::s_6())
+                .size(theme::s_12())
+                .rounded(theme::R_FULL)
+                .border_2()
+                .border_color(gpui::white())
+                .shadow(theme::elev_2()),
+        )
+        .child(
+            canvas(move |rect, _, _| measured.set(rect), |_, (), _, _| {})
+                .absolute()
+                .inset_0()
+                .size_full(),
+        )
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |panel, e: &gpui::MouseDownEvent, _, cx| down(panel, e.position, cx)),
+        )
+        .on_mouse_move(cx.listener(move |panel, e: &gpui::MouseMoveEvent, _, cx| {
+            if e.pressed_button == Some(gpui::MouseButton::Left) {
+                pick(panel, e.position, cx);
+            }
         }))
 }
 
 impl SettingsPanel {
+    fn apply_accent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rgb) = Accent::parse_hex(&self.accent_input.read(cx).committed_text()) else {
+            return;
+        };
+        let target = self.picker_target;
+        set(cx, |settings| match target {
+            ColorTarget::Accent if accent_color(settings.accent) != rgb => {
+                settings.accent = Accent::Color(rgb)
+            }
+            ColorTarget::Tint if tint_color(settings) != rgb => settings.tint = Tint::Color(rgb),
+            _ => {}
+        });
+        self.close_accent(window, cx);
+    }
+    pub(super) fn close_accent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(color) = self.custom_accent.take() else {
+            return;
+        };
+        crate::motion::Leaving::start(self, color, |panel| &mut panel.accent_closing, cx);
+        window.focus(&self.focus, cx);
+        self.sync_accent_input(window, cx);
+        cx.notify();
+    }
+
     /// Decodes the background image card's thumbnail on a background thread whenever the image
     /// changes (Browse, the path field, the image context menu).
     pub(super) fn sync_backdrop_thumb(&mut self, cx: &mut Context<Self>) {
@@ -1032,7 +1283,7 @@ impl SettingsPanel {
         .detach();
     }
 
-    /// Hex input: a full six-digit value applies as soon as it is typed or pasted. Enter and Esc return to the page.
+    /// A complete hex code updates the draft. Enter confirms it and Escape discards it.
     pub(super) fn on_accent_input(
         &mut self,
         input: &Entity<TextInput>,
@@ -1040,21 +1291,23 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.custom_accent.is_none() {
+            return;
+        }
         let text = input.read(cx).committed_text();
         // While typing only accept six digits, otherwise the third digit would apply as #RGB. Shorthand needs Enter.
         let complete = text.trim().trim_start_matches('#').len() == 6;
         if (complete || *event == InputEvent::Confirm)
             && let Some(color) = Accent::parse_hex(&text)
         {
-            set(cx, |s| {
-                if accent_color(s.accent) != color {
-                    s.accent = Accent::Color(color);
-                }
-            });
+            self.custom_accent = Some(PickerColor::from_rgb(color));
         }
-        if matches!(event, InputEvent::Confirm | InputEvent::Cancel) {
-            window.focus(&self.focus, cx);
-            self.sync_accent_input(window, cx);
+        cx.notify();
+        if *event == InputEvent::Confirm && Accent::parse_hex(&text).is_some() {
+            self.apply_accent(window, cx);
+        }
+        if *event == InputEvent::Cancel {
+            self.close_accent(window, cx);
         }
     }
 
@@ -1100,7 +1353,7 @@ impl SettingsPanel {
             });
         }
         let input = self.accent_input.clone();
-        if input.focus_handle(cx).is_focused(window) {
+        if self.custom_accent.is_some() || input.focus_handle(cx).is_focused(window) {
             return;
         }
         let text = Accent::hex(accent_color(

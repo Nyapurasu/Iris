@@ -68,7 +68,16 @@ fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
             .is_some_and(|p| p.entry.name.as_ref() == "b.txt")
     });
     cx.simulate_keystrokes("right");
-    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["b.txt"]);
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.pdf"]);
+    assert_eq!(
+        view.update(cx, |v, cx| v
+            .preview
+            .read(cx)
+            .shown()
+            .map(|p| p.entry.name.clone()))
+            .as_deref(),
+        Some("b.txt")
+    );
     cx.simulate_keystrokes("up");
     wait_page(cx, &view, 0);
     assert_eq!(

@@ -97,9 +97,8 @@ impl Checkbox {
 /// The box itself, following the pointer on the check box (its `group`) while it can be used.
 /// One that can't is gray rather than faded: under Mica a faded accent lets the desktop show
 /// through.
-fn check_box(state: CheckState, group: Option<SharedString>) -> Stateful<Div> {
+fn check_box(mark_state: CheckState, fraction: f32, group: Option<SharedString>) -> Stateful<Div> {
     let enabled = group.is_some();
-    let filled = state != CheckState::Unchecked;
     let (fill, mark) = if enabled {
         (theme::signal(), theme::on_signal())
     } else {
@@ -115,24 +114,18 @@ fn check_box(state: CheckState, group: Option<SharedString>) -> Stateful<Div> {
         .justify_center()
         .rounded(theme::r_4())
         .border_1()
-        .map(|d| match state {
-            CheckState::Unchecked => d.border_color(if enabled {
-                theme::line_strong()
-            } else {
-                theme::line()
-            }),
-            // The gray fill is translucent: no border over it, which would darken its edge.
-            CheckState::Checked | CheckState::Mixed => {
-                d.bg(fill).border_color(if enabled { fill } else { theme::clear() })
-            }
-        })
-        .map(|d| match state {
+        .bg(gpui::Rgba { a: fill.a * fraction, ..fill })
+        .border_color(theme::blend(
+            if enabled { theme::line_strong() } else { theme::line() },
+            if enabled { fill } else { theme::clear() }, fraction,
+        ))
+        .map(|d| match mark_state {
             CheckState::Unchecked => d,
             CheckState::Checked => d.child(
                 svg()
                     .path(Icon::Check.path())
                     .size(theme::icon_sm())
-                    .text_color(mark),
+                    .text_color(mark).opacity(fraction),
             ),
             // A short bar, as the file list's select-all box draws it.
             CheckState::Mixed => d.child(
@@ -140,23 +133,14 @@ fn check_box(state: CheckState, group: Option<SharedString>) -> Stateful<Div> {
                     .w(theme::scaled_px(8.))
                     .h(px(2.))
                     .rounded(px(1.))
-                    .bg(mark),
+                    .bg(mark).opacity(fraction),
             ),
         })
         .when_some(group, |d, group| {
-            let (hover, pressed) = if filled {
-                (theme::accent_hover(), theme::accent_pressed())
-            } else {
-                (theme::wash(), theme::wash_strong())
-            };
-            d.group_hover(group.clone(), move |s| {
-                let s = s.bg(hover);
-                if filled { s.border_color(hover) } else { s }
-            })
-            .group_active(group, move |s| {
-                let s = s.bg(pressed);
-                if filled { s.border_color(pressed) } else { s }
-            })
+            let hover = theme::blend(theme::wash(), theme::accent_hover(), fraction);
+            let pressed = theme::blend(theme::wash_strong(), theme::accent_pressed(), fraction);
+            d.group_hover(group.clone(), move |s| s.bg(hover).border_color(theme::blend(theme::line_strong(), hover, fraction)))
+                .group_active(group, move |s| s.bg(pressed).border_color(theme::blend(theme::line_strong(), pressed, fraction)))
         })
 }
 
@@ -173,7 +157,7 @@ impl ParentElement for Checkbox {
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             label,
@@ -184,6 +168,26 @@ impl RenderOnce for Checkbox {
             children,
             refine,
         } = self;
+        let filled = state != CheckState::Unchecked;
+        let (mark, fraction) = if crate::motion::enabled() {
+            let now = cx.background_executor().now();
+            let memory = window.use_keyed_state(id.clone(), cx, |_, _| {
+                (crate::motion::Reveal::settled(filled), state)
+            });
+            memory.update(cx, |(reveal, mark), _| {
+                reveal.set(filled, now);
+                let fraction = reveal.fraction(now);
+                if filled || fraction == 0. {
+                    *mark = state;
+                }
+                if (fraction - f32::from(filled)).abs() > f32::EPSILON {
+                    window.request_animation_frame();
+                }
+                (*mark, fraction)
+            })
+        } else {
+            (state, f32::from(filled))
+        };
         let enabled = !disabled;
         let selector = id.to_string();
         let group = enabled.then(|| SharedString::from(format!("checkbox-{selector}")));
@@ -203,7 +207,7 @@ impl RenderOnce for Checkbox {
             .items_center()
             .gap(theme::s_8())
             .when(disabled, |d| d.text_color(theme::text_disabled()))
-            .child(check_box(state, group))
+            .child(check_box(mark, fraction, group))
             .map(|d| {
                 if children.is_empty() {
                     d.child(label)
@@ -254,6 +258,20 @@ mod tests {
         assert!(on.get());
         click(cx, "remember");
         assert!(!on.get());
+    }
+
+    #[gpui::test]
+    fn clicks_take_effect_during_the_check_animation(cx: &mut TestAppContext) {
+        crate::motion::force_for_test(true);
+        let on = Rc::new(Cell::new(false));
+        let cx = open(cx, remember(&on, false));
+        click(cx, "remember");
+        assert!(on.get());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(30));
+        click(cx, "remember");
+        assert!(!on.get());
+        crate::motion::force_for_test(false);
     }
 
     #[gpui::test]

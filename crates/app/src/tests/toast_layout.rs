@@ -1,6 +1,6 @@
 //! GPUI tests for how a toast lays out its message and buttons: a message too long to sit beside
 //! its buttons gets the toast's whole width with the buttons on a line below, and a short notice
-//! keeps its buttons beside it on one line; a progress toast keeps its text on one line.
+//! keeps its buttons beside it on one line. It also checks consecutive transfer progress.
 
 use gpui::{Bounds, Pixels, px};
 
@@ -62,44 +62,63 @@ fn a_long_error_gets_the_whole_width_and_a_short_notice_stays_on_one_line(cx: &m
     );
 }
 
-/// A progress toast keeps its text on one line, ending in "…" when it is too long to sit beside
-/// Cancel, so the icon, the text and Cancel share one middle (#403). It used to wrap to two lines
-/// with the icon and Cancel off the text.
+/// Another paste on the same drive stays queued behind the copy already doing work.
 #[gpui::test]
-fn the_progress_toast_keeps_its_text_on_one_line(cx: &mut TestAppContext) {
+fn a_second_paste_keeps_the_active_copy_in_the_toast(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering;
     let shell = Arc::new(FakeShell::default());
     let release = super::quiet_toasts::hold_operations(&shell);
     let (view, cx) = super::quiet_toasts::start_paste(cx, &shell);
-    // A count this long doesn't fit beside Cancel.
-    view.update(cx, |v, cx| {
-        let (progress, _) = v
-            .running
-            .progress
-            .as_ref()
-            .expect("the paste reports progress");
-        progress.done.store(10u64.pow(18), Ordering::Relaxed);
-        cx.notify();
+    let first = view.update(cx, |v, _| {
+        let (progress, _, _) = v.running.toast_progress().expect("the first paste");
+        progress.work_total.store(100, Ordering::Relaxed);
+        progress.work_done.store(25, Ordering::Relaxed);
+        Arc::clone(progress)
+    });
+    cx.simulate_keystrokes("ctrl-v");
+    wait_until(cx, &view, "second paste registered", |v| {
+        v.running.count() == 2
+    });
+    let second = cx.update(|_, cx| {
+        Arc::clone(
+            &crate::op_center::OpCenter::jobs(cx)
+                .last()
+                .unwrap()
+                .progress,
+        )
+    });
+    wait_shell("second paste queued", || {
+        second.queued.load(Ordering::Relaxed)
+    });
+
+    view.update(cx, |v, _| {
+        let (progress, _, queue) = v.running.toast_progress().unwrap();
+        assert!(Arc::ptr_eq(progress, &first));
+        assert_eq!(queue, Some((1, 2)));
     });
     cx.executor()
         .advance_clock(crate::op_center::TOAST_DELAY + std::time::Duration::from_millis(50));
     cx.run_until_parked();
-
-    let text = bounds(cx, "toast-ops-text");
-    let cancel = bounds(cx, "toast-ops-action-0");
+    assert!(cx.debug_bounds("toast-ops-text").is_some());
+    assert!(cx.debug_bounds("search-index-footer").is_none());
+    let status = cx.update(|_, cx| {
+        let job = crate::op_center::OpCenter::jobs(cx).first().unwrap();
+        job.transfer_detail(Some((1, 2))).unwrap()
+    });
     assert!(
-        text.size.height < cancel.size.height * 2.,
-        "one line: {text:?} / {cancel:?}"
+        status.contains("1/2") && status.contains("a.txt") && status.contains("25%"),
+        "{status}"
     );
-    assert!(
-        text.right() <= cancel.left(),
-        "Cancel beside the text: {text:?} / {cancel:?}"
-    );
-    assert!(
-        (text.center().y - cancel.center().y).abs() <= px(0.5),
-        "the text and Cancel on one middle: {text:?} / {cancel:?}"
-    );
-
     release.send(()).unwrap();
-    wait_until(cx, &view, "copy done", |v| v.running.count() == 0);
+    wait_shell("second paste started", || shell.ops().len() == 2);
+    wait_until(cx, &view, "first paste finished", |v| {
+        v.running.count() == 1
+    });
+    view.update(cx, |v, _| {
+        let (progress, _, queue) = v.running.toast_progress().unwrap();
+        assert!(Arc::ptr_eq(progress, &second));
+        assert_eq!(queue, Some((2, 2)));
+    });
+    release.send(()).unwrap();
+    wait_until(cx, &view, "both copies done", |v| v.running.count() == 0);
 }

@@ -1012,6 +1012,10 @@ impl Plan {
         progress.work_done.store(0, Ordering::Relaxed);
         progress.work_in_bytes.store(true, Ordering::Relaxed);
         progress.work_total.store(self.work(), Ordering::Relaxed);
+        progress.transfer_done.store(0, Ordering::Relaxed);
+        progress
+            .transfer_total
+            .store(self.files.len() as u64, Ordering::Relaxed);
         for level in self.levels() {
             parallel(&level, threads, |&at| self.make_folder(at, &state));
         }
@@ -1076,6 +1080,9 @@ impl Plan {
         };
         let copied = copy_one(&src, &dst, file.size, self.compress, &chunks);
         let left = file.size.saturating_sub(chunks.sent.get());
+        if !state.cancelled() {
+            state.progress.transfer_done.fetch_add(1, Ordering::Relaxed);
+        }
         match copied {
             Ok(()) => {
                 state.progress.bytes.fetch_add(left, Ordering::Relaxed);

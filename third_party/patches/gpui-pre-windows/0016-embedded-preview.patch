@@ -1,8 +1,8 @@
 diff --git a/src/window.rs b/src/window.rs
-index 7b74dc7..8890201 100644
+index f7256ce2ba0f26d602f4ca93b74e6c1ddc510d2e..b53f59418d04776303b2dcfe1cc52adfaf2e81d0 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -515,6 +515,25 @@ impl WindowsWindow {
+@@ -519,6 +519,25 @@ impl WindowsWindow {
              }
              _ => None,
          };
@@ -28,7 +28,7 @@ index 7b74dc7..8890201 100644
  
          let WindowCreationInfo {
              icon,
-@@ -560,7 +579,9 @@ impl WindowsWindow {
+@@ -564,7 +583,9 @@ impl WindowsWindow {
                  .unwrap_or(""),
          );
  
@@ -39,7 +39,7 @@ index 7b74dc7..8890201 100644
              // Owned by its parent, so it stays above it without being topmost over other
              // programs; no taskbar button or Alt+Tab entry; never activated.
              (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP)
-@@ -590,6 +611,11 @@ impl WindowsWindow {
+@@ -594,6 +615,11 @@ impl WindowsWindow {
          }
  
          let hinstance = get_module_handle();
@@ -51,7 +51,7 @@ index 7b74dc7..8890201 100644
          let popup_display = popup.map(|(_, rect)| {
              let corner = POINT {
                  x: rect.left,
-@@ -598,7 +624,7 @@ impl WindowsWindow {
+@@ -602,7 +628,7 @@ impl WindowsWindow {
              let monitor = unsafe { MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST) };
              WindowsDisplay::display_id_for_monitor(monitor)
          });
@@ -60,7 +60,7 @@ index 7b74dc7..8890201 100644
              WindowsDisplay::new(display_id)
          } else {
              None
-@@ -611,9 +637,9 @@ impl WindowsWindow {
+@@ -615,9 +641,9 @@ impl WindowsWindow {
              handle,
              hide_title_bar,
              display,
@@ -73,7 +73,7 @@ index 7b74dc7..8890201 100644
              min_size: params.window_min_size,
              executor,
              current_cursor,
-@@ -629,11 +655,12 @@ impl WindowsWindow {
+@@ -633,11 +659,12 @@ impl WindowsWindow {
              draw_coordinator,
              vsync_wake,
              parent_hwnd,
@@ -89,7 +89,7 @@ index 7b74dc7..8890201 100644
                  rect.left,
                  rect.top,
                  rect.right - rect.left,
-@@ -643,7 +670,7 @@ impl WindowsWindow {
+@@ -647,7 +674,7 @@ impl WindowsWindow {
              // DPI. Made at `CW_USEDEFAULT` it would start on the primary monitor and, moved by
              // `SetWindowPlacement` to one with another scale, take `WM_DPICHANGED`'s suggested
              // rectangle on top of the size already converted for that monitor: scaled twice.
@@ -98,7 +98,7 @@ index 7b74dc7..8890201 100644
                  let bounds = if display.check_given_bounds(params.bounds) {
                      params.bounds
                  } else {
-@@ -658,7 +685,7 @@ impl WindowsWindow {
+@@ -662,7 +689,7 @@ impl WindowsWindow {
                  )
              }
          };
@@ -107,7 +107,7 @@ index 7b74dc7..8890201 100644
          let class_name = window_class_for(&params.kind);
          let creation_result = unsafe {
              CreateWindowExW(
-@@ -683,12 +710,14 @@ impl WindowsWindow {
+@@ -687,12 +714,14 @@ impl WindowsWindow {
          let hwnd = creation_result?;
          let this = this.unwrap();
  

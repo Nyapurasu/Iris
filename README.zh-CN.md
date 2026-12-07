@@ -248,7 +248,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 ## 隐私、致谢与开源协议
 
-Iris **绝不收集或上传遥测数据**。程序仅在打开用户主动访问的网络共享/SFTP/WebDAV，或向 GitHub Releases 检查更新（可在 **设置 → 关于 → 更新** 关闭或配置自定义镜像/代理线路，且强制经过 Minisign 公钥验签）时发生网络通信。
+Iris **绝不收集或上传遥测数据**。程序仅在打开用户主动访问的网络共享/SFTP/WebDAV，或向 GitHub Releases 检查更新（启用自动更新时每次启动检查，可在 **设置 → 关于 → 更新** 关闭或配置自定义镜像/代理线路，且强制经过 Minisign 公钥验签）时发生网络通信。
 
 **名字由来**：Iris 源自希腊神话——她是 Arke 的双胞胎姐妹，两人皆为长着翅膀的信使。
 

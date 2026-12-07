@@ -26,6 +26,7 @@ pub(crate) use menu::{
     ContextMenu as ContextMenuForTest, MenuCommand, MenuEntry as MenuEntryForTest,
 };
 mod batch_rename;
+pub(crate) use batch_rename::BatchOptions;
 mod checks;
 mod cloud;
 mod columns;
@@ -86,10 +87,10 @@ mod view;
 mod viewopts;
 
 pub(crate) use dnd::{
-    Added, DragPreview, DraggedFiles, DraggingOutside, DropPlace, Edges, FileDrag, Look,
-    PendingDragOut, PendingDrop, RightDrag, ScrollAxis, ShelfDrag, TakesDrops, clear_drop_hover,
-    decide_other, edge_scroller, end_list_drag, favorite_leaves_at, hovered_at, list_drag_ended,
-    new_drop_folder, report_nothing, stop_drag, told_highlight,
+    Added, DragPreview, DraggedFiles, DraggingOutside, DropPlace, Look, PendingDragOut,
+    PendingDrop, RightDrag, ScrollAxis, ShelfDrag, TakesDrops, clear_drop_hover, decide_other,
+    edge_scroller, end_list_drag, favorite_leaves_at, hovered_at, list_drag_ended, new_drop_folder,
+    report_nothing, stop_drag, told_highlight,
 };
 #[cfg(test)]
 pub(crate) use dnd::{ListDragStart, decide_for_test, drop_for_test, drop_hover_for_test};
@@ -159,6 +160,7 @@ actions!(
         Escape,
         OpenSelected,
         OpenInNewTab,
+        OpenInSplit,
         /// Alt+Enter: the Properties window for the selection.
         ShowProperties,
         OpenLocation,
@@ -498,6 +500,9 @@ pub(crate) enum ViewMode {
 /// Events handled by the tab strip (`Workspace`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExplorerEvent {
+    OpenInSplit {
+        path: PathBuf,
+    },
     OpenInNewTab {
         path: PathBuf,
         activate: bool,
@@ -602,6 +607,7 @@ pub(crate) enum ExplorerEvent {
 )]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PaneInfo {
+    pub(crate) layout_edit: Option<crate::workspace::edit_layout::ToolbarEdit>,
     pub(crate) gestures_blocked: bool,
     pub(crate) toolbar_at_top: bool,
     /// The tab is split into two panes.
@@ -630,6 +636,7 @@ pub(crate) struct PaneInfo {
 impl Default for PaneInfo {
     fn default() -> Self {
         Self {
+            layout_edit: None,
             gestures_blocked: false,
             toolbar_at_top: false,
             split: false,
@@ -752,27 +759,11 @@ struct Resort {
     sizes: Option<(Gen, u64, u64)>,
 }
 
-/// What the pane row decided on this frame that others act on (#474).
-#[derive(Clone, Copy, Debug, Default)]
+/// Commands moved from this pane's view controls into the toolbar overflow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RowFold {
-    /// The pane row's layout on this frame (`None` before the first).
-    row: Option<fold::RowLayout>,
-    /// The context menu being made was opened from "⋯": it gets what the row folded into it.
-    menu_from_more: bool,
-}
-
-impl RowFold {
-    /// The pane row folded Sort into "⋯".
-    #[cfg(test)]
-    pub(crate) fn sort_in_more(&self) -> bool {
-        self.row.is_some_and(|row| row.sort_folded())
-    }
-
-    /// The pane row folded synchronized browsing and compare into "⋯".
-    #[cfg(test)]
-    pub(crate) fn toggles_in_more(&self) -> bool {
-        self.row.is_some_and(|row| row.toggles_folded())
-    }
+    pub(crate) sort: bool,
+    pub(crate) sync: bool,
 }
 
 pub(crate) struct Explorer {
@@ -876,6 +867,8 @@ pub(crate) struct Explorer {
     pub(crate) renaming: Option<ops::Renaming>,
     /// PowerRename-style batch rename modal dialog when renaming multiple files.
     pub(crate) batch_rename: Option<batch_rename::BatchRenameDialog>,
+    pub(crate) batch_rename_closing:
+        Option<crate::motion::Leaving<batch_rename::BatchRenameDialog>>,
     /// A rename sent and not finished yet, and whether the item was opened meanwhile
     /// (`ops.rs`).
     rename_in_flight: Option<ops::RenameInFlight>,
@@ -913,6 +906,7 @@ pub(crate) struct Explorer {
     pub(crate) view_cue: crate::motion::Cue,
     /// Space-bar Quick Look, open or fading out (`preview.rs` keeps it).
     pub(crate) quick_look: preview::QuickLook,
+    external_look: preview::ExternalLook,
     /// Tests: how many times the pane rendered (a playing video's frames must not add to it).
     #[cfg(test)]
     pub(crate) renders: u64,
@@ -1020,7 +1014,7 @@ impl DisplayPrefs {
     fn new(settings: &crate::settings::Settings) -> Self {
         Self {
             show_extensions: settings.show_extensions,
-            show_checkboxes: settings.show_checkboxes,
+            show_checkboxes: settings.item_checkboxes(),
             status_chip: settings.status_chip,
             group_rows: settings.group_rows,
             show_thumbnails: settings.show_thumbnails,
@@ -1124,6 +1118,15 @@ impl Explorer {
         let mut subscriptions = vec![
             cx.subscribe_in(&preview, window, Self::on_preview_event),
             cx.observe(&media, |_, _, cx| cx.notify()),
+            window.observe_window_visibility({
+                let media = media.downgrade();
+                move |visibility, window, cx| {
+                    if !visibility.is_visible() {
+                        let id = window.window_handle().window_id();
+                        let _ = media.update(cx, |media, cx| media.hide_window(id, cx));
+                    }
+                }
+            }),
             cx.observe(&settings, Self::on_settings_changed),
             cx.observe(&folder_views, Self::on_folder_views_changed),
             cx.subscribe_in(&path_input, window, Self::on_path_event),
@@ -1158,7 +1161,7 @@ impl Explorer {
             .is_some_and(|b| b.mode() == crate::bench::BenchMode::ScrollGrid);
         let defaults = {
             let s = &settings.read(cx).settings;
-            (s.default_sort(), s.default_view)
+            (s.default_sort(), s.default_view, s.default_icon_size)
         };
 
         let parts = search_parts::SearchParts::new(&services, &events_tx);
@@ -1219,7 +1222,11 @@ impl Explorer {
             } else {
                 defaults.1
             },
-            icons: icons::IconZoom::default(),
+            icons: {
+                let mut icons = icons::IconZoom::default();
+                icons.size = defaults.2;
+                icons
+            },
             gestures: gestures::Gestures::new(cx),
             view_options: viewopts::ViewOptions::new(),
             sort_options: sortopts::SortOptions::new(),
@@ -1228,6 +1235,7 @@ impl Explorer {
             owner: Self::owner_from(window),
             renaming: None,
             batch_rename: None,
+            batch_rename_closing: None,
             rename_in_flight: None,
             context_menu: menu::Menus::default(),
             archives: menu::Archives::new(),
@@ -1244,6 +1252,7 @@ impl Explorer {
             preview_motion: preview::PreviewPaneMotion::default(),
             view_cue: crate::motion::Cue::default(),
             quick_look: preview::QuickLook::default(),
+            external_look: preview::ExternalLook::default(),
             #[cfg(test)]
             renders: 0,
             confirm_dialog: confirm::ConfirmDialog::new(),
@@ -1366,7 +1375,7 @@ impl Explorer {
         }
         self.display.preview_pane = settings.preview_pane;
         self.display.show_extensions = settings.show_extensions;
-        self.display.show_checkboxes = settings.show_checkboxes;
+        self.display.show_checkboxes = settings.item_checkboxes();
         self.display.status_chip = settings.status_chip;
         if self.display.group_rows != settings.group_rows {
             self.display.group_rows = settings.group_rows;
@@ -1390,8 +1399,12 @@ impl Explorer {
         // defaults follow and tabs changed by hand keep theirs.
         // Folder placement always follows the setting.
         let policy = self.folder_view_settings(settings.remember_folder_views);
-        let defaults = (settings.default_sort(), settings.default_view);
-        if let Some((old_sort, old_view)) = self.folder_view.new_defaults(defaults) {
+        let defaults = (
+            settings.default_sort(),
+            settings.default_view,
+            settings.default_icon_size,
+        );
+        if let Some((old_sort, old_view, old_icons)) = self.folder_view.new_defaults(defaults) {
             use folder_view::DefaultsPolicy;
             let follow_sort = match policy {
                 DefaultsPolicy::Follow => true,
@@ -1411,6 +1424,11 @@ impl Explorer {
             }
             if follow_view && defaults.1 != self.view_mode {
                 self.set_view_mode(defaults.1, cx);
+            }
+            if follow_view
+                && (policy != DefaultsPolicy::FollowUnchanged || self.icons.size == old_icons)
+            {
+                self.set_icon_size(defaults.2);
             }
         }
         let show_hidden = settings.show_hidden;

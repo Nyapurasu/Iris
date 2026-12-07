@@ -41,7 +41,10 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => Icon::TabOpen,
-        A::TogglePin(_) | A::SetRecyclePinned(_) | A::TogglePinTab(_) => Icon::Pin,
+        A::TogglePin(_)
+        | A::SetHomeFilePinned(..)
+        | A::SetRecyclePinned(_)
+        | A::TogglePinTab(_) => Icon::Pin,
         A::MoveToList(_) => Icon::ViewList,
         A::MoveToTiles(_) => Icon::ViewGrid,
         A::RenamePlace(_) | A::RenameFavorite(_) => Icon::Rename,
@@ -86,6 +89,8 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::SetTabLayout(_, false)
         | A::ToggleFollow(false)
         | A::CloseOtherTabs(_)
+        | A::CloseTabsAfter(_)
+        | A::CloseDuplicateTabs
         | A::CloseAllTabs => return None,
     })
 }
@@ -119,6 +124,8 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::DuplicateTab(_) => "dup_tab",
         A::CloseTab(_) => "close_tab",
         A::CloseOtherTabs(_) => "close_others",
+        A::CloseTabsAfter(_) => "close_after",
+        A::CloseDuplicateTabs => "close_dups",
         A::CloseAllTabs => "close_all",
         A::ReopenClosedTab => "reopen_tab",
         A::Unsplit(_) => "unsplit",
@@ -129,6 +136,7 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::WindowClose => "win_close",
         A::OpenSettings => "settings",
         A::MapDrive
+        | A::SetHomeFilePinned(..)
         | A::SetSidebarPeek(_)
         | A::SetTabLayout(..)
         | A::HistoryCurrent
@@ -173,6 +181,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::RevealFile(_)
         | A::ShelfReveal(_) => 0,
         A::TogglePin(_)
+        | A::SetHomeFilePinned(..)
         | A::SetRecyclePinned(_)
         | A::MoveToList(_)
         | A::MoveToTiles(_)
@@ -189,7 +198,12 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::MapDrive => 2,
         A::OpenTerminal(_) | A::OpenInExplorer(_) | A::CopyPath(_) | A::Properties(..) => 3,
         A::TogglePinTab(_) | A::DuplicateTab(_) => 4,
-        A::CloseTab(_) | A::CloseOtherTabs(_) | A::CloseAllTabs | A::ReopenClosedTab => 5,
+        A::CloseTab(_)
+        | A::CloseOtherTabs(_)
+        | A::CloseTabsAfter(_)
+        | A::CloseDuplicateTabs
+        | A::CloseAllTabs
+        | A::ReopenClosedTab => 5,
         A::Unsplit(_) | A::CloseSide(_) => 6,
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
         A::OpenSettings => 8,
@@ -216,13 +230,21 @@ fn is_system_drive(path: &Path) -> bool {
 
 /// The menu of a recent file on Home. "Open file location" goes to it in Iris, as the same row
 /// does for a shortcut in the file list (File Explorer's rows say "Windows File Explorer").
-pub(in crate::workspace) fn file_menu(path: &Path) -> Vec<SidebarRow> {
+pub(in crate::workspace) fn file_menu(path: &Path, pinned: bool) -> Vec<SidebarRow> {
     let path = path.to_path_buf();
     vec![
         row(t!("menu.open"), SidebarAction::OpenFile(path.clone())),
         row(
             t!("menu.open_file_location"),
             SidebarAction::RevealFile(path.clone()),
+        ),
+        row(
+            if pinned {
+                t!("home.unpin_file")
+            } else {
+                t!("home.pin_file")
+            },
+            SidebarAction::SetHomeFilePinned(path.clone(), !pinned),
         ),
         row(t!("menu.copy_path"), SidebarAction::CopyPath(path.clone())),
         row(
@@ -309,17 +331,12 @@ impl Workspace {
         let in_list = settings.pinned.iter().any(|p| p == path);
         if on_tiles && favorite {
             items.push(row(
-                // Home shows the tiles only: there is no list below them there.
-                if at == MenuFor::HomeFavorite {
-                    t!("home.move_to_sidebar_list")
-                } else {
-                    t!("sidebar.move_to_list")
-                },
+                t!("sidebar.show_favorite_only_here"),
                 SidebarAction::MoveToList(place.clone()),
             ));
         } else if in_list && top && settings.tiles(places).len() < FAVORITES_MAX {
             items.push(row(
-                t!("sidebar.move_to_tiles"),
+                t!("sidebar.show_favorite_on_home"),
                 SidebarAction::MoveToTiles(place.clone()),
             ));
         }
@@ -457,9 +474,16 @@ impl Workspace {
     pub(in crate::workspace) fn open_sidebar_menu(
         &mut self,
         position: Point<Pixels>,
-        items: Vec<(SharedString, SidebarAction)>,
+        mut items: Vec<(SharedString, SidebarAction)>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(editor) = &self.layout_editor {
+            for (_, action) in &mut items {
+                if let SidebarAction::ShowSection(section, shown) = action {
+                    *shown = !editor.hidden_sections.contains(section);
+                }
+            }
+        }
         let tabs = self.tab_ids();
         // As a Windows menu: the underlines come with the first key, unless it is set to show
         // them always or the menu was opened from the keyboard (`show_menu_cues`).
@@ -1055,14 +1079,14 @@ impl Workspace {
             ),
         ];
         if tab_layout {
-            items.splice(0..0, Self::tab_layout_choices(cx));
+            items.splice(0..0, self.tab_layout_choices(cx));
         }
         self.open_sidebar_menu(position, items, cx);
     }
 
-    pub(in crate::workspace) fn tab_layout_choices(cx: &App) -> [SidebarRow; 2] {
+    pub(in crate::workspace) fn tab_layout_choices(&self, cx: &App) -> [SidebarRow; 2] {
         use crate::settings::TabLayout;
-        let horizontal = Self::horizontal_tabs(cx);
+        let horizontal = self.tabs_horizontal(cx);
         [
             row(
                 t!("settings.tabs_top"),
@@ -1136,6 +1160,20 @@ impl Workspace {
             items.push((
                 t!("sidebar.close_other_tabs").to_string().into(),
                 SidebarAction::CloseOtherTabs(ix),
+            ));
+        }
+        if self.tabs.iter().skip(ix + 1).any(|t| !t.pinned) {
+            let label = if self.tabs_horizontal(cx) {
+                t!("sidebar.close_tabs_right")
+            } else {
+                t!("sidebar.close_tabs_below")
+            };
+            items.push((label.into_owned().into(), SidebarAction::CloseTabsAfter(ix)));
+        }
+        if !self.duplicate_tabs(cx).is_empty() {
+            items.push((
+                t!("sidebar.close_duplicate_tabs").into_owned().into(),
+                SidebarAction::CloseDuplicateTabs,
             ));
         }
         if self.tabs.iter().any(|t| !t.pinned) && self.tabs.len() > 1 {

@@ -224,7 +224,6 @@ impl Explorer {
         // How the row fits (#388, #474, #528), from the pane's width alone: the path bar keeps
         // its share whatever folder it shows, and collapses levels to fit its box.
         let fold = self.row_layout(false, window);
-        self.row_fold.row = Some(fold);
         // A path bar squeezed narrow (as laid out on the last frame) keeps only the current
         // folder.
         let slot = self.path_bar.slot.get();
@@ -236,8 +235,52 @@ impl Explorer {
         self.toolbar
             .begin(held, held && window.last_input_was_keyboard());
         // Up, the folder's or the selection's actions, the view buttons.
-        let back = self.render_back_button(cx);
-        let info = self.render_fixed_actions(width, cx);
+        use crate::workspace::edit_layout::{ToolbarEdit, ToolbarItem};
+        let edit = self.pane.layout_edit.clone();
+        let navigation = if virtual_page && edit.is_none() {
+            ToolbarItem::NAVIGATION.to_vec()
+        } else {
+            ToolbarItem::visible(
+                &crate::settings::SettingsStore::global(cx).read(cx).settings,
+                edit.as_ref(),
+                &ToolbarItem::NAVIGATION,
+            )
+        };
+        let path = if let Some(edit) = &edit {
+            edit.path_slot(path)
+        } else {
+            path
+        };
+        let mut refresh = refresh;
+        let navigation: Vec<_> = navigation
+            .into_iter()
+            .filter_map(|item| {
+                let button = match item {
+                    ToolbarItem::Back => Some(self.render_back_button(cx)),
+                    ToolbarItem::Refresh => Some(
+                        refresh
+                            .take()
+                            .unwrap_or_else(|| self.render_refresh_button(!virtual_page, cx)),
+                    ),
+                    _ => None,
+                }?;
+                Some(ToolbarEdit::wrap(edit.as_ref(), item, button))
+            })
+            .collect();
+        let controls = ToolbarItem::visible(
+            &crate::settings::SettingsStore::global(cx).read(cx).settings,
+            edit.as_ref(),
+            &ToolbarItem::CONTROLS,
+        );
+        let sort_fits = width >= theme::scaled_px(460.);
+        self.row_fold = super::RowFold {
+            sort: !sort_fits
+                && !virtual_page
+                && !self.search.mode
+                && controls.contains(&ToolbarItem::Sort),
+            sync: self.pane.pair_toggles && !self.locked && width < theme::scaled_px(600.),
+        };
+        let info = self.render_fixed_actions(width, window, cx);
         #[cfg(feature = "plugins")]
         let plugins = crate::plugins::context_menu::has_toolbar_commands(cx).then(|| {
             super::ghost_button(
@@ -252,15 +295,56 @@ impl Explorer {
         #[cfg(not(feature = "plugins"))]
         let plugins: Option<AnyElement> = None;
         let view = self
-            .render_view_controls(width, window, cx)
+            .render_view_controls(controls, sort_fits, window, cx)
             .into_any_element();
         if self.toolbar.end() {
             window.request_animation_frame();
         }
         let this = cx.entity().downgrade();
-        Self::toolbar_frame(if virtual_page { "home-path-row" } else { "pane-row" })
+        let min_path =
+            if self.pane.split || (self.pane.toolbar_at_top && width < theme::scaled_px(500.)) {
+                path_min_split()
+            } else {
+                path_min()
+            };
+        let address = div()
+            .flex()
+            .flex_1()
+            .min_w(min_path)
+            .h_full()
+            .items_center()
+            .relative()
+            .child(path)
+            .when(edit.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("editing-path-cover")
+                        .absolute()
+                        .inset_0()
+                        .occlude(),
+                )
+            });
+        let address_and_actions = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .gap(theme::s_4())
+            .child(self.shared_slot_probe())
+            .child(address)
+            .child(info);
+        let row_id = if edit.is_some() {
+            "editing-pane-row"
+        } else if virtual_page {
+            "home-path-row"
+        } else {
+            "pane-row"
+        };
+        Self::toolbar_frame(row_id)
             // Only while F6 put the keyboard here, so a click leaves it where it was.
-            .when(held, |d| {
+            .when(held && edit.is_none(), |d| {
                 d.key_context("Toolbar")
                     .track_focus(&self.toolbar.focus)
                     .on_key_down(cx.listener(Self::toolbar_key))
@@ -268,29 +352,13 @@ impl Explorer {
                         Self::toolbar_press(&this, event, window, cx);
                     })
             })
-            .child(back)
-            .child(refresh.unwrap_or_else(|| self.render_refresh_button(!virtual_page, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w(if self.pane.split || (self.pane.toolbar_at_top && width < theme::scaled_px(500.)) {
-                        path_min_split()
-                    } else {
-                        path_min()
-                    })
-                    .h_full()
-                    .items_center()
-                    .child(path),
-            )
-
-            .child(info)
+            .children(navigation)
+            .child(address_and_actions)
             .children(plugins)
-            .when(!self.pane.split || self.pane.pair_toggles || width >= theme::scaled_px(460.), |d| {
+            .when(!self.pane.split || self.pane.pair_toggles || sort_fits, |d| {
                 d.child(super::view::buttons::vertical_divider())
             })
-            .child(if virtual_page { crate::motion::inert(view) } else { view })
-            .children((!virtual_page).then(|| self.render_op_center(window, cx)).flatten())
+            .child(if virtual_page && edit.is_none() { crate::motion::inert(view) } else { view })
             .into_any_element()
     }
 

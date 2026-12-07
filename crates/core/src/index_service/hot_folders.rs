@@ -1,127 +1,108 @@
-//! Bounded per-directory event rates for the real-time index.
+//! Observed live index changes, grouped by their immediate containing folder.
 
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+    time::Instant,
 };
 
-const BUCKET: Duration = Duration::from_secs(10);
-const HOT: u16 = 256;
-const MAX_DIRS: usize = 4096;
+use parking_lot::Mutex;
 
-/// Automatic exclusions are opt-in. Paths use Windows case/separator-insensitive matching.
-#[derive(Clone, Default)]
-pub struct AutoExclusion {
-    /// Critical locations. Their ancestors cannot be excluded either.
-    pub protected: Vec<PathBuf>,
-    /// User exceptions. Both descendants and ancestors must stay eligible for indexing.
-    pub allowed: Vec<PathBuf>,
-}
+const HOUR: u64 = 3600;
+const THRESHOLD: u64 = 200;
 
-#[derive(Default)]
-struct Rate {
-    epoch: u64,
-    previous: u16,
-    current: u16,
-}
-
-pub(super) struct HotFolders {
+/// A rolling hour of activity, shared by the local and network index listeners.
+/// Scan results and journal backlog are not live change notifications.
+pub struct FolderActivity {
     started: Instant,
-    rates: HashMap<String, Rate>,
-    protected: Vec<String>,
-    allowed: Vec<String>,
-    detected: Vec<PathBuf>,
-    blocked: Vec<String>,
-    pruned_epoch: Option<u64>,
+    window: Mutex<ActivityWindow>,
 }
 
-impl HotFolders {
-    pub(super) fn new(options: &AutoExclusion) -> Self {
+impl Default for FolderActivity {
+    fn default() -> Self {
         Self {
             started: Instant::now(),
-            rates: HashMap::new(),
-            protected: options
-                .protected
-                .iter()
-                .map(|p| crate::path::key(p))
-                .collect(),
-            allowed: options
-                .allowed
-                .iter()
-                .map(|p| crate::path::key(p))
-                .collect(),
-            detected: Vec::new(),
-            blocked: Vec::new(),
-            pruned_epoch: None,
+            window: Mutex::default(),
+        }
+    }
+}
+
+impl FolderActivity {
+    pub(super) fn record(&self, folders: HashMap<PathBuf, u64>) {
+        if !folders.is_empty() {
+            let mut window = self.window.lock();
+            window.record(self.started.elapsed().as_secs(), folders);
         }
     }
 
-    // Normal events belong to their immediate containing folder and its parent. The first
-    // eligible level reaching the threshold wins. Use two consecutive 10-second buckets
-    // so a single burst, even a large one, cannot exclude a directory.
-    pub(super) fn record(&mut self, path: &Path, now: Instant) -> bool {
-        use crate::path::{key, key_within};
-        let Some(dir) = path.parent() else {
-            return false;
+    /// Folders with more than 200 changes in the last 3600 seconds, busiest first.
+    pub fn frequent(&self) -> Vec<(PathBuf, u64)> {
+        let mut rows = {
+            let mut window = self.window.lock();
+            window.expire(self.started.elapsed().as_secs());
+            window
+                .frequent
+                .iter()
+                .map(|key| window.totals[key].clone())
+                .collect::<Vec<_>>()
         };
-        let epoch = now.saturating_duration_since(self.started).as_secs() / BUCKET.as_secs();
-        let dir_key = key(dir);
-        if self.blocked.iter().any(|p| key_within(&dir_key, p)) {
-            return false;
-        }
-        for dir in dir.ancestors().take(2) {
-            // Never automatically exclude a drive/share root or its first two levels.
-            if dir
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .is_none()
-            {
-                break;
-            }
-            let key = key(dir);
-            if self.protected.iter().any(|p| key_within(p, &key))
-                || self
-                    .allowed
-                    .iter()
-                    .any(|p| key_within(p, &key) || key_within(&key, p))
-                || self.blocked.iter().any(|p| key_within(p, &key))
-            {
-                continue;
-            }
-            if self.rates.len() >= MAX_DIRS && !self.rates.contains_key(&key) {
-                if self.pruned_epoch != Some(epoch) {
-                    self.rates.retain(|_, r| epoch.saturating_sub(r.epoch) < 2);
-                    self.pruned_epoch = Some(epoch);
-                }
-                if self.rates.len() >= MAX_DIRS {
+        rows.sort_unstable_by(|(a, n), (b, m)| m.cmp(n).then_with(|| a.cmp(b)));
+        rows
+    }
+}
+
+// A busy folder needs one entry per active second, regardless of the number of files
+// changed in that second. Idle folders disappear with their last bucket.
+#[derive(Default)]
+struct ActivityWindow {
+    seconds: VecDeque<(u64, HashMap<Arc<str>, u64>)>,
+    totals: HashMap<Arc<str>, (PathBuf, u64)>,
+    frequent: HashSet<Arc<str>>,
+}
+
+impl ActivityWindow {
+    fn expire(&mut self, now: u64) {
+        while let Some((_, expired)) = self
+            .seconds
+            .pop_front_if(|(at, _)| now.saturating_sub(*at) >= HOUR)
+        {
+            for (key, count) in expired {
+                let Some((_, total)) = self.totals.get_mut(&key) else {
                     continue;
+                };
+                *total -= count;
+                if *total <= THRESHOLD {
+                    self.frequent.remove(&key);
+                }
+                if *total == 0 {
+                    self.totals.remove(&key);
                 }
             }
-            let rate = self.rates.entry(key.clone()).or_default();
-            if rate.epoch != epoch {
-                rate.previous = if epoch == rate.epoch + 1 {
-                    rate.current
-                } else {
-                    0
-                };
-                rate.current = 0;
-                rate.epoch = epoch;
-            }
-            rate.current = rate.current.saturating_add(1);
-            if rate.previous >= HOT && rate.current >= HOT {
-                self.rates.remove(&key);
-                self.blocked.push(key);
-                self.detected.push(dir.to_path_buf());
-                return true;
-            }
         }
-        false
     }
 
-    pub(super) fn take(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.detected)
+    fn record(&mut self, now: u64, folders: HashMap<PathBuf, u64>) {
+        self.expire(now);
+        if self.seconds.back().is_none_or(|(at, _)| *at != now) {
+            self.seconds.push_back((now, HashMap::new()));
+        }
+        let Some((_, bucket)) = self.seconds.back_mut() else {
+            return;
+        };
+        for (path, count) in folders {
+            let normalized = crate::path::key(&path);
+            let key = self.totals.get_key_value(normalized.as_str()).map_or_else(
+                || Arc::<str>::from(normalized.as_str()),
+                |(key, _)| Arc::clone(key),
+            );
+            let (_, total) = self.totals.entry(Arc::clone(&key)).or_insert((path, 0));
+            *total += count;
+            if *total > THRESHOLD {
+                self.frequent.insert(Arc::clone(&key));
+            }
+            *bucket.entry(key).or_default() += count;
+        }
     }
 }
 
@@ -130,40 +111,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requires_sustained_churn_across_adjacent_buckets() {
-        let mut hot = HotFolders::new(&AutoExclusion::default());
-        let start = hot.started;
-        let path = Path::new(r"C:\Projects\app\target\build.tmp");
-        for _ in 0..HOT * 2 {
-            assert!(!hot.record(path, start));
-        }
-        for _ in 1..HOT {
-            assert!(!hot.record(path, start + BUCKET));
-        }
-        assert!(hot.record(path, start + BUCKET));
-        assert_eq!(hot.take(), [path.parent().unwrap()]);
-    }
-
-    #[test]
-    fn protects_shallow_and_critical_folders_and_exceptions() {
-        let mut hot = HotFolders::new(&AutoExclusion {
-            protected: vec![PathBuf::from(r"C:\Profiles\dept\me\Documents")],
-            allowed: vec![PathBuf::from(r"c:\PROJECTS\app\target")],
-        });
-        let start = hot.started;
-        for name in [
-            r"C:\build.tmp",
-            r"C:\Users\build.tmp",
-            r"C:\Profiles\dept\me\build.tmp",
-            r"C:\Profiles\dept\me\Documents\build.tmp",
-            r"C:\Projects\app\target\release\build.tmp",
-        ] {
-            for delta in [Duration::ZERO, BUCKET] {
-                for _ in 0..HOT {
-                    assert!(!hot.record(Path::new(name), start + delta));
-                }
-            }
-        }
-        assert!(hot.take().is_empty());
+    fn strict_threshold_sorting_and_sliding_expiry() {
+        let activity = FolderActivity::default();
+        let first = PathBuf::from(r"C:\Build");
+        let second = PathBuf::from(r"C:\Tmp");
+        let batch = |path: &PathBuf, count| HashMap::from([(path.clone(), count)]);
+        activity.window.lock().record(0, batch(&first, 200));
+        assert!(activity.frequent().is_empty());
+        activity
+            .window
+            .lock()
+            .record(1, batch(&PathBuf::from(r"c:\BUILD"), 1));
+        activity.window.lock().record(2, batch(&second, 320));
+        assert_eq!(activity.frequent(), [(second.clone(), 320), (first, 201)]);
+        activity.window.lock().expire(HOUR);
+        assert_eq!(activity.frequent(), [(second, 320)]);
+        activity.window.lock().expire(HOUR + 2);
+        assert!(activity.frequent().is_empty());
+        assert!(activity.window.lock().totals.is_empty());
     }
 }

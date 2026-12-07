@@ -363,6 +363,7 @@ fn copy_tracked(
         (Ok(OpOutcome::Done), EngineUndo::Recorded(None))
     } else {
         // The engine reports its own work, starting from nothing.
+        progress.transfer_total.store(0, Ordering::Relaxed);
         progress.work_done.store(0, Ordering::Relaxed);
         progress.work_total.store(0, Ordering::Relaxed);
         progress.work_in_bytes.store(false, Ordering::Relaxed);

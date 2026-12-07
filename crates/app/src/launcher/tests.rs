@@ -450,8 +450,24 @@ fn chinese_input_navigation_and_confirmation(cx: &mut TestAppContext) {
         });
         Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
     });
+    let second_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(120.));
+    cx.simulate_mouse_move(second_row, None, gpui::Modifiers::default());
     cx.simulate_input("发票");
     assert!(view.update(cx, |v, _| v.rows[0].label.starts_with("发票")));
+    cx.simulate_mouse_move(second_row, None, gpui::Modifiers::default());
+    assert_eq!(view.update(cx, |v, _| v.selected), 0, "stationary pointer");
+
+    let within_second_row = second_row + gpui::point(gpui::px(4.), gpui::px(0.));
+    cx.simulate_mouse_move(within_second_row, None, gpui::Modifiers::default());
+    assert_eq!(view.update(cx, |v, _| v.selected), 1, "the pointer moved");
+
+    cx.simulate_keystrokes("up");
+    cx.simulate_mouse_move(within_second_row, None, gpui::Modifiers::default());
+    assert_eq!(
+        view.update(cx, |v, _| v.selected),
+        0,
+        "keyboard selection applies"
+    );
     cx.simulate_keystrokes("down");
     assert_eq!(view.update(cx, |v, _| v.selected), 1);
     let first_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(70.));
@@ -800,7 +816,10 @@ fn preview_media_keys_follow_type_rules() {
     };
     let video_keys =
         visuals::media_keys_for_row(&video_row, true, 96, Some(&video_entry), false, |_| true);
-    assert_eq!(video_keys.first().map(|k| k.kind), Some(MediaKind::Video));
+    assert_eq!(
+        video_keys.first().map(|k| k.kind),
+        Some(MediaKind::ShellThumbnail)
+    );
 
     let doc_path = PathBuf::from(r"C:\docs\report.docx");
     let doc_entry = Entry::new("report.docx", EntryKind::File, 512, None, 0);

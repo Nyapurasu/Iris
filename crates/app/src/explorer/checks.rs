@@ -1,12 +1,11 @@
-//! Selection checkboxes (Files and folders > Show checkboxes, off by default).
+//! Selection checkboxes (Files and folders > Show checkboxes).
 //!
-//! Same as Explorer's item checkboxes: a box appears left of the icon on hover or while something
-//! is selected. Clicking it toggles that item (like Ctrl+click) and never opens or starts a drag.
-//! Details view has a select-all box in the header (all, some, none); grid view puts it top-left.
+//! An item shows its checkbox on hover and while selected. Details has a select-all box next
+//! to Name. Icons puts item boxes over the thumbnails and select-all above the grid.
 
 use gpui::{
-    AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px,
-    svg,
+    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
+    Window, div, prelude::*, px, svg,
 };
 
 use super::Explorer;
@@ -45,7 +44,7 @@ fn check_box(state: Check, visible: bool) -> gpui::Div {
                 svg()
                     .path(Icon::Check.path())
                     .size(theme::icon_sm())
-                    .text_color(theme::on_signal())
+                    .text_color(gpui::white())
                     .into_any_element(),
             ),
             Check::Some => Some(
@@ -53,7 +52,7 @@ fn check_box(state: Check, visible: bool) -> gpui::Div {
                     .w(crate::theme::scaled_px(8.))
                     .h(px(2.))
                     .rounded(px(1.))
-                    .bg(theme::on_signal())
+                    .bg(gpui::white())
                     .into_any_element(),
             ),
             Check::Off => None,
@@ -66,14 +65,13 @@ impl Explorer {
         SharedString::from(format!("item-{ix}"))
     }
 
-    /// Per-item checkbox. Always visible while something is selected, otherwise only on hover.
+    /// An unselected item reserves the checkbox space and reveals its box on hover.
     pub(super) fn item_checkbox(
         &self,
         ix: usize,
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let picking = !self.selection.is_empty();
         let state = if selected { Check::On } else { Check::Off };
         div()
             .id(("item-check", ix))
@@ -84,20 +82,26 @@ impl Explorer {
             .m(px(-2.))
             .cursor_pointer()
             .child(
-                check_box(state, picking)
+                check_box(state, selected)
                     .debug_selector(move || format!("item-check-{ix}"))
                     .group_hover(Self::check_group(ix), gpui::Styled::visible),
             )
-            // Handle it here so the row never sees it: no select-only, no drag, no open on double
-            // click.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&this.list_focus, cx);
-                    this.toggle_checked(ix, cx);
-                }),
-            )
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                this.press.hover_pick = None;
+                cx.stop_propagation();
+            }))
+            // Stop the row's selection and drag handlers, including single-click open.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.press.hover_pick = None;
+                this.press.rename_wait = None;
+                this.press.rename = None;
+                window.focus(&this.list_focus, cx);
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_checked(ix, cx);
+            }))
             .into_any_element()
     }
 
@@ -111,8 +115,15 @@ impl Explorer {
     }
 
     /// Header select-all: clears when everything is selected, otherwise selects all.
-    pub(super) fn header_checkbox(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn header_checkbox(&self, show_label: bool, cx: &mut Context<Self>) -> AnyElement {
         let total = self.view().map_or(0, |v| v.len());
+        let hidden = self
+            .hidden_items()
+            .iter()
+            .map(std::ops::Range::len)
+            .sum::<usize>();
+        let total = total.saturating_sub(hidden);
+        let label = rust_i18n::t!("checks.select_all");
         let chosen = self.selection.len();
         let state = match chosen {
             0 => Check::Off,
@@ -121,32 +132,36 @@ impl Explorer {
         };
         div()
             .id("header-check")
-            .a11y(gpui::Role::CheckBox, rust_i18n::t!("checks.select_all"))
+            .debug_selector(|| "selection-header-checkbox".into())
+            .a11y(gpui::Role::CheckBox, label.clone())
+            .a11y_disabled(total == 0)
             .aria_toggled(match state {
                 Check::Off => gpui::Toggled::False,
                 Check::On => gpui::Toggled::True,
                 Check::Some => gpui::Toggled::Mixed,
             })
             .flex_none()
-            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(theme::s_6())
+            .when(total > 0, |d| d.cursor_pointer())
             .child(check_box(state, true))
-            .tooltip(crate::workspace::tooltip(rust_i18n::t!(
-                "checks.select_all"
-            )))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window: &mut Window, cx| {
+            .when(show_label, |d| d.child(label.clone().into_owned()))
+            .tooltip(crate::workspace::tooltip(label))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window: &mut Window, cx| {
                     cx.stop_propagation();
+                    if total == 0 {
+                        return;
+                    }
                     window.focus(&this.list_focus, cx);
-                    if let Some(view) = this.view() {
-                        if state == Check::On {
-                            this.selection.clear();
-                            this.cursor = None;
-                        } else {
-                            this.selection.select_all(&view);
-                            this.drop_hidden_selection();
-                        }
+                    if state == Check::On {
+                        this.selection.clear();
+                        this.cursor = None;
                         cx.notify();
+                    } else {
+                        this.select_all(&super::SelectAll, window, cx);
                     }
                 }),
             )

@@ -76,19 +76,17 @@ pub(super) fn sort_choices() -> Vec<Choice> {
         .collect()
 }
 
-/// The sort flyout's own state: whether it is open and its fade out. Only this module changes
-/// it; the toolbar and tests ask whether it is open.
+/// Open state shared with the toolbar and keyboard navigation.
 pub(crate) struct SortOptions {
     open: bool,
-    /// Just closed and fading out.
-    closing: Option<crate::motion::Leaving<()>>,
+    pub(super) motion: crate::motion::DropdownMotion<()>,
 }
 
 impl SortOptions {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             open: false,
-            closing: None,
+            motion: Default::default(),
         }
     }
 
@@ -115,18 +113,17 @@ impl Explorer {
         if !self.close_sort_options(cx) {
             // One flyout at a time.
             self.close_view_options(cx);
+            self.view_options.motion.clear();
             self.sort_options.open = true;
-            self.sort_options.closing = None;
             cx.notify();
         }
     }
 
-    /// Closes the flyout (it fades out); returns whether it was open (Esc).
+    /// Closes the flyout; returns whether it was open (Esc).
     pub(super) fn close_sort_options(&mut self, cx: &mut Context<Self>) -> bool {
         if !std::mem::take(&mut self.sort_options.open) {
             return false;
         }
-        crate::motion::Leaving::start(self, (), |this| &mut this.sort_options.closing, cx);
         cx.notify();
         true
     }
@@ -247,18 +244,20 @@ impl Explorer {
                 ),
             )
             .with_priority(1);
-            let panel = crate::motion::dropdown_enter(
-                self.sort_options_panel(window, cx),
-                "sort-options-appear",
-                false,
-            );
-            root = root.child(scrim).child(Self::view_options_flyout(panel));
-        } else if let Some(ghost) = &self.sort_options.closing {
-            let panel = crate::motion::dropdown_exit(
-                self.sort_options_panel(window, cx),
-                ghost.id("sort-options-leave"),
-                false,
-            );
+            root = root.child(scrim);
+        }
+        if let Some(((), pose)) = self
+            .sort_options
+            .motion
+            .frame(open.then_some(()), window, cx)
+        {
+            let panel = self.sort_options_panel(window, cx);
+            let panel = pose.panel(panel, false);
+            let panel = if open {
+                panel
+            } else {
+                crate::motion::inert(panel)
+            };
             root = root.child(Self::view_options_flyout(panel));
         }
         root.into_any_element()

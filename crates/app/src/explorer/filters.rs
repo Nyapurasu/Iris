@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Task, Window,
-    canvas, div, prelude::*, svg,
+    canvas, div, prelude::*,
 };
 use iris_core::content::{ContentMatcher, worth_reading};
 use iris_core::filter::filter_by_query;
@@ -421,7 +421,6 @@ impl Explorer {
         if self.panel.menu == Some(facet) {
             self.retract_filter_menu(cx);
         } else {
-            self.panel.menu_closing = None;
             self.panel.menu = Some(facet);
             self.panel.menu_keys = keys;
             self.panel.menu_cursor = self
@@ -437,10 +436,10 @@ impl Explorer {
     }
 
     pub(super) fn retract_filter_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(facet) = self.panel.menu.take() else {
+        if self.panel.menu.take().is_none() {
             return false;
-        };
-        crate::motion::Leaving::start(self, facet, |this| &mut this.panel.menu_closing, cx);
+        }
+        cx.notify();
         true
     }
 
@@ -589,7 +588,7 @@ impl Explorer {
                         .child(v),
                 )
             })
-            .when(!set, |d| d.child(chevron()))
+            .when(!set, |d| d.child(crate::components::DropdownChevron(open)))
             .children(remove)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.toggle_filter_menu(facet, e.is_keyboard(), window, cx);
@@ -624,13 +623,11 @@ impl Explorer {
     pub(super) fn render_filter_menu(
         &self,
         keyboard: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let closing = self.panel.menu_closing.as_ref();
-        let facet = self
-            .panel
-            .menu
-            .or_else(|| closing.map(|ghost| ghost.value))?;
+        let open = self.panel.menu.is_some();
+        let (facet, pose) = self.panel.menu_motion.frame(self.panel.menu, window, cx)?;
         let (left, top) = {
             let g = self.panel.geometry.borrow();
             let (panel, button) = (g.panel?, g.buttons[facet_slot(facet)]?);
@@ -691,14 +688,8 @@ impl Explorer {
                         })
                         // Drop in smoothly under the filter button.
                         .map(|panel| {
-                            if let Some(ghost) = closing {
-                                return crate::motion::dropdown_exit(panel, ghost.id("filter-menu-leave"), false);
-                            }
-                            crate::motion::dropdown_enter(
-                                panel,
-                                ("filter-menu-appear", facet_slot(facet)),
-                                false,
-                            )
+                            let panel = pose.panel(panel, false);
+                            if open { panel } else { crate::motion::inert(panel) }
                         }),
                 )
                 .into_any_element(),
@@ -958,18 +949,6 @@ const fn type_term(t: TypeFilter) -> &'static str {
         TypeFilter::Code => "type:code",
         TypeFilter::Executable => "type:app",
     }
-}
-
-/// Down chevron of a closed dropdown.
-fn chevron() -> impl IntoElement {
-    svg()
-        .path(Icon::ChevronRight.path())
-        .flex_none()
-        .size(theme::icon_sm())
-        .text_color(theme::text_muted())
-        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-            std::f32::consts::FRAC_PI_2,
-        )))
 }
 
 #[cfg(test)]

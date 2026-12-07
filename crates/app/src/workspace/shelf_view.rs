@@ -293,6 +293,7 @@ impl Sidebar {
                 cx.new(|_| preview)
             });
         }
+        let header = self.editable_section(crate::settings::SidebarSection::Shelf, header);
         let mut out = vec![header.into_any_element()];
         if !open {
             return out;

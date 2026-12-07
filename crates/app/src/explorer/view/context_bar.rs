@@ -23,6 +23,7 @@ use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
 use crate::theme;
 use crate::workspace::TooltipBelowExt as _;
+use crate::workspace::edit_layout::{ToolbarEdit, ToolbarItem};
 
 /// Below this pane width context bar buttons show icons only
 fn compact_bar() -> gpui::Pixels {
@@ -82,42 +83,128 @@ impl Explorer {
         ]
     }
 
+    fn visible_items(&self, group: &[ToolbarItem], cx: &mut App) -> Vec<ToolbarItem> {
+        let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+        ToolbarItem::visible(settings, self.pane.layout_edit.as_ref(), group)
+    }
+
+    fn visible_file_actions(
+        &self,
+        cx: &mut App,
+    ) -> Vec<(
+        ToolbarItem,
+        super::super::menu::MenuCommand,
+        &'static str,
+        Icon,
+        bool,
+    )> {
+        let actions = self.file_actions();
+        self.visible_items(&ToolbarItem::ACTIONS, cx)
+            .into_iter()
+            .filter_map(|item| {
+                let ix = ToolbarItem::ACTIONS.iter().position(|&kind| kind == item)?;
+                let (command, id, icon, enabled) = actions[ix];
+                Some((item, command, id, icon, enabled))
+            })
+            .collect()
+    }
+
     pub(in crate::explorer) fn render_fixed_actions(
         &self,
         width: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::components::{IconButton, IconButtonSize};
         let slot = theme::h_ctl_sm() + theme::s_4();
-        let available = (width - theme::scaled_px(280.)).max(slot);
-        let actions = self.file_actions();
-        let shown = if self.pane.split {
-            0
-        } else if available >= slot * 6. {
-            6
+        let shared = self.row_slots.shared.get();
+        let available = if shared > px(0.) {
+            // Each slot includes one gap, including the gap between the bar and the first action.
+            shared
+                - px(fold::path_bar_width(
+                    f32::from(width),
+                    f32::from(theme::scaled_px(1.)),
+                ))
         } else {
-            (0_u8..=4)
-                .rev()
-                .find(|n| available >= slot * (f32::from(*n) + 1.))
-                .unwrap_or(0)
+            width - theme::scaled_px(280.)
         };
-        let shown = usize::from(shown);
-        let more = IconButton::new("toolbar-more", Icon::More, t!("sel.more"))
-            .size(IconButtonSize::Medium)
-            .quiet()
-            .into_div()
-            .tooltip_below(t!("sel.more"))
-            .toolbar_button(
-                "toolbar-more",
-                cx.listener(move |this, event: &ClickEvent, w, cx| {
-                    let commands = this
-                        .file_actions()
-                        .into_iter()
-                        .skip(shown)
-                        .map(|(command, _, _, enabled)| (command, enabled));
-                    this.open_toolbar_actions(event.position(), commands.collect(), w, cx);
-                }),
-            );
+        let actions = self.visible_file_actions(cx);
+        let controls_folded = self.row_fold.sort || self.row_fold.sync;
+        let capacity = if self.pane.split {
+            0
+        } else {
+            (available.max(px(0.)) / slot).floor() as usize
+        };
+        let has_more = controls_folded || actions.len() > capacity;
+        let shown = actions
+            .len()
+            .min(capacity.saturating_sub(usize::from(has_more)));
+        let edit = self.pane.layout_edit.as_ref();
+        let count = if edit.is_some_and(|edit| edit.actions_open) {
+            actions.len()
+        } else {
+            shown
+        };
+        let mut buttons = actions
+            .into_iter()
+            .take(count)
+            .map(|(item, command, id, icon, enabled)| {
+                let label = file_action_label(command);
+                let button = IconButton::new(id, icon, label.clone())
+                    .size(IconButtonSize::Medium)
+                    .quiet()
+                    .danger(command == super::super::menu::MenuCommand::Delete)
+                    .disabled(!enabled)
+                    .caption_passthrough(!enabled)
+                    .into_div()
+                    .tooltip_below(label);
+                let face = button.when(enabled, |button| {
+                    button.toolbar_button(
+                        id,
+                        cx.listener(move |this, event: &ClickEvent, w, cx| {
+                            this.run_toolbar_action(command, event, w, cx);
+                        }),
+                    )
+                });
+                ToolbarEdit::wrap(edit, item, face)
+            })
+            .collect::<Vec<_>>();
+        let mut overflow = buttons.split_off(shown);
+        if edit.is_some_and(|edit| edit.actions_open) {
+            if self.row_fold.sort {
+                overflow.push(ToolbarEdit::wrap(
+                    edit,
+                    ToolbarItem::Sort,
+                    self.render_sort_options(window, cx),
+                ));
+            }
+            if self.row_fold.sync {
+                overflow.push(crate::motion::inert(self.sync_toggle(cx)));
+            }
+        }
+        if has_more {
+            let more = IconButton::new("toolbar-more", Icon::More, t!("sel.more"))
+                .size(IconButtonSize::Medium)
+                .quiet()
+                .into_div()
+                .tooltip_below(t!("sel.more"))
+                .toolbar_button(
+                    "toolbar-more",
+                    cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        let commands = this
+                            .visible_file_actions(cx)
+                            .into_iter()
+                            .skip(shown)
+                            .map(|(_, command, _, _, enabled)| (command, enabled));
+                        this.open_toolbar_actions(event.position(), commands.collect(), w, cx);
+                    }),
+                );
+            buttons.push(if let Some(edit) = edit {
+                edit.overflow(more, overflow)
+            } else {
+                more.into_any_element()
+            });
+        }
         div()
             .id("fixed-file-actions")
             .debug_selector(|| "selection-actions".to_owned())
@@ -127,31 +214,7 @@ impl Explorer {
             .flex_none()
             .items_center()
             .gap(theme::s_4())
-            .children(
-                actions
-                    .into_iter()
-                    .take(shown)
-                    .map(|(command, id, icon, enabled)| {
-                        let label = file_action_label(command);
-                        let button = IconButton::new(id, icon, label.clone())
-                            .size(IconButtonSize::Medium)
-                            .quiet()
-                            .danger(command == super::super::menu::MenuCommand::Delete)
-                            .disabled(!enabled)
-                            .caption_passthrough(!enabled)
-                            .into_div()
-                            .tooltip_below(label);
-                        button.when(enabled, |button| {
-                            button.toolbar_button(
-                                id,
-                                cx.listener(move |this, event: &ClickEvent, w, cx| {
-                                    this.run_toolbar_action(command, event, w, cx);
-                                }),
-                            )
-                        })
-                    }),
-            )
-            .when(shown < actions.len(), |d| d.child(more))
+            .children(buttons)
             .into_any_element()
     }
 
@@ -178,43 +241,76 @@ impl Explorer {
     /// measurements yet, and the previous tab's selection and view do not affect these slots.
     pub(in crate::explorer) fn render_view_controls(
         &self,
-        width: Pixels,
+        items: Vec<ToolbarItem>,
+        sort_fits: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tools = div()
-            .relative()
-            .child(self.tools_probe())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::s_4())
-            .when(width >= theme::scaled_px(460.), |d| {
-                if self.search.mode && !self.path_bar.on_home() {
-                    d.child(
-                        div()
-                            .w(theme::s_6() * 2. + theme::icon() + theme::s_2() + theme::icon_sm()),
-                    )
-                } else {
-                    d.child(self.render_sort_options(window, cx))
+        let edit = self.pane.layout_edit.as_ref();
+        let mut row = div().flex().flex_none().items_center().gap(theme::s_4());
+        let tool_group = || {
+            div()
+                .relative()
+                .child(self.tools_probe())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(theme::s_4())
+        };
+        if !items.contains(&ToolbarItem::Sort) {
+            row = row.child(tool_group().when(self.pane.pair_toggles, |d| {
+                d.child(self.render_dual_toggles(!self.row_fold.sync, cx))
+            }));
+        }
+        for item in items {
+            match item {
+                ToolbarItem::Sort => {
+                    let mut tools = tool_group();
+                    if sort_fits {
+                        tools = if self.search.mode && !self.path_bar.on_home() {
+                            tools.child(div().w(theme::s_6() * 2.
+                                + theme::icon()
+                                + theme::s_2()
+                                + theme::icon_sm()))
+                        } else {
+                            tools.child(ToolbarEdit::wrap(
+                                edit,
+                                item,
+                                self.render_sort_options(window, cx),
+                            ))
+                        };
+                    }
+                    if self.pane.pair_toggles {
+                        tools = tools.child(self.render_dual_toggles(!self.row_fold.sync, cx));
+                    }
+                    row = row.child(tools);
                 }
-            })
-            .when(self.pane.pair_toggles, |d| {
-                d.child(self.render_dual_toggles(width >= theme::scaled_px(600.), cx))
-            });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::s_4())
-            .child(tools)
-            .when(!self.pane.split || self.pane.pair_toggles, |d| {
-                d.child(preview_button(self.display.preview_pane, cx))
-                    .child(split_button(
-                        self.pane.split,
-                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSplit)),
-                    ))
-            })
+                ToolbarItem::Preview if !self.pane.split || self.pane.pair_toggles => {
+                    row = row.child(ToolbarEdit::wrap(
+                        edit,
+                        item,
+                        preview_button(self.display.preview_pane, cx),
+                    ));
+                }
+                ToolbarItem::Split if !self.pane.split || self.pane.pair_toggles => {
+                    row = row.child(ToolbarEdit::wrap(
+                        edit,
+                        item,
+                        split_button(
+                            self.pane.split,
+                            cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(ExplorerEvent::ToggleSplit)
+                            }),
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if edit.is_none() && !self.path_bar.on_home() {
+            row = row.children(self.render_op_center(window, cx));
+        }
+        row
     }
 
     /// The main button cycles through the folder's saved layouts. The arrow opens its settings.
@@ -426,6 +522,10 @@ impl Explorer {
             self.row_slots.tools.get(),
             self.row_fold,
         )
+    }
+
+    pub(in crate::explorer) fn shared_slot_probe(&self) -> impl IntoElement + use<> {
+        slot_probe(&self.row_slots.shared)
     }
 
     /// Records the width of the pane row's info (the folder's or the selection's buttons) for

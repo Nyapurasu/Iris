@@ -106,8 +106,7 @@ pub(crate) enum PanelItem {
 pub(super) struct SearchPanel {
     /// Filter whose menu is open in the panel.
     pub(super) menu: Option<Facet>,
-    /// Dismissed menu drawn through the short retraction.
-    pub(super) menu_closing: Option<crate::motion::Leaving<Facet>>,
+    pub(super) menu_motion: crate::motion::DropdownMotion<Facet>,
     /// Highlighted row of that menu.
     pub(super) menu_cursor: usize,
     /// Whether that row is lit: only once a key moved it or the menu was opened with the keys.
@@ -131,7 +130,7 @@ impl SearchPanel {
     pub(super) fn new(focus: FocusHandle) -> Self {
         Self {
             menu: None,
-            menu_closing: None,
+            menu_motion: Default::default(),
             menu_cursor: 0,
             menu_keys: false,
             focus,
@@ -882,7 +881,9 @@ impl Explorer {
     }
 
     pub(super) fn index_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.nothing_to_search() || !self.index_fallback(cx) {
+        // A chosen scope or an address/search draft can outlive the search itself. The normal
+        // folder listing must not pick up the search results' index status while redrawing.
+        if !self.search.mode || self.nothing_to_search() || !self.index_fallback(cx) {
             return None;
         }
         let manual =
@@ -900,6 +901,7 @@ impl Explorer {
         let settings = t!("settings.search");
         Some(
             div()
+                .debug_selector(|| "search-index-footer".to_owned())
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1278,7 +1280,7 @@ impl Explorer {
             .children(address_choices)
             .child(footer)
             // Last, so it covers what is below its button.
-            .children(self.render_filter_menu(keyboard, cx));
+            .children(self.render_filter_menu(keyboard, window, cx));
         let panel = Self::bind_panel_actions(panel, cx);
         // The address overlay owns the dropdown transition for this panel and its contents.
         panel.into_any_element()

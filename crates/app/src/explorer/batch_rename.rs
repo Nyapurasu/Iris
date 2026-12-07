@@ -9,30 +9,39 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::settings::SettingsStore;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent,
-    MouseButton, ScrollHandle, SharedString, Subscription, Task, Window, anchored, deferred, div,
-    point, prelude::*, px, svg,
+    MouseButton, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
+    anchored, deferred, div, point, prelude::*, px, svg, uniform_list,
 };
 use iris_core::filetype::{FileKind, file_kind};
 use iris_core::regex::{CompiledRegex, RegexMatch, parse_regex};
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
 
 use super::ops::OpFollowUp;
 use super::{Explorer, kind_icon};
+use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::components::dialog::{DialogNext, DialogPrev};
+use crate::keynav::KeyStop as _;
 use crate::scrollbar::ScrollbarDrag;
 use crate::shell::FileOp;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
 
+const MAX_SEQ_START: usize = 999_999_999;
+
 /// High-level renaming workflow: search/replace within existing names or sequential rename
 /// independent of original filename text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum BatchMode {
     #[default]
     Replace,
@@ -40,7 +49,8 @@ pub(super) enum BatchMode {
 }
 
 /// Which timestamp feeds date/time tokens and prefix/suffix formatting.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum DateSource {
     #[default]
     Modified,
@@ -50,7 +60,8 @@ pub(super) enum DateSource {
 }
 
 /// Date/time format presets (all filename-safe on Windows).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum DateFormat {
     #[default]
     IsoDate,
@@ -107,7 +118,8 @@ impl DateFormat {
 }
 
 /// Automatic date/time attachment position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum DatePlacement {
     #[default]
     Off,
@@ -116,7 +128,8 @@ pub(super) enum DatePlacement {
 }
 
 /// Separator used between sequential base name, date prefix/suffix, and counter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Separator {
     #[default]
     Underscore,
@@ -264,7 +277,8 @@ pub(super) struct ItemMeta {
 }
 
 /// Which part of each filename the search/replace and text formatting apply to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum ApplyTarget {
     #[default]
     FilenameAndExt,
@@ -273,7 +287,8 @@ pub(super) enum ApplyTarget {
 }
 
 /// Optional case transformation applied after search/replace.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum TextCase {
     #[default]
     Keep,
@@ -288,18 +303,22 @@ pub(super) enum TextCase {
     clippy::struct_excessive_bools,
     reason = "Independent PowerRename option checkboxes"
 )]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct BatchOptions {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct BatchOptions {
     pub(super) mode: BatchMode,
     pub(super) search: String,
     pub(super) replace: String,
     pub(super) template: String,
+    pub(super) prefix: String,
+    pub(super) suffix: String,
     pub(super) seq_start: usize,
     pub(super) seq_padding: usize,
     pub(super) separator: Separator,
     pub(super) date_placement: DatePlacement,
     pub(super) date_source: DateSource,
     pub(super) date_format: DateFormat,
+    #[serde(skip, default = "Option::default")]
     pub(super) now: Option<DateParts>,
     pub(super) use_regex: bool,
     pub(super) case_sensitive: bool,
@@ -316,6 +335,8 @@ impl Default for BatchOptions {
             search: String::new(),
             replace: String::new(),
             template: String::new(),
+            prefix: String::new(),
+            suffix: String::new(),
             seq_start: 1,
             seq_padding: 3,
             separator: Separator::Underscore,
@@ -345,14 +366,41 @@ pub(super) struct BatchItem {
     pub(super) is_dir: bool,
     pub(super) kind: FileKind,
     pub(super) meta: ItemMeta,
+    included: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PreviewStatus {
+    Skipped,
     Unchanged,
     Changed,
     Invalid(String),
-    Conflict,
+    Duplicate,
+    Occupied,
+}
+
+impl PreviewStatus {
+    fn problem(&self) -> bool {
+        matches!(self, Self::Invalid(_) | Self::Duplicate | Self::Occupied)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PreviewFilter {
+    #[default]
+    All,
+    Changed,
+    Problems,
+}
+
+impl PreviewFilter {
+    fn includes(self, status: &PreviewStatus) -> bool {
+        match self {
+            Self::All => true,
+            Self::Changed => *status == PreviewStatus::Changed,
+            Self::Problems => status.problem(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -378,12 +426,116 @@ pub(crate) struct BatchRenameDialog {
     search_input: Entity<TextInput>,
     replace_input: Entity<TextInput>,
     template_input: Entity<TextInput>,
+    prefix_input: Entity<TextInput>,
+    suffix_input: Entity<TextInput>,
+    start_input: Entity<TextInput>,
+    preset_name: Entity<TextInput>,
+    surface: PanelMotion,
+    presets: PanelMotion,
+    preset_height: std::rc::Rc<std::cell::Cell<PresetHeight>>,
+    preset_flip: std::rc::Rc<crate::motion::Flip<String>>,
+    mode_slide: Option<PanelMotion>,
+    mode_heights: std::rc::Rc<std::cell::Cell<[gpui::Pixels; 2]>>,
+    preview_cue: crate::motion::Cue,
+    valid_start: bool,
     options: BatchOptions,
+    other_mode_target: ApplyTarget,
+    preview_filter: PreviewFilter,
+    /// Reuse name transformations across animation frames. Item edits and metadata arrivals invalidate it.
+    preview_plan: Option<(BatchOptions, std::rc::Rc<BatchPlan>)>,
+    rules_scroll: gpui::ScrollHandle,
+    rules_scrollbar: ScrollbarDrag,
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     scrollbar: ScrollbarDrag,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The drawer's natural height changes when saved templates fill or empty a row.
+#[derive(Clone, Copy, Default)]
+struct PresetHeight {
+    target: gpui::Pixels,
+    slide: Option<crate::motion::Slide<f32>>,
+}
+
+impl PresetHeight {
+    fn at(self, now: std::time::Instant) -> gpui::Pixels {
+        self.target + px(self.slide.map_or(0., |slide| slide.left(now)))
+    }
+
+    fn resize(self, target: gpui::Pixels, now: std::time::Instant) -> Self {
+        let animate = self.target > px(0.) && crate::motion::enabled();
+        Self {
+            target,
+            slide: animate.then(|| crate::motion::Slide {
+                from: (self.at(now) - target).into(),
+                started: now,
+            }),
+        }
+    }
+}
+
+/// A short ease-in-out for large surfaces. Start the entrance on its first layout so
+/// building an expensive rename preview cannot use up the opening animation.
+#[derive(Default)]
+struct PanelMotion {
+    open: bool,
+    from: f32,
+    started: Option<std::time::Instant>,
+}
+
+impl PanelMotion {
+    fn opening() -> Self {
+        Self {
+            open: true,
+            ..Self::default()
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+
+    fn sample(&mut self, now: std::time::Instant) -> f32 {
+        let to = f32::from(self.open);
+        if self.from == to || !crate::motion::enabled() {
+            self.from = to;
+            return to;
+        }
+        let duration = if self.open {
+            std::time::Duration::from_millis(240)
+        } else {
+            crate::motion::EXIT
+        };
+        let t = crate::motion::progress(
+            now.saturating_duration_since(*self.started.get_or_insert(now)),
+            duration,
+        );
+        if t >= 1. {
+            self.from = to;
+            return to;
+        }
+        let eased = t * t * (3. - 2. * t);
+        self.from + (to - self.from) * eased
+    }
+
+    fn set(&mut self, open: bool, now: std::time::Instant) {
+        if self.open != open {
+            self.from = self.sample(now);
+            self.open = open;
+            self.started = Some(now);
+        }
+    }
+}
+
+impl BatchRenameDialog {
+    fn set_presets_open(&mut self, open: bool, now: std::time::Instant) {
+        if open && !self.presets.is_open() && crate::motion::enabled() {
+            self.preset_flip.start();
+        }
+        self.presets.set(open, now);
+    }
 }
 
 // ───────────────────────── Transformation Logic ─────────────────────────
@@ -409,7 +561,7 @@ fn parse_counter_spec(spec: &str) -> Option<(usize, usize)> {
     }
     if spec.chars().all(|c| c.is_ascii_digit()) {
         let start = spec.parse::<usize>().ok()?;
-        return Some((start, spec.len()));
+        return Some((start, spec.len().min(12)));
     }
     let mut start = 1usize;
     let mut width = 1usize;
@@ -592,6 +744,12 @@ fn expand_variables(
         let spec = after[..end].trim();
         let lower = spec.to_ascii_lowercase();
         match lower.as_str() {
+            "n" if options.mode == BatchMode::Sequential => {
+                let value = options.seq_start.saturating_add(index);
+                let width = options.seq_padding.clamp(1, 8);
+                let _ = write!(out, "{value:0>width$}");
+                used_counter = true;
+            }
             "date" => {
                 if let Some(d) = date {
                     out.push_str(&d.format(options.date_format));
@@ -626,7 +784,7 @@ fn expand_variables(
             }
             _ => {
                 if let Some((start, width)) = parse_counter_spec(spec) {
-                    let value = start + index;
+                    let value = start.saturating_add(index);
                     let _ = write!(out, "{value:0>width$}");
                     used_counter = true;
                 } else {
@@ -690,13 +848,16 @@ fn attach_date(name: String, item: &BatchItem, options: &BatchOptions) -> String
     }
 }
 
-fn load_item_meta(path: &Path, is_dir: bool, existing_created: Option<SystemTime>) -> ItemMeta {
-    let mut meta = ItemMeta::default();
-    if let Some(created) = existing_created {
-        meta.created = DateParts::from_system_time(created);
-    } else if let Ok(md) = std::fs::metadata(path) {
-        meta.created = md.created().ok().and_then(DateParts::from_system_time);
-        meta.modified = md.modified().ok().and_then(DateParts::from_system_time);
+fn load_item_meta(path: &Path, is_dir: bool, mut meta: ItemMeta) -> ItemMeta {
+    if (meta.created.is_none() || meta.modified.is_none())
+        && let Ok(md) = std::fs::metadata(path)
+    {
+        meta.created = meta
+            .created
+            .or_else(|| md.created().ok().and_then(DateParts::from_system_time));
+        meta.modified = meta
+            .modified
+            .or_else(|| md.modified().ok().and_then(DateParts::from_system_time));
     }
     if is_dir || !is_photo_metadata_ext(path) {
         return meta;
@@ -787,7 +948,7 @@ fn transform_sequential(item: &BatchItem, options: &BatchOptions, index: usize) 
     let (mut base, used_counter, used_date) =
         expand_variables(&options.template, item, index, options);
     let width = options.seq_padding.clamp(1, 8);
-    let num = options.seq_start + index;
+    let num = options.seq_start.saturating_add(index);
     if !used_counter {
         let counter = format!("{num:0>width$}");
         let sep = options.separator.as_str();
@@ -836,7 +997,11 @@ pub(super) fn build_plan(
                         .iter()
                         .map(|item| PreviewRow {
                             new_name: item.original.clone(),
-                            status: PreviewStatus::Unchanged,
+                            status: if item.included {
+                                PreviewStatus::Unchanged
+                            } else {
+                                PreviewStatus::Skipped
+                            },
                         })
                         .collect();
                     return BatchPlan {
@@ -851,10 +1016,27 @@ pub(super) fn build_plan(
             None
         };
 
-    let mut raw_names = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        raw_names.push(transform_item(item, options, compiled.as_ref(), index));
-    }
+    let mut index = 0;
+    let raw_names: Vec<_> = items
+        .iter()
+        .map(|item| {
+            if !item.included {
+                return item.original.clone();
+            }
+            let mut name = transform_item(item, options, compiled.as_ref(), index);
+            if !options.prefix.is_empty() || !options.suffix.is_empty() {
+                let (stem, ext) = split_stem_ext(&name, item.is_dir);
+                let mut result = format!("{}{stem}{}", options.prefix, options.suffix);
+                if let Some(ext) = ext {
+                    result.push('.');
+                    result.push_str(ext);
+                }
+                name = result;
+            }
+            index += 1;
+            name
+        })
+        .collect();
     resolve_plan_rows(items, &raw_names, siblings)
 }
 
@@ -923,16 +1105,20 @@ fn resolve_plan_rows(
     for (item, new_name) in items.iter().zip(raw_names) {
         let parent = item.path.parent().map_or_default(Path::to_path_buf);
         source_keys.insert((parent.clone(), item.original.to_lowercase()));
-        *target_counts
-            .entry((parent, new_name.to_lowercase()))
-            .or_default() += 1;
+        if new_name != &item.original {
+            *target_counts
+                .entry((parent, new_name.to_lowercase()))
+                .or_default() += 1;
+        }
     }
 
     let mut rows = Vec::with_capacity(items.len());
     let mut changed_count = 0usize;
     let mut problem_count = 0usize;
     for (item, new_name) in items.iter().zip(raw_names) {
-        let status = if new_name == &item.original {
+        let status = if !item.included {
+            PreviewStatus::Skipped
+        } else if new_name == &item.original {
             PreviewStatus::Unchanged
         } else if let Err(err) = iris_core::path::validate_file_name(new_name) {
             problem_count += 1;
@@ -945,11 +1131,17 @@ fn resolve_plan_rows(
                 .copied()
                 .unwrap_or(0)
                 > 1;
-            let hits_unselected = !source_keys.contains(&(parent.clone(), key.clone()))
-                && siblings.get(&parent).is_some_and(|set| set.contains(&key));
-            if dup_in_batch || hits_unselected {
+            // The shell may perform renames one by one. A path is occupied until it moves,
+            // including paths that also appear in this batch. A change of case owns its path.
+            let occupied = key != item.original.to_lowercase()
+                && (source_keys.contains(&(parent.clone(), key.clone()))
+                    || siblings.get(&parent).is_some_and(|set| set.contains(&key)));
+            if occupied {
                 problem_count += 1;
-                PreviewStatus::Conflict
+                PreviewStatus::Occupied
+            } else if dup_in_batch {
+                problem_count += 1;
+                PreviewStatus::Duplicate
             } else {
                 changed_count += 1;
                 PreviewStatus::Changed
@@ -972,6 +1164,67 @@ fn resolve_plan_rows(
 // ───────────────────────── Explorer Integration & UI ─────────────────────────
 
 impl Explorer {
+    /// The full editor is also reachable while typing a quick numbered rename with F2.
+    pub(super) fn batch_rules_link(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.renaming.as_ref().filter(|r| r.batch.len() > 1)?;
+        let label = t!("batch_rename.more_rules");
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .px(theme::list_inset())
+                .child(
+                    div()
+                        .id("br-open-rules")
+                        .debug_selector(|| "br-open-rules".into())
+                        .a11y(gpui::Role::Button, label.clone())
+                        .cursor_pointer()
+                        .p(theme::s_4())
+                        .text_color(theme::signal())
+                        .child(label.into_owned())
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let Some(rename) = this.renaming.take() else {
+                                return;
+                            };
+                            let draft = rename.input.read(cx).text().to_owned();
+                            let source = this.view().and_then(|entries| {
+                                entries.iter().find(|e| e.name == rename.name).cloned()
+                            });
+                            let template = source.and_then(|entry| {
+                                let original = entry
+                                    .shown
+                                    .as_deref()
+                                    .unwrap_or_else(|| iris_core::tree::leaf(&entry.name));
+                                (draft != original).then(|| {
+                                    split_stem_ext(&draft, entry.is_dir_like()).0.to_owned()
+                                })
+                            });
+                            this.selection.select_names(rename.batch);
+                            this.open_batch_rename(window, cx);
+                            if let (Some(dialog), Some(template)) =
+                                (&mut this.batch_rename, template)
+                            {
+                                dialog.options.mode = BatchMode::Sequential;
+                                std::mem::swap(
+                                    &mut dialog.options.apply_to,
+                                    &mut dialog.other_mode_target,
+                                );
+                                dialog
+                                    .template_input
+                                    .update(cx, |input, cx| input.set_text(template.clone(), cx));
+                                dialog.options.template = template;
+                                window.focus(&dialog.template_input.focus_handle(cx), cx);
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Opens the PowerRename-style batch rename dialog for the currently selected items.
     pub(super) fn open_batch_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.mode || self.selection.len() < 2 {
@@ -990,6 +1243,7 @@ impl Explorer {
                 path: dir.join(&*e.name),
                 is_dir: e.is_dir_like(),
                 kind: file_kind(e),
+                included: true,
                 meta: ItemMeta {
                     modified: e.modified.and_then(DateParts::from_system_time),
                     created: e.created.and_then(DateParts::from_system_time),
@@ -1009,52 +1263,87 @@ impl Explorer {
                 .or_default()
                 .insert(iris_core::tree::leaf(&entry.name).to_lowercase());
         }
-        let search_input =
-            cx.new(|cx| TextInput::new(t!("batch_rename.search_placeholder").into_owned(), cx));
-        let replace_input =
-            cx.new(|cx| TextInput::new(t!("batch_rename.replace_placeholder").into_owned(), cx));
-        let template_input =
-            cx.new(|cx| TextInput::new(t!("batch_rename.template_placeholder").into_owned(), cx));
+        if self.is_filtering()
+            && let Some(model) = &self.model
+        {
+            siblings
+                .entry(dir.clone())
+                .or_default()
+                .extend(model.entries.iter().map(|entry| entry.name.to_lowercase()));
+        }
+        let search_input = cx.new(|cx| {
+            TextInput::new(t!("batch_rename.search_placeholder").into_owned(), cx).key_stop()
+        });
+        let replace_input = cx.new(|cx| {
+            TextInput::new(t!("batch_rename.replace_placeholder").into_owned(), cx).key_stop()
+        });
+        let template_input = cx.new(|cx| {
+            TextInput::new(t!("batch_rename.template_placeholder").into_owned(), cx).key_stop()
+        });
+        let prefix_input = cx.new(|cx| TextInput::new("", cx).key_stop());
+        let suffix_input = cx.new(|cx| TextInput::new("", cx).key_stop());
+        let options = BatchOptions::default();
+        let start_input = cx.new(|cx| {
+            let mut input = TextInput::new("1", cx).key_stop();
+            input.set_max_len(9);
+            input.set_text(options.seq_start.to_string(), cx);
+            input
+        });
+        let preset_name =
+            cx.new(|cx| TextInput::new(t!("batch_rename.preset_name").into_owned(), cx).key_stop());
         let subscriptions = vec![
+            cx.subscribe_in(
+                &preset_name,
+                window,
+                |this, _, event: &InputEvent, w, cx| match event {
+                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Confirm => this.save_batch_preset(cx),
+                    InputEvent::Cancel => {
+                        if let Some(dialog) = &mut this.batch_rename {
+                            dialog.set_presets_open(false, cx.background_executor().now());
+                            w.focus(&dialog.focus, cx);
+                            cx.notify();
+                        }
+                    }
+                },
+            ),
             cx.subscribe_in(&search_input, window, Self::on_batch_input),
             cx.subscribe_in(&replace_input, window, Self::on_batch_input),
             cx.subscribe_in(&template_input, window, Self::on_batch_input),
+            cx.subscribe_in(&prefix_input, window, Self::on_batch_input),
+            cx.subscribe_in(&suffix_input, window, Self::on_batch_input),
+            cx.subscribe_in(&start_input, window, Self::on_batch_input),
         ];
         // Load created timestamps and photo EXIF metadata asynchronously off the UI thread.
-        let probe: Vec<(PathBuf, bool, Option<SystemTime>)> = view
+        let probe: Vec<_> = items
             .iter()
-            .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (dir.join(&*e.name), e.is_dir_like(), e.created))
+            .map(|item| (item.path.clone(), item.is_dir, item.meta.clone()))
             .collect();
+        let dialog_input = search_input.downgrade();
         let meta_task = cx.spawn(async move |this, cx| {
             let loaded: Vec<ItemMeta> = cx
                 .background_executor()
                 .spawn(async move {
                     probe
                         .into_iter()
-                        .map(|(path, is_dir, created)| load_item_meta(&path, is_dir, created))
+                        .map(|(path, is_dir, meta)| load_item_meta(&path, is_dir, meta))
                         .collect()
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(dialog) = this.batch_rename.as_mut() {
+                if let Some(dialog) = this.batch_rename.as_mut()
+                    && dialog.search_input.downgrade() == dialog_input
+                {
+                    dialog.preview_plan = None;
                     for (item, extra) in dialog.items.iter_mut().zip(loaded) {
-                        if item.meta.modified.is_none() {
-                            item.meta.modified = extra.modified;
-                        }
-                        if item.meta.created.is_none() {
-                            item.meta.created = extra.created;
-                        }
-                        item.meta.taken = extra.taken;
-                        item.meta.camera = extra.camera;
-                        item.meta.lens = extra.lens;
-                        item.meta.dimensions = extra.dimensions;
+                        item.meta = extra;
                     }
                     cx.notify();
                 }
             });
         });
         window.focus(&search_input.read(cx).focus_handle(cx), cx);
+        self.batch_rename_closing = None;
         self.batch_rename = Some(BatchRenameDialog {
             dir,
             items,
@@ -1062,9 +1351,26 @@ impl Explorer {
             search_input,
             replace_input,
             template_input,
-            options: BatchOptions::default(),
+            prefix_input,
+            suffix_input,
+            start_input,
+            preset_name,
+            surface: PanelMotion::opening(),
+            presets: Default::default(),
+            preset_height: Default::default(),
+            preset_flip: Default::default(),
+            mode_slide: None,
+            mode_heights: Default::default(),
+            preview_cue: Default::default(),
+            valid_start: true,
+            options,
+            other_mode_target: ApplyTarget::FilenameOnly,
+            preview_filter: PreviewFilter::default(),
+            preview_plan: None,
+            rules_scroll: gpui::ScrollHandle::new(),
+            rules_scrollbar: ScrollbarDrag::default(),
             focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             scrollbar: ScrollbarDrag::default(),
             _meta_task: Some(meta_task),
             _subscriptions: subscriptions,
@@ -1082,9 +1388,22 @@ impl Explorer {
         match event {
             InputEvent::Changed => {
                 if let Some(dialog) = self.batch_rename.as_mut() {
+                    dialog.options.prefix = dialog.prefix_input.read(cx).text().to_owned();
+                    dialog.options.suffix = dialog.suffix_input.read(cx).text().to_owned();
                     dialog.options.search = dialog.search_input.read(cx).text().to_owned();
                     dialog.options.replace = dialog.replace_input.read(cx).text().to_owned();
                     dialog.options.template = dialog.template_input.read(cx).text().to_owned();
+                    let start = dialog
+                        .start_input
+                        .read(cx)
+                        .text()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n <= MAX_SEQ_START);
+                    dialog.valid_start = start.is_some();
+                    if let Some(start) = start {
+                        dialog.options.seq_start = start;
+                    }
                     cx.notify();
                 }
             }
@@ -1116,8 +1435,245 @@ impl Explorer {
         }
     }
 
+    fn save_batch_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.batch_rename else {
+            return;
+        };
+        let name = dialog.preset_name.read(cx).text().trim().to_owned();
+        if name.is_empty() || (dialog.options.mode == BatchMode::Sequential && !dialog.valid_start)
+        {
+            return;
+        }
+        dialog.preset_flip.moved();
+        let mut options = dialog.options.clone();
+        options.now = None;
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |settings| {
+                    settings.batch_rename_templates.insert(name, options);
+                },
+                cx,
+            )
+        });
+        cx.notify();
+    }
+
+    fn ask_delete_batch_preset(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &self.batch_rename else {
+            return;
+        };
+        if !dialog.presets.is_open() || self.confirm_dialog.is_open() {
+            return;
+        }
+        let return_focus = dialog.preset_name.focus_handle(cx);
+        self.ask(
+            t!("batch_rename.delete_template", name = name).into_owned(),
+            t!("batch_rename.confirm_delete_template").into_owned(),
+            t!("menu.delete").into_owned(),
+            true,
+            super::confirm::ConfirmAction::DeleteBatchPreset {
+                name: name.to_owned(),
+                return_focus,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn delete_batch_preset(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = &mut self.batch_rename else {
+            return;
+        };
+        dialog.preset_flip.moved();
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |settings| {
+                    settings.batch_rename_templates.remove(name);
+                },
+                cx,
+            )
+        });
+        if dialog.preset_name.read(cx).text().trim() == name {
+            dialog
+                .preset_name
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
+        window.focus(&dialog.preset_name.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn load_batch_preset(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.batch_rename else {
+            return;
+        };
+        let Some(mut options) = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .batch_rename_templates
+            .get(name)
+            .cloned()
+        else {
+            return;
+        };
+        options.now = dialog.options.now;
+        for (input, text) in [
+            (&dialog.search_input, options.search.as_str()),
+            (&dialog.replace_input, options.replace.as_str()),
+            (&dialog.template_input, options.template.as_str()),
+            (&dialog.prefix_input, options.prefix.as_str()),
+            (&dialog.suffix_input, options.suffix.as_str()),
+            (&dialog.preset_name, name),
+        ] {
+            input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+        }
+        dialog.start_input.update(cx, |input, cx| {
+            input.set_text(options.seq_start.to_string(), cx)
+        });
+        dialog.valid_start = options.seq_start <= MAX_SEQ_START;
+        dialog.other_mode_target = match options.mode {
+            BatchMode::Sequential => ApplyTarget::FilenameAndExt,
+            BatchMode::Replace => ApplyTarget::FilenameOnly,
+        };
+        dialog.options = options;
+        dialog.set_presets_open(false, cx.background_executor().now());
+        let field = if dialog.options.mode == BatchMode::Sequential {
+            &dialog.template_input
+        } else {
+            &dialog.search_input
+        };
+        window.focus(&field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn render_batch_presets(
+        dialog: &BatchRenameDialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let store = SettingsStore::global(cx);
+        let presets = &store.read(cx).settings.batch_rename_templates;
+        let name = dialog.preset_name.read(cx).text().trim();
+        let exists = presets.contains_key(name);
+        let invalid = name.is_empty()
+            || (dialog.options.mode == BatchMode::Sequential && !dialog.valid_start);
+        let names: Vec<_> = presets.keys().cloned().collect();
+        dialog.preset_flip.frame();
+        let save = if exists {
+            t!("batch_rename.update_template")
+        } else {
+            t!("plugins.save")
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(theme::s_4())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .child(
+                        crate::components::field_frame(
+                            dialog.preset_name.focus_handle(cx).is_focused(window),
+                        )
+                        .debug_selector(|| "br-preset-name".into())
+                        .flex_1()
+                        .min_w_0()
+                        .map(|d| {
+                            if dialog.presets.is_open() {
+                                d.child(dialog.preset_name.clone())
+                            } else {
+                                d.child(dialog.preset_name.read(cx).text().to_owned())
+                            }
+                        }),
+                    )
+                    .child(
+                        crate::components::Button::new("br-save-preset", save.into_owned())
+                            .when(dialog.presets.is_open(), |b| b.key_stop())
+                            .disabled(invalid)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_batch_preset(cx))),
+                    ),
+            )
+            .when(!names.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("br-preset-list")
+                        .overflow_y_scroll()
+                        .max_h(theme::scaled_px(80.))
+                        .child(div().flex().flex_wrap().gap(theme::s_4()).children(
+                            names.into_iter().enumerate().map(|(ix, name)| {
+                                let load = name.clone();
+                                let delete = name.clone();
+                                let label =
+                                    t!("batch_rename.delete_template", name = name.as_str())
+                                        .into_owned();
+                                let chip = div()
+                                    .relative()
+                                    .pt(theme::s_6())
+                                    .pr(theme::s_6())
+                                    .id(SharedString::from(name.clone()))
+                                    .max_w_full()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        crate::components::Button::new(
+                                            "br-load-preset",
+                                            name.clone(),
+                                        )
+                                        .selector(format!("br-load-preset-{ix}"))
+                                        .px(theme::s_16())
+                                        .min_w_0()
+                                        .flex_shrink(1.)
+                                        .tooltip(crate::workspace::tooltip(name.clone()))
+                                        .when(dialog.presets.is_open(), |b| b.key_stop())
+                                        .on_click(
+                                            cx.listener(move |this, _, w, cx| {
+                                                this.load_batch_preset(&load, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        crate::components::IconButton::new(
+                                            "br-delete-preset",
+                                            Icon::Close,
+                                            label.clone(),
+                                        )
+                                        .selector(format!("br-delete-preset-{ix}"))
+                                        .size(crate::components::IconButtonSize::Small)
+                                        .absolute()
+                                        .right_0()
+                                        .top_0()
+                                        .rounded(theme::R_FULL)
+                                        .border_1()
+                                        .border_color(theme::line())
+                                        .bg(theme::overlay())
+                                        .when(dialog.presets.is_open(), |b| b.key_stop())
+                                        .tooltip(crate::workspace::tooltip(label))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.ask_delete_batch_preset(&delete, w, cx)
+                                        }))
+                                        .into_div()
+                                        .occlude(),
+                                    );
+                                dialog.preset_flip.row(name, chip.into_any_element())
+                            }),
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn close_batch_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.batch_rename.take().is_some() {
+        if let Some(mut dialog) = self.batch_rename.take() {
+            dialog.surface.set(false, cx.background_executor().now());
+            crate::motion::Leaving::start(self, dialog, |this| &mut this.batch_rename_closing, cx);
             window.focus(&self.list_focus, cx);
             cx.notify();
         }
@@ -1127,6 +1683,9 @@ impl Explorer {
         let Some(dialog) = self.batch_rename.as_ref() else {
             return;
         };
+        if dialog.options.mode == BatchMode::Sequential && !dialog.valid_start {
+            return;
+        }
         let plan = build_plan(&dialog.items, &dialog.siblings, &dialog.options);
         if plan.regex_error.is_some() || plan.problem_count > 0 || plan.changed_count == 0 {
             return;
@@ -1141,8 +1700,7 @@ impl Explorer {
                 items.push((item.path.clone(), row.new_name));
             }
         }
-        self.batch_rename = None;
-        window.focus(&self.list_focus, cx);
+        self.close_batch_rename(window, cx);
         self.selection.select_names(select.clone());
         let follow = OpFollowUp::for_rename_many(dir, select);
         self.run_op(FileOp::RenameMany { items }, follow, cx);
@@ -1150,19 +1708,144 @@ impl Explorer {
     }
 
     pub(super) fn render_batch_rename(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let dialog = self.batch_rename.as_ref()?;
-        let plan = build_plan(&dialog.items, &dialog.siblings, &dialog.options);
-        let can_apply =
-            plan.regex_error.is_none() && plan.problem_count == 0 && plan.changed_count > 0;
+        let closing = self.batch_rename.is_none();
+        let dialog = match &mut self.batch_rename {
+            Some(dialog) => dialog,
+            None => &mut self.batch_rename_closing.as_mut()?.value,
+        };
+        if dialog
+            .preview_plan
+            .as_ref()
+            .is_some_and(|(options, _)| options != &dialog.options)
+        {
+            dialog.preview_plan = None;
+        }
+        let (_, plan) = dialog.preview_plan.get_or_insert_with(|| {
+            (
+                dialog.options.clone(),
+                std::rc::Rc::new(build_plan(&dialog.items, &dialog.siblings, &dialog.options)),
+            )
+        });
+        let plan = plan.clone();
+        let can_apply = plan.regex_error.is_none()
+            && plan.problem_count == 0
+            && plan.changed_count > 0
+            && (dialog.options.mode != BatchMode::Sequential || dialog.valid_start);
         let viewport = window.viewport_size();
+        let wide = viewport.width >= theme::scaled_px(1024.);
+        let now = cx.background_executor().now();
+        let sequential = dialog.options.mode == BatchMode::Sequential;
+        let mode_slide = dialog.mode_slide.get_or_insert_with(|| PanelMotion {
+            open: sequential,
+            from: f32::from(sequential),
+            started: None,
+        });
+        mode_slide.set(sequential, now);
+        let mode_position = mode_slide.sample(now);
+        if mode_position != f32::from(sequential) {
+            window.request_animation_frame();
+        }
+        let inputs = Self::render_mode_pages(dialog, &plan, mode_position, window, cx);
+        let filters = Self::render_preview_filters(dialog, &plan, cx);
+        let footer = Self::render_batch_footer(&plan, can_apply, cx);
+        let preview = Self::render_batch_preview(dialog, plan, cx);
+        let surface = dialog.surface.sample(now);
+        let fraction = dialog.presets.sample(now);
+        let moving = fraction != f32::from(dialog.presets.is_open());
+        if moving || surface != f32::from(!closing) {
+            window.request_animation_frame();
+        }
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(Self::render_batch_header(
+                dialog.items.len(),
+                dialog.options.mode,
+                mode_position,
+                dialog.presets.is_open(),
+                fraction,
+                cx,
+            ))
+            .when(dialog.presets.is_open() || moving, |d| {
+                let height = dialog.preset_height.clone();
+                let layout = height.get();
+                let measured = layout.at(now);
+                if measured != layout.target {
+                    window.request_animation_frame();
+                }
+                let content = Self::render_batch_presets(dialog, window, cx);
+                let content = if dialog.presets.is_open() {
+                    content
+                } else {
+                    crate::motion::inert(content)
+                };
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .when(
+                            crate::motion::enabled() && (moving || layout.target > px(0.)),
+                            |d| {
+                                let full_height = if measured > px(0.) {
+                                    measured
+                                } else {
+                                    theme::scaled_px(128.)
+                                };
+                                d.h(full_height * fraction).opacity(fraction)
+                            },
+                        )
+                        .on_children_prepainted(move |bounds, window, cx| {
+                            if let Some(child) = bounds.first()
+                                && child.size.height != height.get().target
+                            {
+                                height.set(
+                                    height
+                                        .get()
+                                        .resize(child.size.height, cx.background_executor().now()),
+                                );
+                                if crate::motion::enabled() {
+                                    window.request_animation_frame();
+                                }
+                            }
+                        })
+                        .child(
+                            div().flex_none().pt(theme::s_12()).child(
+                                div()
+                                    .relative()
+                                    .top(theme::s_8() * (fraction - 1.))
+                                    .p(theme::s_8())
+                                    .rounded(theme::r_8())
+                                    .border_1()
+                                    .border_color(theme::line())
+                                    .bg(theme::card())
+                                    .child(content),
+                            ),
+                        ),
+                )
+            });
         let panel = div()
             .id("batch-rename-dialog")
             .debug_selector(|| "batch-rename-dialog".to_owned())
             .track_focus(&dialog.focus)
+            .key_context("ArkeDialog")
+            .a11y(gpui::Role::Dialog, t!("batch_rename.title"))
+            .on_action(cx.listener(|this, _: &DialogNext, window, cx| {
+                if let Some(dialog) = &this.batch_rename {
+                    crate::keynav::next_within(&dialog.focus, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DialogPrev, window, cx| {
+                if let Some(dialog) = &this.batch_rename {
+                    crate::keynav::prev_within(&dialog.focus, window, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -1170,8 +1853,8 @@ impl Explorer {
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(theme::scaled_px(740.).min(viewport.width - theme::s_32()))
-            .max_h((viewport.height - theme::s_32()).max(theme::scaled_px(360.)))
+            .w(theme::scaled_px(1216.).min(viewport.width - theme::s_32()))
+            .h(theme::scaled_px(760.).min(viewport.height - theme::s_32()))
             .p(theme::s_20())
             .flex()
             .flex_col()
@@ -1184,48 +1867,155 @@ impl Explorer {
             .ui_font()
             .text_size(theme::fs_13())
             .text_color(theme::text())
-            .child(Self::render_batch_header(
-                dialog.items.len(),
-                dialog.options.mode,
-                cx,
-            ))
-            .child(Self::render_batch_inputs(dialog, &plan, window, cx))
-            .child(Self::render_batch_token_bar(cx))
-            .child(Self::render_batch_date_bar(&dialog.options, cx))
-            .child(Self::render_batch_options(&dialog.options, cx))
-            .child(Self::render_batch_preview(dialog, &plan))
-            .child(Self::render_batch_footer(&plan, can_apply, cx));
-        Some(
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .id("batch-rename-veil")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .occlude()
-                        .bg(theme::veil())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, w, cx| this.close_batch_rename(w, cx)),
-                        )
-                        .child(crate::motion::appear(
-                            panel,
-                            "batch-rename-appear",
-                            0.,
-                            -crate::motion::NUDGE,
-                        )),
-                ),
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(theme::s_12())
+                    .when(!wide, |d| d.flex_col())
+                    .child(
+                        div()
+                            .relative()
+                            .min_h_0()
+                            .flex_none()
+                            .when(wide, |d| d.w(theme::scaled_px(460.)).h_full())
+                            .when(!wide, |d| d.w_full().h(viewport.height * 0.40))
+                            .child(Self::render_rule_groups(dialog, inputs, window, cx))
+                            .child(crate::scrollbar::scrollbar(
+                                dialog.rules_scroll.clone(),
+                                std::rc::Rc::clone(&dialog.rules_scrollbar),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "br-preview-pane".into())
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(theme::s_8())
+                            .child(filters)
+                            .child(dialog.preview_cue.brighten(
+                                div().flex().flex_col().flex_1().min_h_0().child(preview),
+                                window,
+                            )),
+                    ),
             )
-            .with_priority(3)
-            .into_any_element(),
+            .child(footer);
+        let panel = panel
+            .relative()
+            .top(theme::scaled_px(20.) * (1. - surface))
+            .opacity(surface);
+        let veil = theme::veil();
+        let overlay = div()
+            .id("batch-rename-veil")
+            .w(viewport.width)
+            .h(viewport.height)
+            .occlude()
+            .bg(gpui::Rgba {
+                a: veil.a * surface,
+                ..veil
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| this.close_batch_rename(w, cx)),
+            )
+            .child(panel);
+        let overlay = if closing {
+            crate::motion::inert(overlay)
+        } else {
+            overlay.into_any_element()
+        };
+        Some(
+            deferred(anchored().position(point(px(0.), px(0.))).child(overlay))
+                .with_priority(3)
+                .into_any_element(),
         )
     }
 
-    fn render_batch_header(count: usize, mode: BatchMode, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rule_groups(
+        dialog: &BatchRenameDialog,
+        inputs: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = |label: SharedString, content: AnyElement| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(theme::s_6())
+                .pb(theme::s_8())
+                .border_b_1()
+                .border_color(theme::line())
+                .child(
+                    div()
+                        .font_weight(theme::FW_STRONG)
+                        .text_size(theme::fs_12())
+                        .child(label),
+                )
+                .child(content)
+        };
+        let affixes = div()
+            .flex()
+            .gap(theme::s_8())
+            .child(Self::batch_field(
+                "br-prefix",
+                t!("batch_rename.prefix").into_owned().into(),
+                dialog.prefix_input.clone(),
+                dialog.prefix_input.focus_handle(cx).is_focused(window),
+            ))
+            .child(Self::batch_field(
+                "br-suffix",
+                t!("batch_rename.suffix").into_owned().into(),
+                dialog.suffix_input.clone(),
+                dialog.suffix_input.focus_handle(cx).is_focused(window),
+            ));
+        div()
+            .id("batch-rename-rules")
+            .debug_selector(|| "batch-rename-rules".into())
+            .size_full()
+            .track_scroll(&dialog.rules_scroll)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_8())
+                    .pr(theme::s_12())
+                    .child(inputs)
+                    .child(group(
+                        t!("batch_rename.scope_case").into_owned().into(),
+                        Self::render_batch_segments(&dialog.options, cx),
+                    ))
+                    .child(affixes)
+                    .child(group(
+                        t!("batch_rename.insert_var").into_owned().into(),
+                        Self::render_batch_token_bar(dialog.options.mode, cx),
+                    ))
+                    .child(group(
+                        t!("batch_rename.add_date").into_owned().into(),
+                        Self::render_batch_date_bar(&dialog.options, cx),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_batch_header(
+        count: usize,
+        mode: BatchMode,
+        mode_position: f32,
+        presets_open: bool,
+        fraction: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mode_btn = |id: &'static str, target: BatchMode, label: String| {
             let active = mode == target;
             div()
@@ -1236,17 +2026,37 @@ impl Explorer {
                 .rounded(crate::components::segment_radius())
                 .flex()
                 .items_center()
+                .justify_center()
+                .key_stop()
                 .cursor_pointer()
                 .text_size(theme::fs_12())
-                .map(|d| crate::components::segment(d, active, theme::text_muted()))
+                .text_color(if active {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .when(!active, |d| {
+                    d.interaction_ink(crate::components::button_ink(
+                        theme::wash(),
+                        theme::wash_strong(),
+                        None,
+                    ))
+                })
+                .a11y_button(label.clone())
+                .aria_toggled(if active {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                     if let Some(dialog) = this.batch_rename.as_mut() {
-                        dialog.options.mode = target;
-                        if target == BatchMode::Sequential
-                            && dialog.options.apply_to == ApplyTarget::FilenameAndExt
-                        {
-                            dialog.options.apply_to = ApplyTarget::FilenameOnly;
+                        if dialog.options.mode != target {
+                            dialog.options.mode = target;
+                            std::mem::swap(
+                                &mut dialog.options.apply_to,
+                                &mut dialog.other_mode_target,
+                            );
                         }
                         let focus = match target {
                             BatchMode::Replace => dialog.search_input.read(cx).focus_handle(cx),
@@ -1290,18 +2100,73 @@ impl Explorer {
             )
             .child(div().flex_1())
             .child(
-                crate::components::Segmented::new()
-                    .into_div()
-                    .child(mode_btn(
-                        "br-mode-replace",
-                        BatchMode::Replace,
-                        t!("batch_rename.mode_replace").into_owned(),
-                    ))
-                    .child(mode_btn(
-                        "br-mode-seq",
-                        BatchMode::Sequential,
-                        t!("batch_rename.mode_sequential").into_owned(),
-                    )),
+                crate::components::Button::new(
+                    "br-presets",
+                    t!("batch_rename.presets").into_owned(),
+                )
+                .key_stop()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(dialog) = &mut this.batch_rename {
+                        dialog.set_presets_open(
+                            !dialog.presets.is_open(),
+                            cx.background_executor().now(),
+                        );
+                        if dialog.presets.is_open() {
+                            window.focus(&dialog.preset_name.focus_handle(cx), cx);
+                        }
+                        cx.notify();
+                    }
+                }))
+                .into_div()
+                .aria_expanded(presets_open)
+                .relative()
+                .px(theme::s_24())
+                .child(
+                    svg()
+                        .absolute()
+                        .right(theme::s_6())
+                        .path(Icon::ChevronRight.path())
+                        .flex_none()
+                        .size(theme::icon_sm())
+                        .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::FRAC_PI_2 * fraction,
+                        ))),
+                ),
+            )
+            .child(
+                div()
+                    .p(theme::s_2())
+                    .rounded(theme::r_8())
+                    .bg(theme::segment_track())
+                    .child(
+                        div()
+                            .relative()
+                            .grid()
+                            .grid_cols(2)
+                            .items_center()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .h_full()
+                                    .w(gpui::relative(0.5))
+                                    .left(gpui::relative(mode_position * 0.5))
+                                    .rounded(crate::components::segment_radius())
+                                    .bg(theme::segment_thumb())
+                                    .shadow(theme::elev_thumb())
+                                    .debug_selector(|| "br-mode-indicator".into()),
+                            )
+                            .child(mode_btn(
+                                "br-mode-replace",
+                                BatchMode::Replace,
+                                t!("batch_rename.mode_replace").into_owned(),
+                            ))
+                            .child(mode_btn(
+                                "br-mode-seq",
+                                BatchMode::Sequential,
+                                t!("batch_rename.mode_sequential").into_owned(),
+                            )),
+                    ),
             )
             .child(
                 crate::components::IconButton::new(
@@ -1318,36 +2183,140 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn render_batch_inputs(
+    fn batch_field(
+        id: &'static str,
+        label: SharedString,
+        input: impl IntoElement,
+        focused: bool,
+    ) -> gpui::Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(theme::s_4())
+            .child(
+                div()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(label),
+            )
+            .child(
+                crate::components::field_frame(focused)
+                    .debug_selector(move || id.into())
+                    .w_full()
+                    .child(input),
+            )
+    }
+
+    // Use text while a field slides out so only the current page owns input and Tab stops.
+    fn mode_field(
+        input: &Entity<TextInput>,
+        live: bool,
+        placeholder: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if live {
+            return input.clone().into_any_element();
+        }
+        let value = input.read(cx).text();
+        div()
+            .truncate()
+            .child(if value.is_empty() { placeholder } else { value }.to_owned())
+            .when(value.is_empty(), |d| d.text_color(theme::text_muted()))
+            .into_any_element()
+    }
+
+    fn render_mode_pages(
         dialog: &BatchRenameDialog,
         plan: &BatchPlan,
+        position: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if dialog.options.mode == BatchMode::Sequential {
-            return Self::render_sequential_inputs(dialog, window, cx);
+        let sequential = dialog.options.mode == BatchMode::Sequential;
+        let moving = position != f32::from(sequential);
+        let heights = dialog.mode_heights.clone();
+        let [replace_h, seq_h] = heights.get();
+        let height = if replace_h == px(0.) || seq_h == px(0.) {
+            replace_h.max(seq_h)
+        } else {
+            replace_h + (seq_h - replace_h) * position
+        };
+        let mut track = div()
+            .relative()
+            .flex()
+            .items_start()
+            .overflow_hidden()
+            .when(moving && height > px(0.), |d| d.h(height));
+        for seq in [false, true] {
+            let live = seq == sequential;
+            if !moving && !live {
+                continue;
+            }
+            let content = if seq {
+                Self::render_sequential_inputs(dialog, live, window, cx)
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_8())
+                    .child(Self::render_replace_inputs(dialog, plan, live, window, cx))
+                    .child(Self::render_batch_flags(&dialog.options, live, cx))
+                    .into_any_element()
+            };
+            let sizes = heights.clone();
+            let page = div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .debug_selector(move || {
+                    if seq {
+                        "br-page-seq".into()
+                    } else {
+                        "br-page-replace".into()
+                    }
+                })
+                .when(moving, |d| d.left(gpui::relative(-position)))
+                .on_children_prepainted(move |bounds, window, _| {
+                    if let Some(child) = bounds.first() {
+                        let mut values = sizes.get();
+                        let slot = &mut values[usize::from(seq)];
+                        if *slot != child.size.height {
+                            *slot = child.size.height;
+                            sizes.set(values);
+                            if moving {
+                                window.request_animation_frame();
+                            }
+                        }
+                    }
+                })
+                .id(if seq {
+                    "br-seq-page"
+                } else {
+                    "br-replace-page"
+                })
+                .when(!live, |d| d.a11y_node(|n| n.set_hidden()))
+                .child(if live {
+                    content
+                } else {
+                    crate::motion::inert(content)
+                });
+            track = track.child(page);
         }
+        track.into_any_element()
+    }
+
+    fn render_replace_inputs(
+        dialog: &BatchRenameDialog,
+        plan: &BatchPlan,
+        live: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let search_focused = dialog.search_input.focus_handle(cx).is_focused(window);
         let replace_focused = dialog.replace_input.focus_handle(cx).is_focused(window);
-        let field = |label: SharedString, input: Entity<TextInput>, focused: bool| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(theme::s_4())
-                .child(
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_muted())
-                        .child(label),
-                )
-                .child(
-                    crate::components::field_frame(focused)
-                        .w_full()
-                        .child(input),
-                )
-        };
         div()
             .flex()
             .flex_col()
@@ -1356,14 +2325,26 @@ impl Explorer {
                 div()
                     .flex()
                     .gap(theme::s_12())
-                    .child(field(
+                    .child(Self::batch_field(
+                        "br-search-input",
                         t!("batch_rename.search").into_owned().into(),
-                        dialog.search_input.clone(),
+                        Self::mode_field(
+                            &dialog.search_input,
+                            live,
+                            &t!("batch_rename.search_placeholder"),
+                            cx,
+                        ),
                         search_focused,
                     ))
-                    .child(field(
+                    .child(Self::batch_field(
+                        "br-replace-input",
                         t!("batch_rename.replace").into_owned().into(),
-                        dialog.replace_input.clone(),
+                        Self::mode_field(
+                            &dialog.replace_input,
+                            live,
+                            &t!("batch_rename.replace_placeholder"),
+                            cx,
+                        ),
                         replace_focused,
                     )),
             )
@@ -1380,6 +2361,7 @@ impl Explorer {
 
     fn render_sequential_inputs(
         dialog: &BatchRenameDialog,
+        live: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1397,19 +2379,53 @@ impl Explorer {
                         div()
                             .text_size(theme::fs_12())
                             .text_color(theme::text_muted())
-                            .child(t!("batch_rename.template").into_owned()),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(t!("batch_rename.template").into_owned())
+                            .child(
+                                crate::components::Button::new(
+                                    "br-insert-sequence",
+                                    t!("batch_rename.insert_number").into_owned(),
+                                )
+                                .when(live, |d| d.key_stop())
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| this.insert_batch_token("${n}", w, cx),
+                                )),
+                            ),
                     )
                     .child(
                         crate::components::field_frame(focused)
+                            .debug_selector(|| "br-template-input".into())
                             .w_full()
-                            .child(dialog.template_input.clone()),
+                            .child(Self::mode_field(
+                                &dialog.template_input,
+                                live,
+                                &t!("batch_rename.template_placeholder"),
+                                cx,
+                            )),
                     ),
             )
-            .child(Self::render_sequential_numbering(&dialog.options, cx))
+            .child(Self::render_sequential_numbering(dialog, live, window, cx))
+            .when(!dialog.valid_start, |d| {
+                d.child(
+                    div()
+                        .text_size(theme::fs_12())
+                        .text_color(theme::danger())
+                        .child(t!("batch_rename.invalid_start").into_owned()),
+                )
+            })
             .into_any_element()
     }
 
-    fn render_sequential_numbering(opts: &BatchOptions, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sequential_numbering(
+        dialog: &BatchRenameDialog,
+        live: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let opts = &dialog.options;
+        let start_focused = dialog.start_input.focus_handle(cx).is_focused(window);
         let step_btn = |id: &'static str, label: &'static str, delta: isize| {
             div()
                 .id(id)
@@ -1425,7 +2441,15 @@ impl Explorer {
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(d) = this.batch_rename.as_mut() {
-                        d.options.seq_start = d.options.seq_start.saturating_add_signed(delta);
+                        let start = d
+                            .options
+                            .seq_start
+                            .saturating_add_signed(delta)
+                            .min(MAX_SEQ_START);
+                        d.options.seq_start = start;
+                        d.valid_start = true;
+                        d.start_input
+                            .update(cx, |input, cx| input.set_text(start.to_string(), cx));
                         cx.notify();
                     }
                 }))
@@ -1467,15 +2491,16 @@ impl Explorer {
                             .child(t!("batch_rename.seq_start").into_owned()),
                     )
                     .child(
-                        crate::components::Segmented::new()
-                            .into_div()
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_2())
                             .child(step_btn("br-start-dec", "-", -1))
                             .child(
-                                div()
-                                    .px(theme::s_8())
-                                    .text_size(theme::fs_12())
-                                    .text_color(theme::text())
-                                    .child(opts.seq_start.to_string()),
+                                crate::components::field_frame(start_focused)
+                                    .debug_selector(|| "br-start-input".into())
+                                    .w(theme::scaled_px(102.))
+                                    .child(Self::mode_field(&dialog.start_input, live, "", cx)),
                             )
                             .child(step_btn("br-start-inc", "+", 1)),
                     ),
@@ -1500,15 +2525,22 @@ impl Explorer {
                             .child(pad_btn("br-pad-4", 4, "0001")),
                     ),
             )
-            .child(Self::render_separator_group(opts.separator, cx))
+            .child(Self::render_separator_group(opts.separator, live, cx))
             .into_any_element()
     }
 
-    fn render_separator_group(current: Separator, cx: &mut Context<Self>) -> AnyElement {
+    fn render_separator_group(
+        current: Separator,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let delimiter_btn = |id: &'static str, sep: Separator, label: String| {
             let active = current == sep;
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .when(live, |d| d.key_stop())
+                .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
                 .rounded(crate::components::segment_radius())
@@ -1538,6 +2570,8 @@ impl Explorer {
             .child(
                 crate::components::Segmented::new()
                     .into_div()
+                    .flex_wrap()
+                    .min_w_0()
                     .child(delimiter_btn("br-sep-u", Separator::Underscore, "_".into()))
                     .child(delimiter_btn("br-sep-d", Separator::Dash, "-".into()))
                     .child(delimiter_btn(
@@ -1554,10 +2588,13 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn render_batch_token_bar(cx: &mut Context<Self>) -> AnyElement {
+    fn render_batch_token_bar(mode: BatchMode, cx: &mut Context<Self>) -> AnyElement {
         let chip = |id: &'static str, label: String, token: &'static str| {
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .key_stop()
+                .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
                 .rounded(theme::r_4())
@@ -1570,6 +2607,7 @@ impl Explorer {
                 .items_center()
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::wash_strong()).text_color(theme::text()))
+                .tooltip(crate::workspace::tooltip(token))
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                     this.insert_batch_token(token, w, cx);
@@ -1580,41 +2618,39 @@ impl Explorer {
             .flex_wrap()
             .items_center()
             .gap(theme::s_6())
-            .child(
-                div()
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_subtle())
-                    .child(t!("batch_rename.insert_var").into_owned()),
-            )
             .child(chip(
                 "br-tok-date",
-                format!("{} ${{date}}", t!("batch_rename.var_date")),
+                t!("batch_rename.var_date").into_owned(),
                 "${date}",
             ))
             .child(chip("br-tok-ymd", "$YYYY-$MM-$DD".into(), "$YYYY-$MM-$DD"))
             .child(chip(
                 "br-tok-num",
-                format!("{} ${{001}}", t!("batch_rename.var_num")),
-                "${001}",
+                t!("batch_rename.var_num").into_owned(),
+                if mode == BatchMode::Sequential {
+                    "${n}"
+                } else {
+                    "${001}"
+                },
             ))
             .child(chip(
                 "br-tok-cam",
-                format!("{} ${{camera}}", t!("batch_rename.var_camera")),
+                t!("batch_rename.var_camera").into_owned(),
                 "${camera}",
             ))
             .child(chip(
                 "br-tok-lens",
-                format!("{} ${{lens}}", t!("batch_rename.var_lens")),
+                t!("batch_rename.var_lens").into_owned(),
                 "${lens}",
             ))
             .child(chip(
                 "br-tok-res",
-                format!("{} ${{res}}", t!("batch_rename.var_res")),
+                t!("batch_rename.var_res").into_owned(),
                 "${res}",
             ))
             .child(chip(
                 "br-tok-name",
-                format!("{} ${{name}}", t!("batch_rename.var_name")),
+                t!("batch_rename.var_name").into_owned(),
                 "${name}",
             ))
             .into_any_element()
@@ -1644,6 +2680,9 @@ impl Explorer {
             let active = current == place;
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .key_stop()
+                .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
                 .rounded(crate::components::segment_radius())
@@ -1668,11 +2707,13 @@ impl Explorer {
                 div()
                     .text_size(theme::fs_12())
                     .text_color(theme::text_muted())
-                    .child(t!("batch_rename.add_date").into_owned()),
+                    .child(t!("batch_rename.date_position").into_owned()),
             )
             .child(
                 crate::components::Segmented::new()
                     .into_div()
+                    .flex_wrap()
+                    .min_w_0()
                     .child(place_btn(
                         "br-date-off",
                         DatePlacement::Off,
@@ -1697,6 +2738,9 @@ impl Explorer {
             let active = current == src;
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .key_stop()
+                .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
                 .rounded(crate::components::segment_radius())
@@ -1726,6 +2770,8 @@ impl Explorer {
             .child(
                 crate::components::Segmented::new()
                     .into_div()
+                    .flex_wrap()
+                    .min_w_0()
                     .child(src_btn(
                         "br-src-mod",
                         DateSource::Modified,
@@ -1755,6 +2801,8 @@ impl Explorer {
             let active = current == fmt;
             div()
                 .id(fmt.id())
+                .debug_selector(move || fmt.id().into())
+                .key_stop()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_6())
                 .rounded(theme::r_4())
@@ -1802,38 +2850,29 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn render_batch_options(opts: &BatchOptions, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme::s_8())
-            .when(opts.mode == BatchMode::Replace, |d| {
-                d.child(Self::render_batch_flags(opts, cx))
-            })
-            .child(Self::render_batch_segments(opts, cx))
-            .into_any_element()
-    }
-
-    fn render_batch_flags(opts: &BatchOptions, cx: &mut Context<Self>) -> AnyElement {
+    fn render_batch_flags(opts: &BatchOptions, live: bool, cx: &mut Context<Self>) -> AnyElement {
         let flag =
             |id: &'static str, label: String, active: bool, toggle: fn(&mut BatchOptions)| {
                 div()
                     .id(id)
+                    .when(live, |d| d.key_stop())
+                    .flex_none()
                     .debug_selector(move || id.to_owned())
                     .h(theme::h_ctl_sm())
                     .px(theme::s_8())
                     .rounded(theme::r_4())
                     .border_1()
-                    .border_color(if active {
-                        theme::signal_line()
-                    } else {
-                        theme::line()
-                    })
-                    .bg(if active {
-                        theme::list_selection(true)
-                    } else {
-                        theme::wash()
-                    })
+                    .relative()
+                    .border_color(theme::line())
+                    .bg(theme::wash())
+                    .child(crate::motion::selection_mark(
+                        active,
+                        div()
+                            .rounded(theme::r_4())
+                            .border_1()
+                            .border_color(theme::signal_line())
+                            .bg(theme::list_selection(true)),
+                    ))
                     .text_size(theme::fs_12())
                     .text_color(if active {
                         theme::signal()
@@ -1888,6 +2927,9 @@ impl Explorer {
             let active = opts.apply_to == target;
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .key_stop()
+                .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
                 .rounded(crate::components::segment_radius())
@@ -1908,6 +2950,9 @@ impl Explorer {
             let active = opts.text_case == mode;
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .key_stop()
+                .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
                 .rounded(crate::components::segment_radius())
@@ -1933,6 +2978,8 @@ impl Explorer {
             .child(
                 crate::components::Segmented::new()
                     .into_div()
+                    .flex_wrap()
+                    .min_w_0()
                     .child(scope_btn(
                         "br-scope-both",
                         ApplyTarget::FilenameAndExt,
@@ -1952,117 +2999,372 @@ impl Explorer {
             .child(
                 crate::components::Segmented::new()
                     .into_div()
+                    .flex_wrap()
+                    .min_w_0()
                     .child(case_btn(
                         "br-case-keep",
                         TextCase::Keep,
                         t!("batch_rename.case_keep").into_owned(),
                     ))
-                    .child(case_btn("br-case-lower", TextCase::Lower, "aa".to_owned()))
-                    .child(case_btn("br-case-upper", TextCase::Upper, "AA".to_owned()))
-                    .child(case_btn("br-case-title", TextCase::Title, "Aa".to_owned()))
+                    .child(case_btn(
+                        "br-case-lower",
+                        TextCase::Lower,
+                        t!("batch_rename.lower").into_owned(),
+                    ))
+                    .child(case_btn(
+                        "br-case-upper",
+                        TextCase::Upper,
+                        t!("batch_rename.upper").into_owned(),
+                    ))
+                    .child(case_btn(
+                        "br-case-title",
+                        TextCase::Title,
+                        t!("batch_rename.sentence").into_owned(),
+                    ))
                     .child(case_btn(
                         "br-case-words",
                         TextCase::CapitalizeWords,
-                        "Aa Bb".to_owned(),
+                        t!("batch_rename.words").into_owned(),
                     )),
             )
             .into_any_element()
     }
 
-    fn render_batch_preview(dialog: &BatchRenameDialog, plan: &BatchPlan) -> AnyElement {
-        let rows = dialog
-            .items
-            .iter()
-            .zip(&plan.rows)
-            .enumerate()
-            .map(|(ix, (item, row))| {
-                let (new_color, badge) = match &row.status {
-                    PreviewStatus::Changed => (theme::signal(), None),
-                    PreviewStatus::Unchanged => (theme::text_subtle(), None),
-                    PreviewStatus::Conflict => (
-                        theme::danger(),
-                        Some(t!("batch_rename.conflict").into_owned()),
-                    ),
-                    PreviewStatus::Invalid(_) => (
-                        theme::danger(),
-                        Some(t!("batch_rename.invalid_name").into_owned()),
-                    ),
-                };
-                div()
-                    .id(("br-row", ix))
-                    .px(theme::s_12())
-                    .h(theme::h_row_compact())
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
-                    .child(kind_icon(item.kind, theme::icon()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme::text_muted())
-                            .child(item.original.clone()),
-                    )
-                    .child(
-                        svg()
-                            .path(Icon::ArrowRight.path())
-                            .size(theme::icon_sm())
-                            .flex_none()
-                            .text_color(if row.status == PreviewStatus::Changed {
-                                theme::signal()
-                            } else {
-                                theme::text_subtle()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(new_color)
-                            .when(row.status == PreviewStatus::Changed, |d| {
-                                d.font_weight(theme::FW_STRONG)
-                            })
-                            .child(row.new_name.clone()),
-                    )
-                    .when_some(badge, |d, text| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(theme::s_6())
-                                .py(theme::s_2())
-                                .rounded(theme::r_4())
-                                .bg(theme::wash())
-                                .text_size(theme::fs_11())
-                                .text_color(theme::danger())
-                                .child(text),
-                        )
-                    })
-            });
-        let list = div()
-            .id("batch-rename-preview")
+    fn render_preview_filters(
+        dialog: &BatchRenameDialog,
+        plan: &BatchPlan,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let choices = [
+            (
+                "br-preview-all",
+                PreviewFilter::All,
+                t!("batch_rename.preview_all"),
+                plan.rows.len(),
+            ),
+            (
+                "br-preview-changes",
+                PreviewFilter::Changed,
+                t!("batch_rename.preview_changes"),
+                plan.changed_count,
+            ),
+            (
+                "br-preview-problems",
+                PreviewFilter::Problems,
+                t!("batch_rename.preview_problems"),
+                plan.problem_count,
+            ),
+        ];
+        div()
+            .flex()
+            .items_center()
+            .child(crate::components::Segmented::new().into_div().children(
+                choices.into_iter().map(|(id, filter, label, count)| {
+                    let text = format!("{label} ({})", iris_core::format::format_count(count));
+                    let active = dialog.preview_filter == filter;
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.into())
+                        .a11y(gpui::Role::Button, text.clone())
+                        .aria_toggled(crate::a11y::toggled(active))
+                        .key_stop()
+                        .h(theme::h_ctl_xs())
+                        .px(theme::s_8())
+                        .rounded(crate::components::segment_radius())
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(theme::fs_12())
+                        .map(|d| crate::components::segment(d, active, theme::text_muted()))
+                        .child(text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(dialog) = &mut this.batch_rename {
+                                if dialog.preview_filter == filter {
+                                    return;
+                                }
+                                dialog.preview_cue.fire();
+                                dialog.preview_filter = filter;
+                                dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                cx.notify();
+                            }
+                        }))
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// Both the table heading and virtual rows lay out the same six tracks.
+    fn preview_line(row: Option<usize>, cells: [AnyElement; 6]) -> gpui::Div {
+        div()
             .w_full()
-            .max_h(theme::scaled_px(240.))
-            .overflow_y_scroll()
-            .track_scroll(&dialog.scroll)
+            .min_w_0()
+            .h(theme::h_row_compact())
+            .flex_none()
+            .px(theme::s_12())
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .border_b_1()
+            .border_color(theme::line())
+            .children(cells.into_iter().enumerate().map(|(column, content)| {
+                let cell =
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .debug_selector(move || match row {
+                            Some(ix) => format!("br-cell-{ix}-{column}"),
+                            None => format!("br-heading-{column}"),
+                        });
+                let cell = match column {
+                    0 => cell.w(theme::s_24()).flex_none(),
+                    1 => cell.w(theme::icon()).flex_none(),
+                    3 => cell.w(theme::icon_sm()).flex_none(),
+                    5 => cell.w(theme::scaled_px(112.)).flex_none(),
+                    _ => cell.flex_1(),
+                };
+                cell.child(content)
+            }))
+    }
+
+    fn render_batch_preview(
+        dialog: &BatchRenameDialog,
+        plan: std::rc::Rc<BatchPlan>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::components::{CheckState, Checkbox};
+
+        let view = cx.entity().downgrade();
+        let check_width = theme::s_24();
+        let included = dialog.items.iter().filter(|item| item.included).count();
+        let check_state = if included == 0 {
+            CheckState::Unchecked
+        } else if included == dialog.items.len() {
+            CheckState::Checked
+        } else {
+            CheckState::Mixed
+        };
+        let toggle_all = {
+            let view = view.clone();
+            Checkbox::new(
+                "br-include-all",
+                t!("batch_rename.include_all"),
+                check_state,
+            )
+            .w(check_width)
+            .flex_none()
+            .key_stop()
+            .child(div())
+            .on_toggle(move |included, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(dialog) = &mut this.batch_rename {
+                        dialog.preview_plan = None;
+                        for item in &mut dialog.items {
+                            item.included = included;
+                        }
+                        if included {
+                            dialog.preview_filter = PreviewFilter::All;
+                            dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+        };
+        let title_cell = |key| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(t!(key).into_owned())
+        };
+        let header = Self::preview_line(
+            None,
+            [
+                toggle_all.into_any_element(),
+                div().into_any_element(),
+                title_cell("batch_rename.original_name").into_any_element(),
+                div().into_any_element(),
+                title_cell("batch_rename.new_name").into_any_element(),
+                title_cell("batch_rename.status").into_any_element(),
+            ],
+        )
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .font_weight(theme::FW_STRONG);
+
+        let visible: Vec<_> = plan
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| dialog.preview_filter.includes(&row.status).then_some(ix))
+            .collect();
+        let count = visible.len();
+        let list = uniform_list(
+            "batch-rename-preview",
+            count,
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                let Some(dialog) = this
+                    .batch_rename
+                    .as_ref()
+                    .or_else(|| this.batch_rename_closing.as_ref().map(|ghost| &ghost.value))
+                else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|pos| {
+                        let ix = *visible.get(pos)?;
+                        Some(Self::render_batch_preview_row(
+                            &dialog.items[ix],
+                            &plan.rows[ix],
+                            ix,
+                            cx,
+                        ))
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&dialog.scroll)
+        .size_full();
+        div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .children(rows);
-        div()
-            .relative()
             .rounded(theme::r_8())
             .border_1()
             .border_color(theme::line())
             .bg(theme::card())
             .overflow_hidden()
-            .child(list)
-            .child(crate::scrollbar::scrollbar(
-                dialog.scroll.clone(),
-                std::rc::Rc::clone(&dialog.scrollbar),
-            ))
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .when(count == 0, |d| {
+                        d.child(
+                            div()
+                                .p(theme::s_12())
+                                .text_color(theme::text_subtle())
+                                .child(t!("batch_rename.preview_empty").into_owned()),
+                        )
+                    })
+                    .when(count > 0, |d| {
+                        d.child(list).child(crate::scrollbar::scrollbar(
+                            dialog.scroll.0.borrow().base_handle.clone(),
+                            std::rc::Rc::clone(&dialog.scrollbar),
+                        ))
+                    }),
+            )
             .into_any_element()
+    }
+
+    fn render_batch_preview_row(
+        item: &BatchItem,
+        row: &PreviewRow,
+        ix: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use crate::components::Checkbox;
+        let check_width = theme::s_24();
+        let (label, detail) = match &row.status {
+            PreviewStatus::Changed => (t!("batch_rename.preview_changes"), None),
+            PreviewStatus::Unchanged => (t!("batch_rename.unchanged"), None),
+            PreviewStatus::Skipped => (t!("batch_rename.skipped"), None),
+            PreviewStatus::Duplicate => (
+                t!("batch_rename.duplicate"),
+                Some(t!("batch_rename.duplicate_detail").into_owned()),
+            ),
+            PreviewStatus::Occupied => (
+                t!("batch_rename.occupied"),
+                Some(t!("batch_rename.occupied_detail").into_owned()),
+            ),
+            PreviewStatus::Invalid(err) => (t!("batch_rename.invalid_name"), Some(err.clone())),
+        };
+        let color = if row.status.problem() {
+            theme::danger()
+        } else if row.status == PreviewStatus::Changed {
+            theme::signal()
+        } else {
+            theme::text_subtle()
+        };
+        let view = cx.entity().downgrade();
+        let check = Checkbox::new(
+            ("br-include", ix),
+            t!("batch_rename.include_item", name = item.original),
+            item.included,
+        )
+        .w(check_width)
+        .flex_none()
+        .key_stop()
+        .child(div())
+        .on_toggle(move |included, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(dialog) = &mut this.batch_rename
+                    && let Some(item) = dialog.items.get_mut(ix)
+                {
+                    item.included = included;
+                    dialog.preview_plan = None;
+                    cx.notify();
+                }
+            });
+        });
+        Self::preview_line(
+            Some(ix),
+            [
+                check.into_any_element(),
+                kind_icon(item.kind, theme::icon()),
+                div()
+                    .id("original")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::text_muted())
+                    .tooltip(crate::workspace::tooltip(item.entry_name.to_string()))
+                    .child(item.original.clone())
+                    .into_any_element(),
+                svg()
+                    .path(Icon::ArrowRight.path())
+                    .size(theme::icon_sm())
+                    .flex_none()
+                    .text_color(if row.status == PreviewStatus::Changed {
+                        theme::signal()
+                    } else {
+                        theme::text_subtle()
+                    })
+                    .into_any_element(),
+                div()
+                    .id("new")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .when(row.status == PreviewStatus::Changed, |d| {
+                        d.font_weight(theme::FW_STRONG)
+                    })
+                    .when(row.status != PreviewStatus::Skipped, |d| {
+                        d.child(row.new_name.clone())
+                            .tooltip(crate::workspace::tooltip(row.new_name.clone()))
+                    })
+                    .into_any_element(),
+                div()
+                    .id("status")
+                    .w_full()
+                    .flex_none()
+                    .truncate()
+                    .text_size(theme::fs_11())
+                    .text_color(color)
+                    .tooltip(crate::workspace::tooltip(
+                        detail.unwrap_or_else(|| label.to_string()),
+                    ))
+                    .child(label.into_owned())
+                    .into_any_element(),
+            ],
+        )
+        .id(("br-row", ix))
+        .debug_selector(move || format!("br-preview-row-{ix}"))
+        .into_any_element()
     }
 
     fn render_batch_footer(
@@ -2070,24 +3372,17 @@ impl Explorer {
         can_apply: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let summary = if plan.problem_count > 0 {
-            t!(
-                "batch_rename.problems",
-                count = iris_core::format::format_count(plan.problem_count)
-            )
-            .into_owned()
-        } else {
-            t!(
-                "batch_rename.summary",
-                changed = iris_core::format::format_count(plan.changed_count),
-                total = iris_core::format::format_count(plan.rows.len())
-            )
-            .into_owned()
-        };
+        let summary = t!(
+            "batch_rename.summary",
+            changed = iris_core::format::format_count(plan.changed_count),
+            total = iris_core::format::format_count(plan.rows.len()),
+        )
+        .into_owned();
         let cancel = crate::components::Button::new(
             "batch-rename-cancel",
             t!("confirm.cancel").into_owned(),
         )
+        .key_stop()
         .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
             this.close_batch_rename(w, cx);
         }));
@@ -2096,6 +3391,7 @@ impl Explorer {
             t!("batch_rename.apply").into_owned(),
         )
         .variant(crate::components::ButtonVariant::Primary)
+        .key_stop()
         .disabled(!can_apply)
         .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
             this.apply_batch_rename(w, cx);
@@ -2109,12 +3405,19 @@ impl Explorer {
             .child(
                 div()
                     .text_size(theme::fs_12())
-                    .text_color(if plan.problem_count > 0 {
-                        theme::danger()
-                    } else {
-                        theme::text_subtle()
-                    })
-                    .child(summary),
+                    .text_color(theme::text_subtle())
+                    .child(summary)
+                    .when(plan.problem_count > 0, |d| {
+                        d.child(
+                            div().text_color(theme::danger()).child(
+                                t!(
+                                    "batch_rename.problems",
+                                    count = iris_core::format::format_count(plan.problem_count)
+                                )
+                                .into_owned(),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -2138,6 +3441,7 @@ mod tests {
             original: name.to_owned(),
             path: PathBuf::from(r"C:\test").join(name),
             is_dir,
+            included: true,
             kind: if is_dir {
                 FileKind::Folder
             } else {
@@ -2205,7 +3509,11 @@ mod tests {
             },
         );
         assert_eq!(dup.problem_count, 2);
-        assert!(dup.rows.iter().all(|r| r.status == PreviewStatus::Conflict));
+        assert!(
+            dup.rows
+                .iter()
+                .all(|r| r.status == PreviewStatus::Duplicate)
+        );
 
         // Renaming `a.txt` onto unselected `taken.txt` -> conflict.
         let hit = build_plan(
@@ -2218,7 +3526,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(hit.rows[0].status, PreviewStatus::Conflict);
+        assert_eq!(hit.rows[0].status, PreviewStatus::Occupied);
         assert_eq!(hit.rows[1].status, PreviewStatus::Unchanged);
     }
 

@@ -319,16 +319,26 @@ fn a_settings_dropdown_closes_on_a_press_beside_it(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert_eq!(popups(cx).len(), 1, "the list is open in its own window");
+    crate::motion::force_for_test(true);
     press(cx, point(px(40.), px(2900.)));
     assert!(
         popups(cx).is_empty(),
-        "a press beside it closes the list's window"
+        "a press beside it closes the list's window without waiting for the animation"
     );
+    let at = cx.debug_bounds("update-channel").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    let reopened = popups(cx);
+    assert_eq!(reopened.len(), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(popups(cx), reopened);
+    crate::motion::force_for_test(false);
 }
 
-/// Opens Settings › Appearance in a short window, scrolls it to the bottom (where Language is) and
-/// opens the Language dropdown. Returns the button and the list as placed, on the screen.
-fn open_language_dropdown_scrolled(
+/// Open the startup location choice on the scrolled Global page and return its screen placement.
+fn open_start_dropdown_scrolled(
     ws: &Entity<Workspace>,
     cx: &mut VisualTestContext,
 ) -> (ScreenRect, ScreenRect) {
@@ -344,13 +354,13 @@ fn open_language_dropdown_scrolled(
     cx.run_until_parked();
     cx.simulate_event(gpui::ScrollEvent {
         position: point(px(700.), px(400.)),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
         ..gpui::ScrollEvent::default()
     });
     cx.run_until_parked();
     let scrolled = read_settings(ws, cx, |p, _| p.scroll_for_test()).unwrap().0;
     assert!(scrolled < px(-100.), "the page scrolled: {scrolled:?}");
-    let button = cx.debug_bounds("language").expect("Language drawn");
+    let button = cx.debug_bounds("start").expect("startup choice drawn");
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
     let control = cx.update(|window, _| crate::popup::rect_to_screen(window, button));
@@ -367,7 +377,7 @@ fn a_settings_dropdown_on_a_scrolled_page_opens_under_its_button(cx: &mut TestAp
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let (control, placed) = open_language_dropdown_scrolled(&ws, cx);
+    let (control, placed) = open_start_dropdown_scrolled(&ws, cx);
     let gap = cx.update(|window, _| (4. * window.scale_factor()).round() as i32);
     assert_eq!(placed.top, control.bottom + gap, "{control:?} {placed:?}");
     assert_eq!(placed.right, control.right, "{control:?} {placed:?}");
@@ -382,7 +392,7 @@ fn a_dropdown_that_slides_in_rests_where_it_was_placed(cx: &mut TestAppContext) 
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let (control, placed) = open_language_dropdown_scrolled(&ws, cx);
+    let (control, placed) = open_start_dropdown_scrolled(&ws, cx);
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
@@ -406,30 +416,30 @@ fn a_settings_dropdown_opened_with_the_mouse_shows_no_keyboard_cursor(cx: &mut T
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let _ = open_language_dropdown_scrolled(&ws, cx);
+    let _ = open_start_dropdown_scrolled(&ws, cx);
     let cursor = |cx: &mut VisualTestContext| {
         read_settings(&ws, cx, |p, _| p.dropdown_cursor_for_test())
             .flatten()
             .expect("open")
     };
-    // The current choice is "Follow system", the first row.
-    assert_eq!(cursor(cx), (0, false), "no keyboard cursor shown");
+    let (initial, lit) = cursor(cx);
+    assert!(!lit, "no keyboard cursor shown");
     let popup = popups(cx)[0];
     let mut popup_cx = VisualTestContext::from_window(popup, &cx.cx);
     let row = popup_cx
-        .debug_bounds("language-2")
+        .debug_bounds("start-2")
         .expect("third row drawn in the list's window");
     popup_cx.simulate_mouse_move(row.center(), None, Modifiers::none());
     popup_cx.run_until_parked();
     assert_eq!(
         cursor(cx),
-        (0, false),
+        (initial, false),
         "hovering lights only the hovered row"
     );
     cx.simulate_keystrokes("down");
     assert_eq!(
         cursor(cx),
-        (1, true),
+        (initial + 1, true),
         "arrow keys start from the current choice"
     );
 }
@@ -518,6 +528,8 @@ fn a_filter_menu_opened_with_the_mouse_lights_no_row(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\k"));
     cx.dispatch_action(crate::explorer::FocusFilter);
     cx.run_until_parked();
+    cx.simulate_keystrokes("alt-down");
+    cx.run_until_parked();
     let (_, button) = view.update(cx, |v, _| v.panel_geometry_for_test(Facet::Size));
     cx.simulate_click(button.expect("drawn").center(), Modifiers::none());
     cx.run_until_parked();
@@ -548,7 +560,7 @@ fn a_dropdown_across_two_monitors_takes_the_monitor_of_its_aligned_edge(cx: &mut
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let (control, _) = open_language_dropdown_scrolled(&ws, cx);
+    let (control, _) = open_start_dropdown_scrolled(&ws, cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(popups(cx).is_empty());
@@ -567,7 +579,7 @@ fn a_dropdown_across_two_monitors_takes_the_monitor_of_its_aligned_edge(cx: &mut
             scale,
         },
     ]);
-    let button = cx.debug_bounds("language").expect("Language drawn");
+    let button = cx.debug_bounds("start").expect("startup choice drawn");
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
     let placed = read_settings(&ws, cx, |p, _| p.dropdown_placed_for_test())

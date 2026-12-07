@@ -247,7 +247,7 @@ async fn bitmap_response(
                 PluginCache::Image(image) => image,
                 PluginCache::Unavailable => return Err("media_unavailable"),
                 PluginCache::Miss => {
-                    let helper = matches!(key.kind, MediaKind::Video | MediaKind::Pdf);
+                    let helper = matches!(key.kind, MediaKind::ShellThumbnail | MediaKind::Pdf);
                     let _helper_permit = if helper {
                         Some(
                             work.helpers

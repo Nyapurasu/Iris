@@ -1125,12 +1125,20 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        // IMEs ask for the caret before any text is committed. The placeholder's layout
+        // does not describe that caret.
+        let left = bounds.left() - self.scroll_x;
+        if self.content.is_empty() {
+            return Some(Bounds::from_corners(
+                point(left, bounds.top()),
+                point(left, bounds.bottom()),
+            ));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
-        let left = bounds.left() - self.scroll_x;
         Some(Bounds::from_corners(
             point(left + last_layout.x_for_index(range.start), bounds.top()),
             point(left + last_layout.x_for_index(range.end), bounds.bottom()),
@@ -1887,6 +1895,22 @@ mod max_len_tests {
 #[cfg(test)]
 mod scroll_tests {
     use super::*;
+
+    #[gpui::test]
+    fn empty_input_positions_ime_at_the_caret(cx: &mut gpui::TestAppContext) {
+        let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("Search this PC", cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                let bounds = input.last_bounds.expect("text field bounds");
+                let caret = input
+                    .bounds_for_range(0..0, bounds, window, cx)
+                    .expect("caret bounds");
+                assert_eq!(caret.left(), bounds.left());
+                assert_eq!(caret.bottom(), bounds.bottom());
+            });
+        });
+    }
 
     #[test]
     fn long_text_scrolls_to_keep_the_caret_in_view() {

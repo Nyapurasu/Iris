@@ -11,17 +11,11 @@
 //!   the tab list (in place of the New tab row, so nothing shifts) or under the start of the
 //!   horizontal strip. A pinned tab dragged past the end of the pinned group is unpinned there.
 //!
-//! Favorite tiles reorder the same way on their grid, like app icons on a phone: the dragged tile
-//! is lifted under the pointer and leaves an empty slot; entering another tile moves that slot
-//! there (saved right away), and the others slide over from their old slots. Dropped, the tile
-//! glides from under the pointer into its slot.
-
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, DragMoveEvent, IntoElement, Pixels, Point, Styled, Window,
-    div, prelude::*, svg,
+    AnyElement, App, Context, DragMoveEvent, IntoElement, Pixels, Point, Styled, Window, div,
+    prelude::*, svg,
 };
 use rust_i18n::t;
 
@@ -31,8 +25,7 @@ use crate::explorer::drop_policy::{Role, Target};
 use crate::reorder::Reorder;
 use crate::theme;
 
-use super::pindrop::{self};
-use super::sidebar::{DraggedPin, Sidebar};
+use super::sidebar::Sidebar;
 use super::{DraggedTab, Workspace};
 
 /// The key of tab `id`'s countdown while files rest over it.
@@ -62,50 +55,14 @@ pub(super) struct TabDrag {
     pub(super) tabs_origin: Option<Vec<(u64, bool)>>,
 }
 
-/// Drag state of the favorites (the tiles and the list), the sidebar's own
-/// (`Sidebar::favorite_drag`).
+/// A row being dragged within the sidebar's favorites.
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent flags of one drag (a pin held, swapped this move, from the tiles, outside the sidebar), not a state machine"
-)]
 pub(super) struct FavoriteDrag {
-    /// Dragging a pinned folder; an empty list needs a drop target.
     pub(super) pin_dragging: bool,
-    /// Already swapped during this mouse move; blocks further swaps until the next frame.
     moved: bool,
-    /// Favorite tile being dragged (its slot is left empty).
-    pub(super) tile: Option<PathBuf>,
-    /// Favorite being dragged, from the tiles or the list: dropped outside the sidebar, it leaves
-    /// the favorites (`workspace/sidebar.rs`).
     pin: Option<PathBuf>,
-    /// That favorite is outside the sidebar now: its copy under the pointer shows it would go.
     pin_out: bool,
-    /// Last reported bounds of each cell of the tile grid, in grid order (outer, without the
-    /// sliding offset). Kept per cell, not per tile: a cell stays put whichever tile is in it, so
-    /// a reorder never reads where a tile was before the last one.
-    tile_cells: HashMap<usize, Bounds<Pixels>>,
-    /// The tiles' drag to reorder: the dragged tile's cell stays empty, the others slide (across
-    /// rows too).
-    pub(super) tiles: Reorder<PathBuf>,
-    /// Bumped each time the dragged favorite turns from a list entry into a tile or back: its copy
-    /// under the pointer changes shape then.
-    morph: u64,
-    /// A tile cell's size, for drawing a list entry that became a tile.
-    tile_size: Option<gpui::Size<Pixels>>,
-    /// The favorites as they were when the drag started (the drag reorders them live): let go
-    /// where nothing takes it, or cancelled (Esc), they go back to this; removed, Undo puts the
-    /// favorite back where it was. Taken by a drop that keeps the new order.
     pub(super) origin: Option<PinSnapshot>,
-    /// The dragged favorite started on the tiles (`start_tile`).
-    from_tile: bool,
-    /// The tiles' height when a tile was taken: kept while it is dragged, so a tile gone to the
-    /// list leaves the tiles no shorter (the rows under them don't jump up) and the place it left
-    /// is still there to take it back.
-    pub(super) grid_hold: Option<f32>,
-    /// The rows of the places list (the favorites' list and everything under it) slide to their
-    /// new places as the favorites change under the drag, like the tiles. The dragged entry's row
-    /// is drawn as the gap where it lands (`workspace/sidebar.rs`), so none is lifted here.
     pub(super) rows: Reorder<PlaceRow>,
 }
 
@@ -142,68 +99,16 @@ impl FavoriteDrag {
         self.moved = false;
     }
 
-    /// A drag of the favorite at `path` starts, from the tiles (`tile`) or the list, taken hold of
-    /// at `grab`.
-    pub(super) fn start_tile(&mut self, path: PathBuf, tile: bool, grab: Point<Pixels>) {
-        self.from_tile = tile;
-        self.tile = tile.then(|| path.clone());
-        if tile {
-            self.tiles.lift(path.clone(), grab);
-        } else {
-            // From the list: the tiles make room once it comes up there.
-            self.tiles.watch(grab);
-        }
+    pub(super) fn start(&mut self, path: PathBuf, grab: Point<Pixels>) {
         self.pin = Some(path);
         self.pin_out = false;
         self.rows.watch(grab);
-        // The grid may have moved since the last drag (a wider sidebar): every cell reports again.
-        self.tile_cells.clear();
     }
 
-    /// The pin drag ended (dropped or cancelled). Slides still running finish.
-    pub(super) fn end_tile(&mut self) {
-        self.tile = None;
+    pub(super) fn end(&mut self) {
         self.pin = None;
         self.pin_out = false;
-        self.grid_hold = None;
-        self.tiles.end();
         self.rows.end();
-    }
-
-    /// A favorite from the list is being dragged (not yet a tile).
-    pub(super) const fn pin_from_list(&self) -> bool {
-        self.pin.is_some() && self.tile.is_none()
-    }
-
-    /// The dragged favorite is a tile now (the tiles leave its cell empty), or a list entry
-    /// (`None`, its row left empty).
-    pub(super) fn set_tile(&mut self, tile: Option<PathBuf>) {
-        if self.tile.is_some() != tile.is_some() {
-            self.morph += 1;
-        }
-        self.tiles.set_lifted(tile.clone());
-        self.tile = tile;
-    }
-
-    /// The dragged favorite is a tile at the moment.
-    pub(super) const fn is_tile_now(&self) -> bool {
-        self.tile.is_some()
-    }
-
-    /// The dragged favorite was a tile when the drag started (else a list entry). Only the other
-    /// area shows where it can go: the one it left just closes its gap.
-    pub(super) const fn started_on_tile(&self) -> bool {
-        self.from_tile
-    }
-
-    /// Changes each time the dragged favorite changes shape.
-    pub(super) const fn morph(&self) -> u64 {
-        self.morph
-    }
-
-    /// A tile cell's size, as last reported.
-    pub(super) const fn tile_size(&self) -> Option<gpui::Size<Pixels>> {
-        self.tile_size
     }
 
     /// Whether something already moved on this mouse move.
@@ -214,11 +119,6 @@ impl FavoriteDrag {
     /// Something moved: no other move until the next frame.
     pub(super) const fn mark_moved(&mut self) {
         self.moved = true;
-    }
-
-    /// Where grid cell `cell` was last reported, if it was.
-    pub(super) fn tile_cell(&self, cell: usize) -> Option<Bounds<Pixels>> {
-        self.tile_cells.get(&cell).copied()
     }
 
     /// The favorite being dragged, if any.
@@ -261,7 +161,7 @@ impl Workspace {
         if over == from || self.tab_drag.moved {
             return;
         }
-        let horizontal = Self::horizontal_tabs(cx);
+        let horizontal = self.tabs_horizontal(cx);
         let p = e.event.position;
         let b = e.bounds;
         // The cursor must be on the tab strip (within this tab on the cross axis), and among the
@@ -498,104 +398,6 @@ impl Sidebar {
             }))
             .child(inner)
             .into_any_element()
-    }
-}
-
-impl Workspace {
-    /// The tile in grid cell `cell` reports its bounds during a pin drag. Entering it with another
-    /// tile moves that one here; a favorite dragged up from the list becomes a tile here, its cell
-    /// left empty under the pointer like a dragged tile's.
-    pub(super) fn on_tile_drag_move(
-        &mut self,
-        cell: usize,
-        path: &Path,
-        e: &DragMoveEvent<DraggedPin>,
-        cx: &mut Context<Self>,
-    ) {
-        self.sidebar
-            .update(cx, |s, _| s.favorite_drag.tile_cells.insert(cell, e.bounds));
-        self.sidebar
-            .update(cx, |s, _| s.favorite_drag.tile_size = Some(e.bounds.size));
-        let dragged = e.drag(cx).path.clone();
-        if dragged == path
-            || self.sidebar.read(cx).favorite_drag.moved
-            || !e.bounds.contains(&e.event.position)
-        {
-            return;
-        }
-        // The saved order counts every favorite, tiles and the ones listed as rows (#174).
-        let old: Vec<PathBuf> = self.favorites(cx).into_iter().map(|(p, ..)| p).collect();
-        let Some(to) = old.iter().position(|p| p == path) else {
-            return;
-        };
-        // The tiles that move slide over from where they are drawn, across rows too; a list
-        // entry leaving the list closes its gap there.
-        self.sidebar.read(cx).favorite_drag.tiles.moving();
-        self.sidebar.read(cx).favorite_drag.rows.moving();
-        self.move_pin(&dragged, crate::settings::PinSlot::Tile(to), cx);
-        self.sidebar.update(cx, |s, _| s.favorite_drag.moved = true);
-        // From the list: it is a tile now, drawn as the gap where it would land.
-        self.sidebar
-            .update(cx, |s, _| s.favorite_drag.set_tile(Some(dragged)));
-    }
-
-    /// A favorite from the list over the tiles' empty space, past the last tile (where one that
-    /// left for the list was): it becomes a tile again, the last one, as over a tile it would
-    /// take that tile's place.
-    pub(super) fn pin_over_tiles(&mut self, e: &DragMoveEvent<DraggedPin>, cx: &mut Context<Self>) {
-        let at = e.event.position;
-        if !e.bounds.contains(&at)
-            || self.sidebar.read(cx).favorite_drag.moved
-            || self.sidebar.read(cx).favorite_drag.tile.is_some()
-            || self.sidebar.read(cx).favorite_drag.pin.is_none()
-        {
-            return;
-        }
-        let old_tiles = self.tile_favorites(cx);
-        // Over a tile, that tile takes it (`on_tile_drag_move`). Only the cells drawn now count
-        // (the one a tile left for the list keeps its last bounds), and only once all of them
-        // have said where they are: before, any of them may be under the pointer.
-        let Some(cells) = self.sidebar.read(cx).tile_slots(old_tiles.len()) else {
-            return;
-        };
-        if cells.iter().any(|cell| cell.contains(&at)) {
-            return;
-        }
-        let places = std::sync::Arc::clone(&self.active_view().read(cx).places);
-        if crate::settings::SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .tiles(&places)
-            .len()
-            >= crate::settings::FAVORITES_MAX
-        {
-            return;
-        }
-        let dragged = e.drag(cx).path.clone();
-        let end = self.favorites(cx).len();
-        self.sidebar.read(cx).favorite_drag.tiles.moving();
-        self.sidebar.read(cx).favorite_drag.rows.moving();
-        self.move_pin(&dragged, crate::settings::PinSlot::Tile(end), cx);
-        self.sidebar.update(cx, |s, _| s.favorite_drag.moved = true);
-        self.sidebar
-            .update(cx, |s, _| s.favorite_drag.set_tile(Some(dragged)));
-    }
-
-    /// A dragged tile let go over the tiles: the tiles already reordered while it moved, so it
-    /// only glides from under the pointer, where its lifted copy was, into its slot.
-    pub(super) fn drop_tile(&mut self, path: &Path, window: &Window, cx: &mut Context<Self>) {
-        self.sidebar.read(cx).favorite_drag.tiles.settle(
-            path.to_path_buf(),
-            window.mouse_position(),
-            super::sidebar::TILE_LIFT,
-        );
-        self.sidebar
-            .update(cx, |s, _| s.favorite_drag.pin_dragging = false);
-        self.sidebar
-            .update(cx, |s, _| s.favorite_drag.origin = None);
-        self.sidebar.update(cx, |s, _| s.favorite_drag.end_tile());
-        pindrop::clear(cx);
-        cx.notify();
     }
 }
 

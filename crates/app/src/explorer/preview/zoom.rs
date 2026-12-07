@@ -569,10 +569,7 @@ mod zoom_tests {
             crate::theme::scaled_px(3840.),
             crate::theme::scaled_px(2160.),
         ));
-        assert_eq!(
-            stage.height,
-            theme::ql_max_h() - theme::h_bar() - theme::h_ctx() - px(2.)
-        );
+        assert_eq!(stage.height, theme::ql_max_h() - theme::h_bar() - px(1.));
         // The stage takes the card's whole width.
         assert_eq!(stage.width, theme::ql_max_w());
         // A window too small for a card still gets a positive size.

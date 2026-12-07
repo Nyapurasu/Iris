@@ -313,7 +313,7 @@ impl Workspace {
             .and_then(|row| row.titles.get(row.active_pane))
             .cloned()
             .unwrap_or_else(|| tab.view().read(cx).tab_title());
-        let horizontal = Self::horizontal_tabs(cx);
+        let horizontal = self.tabs_horizontal(cx);
         let width = horizontal
             .then(|| {
                 self.tab_layout
@@ -476,6 +476,77 @@ impl Workspace {
         }
     }
 
+    /// Tab context menu "Close tabs to the right" ("below" in the vertical list, #457): closes
+    /// the tabs after `from` that aren't pinned. Closed tabs can be restored with Ctrl+Shift+T.
+    pub(crate) fn close_tabs_after(
+        &mut self,
+        from: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(keep) = self.tabs.get(from).map(|t| t.id) else {
+            return;
+        };
+        let doomed: Vec<u64> = self
+            .tabs
+            .iter()
+            .skip(from + 1)
+            .filter(|t| !t.pinned)
+            .map(|t| t.id)
+            .collect();
+        self.close_tabs_by_id(&doomed, Some(keep), window, cx);
+    }
+
+    /// The tabs "Close duplicate tabs" closes (#440): those showing a folder another tab before
+    /// them shows. Of the tabs on one folder the first stays; but a pinned one, and the active
+    /// tab, always stay (and then the ones that are not either go). The same folder spelled
+    /// differently (`C:\Work`, `c:\work\`) counts as one. A split tab, and a tab with a page
+    /// over its folder, neither count nor close.
+    pub(crate) fn duplicate_tabs(&self, cx: &App) -> Vec<u64> {
+        let keys: Vec<Option<String>> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(ix, tab)| {
+                if tab.is_split()
+                    || self.page_title(tab.view().entity_id()).is_some()
+                    || self.tab_has_home(ix)
+                {
+                    return None;
+                }
+                tab.view().read(cx).display_path().map(iris_core::path::key)
+            })
+            .collect();
+        let stays = |ix: usize, tab: &Tab| tab.pinned || ix == self.active;
+        let mut held: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            if let Some(key) = &keys[ix]
+                && stays(ix, tab)
+            {
+                held.insert(key);
+            }
+        }
+        let mut doomed = Vec::new();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let Some(key) = &keys[ix] else {
+                continue;
+            };
+            if stays(ix, tab) {
+                continue;
+            }
+            if held.contains(key.as_str()) || !held.insert(key) {
+                doomed.push(tab.id);
+            }
+        }
+        doomed
+    }
+
+    /// Tab context menu "Close duplicate tabs" (#440).
+    pub(crate) fn close_duplicate_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed = self.duplicate_tabs(cx);
+        self.close_tabs_by_id(&doomed, None, window, cx);
+    }
+
     /// Closes every unpinned tab except the one with id `keep`. They can be restored with
     /// Ctrl+Shift+T. The active tab stays active if it's still open, else the kept one is.
     fn close_unpinned_except(
@@ -484,11 +555,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let doomed: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.pinned && Some(tab.id) != keep)
+            .map(|tab| tab.id)
+            .collect();
+        self.close_tabs_by_id(&doomed, keep, window, cx);
+    }
+
+    fn close_tabs_by_id(
+        &mut self,
+        doomed: &[u64],
+        keep: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doomed: std::collections::HashSet<_> = doomed.iter().copied().collect();
         let active_id = self.tabs[self.active].id;
         // Close from the back so indices stay valid; the first closed is restored last.
         for ix in (0..self.tabs.len()).rev() {
             let tab = &self.tabs[ix];
-            if !tab.pinned && Some(tab.id) != keep {
+            if doomed.contains(&tab.id) {
                 self.remember_closed(ix, cx);
                 self.animate_tab_close(ix, cx);
                 self.tabs.remove(ix);
@@ -511,7 +599,7 @@ impl Workspace {
 
     /// Records a smooth horizontal width transition when a tab's pinned state changes.
     pub(super) fn animate_tab_pin(&mut self, id: u64, cx: &App) {
-        if !Self::horizontal_tabs(cx) {
+        if !self.tabs_horizontal(cx) {
             return;
         }
         let from = self
@@ -643,7 +731,7 @@ impl Workspace {
             return;
         };
         let side = side.min(1);
-        if !Self::horizontal_tabs(cx) {
+        if !self.tabs_horizontal(cx) {
             let title = tab.panes[side].view.read(cx).tab_title();
             self.tab_lifecycle.split_changed(
                 tab.id,

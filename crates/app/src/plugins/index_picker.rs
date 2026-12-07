@@ -492,7 +492,11 @@ impl Picker {
                 .gap(theme::s_12())
                 .rounded(theme::r_row())
                 .cursor_pointer()
-                .when(ix == self.selected, |d| d.bg(theme::selection()))
+                .relative()
+                .child(crate::motion::selection_mark(
+                    ix == self.selected,
+                    div().bg(theme::selection()),
+                ))
                 .hover(|d| d.bg(theme::list_selection(false)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.choose(ix, false, window, cx);
@@ -641,6 +645,7 @@ impl Render for Picker {
                     .child(format!("Shift+Enter  {}", t!("menu.open_file_location")))
                     .child(format!("Esc  {}", t!("palette.hint_close"))),
             )
+            .map(|d| crate::motion::appear_in_place(d, "index-picker-enter"))
     }
 }
 

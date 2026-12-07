@@ -1,4 +1,4 @@
-//! Quick Look: the card over the dimmed window, its title and bottom bars, and its stage, where
+//! Quick Look: the card over the dimmed window, its title bar and its stage, where
 //! images zoom and pan, PDF pages and slides turn, and text reads like an editor.
 
 use std::rc::Rc;
@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, SharedString, Window,
-    anchored, canvas, deferred, div, img, point, prelude::*, px, uniform_list,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, ScrollStrategy,
+    SharedString, Window, anchored, canvas, deferred, div, img, point, prelude::*, px,
+    uniform_list,
 };
 use iris_core::Entry;
 use iris_core::filetype::{FileKind, file_kind, known_kind};
@@ -23,6 +24,7 @@ use super::pane::{
 use super::zoom::{DOC_ZOOM_NORMAL, actual_size, fit_rect, shown_rect};
 use super::{PageTurn, PdfView, Preview, PreviewBody};
 use crate::a11y::A11yExt as _;
+use crate::media::{MediaKey, MediaStore};
 use crate::theme::{self, UiFont as _};
 
 // Lay out the fading rows after Explorer has returned its render tree, so the rows can
@@ -53,8 +55,8 @@ impl gpui::RenderOnce for FadingNeighborRows {
 
 impl PreviewPane {
     /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a
-    /// stage; the title bar names the item and holds its actions; the bottom bar shows the keys
-    /// and where the item is in the list. Arrow keys still move the cursor and the card follows.
+    /// stage. The title bar names the item and holds its actions. File navigation is in the
+    /// lower-right corner.
     pub(in crate::explorer) fn render_quick_look(
         &mut self,
         window: &Window,
@@ -92,10 +94,17 @@ impl PreviewPane {
             );
         }
         let size = look_card(viewport);
+        if let Some(media) = MediaStore::existing(cx) {
+            let id = cx.entity_id();
+            media.update(cx, |media, cx| {
+                media.drawing(window.window_handle().window_id(), id, cx)
+            });
+        }
         // What the title bar says (type, size, pages...), read after the name.
         let meta = crate::a11y::active().then(|| self.look_meta(preview));
         let card = div()
             .id("quick-look")
+            .debug_selector(|| "quick-look".into())
             .a11y_lazy(gpui::Role::Dialog, || preview.entry.name.to_string())
             .when_some(meta, gpui::StatefulInteractiveElement::aria_description)
             // The keys stay with the list (the arrows move its cursor and the card follows), but
@@ -118,8 +127,7 @@ impl PreviewPane {
             .text_color(theme::text())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.quick_look_header(preview, cx))
-            .child(self.quick_look_middle(preview, window, cx))
-            .child(self.quick_look_footer(preview, size.width, cx));
+            .child(self.quick_look_middle(preview, window, cx));
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
             // at once; only the card is covered.
@@ -209,7 +217,7 @@ impl PreviewPane {
     fn look_neighbors(
         &self,
         window: &Window,
-        video: bool,
+        bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (selected, count) = self.props.position;
@@ -222,11 +230,6 @@ impl PreviewPane {
         if moving {
             window.request_animation_frame();
         }
-        let bottom = if video {
-            super::video::video_controls_height() + theme::s_4()
-        } else {
-            px(0.)
-        };
         let drawer = (interactive || opacity > 0.).then(|| {
             let base = self.neighbor_scroll.0.borrow().base_handle.clone();
             let panel = div()
@@ -261,6 +264,7 @@ impl PreviewPane {
                         this.render_neighbor_rows(range, selected, true, cx)
                     }),
                 )
+                .with_fixed_item_size(gpui::size(px(0.), neighbor_row_height()))
                 .track_scroll(&self.neighbor_scroll)
                 .size_full();
                 panel
@@ -348,16 +352,42 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let owner = self.neighbor_owner.upgrade();
-        range
+        let scale = self.props.screen.1;
+        let side = theme::icon_sm();
+        let items: Vec<_> = range
+            .clone()
             .map(|index| {
-                let item = owner.as_ref().and_then(|owner| {
-                    owner
-                        .read(cx)
-                        .look_neighbor(index, self.props.page_offset, cx)
-                });
-                let Some((name, kind)) = item else {
+                owner
+                    .as_ref()?
+                    .read(cx)
+                    .look_neighbor(index, self.props.page_offset, cx)
+            })
+            .collect();
+        let keys: Vec<_> = items
+            .iter()
+            .flatten()
+            .map(|(path, entry)| {
+                MediaKey::windows_entry(entry, || path.clone(), f32::from(side), scale)
+            })
+            .collect();
+        let images = MediaStore::existing(cx).map_or_else(Vec::new, |media| {
+            if interactive {
+                let id = cx.entity_id();
+                media.update(cx, |media, cx| media.window_icons(id, &keys, cx))
+            } else {
+                let media = media.read(cx);
+                keys.iter().map(|keys| media.window_icon(keys)).collect()
+            }
+        });
+        let mut images = images.into_iter();
+        range
+            .zip(items)
+            .map(|(index, item)| {
+                let Some((path, entry)) = item else {
                     return div().h(neighbor_row_height()).into_any_element();
                 };
+                let name = &entry.name;
+                let icon = file_visual(&entry, &path, images.next().flatten(), side, scale);
                 let current = selected == Some(index);
                 let row = div()
                     .h(neighbor_row_height())
@@ -382,12 +412,12 @@ impl PreviewPane {
                                 .bg(theme::signal()),
                         )
                     })
-                    .child(kind_icon(kind, theme::icon_sm()))
+                    .child(icon)
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(SharedString::from(Arc::clone(&name))),
+                            .child(SharedString::from(Arc::clone(name))),
                     );
                 if !interactive {
                     return row.into_any_element();
@@ -407,22 +437,27 @@ impl PreviewPane {
             })
             .collect()
     }
-    /// Between Quick Look's bars: the stage, all of the card's width (the preview is what Quick
-    /// Look is for; the details stay one line in the title bar).
+    /// The stage fills the card below the title bar.
     pub(super) fn quick_look_middle(
         &self,
         preview: &Preview,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // A playing video's black stage runs between the bars with no hairlines, like a player.
-        let video = self.video_keys_shown(preview);
+        let video = self.look_player_ready(preview);
+        let navigation_bottom = theme::s_4()
+            + if video {
+                super::video::video_controls_height()
+            } else {
+                px(0.)
+            };
+        let drawer_bottom = navigation_bottom + look_position_height();
         div()
             .debug_selector(|| "ql-stage".into())
             .flex_1()
             .min_h_0()
             .relative()
-            .when(!video, |d| d.border_y_1().border_color(theme::line()))
+            .when(!video, |d| d.border_t_1().border_color(theme::line()))
             .bg(if video {
                 theme::video_stage()
             } else {
@@ -432,7 +467,10 @@ impl PreviewPane {
             .children(self.video_note(preview, cx))
             .children(self.doc_zoom_chip(preview, cx))
             .child(Self::look_wheel_capture(cx))
-            .children(self.look_neighbors(window, video, cx))
+            .children(self.look_neighbors(window, drawer_bottom, cx))
+            .when(self.props.position.1 > 0, |stage| {
+                stage.child(self.quick_look_position(navigation_bottom, cx))
+            })
     }
 
     /// Document zoom chip ("150%"), shown only while zoomed; a click goes back to 100%. Images
@@ -654,7 +692,33 @@ impl PreviewPane {
         )
     }
 
-    /// Quick Look title bar: kind icon, name over a details line (type, size, modified...), then
+    pub(super) fn look_file_icon(
+        &self,
+        preview: &Preview,
+        side: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scale = self.props.screen.1;
+        let image = MediaStore::existing(cx).and_then(|media| {
+            let keys = MediaKey::windows_entry(
+                &preview.entry,
+                || preview.path.clone(),
+                f32::from(side),
+                scale,
+            );
+            if self.props.look_open {
+                let id = cx.entity_id();
+                media.update(cx, |media, cx| {
+                    media.window_icons(id, &[keys], cx).pop().flatten()
+                })
+            } else {
+                media.read(cx).window_icon(&keys)
+            }
+        });
+        file_visual(&preview.entry, &preview.path, image, side, scale)
+    }
+
+    /// Quick Look title bar: file icon, name over a details line (type, size, modified...), then
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
     /// shows whole on hover.
     pub(super) fn quick_look_header(
@@ -674,10 +738,7 @@ impl PreviewPane {
             .gap(theme::s_12())
             .pl(theme::s_16())
             .pr(theme::s_8())
-            .child(kind_icon(
-                known_kind(&preview.path, &preview.entry),
-                theme::icon_lg(),
-            ))
+            .child(self.look_file_icon(preview, theme::icon_lg(), cx))
             .child(
                 div()
                     .flex_1()
@@ -779,7 +840,7 @@ impl PreviewPane {
                     }
                     // A playing video shows its time and length in its controls instead.
                     if let Some(ms) = media.duration_ms
-                        && !self.video_keys_shown(preview)
+                        && !self.look_player_ready(preview)
                     {
                         parts.push(iris_core::media_info::format_duration(ms));
                     }
@@ -813,101 +874,66 @@ impl PreviewPane {
         parts.join(" · ")
     }
 
-    /// Quick Look bottom bar: key hints on the left (when there's room), the item's position with
-    /// previous / next on the right.
-    pub(super) fn quick_look_footer(
-        &self,
-        preview: &Preview,
-        width: Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// The file position and navigation sit below the list.
+    fn quick_look_position(&self, bottom: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::components::{IconButton, IconButtonSize};
+        use crate::workspace::TooltipBelowExt as _;
+
         let (index, total) = self.props.position;
-        let pages = match &preview.body {
-            PreviewBody::Pdf(view) => view.render.pages > 1,
-            PreviewBody::Slides(view) => view.deck.slides.len() > 1,
-            _ => false,
-        };
-        let video = self.video_keys_shown(preview);
-        let hint = |keys: &[&'static str], label: String| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(theme::s_4())
-                .children(keys.iter().copied().map(crate::components::Keycap::new))
-                .child(div().ml(theme::s_2()).child(label))
-        };
-        let up = -std::f32::consts::FRAC_PI_2;
+        let step =
+            |id: &'static str, forward, enabled: bool, tip: String, cx: &mut Context<Self>| {
+                let turn = std::f32::consts::FRAC_PI_2;
+                IconButton::new(id, crate::assets::Icon::ChevronRight, tip.clone())
+                    .size(IconButtonSize::Compact)
+                    .turn(if forward { turn } else { -turn })
+                    .disabled(!enabled)
+                    .selector(id)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PreviewEvent::Step { forward });
+                    }))
+                    .into_div()
+                    .tooltip_below(tip)
+            };
         div()
-            .h(theme::h_ctx())
-            .flex_none()
+            .id("ql-position")
+            .debug_selector(|| "ql-position".into())
+            .absolute()
+            .right(theme::s_8())
+            .bottom(bottom)
+            .h(look_position_height())
+            .px(theme::s_2())
             .flex()
             .items_center()
-            .gap(theme::s_16())
-            .pl(theme::s_16())
-            .pr(theme::s_8())
+            .gap(theme::s_2())
+            .rounded(theme::R_FULL)
+            .bg(theme::overlay())
+            .shadow(theme::elev_float())
             .text_size(theme::fs_12())
-            .text_color(theme::text_subtle_raised())
-            .when(width >= look_hints_min_w(), |d| {
-                d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
-                    .when(pages, |d| {
-                        d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
-                    })
-                    // A video plays and pauses with K (Space still closes Quick Look) and seeks
-                    // with the arrows.
-                    .when(video, |d| {
-                        d.child(hint(&["K"], t!("preview.ql_key_play").into_owned()))
-                            .child(hint(&["←", "→"], t!("preview.ql_key_seek").into_owned()))
-                            .child(hint(&["F"], t!("preview.ql_key_fullscreen").into_owned()))
-                    })
-                    .child(hint(&["Enter"], t!("menu.open").into_owned()))
-                    .child(hint(&["Esc"], t!("toast.close").into_owned()))
-            })
-            .child(div().flex_1())
+            .text_color(theme::text_muted())
+            .occlude()
+            .child(step(
+                "ql-prev-item",
+                false,
+                index.is_some_and(|i| i > 0),
+                format!("{} (↑)", t!("preview.prev_item")),
+                cx,
+            ))
+            .child(step(
+                "ql-next-item",
+                true,
+                index.is_some_and(|i| i + 1 < total),
+                format!("{} (↓)", t!("preview.next_item")),
+                cx,
+            ))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_2())
-                    .child(super::super::view::buttons::ghost_button_turned(
-                        "ql-prev-item",
-                        crate::assets::Icon::ChevronRight,
-                        up,
-                        index.is_some_and(|i| i > 0),
-                        format!("{} (↑)", t!("preview.prev_item")),
-                        cx.listener(|_, _: &ClickEvent, _, cx| {
-                            cx.emit(PreviewEvent::Step { forward: false });
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .min_w(crate::theme::scaled_px(56.))
-                            .flex()
-                            .justify_center()
-                            .text_color(theme::text_muted())
-                            .child(
-                                t!(
-                                    "preview.position",
-                                    index =
-                                        iris_core::format::format_count(index.map_or(0, |i| i + 1)),
-                                    total = iris_core::format::format_count(total)
-                                )
-                                .into_owned(),
-                            ),
+                div().px(theme::s_6()).child(
+                    t!(
+                        "preview.position",
+                        index = iris_core::format::format_count(index.map_or(0, |i| i + 1)),
+                        total = iris_core::format::format_count(total)
                     )
-                    .child(div().debug_selector(|| "ql-next-item".into()).child(
-                        super::super::view::buttons::ghost_button_turned(
-                            "ql-next-item",
-                            crate::assets::Icon::ChevronRight,
-                            -up,
-                            index.is_some_and(|i| i + 1 < total),
-                            format!("{} (↓)", t!("preview.next_item")),
-                            cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(PreviewEvent::Step { forward: true });
-                            }),
-                        ),
-                    )),
+                    .into_owned(),
+                ),
             )
     }
 
@@ -1049,7 +1075,7 @@ impl PreviewPane {
         if let Some(player) = self.video_player(preview, cx) {
             return player;
         }
-        let open = || {
+        let open = |cx: &Context<Self>| {
             open_button(
                 "ql-empty-open",
                 true,
@@ -1057,7 +1083,6 @@ impl PreviewPane {
             )
             .into_any_element()
         };
-        let kind = known_kind(&preview.path, &preview.entry);
         let zoom = self.doc_zoom();
         let (width, height, image) = match &preview.body {
             PreviewBody::Image {
@@ -1112,9 +1137,9 @@ impl PreviewPane {
                     gzip_summary(inner)
                 );
                 return look_empty(
-                    kind_icon(kind, theme::icon_hero()),
+                    self.look_file_icon(preview, theme::icon_hero(), cx),
                     Some(detail.into()),
-                    open(),
+                    open(cx),
                 );
             }
             PreviewBody::Nothing => {
@@ -1123,9 +1148,9 @@ impl PreviewPane {
                     detail = format!("{detail} · {}", format_size(preview.entry.size));
                 }
                 return look_empty(
-                    kind_icon(kind, theme::icon_hero()),
+                    self.look_file_icon(preview, theme::icon_hero(), cx),
                     Some(detail.into()),
-                    open(),
+                    open(cx),
                 );
             }
             PreviewBody::Cloud => {
@@ -1136,14 +1161,14 @@ impl PreviewPane {
                         .text_color(theme::text_subtle())
                         .into_any_element(),
                     Some(t!("preview.cloud").into_owned().into()),
-                    open(),
+                    open(cx),
                 );
             }
             PreviewBody::Unreadable(reason) => {
                 return look_empty(
-                    kind_icon(kind, theme::icon_hero()),
+                    self.look_file_icon(preview, theme::icon_hero(), cx),
                     Some(reason.clone()),
-                    open(),
+                    open(cx),
                 );
             }
             PreviewBody::Document(doc) => {
@@ -1301,6 +1326,19 @@ impl PreviewPane {
     }
 }
 
+fn file_visual(
+    entry: &Entry,
+    path: &std::path::Path,
+    image: Option<Arc<RenderImage>>,
+    side: Pixels,
+    scale: f32,
+) -> AnyElement {
+    if image.is_some() {
+        return super::super::view::cells::entry_visual(entry, image, side, side, scale);
+    }
+    kind_icon(known_kind(path, entry), side)
+}
+
 fn neighbor_row_height() -> Pixels {
     theme::scaled_px(28.)
 }
@@ -1318,12 +1356,12 @@ pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     )
 }
 
-/// Quick Look's stage (between the title and bottom bars and their hairlines) for a window.
+/// Quick Look's stage below the title bar and its hairline.
 pub(super) fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     let card = look_card(viewport);
     gpui::size(
         card.width,
-        (card.height - theme::h_bar() - theme::h_ctx() - px(2.)).max(px(1.)),
+        (card.height - theme::h_bar() - px(1.)).max(px(1.)),
     )
 }
 
@@ -1359,8 +1397,8 @@ pub(super) fn media_loading(path: &std::path::Path, entry: &Entry) -> bool {
 
 /// A pill floating at the bottom of Quick Look's stage (page control, zoom). It occludes, so
 /// clicks on it don't reach the image underneath.
-/// `end` puts it in the bottom-right corner instead of the middle.
-pub(super) fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
+/// `start` places it at the lower left, clear of file navigation.
+pub(super) fn floating(pill: gpui::Stateful<gpui::Div>, start: bool) -> AnyElement {
     div()
         .absolute()
         .bottom(theme::s_12())
@@ -1368,8 +1406,7 @@ pub(super) fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement
         .right_0()
         .px(theme::s_12())
         .flex()
-        .when(end, gpui::Styled::justify_end)
-        .when(!end, gpui::Styled::justify_center)
+        .when(!start, gpui::Styled::justify_center)
         .child(
             pill.occlude()
                 .h(theme::h_ctl() + theme::s_4())
@@ -1443,10 +1480,10 @@ pub(super) fn look_empty(
         .into_any_element()
 }
 
-/// Smallest card width that still shows the key hints next to the position.
-pub(super) fn look_hints_min_w() -> gpui::Pixels {
-    crate::theme::scaled_px(640.)
+fn look_position_height() -> Pixels {
+    theme::h_ctl_xs() + theme::s_4()
 }
+
 /// Share of the window Quick Look takes (before the margin and size caps).
 pub(super) const LOOK_SHARE: f32 = 0.88;
 /// Room around a PDF page on the stage; below it the floating page control sits clear of the page.

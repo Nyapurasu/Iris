@@ -27,7 +27,7 @@ use iris_core::Fs;
 use iris_core::index::{IndexHit, ItemSink};
 use iris_core::index_query::{self as iq, NameMatch};
 use iris_core::index_service::{
-    AutoExclusion, IndexOptions, IndexService, IndexStatus, ScanSchedule, UpdatePolicy,
+    FolderActivity, IndexOptions, IndexService, IndexStatus, ScanSchedule, UpdatePolicy,
 };
 use iris_core::journal::Journal;
 
@@ -154,7 +154,7 @@ pub(crate) struct GlobalSearch {
     skipped_drives: Vec<PathBuf>,
     excluded: Vec<PathBuf>,
     policy: UpdatePolicy,
-    auto_exclude: Option<Vec<PathBuf>>,
+    activity: Arc<FolderActivity>,
     rebuild_when_ready: bool,
     fs: Arc<dyn Fs>,
     shell: Arc<dyn Shell>,
@@ -216,7 +216,7 @@ impl GlobalSearch {
                     .cloned()
                     .collect(),
                 policy: settings.read(cx).settings.index_update_policy(),
-                auto_exclude: settings.read(cx).settings.auto_index_exclusion(),
+                activity: Arc::default(),
                 rebuild_when_ready: false,
                 fs,
                 shell,
@@ -304,7 +304,6 @@ impl GlobalSearch {
             settings.index_exclusions().cloned().collect::<Vec<_>>(),
         );
         let policy = settings.index_update_policy();
-        let auto_exclude = settings.auto_index_exclusion();
         let want_net = if settings.global_search {
             let real = matches!(self.roots, Roots::LocalDrives);
             let drives = if real {
@@ -327,14 +326,12 @@ impl GlobalSearch {
             || scope.0 != self.skipped_drives
             || scope.1 != self.excluded
             || policy != self.policy
-            || auto_exclude != self.auto_exclude
         {
             self.skip_build_dirs = skip;
             self.spelling = spelling;
             cx.notify();
             (self.skipped_drives, self.excluded) = scope;
             self.policy = policy;
-            self.auto_exclude = auto_exclude;
             if self.enabled && want {
                 let previous = self.service.take();
                 if let Some(service) = &previous {
@@ -398,7 +395,7 @@ impl GlobalSearch {
         let excluded = self.excluded.clone();
         let cache = self.cache.clone();
         let policy = self.policy;
-        let auto_exclude = self.auto_exclude.clone();
+        let activity = Arc::clone(&self.activity);
         let (changed_tx, changed_rx) = flume::unbounded::<()>();
         let (service_tx, service_rx) =
             flume::bounded::<(Arc<IndexService>, bool, Option<String>)>(1);
@@ -427,8 +424,7 @@ impl GlobalSearch {
                 excluded,
             );
             options.update = policy;
-            options.auto_exclude =
-                auto_exclude.map(|allowed| protected_index_folders(real, shell.as_ref(), allowed));
+            options.folder_activity = policy.listens().then_some(activity);
             let service = IndexService::start_with_previous(fs, options, previous, move || {
                 let _ = changed_tx.send(());
             });
@@ -542,6 +538,7 @@ impl GlobalSearch {
         let (changed_tx, changed_rx) = flume::unbounded::<()>();
         let (service_tx, service_rx) = flume::bounded::<(Arc<IndexService>, bool)>(1);
         let key = root.clone();
+        let activity = Arc::clone(&self.activity);
         crate::explorer::spawn_thread("index-net", move || {
             let online = awake && (!real || reachable(&root));
             log::info!(
@@ -579,7 +576,7 @@ impl GlobalSearch {
                 excluded,
                 max_items: Some(NET_MAX_ITEMS),
                 update: policy,
-                auto_exclude: None,
+                folder_activity: (online && policy.listens()).then_some(activity),
                 hide_excluded: true,
                 // After the first walk, folders whose contents can't have changed aren't listed again.
                 incremental: true,
@@ -710,37 +707,15 @@ impl GlobalSearch {
                 cx.notify();
             }
         }
-        let detected = self
-            .service
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.take_auto_exclusions());
-        if !detected.is_empty() {
-            SettingsStore::global(cx).update(cx, |s, cx| {
-                s.update(
-                    |st| {
-                        for path in detected {
-                            if st.auto_index_exclusion().is_some()
-                                && !st
-                                    .index_exclusions()
-                                    .any(|existing| iris_core::path::is_within(&path, existing))
-                                && !st.search_auto_allowed.iter().any(|allowed| {
-                                    iris_core::path::is_within(&path, allowed)
-                                        || iris_core::path::is_within(allowed, &path)
-                                })
-                            {
-                                st.search_auto_excluded.push(path);
-                            }
-                        }
-                    },
-                    cx,
-                );
-            });
-        }
         let status = self.service.as_ref().map_or_default(|s| s.status());
         if status != self.status {
             self.status = status;
             cx.notify();
         }
+    }
+
+    pub(crate) fn frequent_folders(&self) -> Vec<(PathBuf, u64)> {
+        self.activity.frequent()
     }
 
     /// The local drives' index service, for folder sizes (it answers only for volumes it follows
@@ -1093,37 +1068,9 @@ pub(crate) fn local_index_options(
         max_items: None,
         incremental: false,
         update: UpdatePolicy::default(),
-        auto_exclude: None,
+        folder_activity: None,
         hide_excluded: true,
     }
-}
-
-fn protected_index_folders(
-    real: bool,
-    shell: &dyn Shell,
-    mut allowed: Vec<PathBuf>,
-) -> AutoExclusion {
-    let mut protected = Vec::new();
-    if real {
-        protected.extend(
-            shell
-                .load_places()
-                .into_iter()
-                .filter(|place| matches!(place.kind, PlaceKind::Folder(_)))
-                .map(|place| place.path),
-        );
-        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-            protected.extend([home.join("Desktop"), home.join("Documents"), home]);
-        }
-        allowed.extend(
-            ["WINDIR", "ProgramFiles", "ProgramFiles(x86)"]
-                .into_iter()
-                .filter_map(std::env::var_os)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute()),
-        );
-    }
-    AutoExclusion { protected, allowed }
 }
 
 /// Drops the drives the user excluded in settings.

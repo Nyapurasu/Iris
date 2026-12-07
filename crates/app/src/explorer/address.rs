@@ -44,7 +44,7 @@ struct Candidate {
     location: Location,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Validation {
     #[default]
     Idle,
@@ -54,8 +54,21 @@ enum Validation {
     Missing,
 }
 
+struct AddressPreview {
+    typed: String,
+    checked: Validation,
+    locations: Vec<SharedString>,
+    scope: std::borrow::Cow<'static, str>,
+    selected: Option<usize>,
+    explicit_selection: bool,
+    strip: bool,
+    search: Option<super::search_dropdown::SearchPreview>,
+}
+
 #[derive(Default)]
 pub(super) struct Address {
+    pub(super) motion: crate::motion::DropdownMotion<()>,
+    preview: std::cell::RefCell<Option<AddressPreview>>,
     pub(super) open: bool,
     checked: Validation,
     locations: Vec<Candidate>,
@@ -602,22 +615,52 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let address = &self.path_bar.address;
-        if !address.open || self.path_bar.input.read(cx).menu_open() {
+        let input = self.path_bar.input.read(cx);
+        if input.menu_open() {
+            // The text field's own edit menu takes over this surface immediately.
+            address.motion.clear();
+            address.preview.borrow_mut().take();
             return None;
         }
-        let input = self.path_bar.input.read(cx).committed_text();
-        let typed = input.trim();
-        if typed.is_empty() && !self.panel.strip_open {
+        let editing = self.path_bar.editing && address.open;
+        let text = editing.then(|| input.committed_text());
+        let typed = text.as_deref().unwrap_or_default().trim();
+        let live = editing && (!typed.is_empty() || self.panel.strip_open);
+        let Some(((), pose)) = address.motion.frame(live.then_some(()), window, cx) else {
+            address.preview.borrow_mut().take();
             return None;
+        };
+        if live {
+            *address.preview.borrow_mut() = Some(AddressPreview {
+                typed: typed.to_owned(),
+                checked: address.checked.clone(),
+                locations: address
+                    .locations
+                    .iter()
+                    .map(|item| item.title.clone())
+                    .collect(),
+                scope: self.address_search_scope_label(cx),
+                selected: self
+                    .dropdown_index()
+                    .is_none()
+                    .then(|| address.selected.unwrap_or_else(|| address.default_row())),
+                explicit_selection: address.selected.is_some(),
+                strip: self.panel.strip_open,
+                search: if !self.panel.strip_open && input_intent(typed) == InputIntent::Search {
+                    self.search_preview(window, cx)
+                } else {
+                    None
+                },
+            });
         }
+        let preview = address.preview.borrow();
+        let preview = preview.as_ref()?;
         let width = super::scope::panel_width(bar.size.width)
             .min(window.viewport_size().width - theme::s_8() * 2.);
-        let results = self.render_dropdown(width, window, cx);
-        let panel = if self.panel.strip_open {
-            let rows = self.render_address_candidates(typed, cx).into_any_element();
+        let panel = if preview.strip {
+            let rows = Self::render_address_candidates(preview, cx).into_any_element();
             self.render_search_panel(width, Some(rows), window, cx)
-        } else if let Some(results) = results.filter(|_| input_intent(typed) == InputIntent::Search)
-        {
+        } else if let Some(search) = &preview.search {
             div()
                 .w(width)
                 .map(|d| theme::flyout_surface(d, false))
@@ -628,12 +671,12 @@ impl Explorer {
                         .max_h(window.viewport_size().height * 0.24)
                         .id("search-locations")
                         .overflow_y_scroll()
-                        .child(self.render_address_candidates(typed, cx)),
+                        .child(Self::render_address_candidates(preview, cx)),
                 )
-                .child(results)
+                .child(self.render_dropdown(search, width, window, cx))
                 .into_any_element()
         } else {
-            self.render_address_candidates(typed, cx)
+            Self::render_address_candidates(preview, cx)
                 .id("address-candidates")
                 .w(width)
                 .max_h(window.viewport_size().height * 0.55)
@@ -659,11 +702,11 @@ impl Explorer {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .child(crate::motion::dropdown_enter(
-                                panel,
-                                "address-overlay-appear",
-                                false,
-                            )),
+                            .child(if live {
+                                pose.panel(panel, false)
+                            } else {
+                                crate::motion::inert(pose.panel(panel, false))
+                            }),
                     ),
             )
             .with_priority(2)
@@ -671,13 +714,14 @@ impl Explorer {
         )
     }
 
-    fn render_address_candidates(&self, typed: &str, cx: &mut Context<Self>) -> gpui::Div {
-        let address = &self.path_bar.address;
-        let scope_label = self.address_search_scope_label(cx);
-        let selected = self
-            .dropdown_index()
-            .is_none()
-            .then(|| address.selected.unwrap_or_else(|| address.default_row()));
+    fn render_address_candidates(address: &AddressPreview, cx: &mut Context<Self>) -> gpui::Div {
+        let typed = address.typed.as_str();
+        let scope_label = &address.scope;
+        let selected = address.selected;
+        let exact = matches!(
+            address.checked,
+            Validation::Valid(..) | Validation::Network(_)
+        );
         let mut candidates = div().flex().flex_col().gap(theme::s_2());
         let mut row = 0;
         if matches!(address.checked, Validation::Missing | Validation::Pending) {
@@ -694,10 +738,10 @@ impl Explorer {
                     .child(status.into_owned()),
             );
         }
-        if address.exact().is_some() || !address.locations.is_empty() {
+        if exact || !address.locations.is_empty() {
             candidates =
                 candidates.child(super::scope::panel_heading(t!("address.locations"), None));
-            if address.exact().is_some() {
+            if exact {
                 let label = if matches!(address.checked, Validation::Network(_)) {
                     t!("address.visit", text = typed).into_owned()
                 } else {
@@ -715,7 +759,7 @@ impl Explorer {
             for item in &address.locations {
                 candidates = candidates.child(Self::address_row(
                     row,
-                    item.title.clone(),
+                    item.clone(),
                     Icon::Folder,
                     Some(row) == selected,
                     cx,
@@ -743,7 +787,7 @@ impl Explorer {
                 label.into_owned().into(),
                 Icon::Search,
                 Some(row) == selected
-                    && (address.selected.is_some()
+                    && (address.explicit_selection
                         || !matches!(address.checked, Validation::Missing | Validation::Pending)),
                 cx,
             ));

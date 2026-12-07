@@ -138,7 +138,7 @@ fn settings_summary(s: &Settings) -> String {
         s.folder_sizes,
         s.single_click,
         s.point_to_select,
-        s.show_checkboxes,
+        s.item_checkboxes(),
         s.status_chip,
         s.preview_pane,
         s.global_search,

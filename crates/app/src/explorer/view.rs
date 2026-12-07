@@ -124,6 +124,8 @@ type FoldLogged = (f32, f32, f32, f32, RowLayout);
 /// widths of its info, of its view tools and of what never folds, and the layout last logged.
 /// Only this module reads or changes it.
 pub(super) struct RowSlots {
+    /// Actual space shared by the address bar and the fixed file actions.
+    shared: super::path_bar::SlotWidth,
     /// Width of the folder's or the selection's buttons. With the path bar's slot it is the room
     /// the path bar and the selection share (#388).
     info: super::path_bar::SlotWidth,
@@ -140,6 +142,7 @@ pub(super) struct RowSlots {
 impl RowSlots {
     pub(super) fn new() -> Self {
         Self {
+            shared: super::path_bar::SlotWidth::default(),
             info: super::path_bar::SlotWidth::default(),
             tools: super::path_bar::SlotWidth::default(),
             rest: super::path_bar::SlotWidth::default(),
@@ -320,8 +323,9 @@ impl Render for Explorer {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    // Grid view has no columns, so no header. Also none while "this
-                                    // PC" has no results (off, no text, still building).
+                                    // Column headers are for Details and search results. The icon
+                                    // grid instead shows a compact select-all row when enabled.
+                                    .children(self.batch_rules_link(cx))
                                     .when(
                                         self.failed.is_none()
                                             && (self.search.mode
@@ -329,6 +333,23 @@ impl Render for Explorer {
                                             && !(self.search.global
                                                 && self.search.results.is_none()),
                                         |d| d.child(self.render_header(cx)),
+                                    )
+                                    .when(
+                                        self.failed.is_none()
+                                            && !self.search.mode
+                                            && self.view_mode == ViewMode::Icons
+                                            && self.display.show_checkboxes,
+                                        |d| d.child(
+                                            div()
+                                                .flex()
+                                                .flex_none()
+                                                .items_center()
+                                                .h(theme::h_header())
+                                                .pl(theme::list_inset() + theme::s_12())
+                                                .text_size(theme::fs_12())
+                                                .text_color(theme::text_muted())
+                                                .child(self.header_checkbox(true, cx)),
+                                        ),
                                     )
                                     .child(self.render_list_appearing(window, cx))
                                     // The status row under the list (`status_chip.rs`, #528):
@@ -642,7 +663,6 @@ impl Explorer {
     /// blank, so no frame shows an empty pane). Folder and tab switches, search and refresh draw it
     /// at once: they must never wait on an animation.
     fn render_list_appearing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        const FLOOR: f32 = 0.4;
         let list = div()
             .flex()
             .flex_col()
@@ -651,12 +671,7 @@ impl Explorer {
             .child(self.render_list(window, cx));
         // Styled in place from the cue's clock: the list is never wrapped, so a click made while
         // it brightens still lands.
-        let Some(t) = self.view_cue.progress() else {
-            return list.into_any_element();
-        };
-        window.request_animation_frame();
-        list.opacity(FLOOR + (1. - FLOOR) * crate::motion::ease_out(t))
-            .into_any_element()
+        self.view_cue.brighten(list, window).into_any_element()
     }
 }
 

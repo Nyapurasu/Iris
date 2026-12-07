@@ -108,7 +108,7 @@ impl Workspace {
         }
     }
 
-    /// Context menu "Import Iris settings" on a `.json`: opens Settings > About and imports it.
+    /// Context menu "Import Iris settings" on a `.json`: opens Settings › Global and imports it.
     pub(in crate::workspace) fn import_settings_from_menu(
         &mut self,
         path: PathBuf,
@@ -118,7 +118,7 @@ impl Workspace {
         self.open_settings(&super::OpenSettings, window, cx);
         let panel = self.pages.settings.as_ref().map(|page| {
             page.panel.update(cx, |panel, cx| {
-                panel.category = super::ABOUT;
+                panel.category = super::GENERAL;
                 panel.expanded.insert("backup");
                 cx.notify();
             });

@@ -1,0 +1,1537 @@
+Changes not in any patch yet: move each into the patch it belongs to (third_party/README.md).
+
+diff --git a/build.rs b/build.rs
+index 4b5c3d66d7603809a02f1b4723484678399c7f12..239e58802ac3e5dd79b64dbaeb5e52626b5e91e6 100644
+--- a/build.rs
++++ b/build.rs
+@@ -40,6 +40,9 @@ mod shader_compilation {
+             "monochrome_sprite",
+             "subpixel_sprite",
+             "polychrome_sprite",
++            "blur_downsample",
++            "blur_separable",
++            "blur_composite",
+         ];
+ 
+         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
+diff --git a/src/direct_manipulation.rs b/src/direct_manipulation.rs
+index 597624a8be933a895787e33150307b5d41ef1781..f2b26eeaf09fbe64b929dd1f89e661306eaedffe 100644
+--- a/src/direct_manipulation.rs
++++ b/src/direct_manipulation.rs
+@@ -66,7 +66,7 @@ impl DirectManipulationHandler {
+             viewport.Enable()?;
+ 
+             let scale_factor = Rc::new(Cell::new(scale_factor));
+-            let pending_events = Rc::new(RefCell::new(Vec::new()));
++            let pending_events = Rc::new(RefCell::new(Vec::with_capacity(4)));
+             let interacting = Rc::new(Cell::new(false));
+ 
+             let event_handler: IDirectManipulationViewportEventHandler =
+@@ -126,6 +126,14 @@ impl DirectManipulationHandler {
+     pub fn drain_events(&self) -> Vec<PlatformInput> {
+         std::mem::take(&mut *self.pending_events.borrow_mut())
+     }
++
++    pub fn recycle_events(&self, mut events: Vec<PlatformInput>) {
++        events.clear();
++        let mut pending = self.pending_events.borrow_mut();
++        if pending.is_empty() && pending.capacity() < events.capacity() {
++            *pending = events;
++        }
++    }
+ }
+ 
+ impl Drop for DirectManipulationHandler {
+@@ -154,6 +162,7 @@ struct DirectManipulationEventHandler {
+     last_x_offset: Cell<f32>,
+     last_y_offset: Cell<f32>,
+     scroll_phase: Cell<TouchPhase>,
++    inertia: Cell<bool>,
+     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+     interacting: Rc<Cell<bool>>,
+ }
+@@ -173,12 +182,13 @@ impl DirectManipulationEventHandler {
+             last_x_offset: Cell::new(0.0),
+             last_y_offset: Cell::new(0.0),
+             scroll_phase: Cell::new(TouchPhase::Started),
++            inertia: Cell::new(false),
+             pending_events,
+             interacting,
+         }
+     }
+ 
+-    fn end_gesture(&self) {
++    fn finish_gesture(&self, phase: TouchPhase) {
+         let position = self.mouse_position();
+         let modifiers = current_modifiers();
+         match self.gesture_kind.get() {
+@@ -189,8 +199,8 @@ impl DirectManipulationEventHandler {
+                         position,
+                         delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+                         modifiers,
+-                        touch_phase: TouchPhase::Ended,
+-                        source: ScrollSource::Pointer,
++                        touch_phase: phase,
++                        source: ScrollSource::PrecisionTouchpad,
+                     }));
+             }
+             GestureKind::Pinch => {
+@@ -200,7 +210,7 @@ impl DirectManipulationEventHandler {
+                         position,
+                         delta: 0.0,
+                         modifiers,
+-                        phase: TouchPhase::Ended,
++                        phase,
+                     }));
+             }
+             GestureKind::None => {}
+@@ -233,12 +243,21 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+         }
+ 
+         // A new gesture interrupted inertia, so end the old sequence.
+-        if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
+-            self.end_gesture();
++        if current == DIRECTMANIPULATION_INERTIA {
++            let kind = self.gesture_kind.get();
++            self.finish_gesture(TouchPhase::Ended);
++            self.gesture_kind.set(kind);
++            self.inertia.set(true);
++        } else if current == DIRECTMANIPULATION_RUNNING && self.inertia.replace(false) {
++            self.gesture_kind.set(GestureKind::None);
+         }
+ 
+         if current == DIRECTMANIPULATION_READY {
+-            self.end_gesture();
++            if self.inertia.replace(false) {
++                self.gesture_kind.set(GestureKind::None);
++            } else {
++                self.finish_gesture(TouchPhase::Ended);
++            }
+ 
+             // Reset the content transform so the viewport is ready for the next gesture.
+             // ZoomToRect triggers a second RUNNING -> READY cycle, so prevent an infinite loop here.
+@@ -264,6 +283,8 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+             self.last_scale.set(1.0);
+             self.last_x_offset.set(0.0);
+             self.last_y_offset.set(0.0);
++        } else if previous == DIRECTMANIPULATION_RUNNING && current != DIRECTMANIPULATION_INERTIA {
++            self.finish_gesture(TouchPhase::Cancelled);
+         }
+ 
+         Ok(())
+@@ -312,13 +333,9 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+         let position = self.mouse_position();
+         let modifiers = current_modifiers();
+ 
+-        // Direct Manipulation reports both translation and scale in every content update.
+-        // Translation values can shift during a pinch due to the zoom center shifting.
+-        // We classify each gesture as either scroll or pinch and only emit one type of event.
+-        // We allow Scroll -> Pinch (a pinch can start with a small pan) but not the reverse.
+-        if !float_equals(scale, 1.0) {
+-            if self.gesture_kind.get() != GestureKind::Pinch {
+-                self.end_gesture();
++        // Resolve minor pan/pinch noise once, then keep that gesture until the fingers lift.
++        if self.gesture_kind.get() == GestureKind::None && !self.inertia.get() {
++            if (scale / last_scale - 1.).abs() >= 0.025 {
+                 self.gesture_kind.set(GestureKind::Pinch);
+                 self.pending_events
+                     .borrow_mut()
+@@ -328,10 +345,12 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+                         modifiers,
+                         phase: TouchPhase::Started,
+                     }));
++            } else if (x_offset - last_x).abs().max((y_offset - last_y).abs()) >= 4. {
++                self.gesture_kind.set(GestureKind::Scroll);
++                self.scroll_phase.set(TouchPhase::Started);
++            } else {
++                return Ok(());
+             }
+-        } else if self.gesture_kind.get() == GestureKind::None {
+-            self.gesture_kind.set(GestureKind::Scroll);
+-            self.scroll_phase.set(TouchPhase::Started);
+         }
+ 
+         match self.gesture_kind.get() {
+@@ -347,10 +366,10 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+                         delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                         modifiers,
+                         touch_phase,
+-                        source: ScrollSource::Pointer,
++                        source: if self.inertia.get() { ScrollSource::PrecisionTouchpadMomentum } else { ScrollSource::PrecisionTouchpad },
+                     }));
+             }
+-            GestureKind::Pinch => {
++            GestureKind::Pinch if !self.inertia.get() => {
+                 let scale_delta = scale / last_scale;
+                 self.pending_events
+                     .borrow_mut()
+@@ -361,7 +380,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+                         phase: TouchPhase::Moved,
+                     }));
+             }
+-            GestureKind::None => {}
++            GestureKind::Pinch | GestureKind::None => {}
+         }
+ 
+         self.last_scale.set(scale);
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index 78b647f81293ba800f5467438b6bda99d2f70b19..4bff9f65ede9c069ef494f13c9f97da46ff36c4e 100644
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -49,6 +49,7 @@ pub(crate) struct DirectXRenderer {
+     /// Arke: texture rings other processes share (`gpui::SharedTexture`), opened on this window's
+     /// device while frames draw them.
+     shared_textures: SharedTextures,
++    blur: Option<BlurResources>,
+ 
+     width: u32,
+     height: u32,
+@@ -103,12 +104,36 @@ struct DirectXRenderPipelines {
+     /// Arke: shared textures are drawn as polychrome sprites covering the whole texture, one at a
+     /// time (each has its own texture), from a buffer of their own so the scene's sprites stay.
+     surface_sprites: PipelineState<PolychromeSprite>,
++    blur_downsample: PipelineShader,
++    blur_separable: PipelineShader,
++    blur_composite: PipelineShader,
+ }
+ 
+ struct DirectXGlobalElements {
+     global_params_buffer: Option<ID3D11Buffer>,
+     batch_params_buffer: Option<ID3D11Buffer>,
++    blur_params_buffer: Option<ID3D11Buffer>,
+     sampler: Option<ID3D11SamplerState>,
++    clamp_sampler: Option<ID3D11SamplerState>,
++}
++
++struct BlurTexture {
++    texture: ID3D11Texture2D,
++    srv: Option<ID3D11ShaderResourceView>,
++    rtv: Option<ID3D11RenderTargetView>,
++}
++
++struct BlurResources {
++    aligned_w: u32,
++    aligned_h: u32,
++    half_w: u32,
++    half_h: u32,
++    qtr_w: u32,
++    qtr_h: u32,
++    src: BlurTexture,
++    half_a: BlurTexture,
++    qtr_a: BlurTexture,
++    qtr_b: BlurTexture,
+ }
+ 
+ struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
+@@ -271,6 +296,7 @@ impl DirectXRenderer {
+             direct_composition,
+             font_info: Self::get_font_info(),
+             shared_textures: SharedTextures::default(),
++            blur: None,
+             width: 1,
+             height: 1,
+             skip_draws: false,
+@@ -329,6 +355,10 @@ impl DirectXRenderer {
+                 .VSSetConstantBuffers(1, Some(slice::from_ref(&self.globals.batch_params_buffer)));
+             device_context
+                 .PSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
++            device_context
++                .VSSetConstantBuffers(2, Some(slice::from_ref(&self.globals.blur_params_buffer)));
++            device_context
++                .PSSetConstantBuffers(2, Some(slice::from_ref(&self.globals.blur_params_buffer)));
+         }
+         Ok(())
+     }
+@@ -384,6 +414,7 @@ impl DirectXRenderer {
+             self.direct_composition.take();
+             // Arke: opened on the lost device; the next frame that draws them opens them again.
+             self.shared_textures = SharedTextures::default();
++            self.blur = None;
+             self.devices.take();
+         }
+ 
+@@ -463,6 +494,46 @@ impl DirectXRenderer {
+         composition.set_border_visible(visible)
+     }
+ 
++    pub(crate) fn animate_popup(
++        &self,
++        duration: std::time::Duration,
++        alpha: [f32; 5],
++        offset: [f32; 5],
++    ) -> Result<bool> {
++        let Some(composition) = &self.direct_composition else {
++            return Ok(false);
++        };
++        let seconds = duration.as_secs_f32();
++        if seconds <= 0. {
++            return Ok(false);
++        }
++        let curve = |[from, to, a, b, c]: [f32; 5]| -> Result<IDCompositionAnimation> {
++            let d = to - from;
++            unsafe {
++                let animation = composition.comp_device.CreateAnimation()?;
++                animation.AddCubic(
++                    0.,
++                    from,
++                    a * d / seconds,
++                    b * d / seconds.powi(2),
++                    c * d / seconds.powi(3),
++                )?;
++                animation.End(duration.as_secs_f64(), to)?;
++                Ok(animation)
++            }
++        };
++        unsafe {
++            let alpha = curve(alpha)?;
++            let offset = curve(offset)?;
++            let effect = composition.comp_device.CreateEffectGroup()?;
++            effect.SetOpacity(&alpha)?;
++            composition.root_visual.SetEffect(&effect)?;
++            composition.root_visual.SetOffsetY(&offset)?;
++            composition.comp_device.Commit()?;
++        }
++        Ok(true)
++    }
++
+     /// Paint the window's top border over the top `height` physical pixels of
+     /// the frame, in premultiplied `color`.
+     ///
+@@ -566,6 +637,10 @@ impl DirectXRenderer {
+             }
+ 
+             match batch {
++                PrimitiveBatch::BackdropBlurs(range) => {
++                    let depth = quad_depth(quad_cursor, depth_scale);
++                    self.draw_backdrop_blurs(&scene.backdrop_blurs[range], depth)
++                }
+                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
+                 PrimitiveBatch::Quads(range) => {
+                     quad_cursor += range.len() as u32;
+@@ -779,6 +854,9 @@ impl DirectXRenderer {
+         }
+ 
+         resources.recreate_resources(devices, width, height)?;
++        if self.blur.is_some() {
++            self.blur = None;
++        }
+ 
+         unsafe {
+             devices.device_context.OMSetRenderTargets(
+@@ -898,6 +976,286 @@ impl DirectXRenderer {
+         )
+     }
+ 
++    fn draw_backdrop_blurs(&mut self, blurs: &[BackdropBlur], depth: f32) -> Result<()> {
++        if blurs.is_empty() || self.width == 0 || self.height == 0 {
++            return Ok(());
++        }
++        let devices = self.devices.as_ref().context("devices missing")?.clone();
++        let resources = self.resources.as_ref().context("resources missing")?;
++        let render_target = resources
++            .render_target
++            .as_ref()
++            .context("render target missing")?
++            .clone();
++        let render_target_view = resources.render_target_view.clone();
++        let depth_stencil_view = resources.depth_stencil_view.clone();
++        let main_viewport = resources.viewport;
++
++        let aligned_w = self.width.div_ceil(4) * 4;
++        let aligned_h = self.height.div_ceil(4) * 4;
++        if self
++            .blur
++            .as_ref()
++            .is_none_or(|b| b.aligned_w != aligned_w || b.aligned_h != aligned_h)
++        {
++            self.blur = Some(BlurResources::new(&devices.device, aligned_w, aligned_h)?);
++        }
++        let blur_res = self.blur.as_ref().context("blur resources missing")?;
++        let blur_buf = self
++            .globals
++            .blur_params_buffer
++            .as_ref()
++            .context("blur params buffer missing")?;
++        let sampler = slice::from_ref(&self.globals.clamp_sampler);
++        let ctx = &devices.device_context;
++
++        let w = self.width as i32;
++        let h = self.height as i32;
++
++        for blur in blurs {
++            let clipped = blur.bounds.intersect(&blur.content_mask.bounds);
++            if clipped.is_empty() || blur.opacity <= 0. || blur.blur_radius.0 <= 0. {
++                continue;
++            }
++            let pad = (blur.blur_radius.0 * 1.25).ceil().clamp(8., 32.) as i32;
++            let cl = ((clipped.origin.x.0.floor() as i32) - pad).clamp(0, w) & !3;
++            let ct = ((clipped.origin.y.0.floor() as i32) - pad).clamp(0, h) & !3;
++            let cr = (((clipped.origin.x.0 + clipped.size.width.0).ceil() as i32) + pad + 3).min(w);
++            let cb =
++                (((clipped.origin.y.0 + clipped.size.height.0).ceil() as i32) + pad + 3).min(h);
++            if cr <= cl || cb <= ct {
++                continue;
++            }
++
++            let src_box = D3D11_BOX {
++                left: cl as u32,
++                top: ct as u32,
++                front: 0,
++                right: cr as u32,
++                bottom: cb as u32,
++                back: 1,
++            };
++            unsafe {
++                ctx.CopySubresourceRegion(
++                    &blur_res.src.texture,
++                    0,
++                    cl as u32,
++                    ct as u32,
++                    0,
++                    &render_target,
++                    0,
++                    Some(&src_box),
++                );
++            }
++
++            let hl = (cl / 2) as f32;
++            let ht = (ct / 2) as f32;
++            let hr = ((cr + 1) / 2) as f32;
++            let hb = ((cb + 1) / 2) as f32;
++            let ql = (cl / 4) as f32;
++            let qt = (ct / 4) as f32;
++            let qr = ((cr + 3) / 4) as f32;
++            let qb = ((cb + 3) / 4) as f32;
++
++            let uv_full = [
++                (cl as f32 + 0.5) / blur_res.aligned_w as f32,
++                (ct as f32 + 0.5) / blur_res.aligned_h as f32,
++                (cr as f32 - 0.5).max(cl as f32 + 0.5) / blur_res.aligned_w as f32,
++                (cb as f32 - 0.5).max(ct as f32 + 0.5) / blur_res.aligned_h as f32,
++            ];
++            let uv_half = [
++                (hl + 0.5) / blur_res.half_w as f32,
++                (ht + 0.5) / blur_res.half_h as f32,
++                (hr - 0.5).max(hl + 0.5) / blur_res.half_w as f32,
++                (hb - 0.5).max(ht + 0.5) / blur_res.half_h as f32,
++            ];
++            let uv_qtr = [
++                (ql + 0.5) / blur_res.qtr_w as f32,
++                (qt + 0.5) / blur_res.qtr_h as f32,
++                (qr - 0.5).max(ql + 0.5) / blur_res.qtr_w as f32,
++                (qb - 0.5).max(qt + 0.5) / blur_res.qtr_h as f32,
++            ];
++
++            let blur_scale = (blur.blur_radius.0 / 24.0).clamp(0.4, 1.5);
++
++            // Pass 1: src -> half_a
++            run_blur_pass(
++                ctx,
++                &self.pipelines.blur_downsample,
++                blur_buf,
++                sampler,
++                slice::from_ref(&blur_res.src.srv),
++                &[],
++                slice::from_ref(&blur_res.half_a.rtv),
++                None,
++                D3D11_VIEWPORT {
++                    TopLeftX: 0.0,
++                    TopLeftY: 0.0,
++                    Width: blur_res.half_w as f32,
++                    Height: blur_res.half_h as f32,
++                    MinDepth: 0.0,
++                    MaxDepth: 1.0,
++                },
++                &BlurParams {
++                    dst_rect: [hl, ht, hr - hl, hb - ht],
++                    dst_viewport: [blur_res.half_w as f32, blur_res.half_h as f32],
++                    src_texel: [
++                        1.0 / blur_res.aligned_w as f32,
++                        1.0 / blur_res.aligned_h as f32,
++                    ],
++                    uv_bounds: uv_full,
++                    ..Default::default()
++                },
++            )?;
++
++            // Pass 2: half_a -> qtr_a
++            run_blur_pass(
++                ctx,
++                &self.pipelines.blur_downsample,
++                blur_buf,
++                sampler,
++                slice::from_ref(&blur_res.half_a.srv),
++                &[],
++                slice::from_ref(&blur_res.qtr_a.rtv),
++                None,
++                D3D11_VIEWPORT {
++                    TopLeftX: 0.0,
++                    TopLeftY: 0.0,
++                    Width: blur_res.qtr_w as f32,
++                    Height: blur_res.qtr_h as f32,
++                    MinDepth: 0.0,
++                    MaxDepth: 1.0,
++                },
++                &BlurParams {
++                    dst_rect: [ql, qt, qr - ql, qb - qt],
++                    dst_viewport: [blur_res.qtr_w as f32, blur_res.qtr_h as f32],
++                    src_texel: [1.0 / blur_res.half_w as f32, 1.0 / blur_res.half_h as f32],
++                    uv_bounds: uv_half,
++                    ..Default::default()
++                },
++            )?;
++
++            // Pass 3: horizontal Gaussian qtr_a -> qtr_b
++            run_blur_pass(
++                ctx,
++                &self.pipelines.blur_separable,
++                blur_buf,
++                sampler,
++                slice::from_ref(&blur_res.qtr_a.srv),
++                &[],
++                slice::from_ref(&blur_res.qtr_b.rtv),
++                None,
++                D3D11_VIEWPORT {
++                    TopLeftX: 0.0,
++                    TopLeftY: 0.0,
++                    Width: blur_res.qtr_w as f32,
++                    Height: blur_res.qtr_h as f32,
++                    MinDepth: 0.0,
++                    MaxDepth: 1.0,
++                },
++                &BlurParams {
++                    dst_rect: [ql, qt, qr - ql, qb - qt],
++                    dst_viewport: [blur_res.qtr_w as f32, blur_res.qtr_h as f32],
++                    src_texel: [1.0 / blur_res.qtr_w as f32, 1.0 / blur_res.qtr_h as f32],
++                    uv_bounds: uv_qtr,
++                    step_dir: [1.0, 0.0],
++                    scale: blur_scale,
++                    ..Default::default()
++                },
++            )?;
++
++            // Pass 4: vertical Gaussian qtr_b -> qtr_a
++            run_blur_pass(
++                ctx,
++                &self.pipelines.blur_separable,
++                blur_buf,
++                sampler,
++                slice::from_ref(&blur_res.qtr_b.srv),
++                &[],
++                slice::from_ref(&blur_res.qtr_a.rtv),
++                None,
++                D3D11_VIEWPORT {
++                    TopLeftX: 0.0,
++                    TopLeftY: 0.0,
++                    Width: blur_res.qtr_w as f32,
++                    Height: blur_res.qtr_h as f32,
++                    MinDepth: 0.0,
++                    MaxDepth: 1.0,
++                },
++                &BlurParams {
++                    dst_rect: [ql, qt, qr - ql, qb - qt],
++                    dst_viewport: [blur_res.qtr_w as f32, blur_res.qtr_h as f32],
++                    src_texel: [1.0 / blur_res.qtr_w as f32, 1.0 / blur_res.qtr_h as f32],
++                    uv_bounds: uv_qtr,
++                    step_dir: [0.0, 1.0],
++                    scale: blur_scale,
++                    ..Default::default()
++                },
++            )?;
++
++            // Pass 5: composite rounded blurred region back onto render_target
++            run_blur_pass(
++                ctx,
++                &self.pipelines.blur_composite,
++                blur_buf,
++                sampler,
++                slice::from_ref(&blur_res.src.srv),
++                slice::from_ref(&blur_res.qtr_a.srv),
++                slice::from_ref(&render_target_view),
++                depth_stencil_view.as_ref(),
++                D3D11_VIEWPORT {
++                    MinDepth: depth,
++                    MaxDepth: depth,
++                    ..main_viewport
++                },
++                &BlurParams {
++                    dst_rect: [
++                        clipped.origin.x.0,
++                        clipped.origin.y.0,
++                        clipped.size.width.0,
++                        clipped.size.height.0,
++                    ],
++                    dst_viewport: [main_viewport.Width, main_viewport.Height],
++                    src_texel: [
++                        1.0 / blur_res.aligned_w as f32,
++                        1.0 / blur_res.aligned_h as f32,
++                    ],
++                    uv_bounds: uv_full,
++                    panel_bounds: [
++                        blur.bounds.origin.x.0,
++                        blur.bounds.origin.y.0,
++                        blur.bounds.size.width.0,
++                        blur.bounds.size.height.0,
++                    ],
++                    corner_radii: [
++                        blur.corner_radii.top_left.0,
++                        blur.corner_radii.top_right.0,
++                        blur.corner_radii.bottom_right.0,
++                        blur.corner_radii.bottom_left.0,
++                    ],
++                    step_dir: [
++                        2.0 / blur_res.aligned_w as f32,
++                        2.0 / blur_res.aligned_h as f32,
++                    ],
++                    opacity: blur.opacity.clamp(0.0, 1.0),
++                    scale: blur_scale,
++                },
++            )?;
++        }
++
++        unsafe {
++            let empty: [Option<ID3D11ShaderResourceView>; 1] = [None];
++            ctx.PSSetShaderResources(0, Some(&empty));
++            ctx.PSSetShaderResources(4, Some(&empty));
++            ctx.OMSetRenderTargets(
++                Some(slice::from_ref(&render_target_view)),
++                depth_stencil_view.as_ref(),
++            );
++            ctx.RSSetViewports(Some(slice::from_ref(&main_viewport)));
++        }
++        Ok(())
++    }
++
+     fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
+         if len == 0 {
+             return Ok(());
+@@ -1250,6 +1608,28 @@ impl PipelineShader {
+             D3D11_DEPTH_WRITE_MASK_ZERO,
+         )
+     }
++
++    /// A pipeline with depth test and depth write disabled (offscreen blur passes).
++    fn depth_disabled(
++        device: &ID3D11Device,
++        shader_module: ShaderModule,
++        blend_state: ID3D11BlendState,
++    ) -> Result<Self> {
++        let vertex = {
++            let raw_shader = RawShaderBytes::new(shader_module, ShaderTarget::Vertex)?;
++            create_vertex_shader(device, raw_shader.as_bytes())?
++        };
++        let fragment = {
++            let raw_shader = RawShaderBytes::new(shader_module, ShaderTarget::Fragment)?;
++            create_fragment_shader(device, raw_shader.as_bytes())?
++        };
++        Ok(Self {
++            vertex,
++            fragment,
++            blend_state,
++            depth_stencil_state: create_depth_disabled_stencil_state(device)?,
++        })
++    }
+ }
+ 
+ /// Arke: the shaders and states of the eight pipelines, for one device. Upstream made them again
+@@ -1266,10 +1646,14 @@ pub(crate) struct PipelineShaders {
+     mono_sprites: PipelineShader,
+     subpixel_sprites: PipelineShader,
+     poly_sprites: PipelineShader,
++    blur_downsample: PipelineShader,
++    blur_separable: PipelineShader,
++    blur_composite: PipelineShader,
+ }
+ 
+ impl PipelineShaders {
+     fn new(device: &ID3D11Device) -> Result<Self> {
++        let opaque_blend = create_opaque_blend_state(device)?;
+         Ok(Self {
+             shadow: PipelineShader::depth_tested(
+                 device,
+@@ -1284,7 +1668,7 @@ impl PipelineShaders {
+             opaque_quad: PipelineShader::new(
+                 device,
+                 ShaderModule::OpaqueQuad,
+-                create_opaque_blend_state(device)?,
++                opaque_blend.clone(),
+                 D3D11_DEPTH_WRITE_MASK_ALL,
+             )?,
+             path_tile: PipelineShader::depth_tested(
+@@ -1312,6 +1696,21 @@ impl PipelineShaders {
+                 ShaderModule::PolychromeSprite,
+                 create_blend_state(device)?,
+             )?,
++            blur_downsample: PipelineShader::depth_disabled(
++                device,
++                ShaderModule::BlurDownsample,
++                opaque_blend.clone(),
++            )?,
++            blur_separable: PipelineShader::depth_disabled(
++                device,
++                ShaderModule::BlurSeparable,
++                opaque_blend.clone(),
++            )?,
++            blur_composite: PipelineShader::depth_tested(
++                device,
++                ShaderModule::BlurComposite,
++                opaque_blend,
++            )?,
+         })
+     }
+ }
+@@ -1395,6 +1794,9 @@ impl DirectXRenderPipelines {
+             subpixel_sprites,
+             poly_sprites,
+             surface_sprites,
++            blur_downsample: shaders.blur_downsample.clone(),
++            blur_separable: shaders.blur_separable.clone(),
++            blur_composite: shaders.blur_composite.clone(),
+         })
+     }
+ }
+@@ -1607,6 +2009,7 @@ impl DirectXGlobalElements {
+     pub fn new(device: &ID3D11Device) -> Result<Self> {
+         let global_params_buffer = create_constant_buffer::<GlobalParams>(device)?;
+         let batch_params_buffer = create_constant_buffer::<BatchParams>(device)?;
++        let blur_params_buffer = create_constant_buffer::<BlurParams>(device)?;
+ 
+         let sampler = unsafe {
+             let desc = D3D11_SAMPLER_DESC {
+@@ -1626,14 +2029,141 @@ impl DirectXGlobalElements {
+             output
+         };
+ 
++        let clamp_sampler = unsafe {
++            let desc = D3D11_SAMPLER_DESC {
++                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
++                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
++                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
++                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
++                MipLODBias: 0.0,
++                MaxAnisotropy: 1,
++                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
++                BorderColor: [0.0; 4],
++                MinLOD: 0.0,
++                MaxLOD: D3D11_FLOAT32_MAX,
++            };
++            let mut output = None;
++            device.CreateSamplerState(&desc, Some(&mut output))?;
++            output
++        };
++
+         Ok(Self {
+             global_params_buffer,
+             batch_params_buffer,
++            blur_params_buffer,
+             sampler,
++            clamp_sampler,
+         })
+     }
+ }
+ 
++#[derive(Clone, Copy, Debug, Default)]
++#[repr(C, align(16))]
++struct BlurParams {
++    dst_rect: [f32; 4],
++    dst_viewport: [f32; 2],
++    src_texel: [f32; 2],
++    uv_bounds: [f32; 4],
++    panel_bounds: [f32; 4],
++    corner_radii: [f32; 4],
++    step_dir: [f32; 2],
++    opacity: f32,
++    scale: f32,
++}
++
++impl BlurTexture {
++    fn new(device: &ID3D11Device, width: u32, height: u32, with_rtv: bool) -> Result<Self> {
++        let mut bind = D3D11_BIND_SHADER_RESOURCE.0 as u32;
++        if with_rtv {
++            bind |= D3D11_BIND_RENDER_TARGET.0 as u32;
++        }
++        let desc = D3D11_TEXTURE2D_DESC {
++            Width: width,
++            Height: height,
++            MipLevels: 1,
++            ArraySize: 1,
++            Format: RENDER_TARGET_FORMAT,
++            SampleDesc: DXGI_SAMPLE_DESC {
++                Count: 1,
++                Quality: 0,
++            },
++            Usage: D3D11_USAGE_DEFAULT,
++            BindFlags: bind,
++            CPUAccessFlags: 0,
++            MiscFlags: 0,
++        };
++        let mut texture = None;
++        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
++        let texture = texture.context("creating blur texture")?;
++        let mut srv = None;
++        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv)) }?;
++        let rtv = if with_rtv {
++            let mut view = None;
++            unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut view)) }?;
++            view
++        } else {
++            None
++        };
++        Ok(Self { texture, srv, rtv })
++    }
++}
++
++impl BlurResources {
++    fn new(device: &ID3D11Device, aligned_w: u32, aligned_h: u32) -> Result<Self> {
++        let half_w = (aligned_w / 2).max(1);
++        let half_h = (aligned_h / 2).max(1);
++        let qtr_w = (aligned_w / 4).max(1);
++        let qtr_h = (aligned_h / 4).max(1);
++        Ok(Self {
++            aligned_w,
++            aligned_h,
++            half_w,
++            half_h,
++            qtr_w,
++            qtr_h,
++            src: BlurTexture::new(device, aligned_w, aligned_h, false)?,
++            half_a: BlurTexture::new(device, half_w, half_h, true)?,
++            qtr_a: BlurTexture::new(device, qtr_w, qtr_h, true)?,
++            qtr_b: BlurTexture::new(device, qtr_w, qtr_h, true)?,
++        })
++    }
++}
++
++#[expect(clippy::too_many_arguments, reason = "Direct3D blur pass helper")]
++fn run_blur_pass(
++    ctx: &ID3D11DeviceContext,
++    shader: &PipelineShader,
++    blur_buf: &ID3D11Buffer,
++    sampler: &[Option<ID3D11SamplerState>],
++    srv0: &[Option<ID3D11ShaderResourceView>],
++    srv4: &[Option<ID3D11ShaderResourceView>],
++    rtv: &[Option<ID3D11RenderTargetView>],
++    dsv: Option<&ID3D11DepthStencilView>,
++    viewport: D3D11_VIEWPORT,
++    params: &BlurParams,
++) -> Result<()> {
++    update_buffer(ctx, blur_buf, slice::from_ref(params))?;
++    unsafe {
++        let empty: [Option<ID3D11ShaderResourceView>; 1] = [None];
++        ctx.PSSetShaderResources(0, Some(&empty));
++        ctx.PSSetShaderResources(4, Some(&empty));
++        ctx.OMSetRenderTargets(Some(rtv), dsv);
++        ctx.RSSetViewports(Some(slice::from_ref(&viewport)));
++        ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++        ctx.VSSetShader(&shader.vertex, None);
++        ctx.PSSetShader(&shader.fragment, None);
++        ctx.OMSetBlendState(&shader.blend_state, None, 0xFFFFFFFF);
++        ctx.OMSetDepthStencilState(&shader.depth_stencil_state, 0);
++        ctx.PSSetSamplers(0, Some(sampler));
++        ctx.PSSetShaderResources(0, Some(srv0));
++        if !srv4.is_empty() {
++            ctx.PSSetShaderResources(4, Some(srv4));
++        }
++        ctx.Draw(4, 0);
++    }
++    Ok(())
++}
++
+ #[derive(Debug, Default)]
+ #[repr(C)]
+ struct GlobalParams {
+@@ -2116,6 +2646,20 @@ fn create_depth_stencil_state(
+     }
+ }
+ 
++#[inline]
++fn create_depth_disabled_stencil_state(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
++    let desc = D3D11_DEPTH_STENCIL_DESC {
++        DepthEnable: false.into(),
++        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
++        ..Default::default()
++    };
++    unsafe {
++        let mut state = None;
++        device.CreateDepthStencilState(&desc, Some(&mut state))?;
++        Ok(state.unwrap())
++    }
++}
++
+ #[inline]
+ fn create_blend_state_for_subpixel_rendering(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+     let mut desc = D3D11_BLEND_DESC::default();
+@@ -2290,6 +2834,9 @@ pub(crate) mod shader_resources {
+         MonochromeSprite,
+         SubpixelSprite,
+         PolychromeSprite,
++        BlurDownsample,
++        BlurSeparable,
++        BlurComposite,
+     }
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -2363,6 +2910,18 @@ pub(crate) mod shader_resources {
+                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
+                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                 },
++                ShaderModule::BlurDownsample => match target {
++                    ShaderTarget::Vertex => BLUR_DOWNSAMPLE_VERTEX_BYTES,
++                    ShaderTarget::Fragment => BLUR_DOWNSAMPLE_FRAGMENT_BYTES,
++                },
++                ShaderModule::BlurSeparable => match target {
++                    ShaderTarget::Vertex => BLUR_SEPARABLE_VERTEX_BYTES,
++                    ShaderTarget::Fragment => BLUR_SEPARABLE_FRAGMENT_BYTES,
++                },
++                ShaderModule::BlurComposite => match target {
++                    ShaderTarget::Vertex => BLUR_COMPOSITE_VERTEX_BYTES,
++                    ShaderTarget::Fragment => BLUR_COMPOSITE_FRAGMENT_BYTES,
++                },
+             };
+             Self { inner: bytes }
+         }
+@@ -2443,6 +3002,9 @@ pub(crate) mod shader_resources {
+                 ShaderModule::MonochromeSprite => "monochrome_sprite",
+                 ShaderModule::SubpixelSprite => "subpixel_sprite",
+                 ShaderModule::PolychromeSprite => "polychrome_sprite",
++                ShaderModule::BlurDownsample => "blur_downsample",
++                ShaderModule::BlurSeparable => "blur_separable",
++                ShaderModule::BlurComposite => "blur_composite",
+             }
+         }
+     }
+diff --git a/src/events.rs b/src/events.rs
+index 040c4e9ccfd5f3330d702fb000259d81866ab1aa..06840605656e947924fa20f22c14de73a0c19dca 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -119,6 +119,13 @@ impl WindowsWindowInner {
+             WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
+             WM_DISPLAYCHANGE => self.handle_display_change_msg(handle),
+             WM_NCHITTEST => self.handle_hit_test_msg(handle, lparam),
++            // GPUI supplies every pixel of a transparent popup. The class brush is black
++            // and must not be painted behind the scene when Windows updates its region.
++            WM_ERASEBKGND
++                if self.popup && self.state.background_appearance.get() != WindowBackgroundAppearance::Opaque =>
++            {
++                Some(1)
++            }
+             WM_PAINT => self.handle_paint_msg(handle),
+             WM_CLOSE => self.handle_close_msg(),
+             WM_DESTROY => self.handle_destroy_msg(handle),
+@@ -171,6 +178,8 @@ impl WindowsWindowInner {
+             WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
+             WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
+             WM_CHAR => self.handle_char_msg(wparam),
++            // Arke: clipboard managers that paste by sending `WM_PASTE` (see `handle_paste_msg`).
++            WM_PASTE => self.handle_paste_msg(),
+             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
+             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
+             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
+@@ -523,6 +532,21 @@ impl WindowsWindowInner {
+         Some(0)
+     }
+ 
++    /// Arke: `WM_PASTE` (what a clipboard manager sends to paste an item it just put on the
++    /// clipboard, instead of typing Ctrl+V) is delivered as a Ctrl+V key press, so the focused
++    /// element pastes as it does for the keyboard: text in a text box, files in the file list.
++    /// Without this, `DefWindowProc` drops it, since the window has no edit control.
++    fn handle_paste_msg(&self) -> Option<isize> {
++        let mut func = self.state.callbacks.input.take()?;
++        func(PlatformInput::KeyDown(KeyDownEvent {
++            keystroke: paste_keystroke(),
++            is_held: false,
++            prefer_character_input: false,
++        }));
++        self.state.callbacks.input.set(Some(func));
++        Some(0)
++    }
++
+     fn handle_mouse_activate_msg(&self, lparam: LPARAM) -> isize {
+         if self.popup {
+             // Arke: clicking a menu leaves focus in the window it belongs to.
+@@ -1285,72 +1309,84 @@ impl WindowsWindowInner {
+             return None;
+         }
+ 
+-        // Arke: not asked during a modal drag, when the app can't answer (see `begin_modal_drag`).
+-        let callback = if in_modal_drag() {
+-            None
+-        } else {
+-            self.state.callbacks.hit_test_window_control.take()
+-        };
+-        let drag_area = if let Some(mut callback) = callback {
+-            let area = callback();
+-            self.state
+-                .callbacks
+-                .hit_test_window_control
+-                .set(Some(callback));
+-            area.and_then(|area| match area {
+-                WindowControlArea::Drag if self.is_movable => Some(HTCAPTION as _),
+-                WindowControlArea::Drag => None,
+-                WindowControlArea::Close => Some(HTCLOSE as _),
+-                WindowControlArea::Max if self.is_resizable => Some(HTMAXBUTTON as _),
+-                WindowControlArea::Max if self.is_movable => Some(HTCAPTION as _),
+-                WindowControlArea::Max => Some(HTNOWHERE as _),
+-                WindowControlArea::Min if self.is_minimizable => Some(HTMINBUTTON as _),
+-                WindowControlArea::Min if self.is_movable => Some(HTCAPTION as _),
+-                WindowControlArea::Min => Some(HTNOWHERE as _),
+-            })
+-        } else {
+-            None
+-        };
+-
+-        if !self.hide_title_bar {
+-            // If the OS draws the title bar, we don't need to handle hit test messages.
+-            return drag_area;
+-        }
+-
+-        let dpi = unsafe { GetDpiForWindow(handle) };
+-        // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes
+-        // We need to calculate the frame thickness ourselves and do the hit test manually.
+-        let frame_y = get_frame_thicknessx(dpi);
+-        let frame_x = get_frame_thicknessy(dpi);
+         let mut cursor_point = POINT {
+             x: lparam.signed_loword().into(),
+             y: lparam.signed_hiword().into(),
+         };
+-
+         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+-        if self.is_resizable
+-            && !self.state.is_maximized()
+-            && 0 <= cursor_point.y
+-            && cursor_point.y <= frame_y
++
++        // Leave the real non-client frame and the modal resize loop to Windows.
++        let mut client = RECT::default();
++        if unsafe { GetClientRect(handle, &mut client) }.is_ok()
++            && !in_client_area(cursor_point, &client)
+         {
+-            // x-axis actually goes from -frame_x to 0
+-            return Some(if cursor_point.x <= 0 {
+-                HTTOPLEFT
+-            } else {
+-                let mut rect = Default::default();
+-                unsafe { GetWindowRect(handle, &mut rect) }.log_err();
+-                // right and bottom bounds of RECT are exclusive, thus `-1`
+-                let right = rect.right - rect.left - 1;
+-                // the bounds include the padding frames, so accommodate for both of them
+-                if right - 2 * frame_x <= cursor_point.x {
+-                    HTTOPRIGHT
++            return None;
++        }
++        let area = if in_modal_drag() {
++            None
++        } else if let Some(mut callback) = self.state.callbacks.hit_test_window_control.take() {
++            let scale = self.state.scale_factor.get();
++            let area = callback(logical_point(
++                cursor_point.x as f32,
++                cursor_point.y as f32,
++                scale,
++            ));
++            self.state
++                .callbacks
++                .hit_test_window_control
++                .set(Some(callback));
++            area
++        } else {
++            None
++        };
++
++        if self.hide_title_bar {
++            let dpi = unsafe { GetDpiForWindow(handle) };
++            // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes
++            // We need to calculate the frame thickness ourselves and do the hit test manually.
++            let frame_y = get_frame_thicknessx(dpi);
++            let frame_x = get_frame_thicknessy(dpi);
++            if self.is_resizable
++                && !self.state.is_maximized()
++                && 0 <= cursor_point.y
++                && cursor_point.y <= frame_y
++                && !matches!(
++                    area,
++                    Some(
++                        WindowControlArea::Min | WindowControlArea::Max | WindowControlArea::Close
++                    )
++                )
++            {
++                // x-axis actually goes from -frame_x to 0
++                return Some(if cursor_point.x <= 0 {
++                    HTTOPLEFT
+                 } else {
+-                    HTTOP
+-                }
+-            } as _);
++                    let mut rect = Default::default();
++                    unsafe { GetWindowRect(handle, &mut rect) }.log_err();
++                    // right and bottom bounds of RECT are exclusive, thus `-1`
++                    let right = rect.right - rect.left - 1;
++                    // the bounds include the padding frames, so accommodate for both of them
++                    if right - 2 * frame_x <= cursor_point.x {
++                        HTTOPRIGHT
++                    } else {
++                        HTTOP
++                    }
++                } as _);
++            }
+         }
+ 
+-        drag_area
++        area.and_then(|area| match area {
++            WindowControlArea::Client => Some(HTCLIENT as _),
++            WindowControlArea::Drag if self.is_movable => Some(HTCAPTION as _),
++            WindowControlArea::Drag => None,
++            WindowControlArea::Close => Some(HTCLOSE as _),
++            WindowControlArea::Max if self.is_resizable => Some(HTMAXBUTTON as _),
++            WindowControlArea::Max if self.is_movable => Some(HTCAPTION as _),
++            WindowControlArea::Max => Some(HTNOWHERE as _),
++            WindowControlArea::Min if self.is_minimizable => Some(HTMINBUTTON as _),
++            WindowControlArea::Min if self.is_movable => Some(HTCAPTION as _),
++            WindowControlArea::Min => Some(HTNOWHERE as _),
++        })
+     }
+ 
+     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+@@ -1383,6 +1419,13 @@ impl WindowsWindowInner {
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> Option<isize> {
++        // Arke (#658, zed-industries/zed#67410): a left press on a resize border starts the
++        // system's resize loop in `DefWindowProc`, which also takes the release. It doesn't reach
++        // the app: a listener that kept it (stopped its propagation) would leave the window
++        // unable to resize, and the others would be left holding a press with no release.
++        if button == MouseButton::Left && is_resize_border(wparam.0 as u32) {
++            return None;
++        }
+         if let Some(mut func) = self.state.callbacks.input.take() {
+             let scale_factor = self.state.scale_factor.get();
+             let mut cursor_point = POINT {
+@@ -1507,17 +1550,7 @@ impl WindowsWindowInner {
+ 
+     fn handle_set_cursor(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+         if unsafe { !IsWindowEnabled(handle).as_bool() }
+-            || matches!(
+-                lparam.loword() as u32,
+-                HTLEFT
+-                    | HTRIGHT
+-                    | HTTOP
+-                    | HTTOPLEFT
+-                    | HTTOPRIGHT
+-                    | HTBOTTOM
+-                    | HTBOTTOMLEFT
+-                    | HTBOTTOMRIGHT
+-            )
++            || is_resize_border(u32::from(lparam.loword()))
+         {
+             return None;
+         }
+@@ -1702,15 +1735,16 @@ impl WindowsWindowInner {
+ 
+         self.state.direct_manipulation.update();
+ 
+-        let events = self.state.direct_manipulation.drain_events();
++        let mut events = self.state.direct_manipulation.drain_events();
+         if !events.is_empty() {
+             if let Some(mut func) = self.state.callbacks.input.take() {
+-                for event in events {
++                for event in events.drain(..) {
+                     func(event);
+                 }
+                 self.state.callbacks.input.set(Some(func));
+             }
+         }
++        self.state.direct_manipulation.recycle_events(events);
+ 
+         let force_render = force_render || self.state.force_render_pending.take();
+         if force_render {
+@@ -1910,6 +1944,16 @@ where
+     }
+ }
+ 
++/// The key press `WM_PASTE` stands for. It carries its own modifiers: the key state of the
++/// thread isn't Ctrl-down when a program only sent the message.
++fn paste_keystroke() -> Keystroke {
++    Keystroke {
++        modifiers: Modifiers::control(),
++        key: "v".to_string(),
++        key_char: None,
++    }
++}
++
+ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
+     Some(
+         match vkey {
+@@ -2153,6 +2197,22 @@ fn get_frame_thicknessy(dpi: u32) -> i32 {
+     resize_frame_thickness + padding_thickness
+ }
+ 
++/// Arke: whether hit-test code `hit` is one of the resize borders, where the system shows the
++/// resize cursor and a left press starts its resize loop.
++pub(crate) const fn is_resize_border(hit: u32) -> bool {
++    matches!(
++        hit,
++        HTLEFT | HTRIGHT | HTTOP | HTTOPLEFT | HTTOPRIGHT | HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT
++    )
++}
++
++/// Arke (#658): whether `at`, in client coordinates, is in the client area `client` (from
++/// `GetClientRect`; right and bottom exclusive). Outside it is the window's frame, which the
++/// system hit-tests (see `handle_hit_test_msg`).
++pub(crate) const fn in_client_area(at: POINT, client: &RECT) -> bool {
++    client.left <= at.x && at.x < client.right && client.top <= at.y && at.y < client.bottom
++}
++
+ /// What `WM_MOUSEACTIVATE` answers for a press on an inactive window, from the hit-test code and
+ /// the mouse message (the low and high words of its `lParam`).
+ ///
+@@ -2258,9 +2318,80 @@ fn notify_frame_changed(handle: HWND) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::mouse_activate_answer;
++    use super::{in_client_area, is_resize_border, mouse_activate_answer, paste_keystroke};
++    use windows::Win32::Foundation::{POINT, RECT};
+     use windows::Win32::UI::WindowsAndMessaging::*;
+ 
++    /// `WM_PASTE` is the key press Ctrl+V: that is what Arke's paste bindings match.
++    #[test]
++    fn wm_paste_is_ctrl_v() {
++        let keystroke = paste_keystroke();
++        assert_eq!(keystroke.key, "v");
++        assert!(keystroke.modifiers.control);
++        assert!(!keystroke.modifiers.shift && !keystroke.modifiers.alt);
++    }
++
++    /// #658: the frame left, right and below a window without the system title bar (outside the
++    /// client area) is left to the system, which answers the resize borders there; the app's
++    /// window controls are only asked about the client area.
++    #[test]
++    fn the_frame_around_the_client_area_is_the_systems() {
++        let client = RECT {
++            left: 0,
++            top: 0,
++            right: 800,
++            bottom: 600,
++        };
++        let at = |x, y| POINT { x, y };
++        for inside in [at(0, 0), at(799, 0), at(0, 599), at(799, 599), at(400, 300)] {
++            assert!(in_client_area(inside, &client), "{inside:?}");
++        }
++        // The resize borders: left (negative x), right (x from the width on), below (y from the
++        // height on), and the corners between them.
++        for frame in [
++            at(-1, 300),
++            at(-8, 300),
++            at(800, 300),
++            at(807, 300),
++            at(400, 600),
++            at(400, 607),
++            at(-4, 604),
++            at(804, 604),
++            at(400, -1),
++        ] {
++            assert!(!in_client_area(frame, &client), "{frame:?}");
++        }
++    }
++
++    /// #658: a left press on any of these goes to the system's resize loop and not to the app.
++    #[test]
++    fn the_resize_borders_are_told_apart_from_the_rest() {
++        for hit in [
++            HTLEFT,
++            HTRIGHT,
++            HTTOP,
++            HTTOPLEFT,
++            HTTOPRIGHT,
++            HTBOTTOM,
++            HTBOTTOMLEFT,
++            HTBOTTOMRIGHT,
++        ] {
++            assert!(is_resize_border(hit), "{hit}");
++        }
++        for hit in [
++            HTCLIENT,
++            HTCAPTION,
++            HTCLOSE,
++            HTMAXBUTTON,
++            HTMINBUTTON,
++            HTBORDER,
++            HTNOWHERE,
++            HTSYSMENU,
++        ] {
++            assert!(!is_resize_border(hit), "{hit}");
++        }
++    }
++
+     #[test]
+     fn left_presses_in_the_client_area_wait_for_the_release() {
+         assert_eq!(
+diff --git a/src/gpui_windows.rs b/src/gpui_windows.rs
+index f7488e7a391516f785df8525c1c5a3b1f9bbbac4..698b781c54bd6b8ad1daf988505edb4394b330a7 100644
+--- a/src/gpui_windows.rs
++++ b/src/gpui_windows.rs
+@@ -55,7 +55,10 @@ pub use virtual_drop::{
+     take_dropped_data_object,
+ };
+ // Arke: menus in popup windows (see `WindowKind::AnchoredPopup` in `window.rs`).
+-pub use window::{set_popup_hit_area, set_popup_mouse_passthrough};
++pub use window::{
++    clear_popup_backdrop, configure_acrylic_popup, set_popup_hit_area,
++    set_popup_mouse_passthrough, animate_popup,
++};
+ // Arke: Windows' modal drag loop runs inside event dispatch (see `begin_modal_drag`).
+ pub use window::{ModalDragGuard, begin_modal_drag};
+ // Arke: the integration API's `WM_COPYDATA` channel and window classes (see `window.rs`), and
+diff --git a/src/shaders.hlsl b/src/shaders.hlsl
+index e849773b1095d1f997058c473fe5587aa7ff3887..b59b1e38bcd5e4d910094318c1dd98472512a58b 100644
+--- a/src/shaders.hlsl
++++ b/src/shaders.hlsl
+@@ -1370,3 +1370,96 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
+     color.a *= input.opacity * saturate(0.5 - distance);
+     return color;
+ }
++
++/*
++**
++**              Backdrop Gaussian blur
++**
++*/
++
++cbuffer BlurParams: register(b2) {
++    Bounds blur_dst_rect;
++    float2 blur_dst_viewport;
++    float2 blur_src_texel;
++    float4 blur_uv_bounds;
++    Bounds blur_panel_bounds;
++    Corners blur_corner_radii;
++    float2 blur_step_dir;
++    float blur_opacity;
++    float blur_scale;
++};
++
++Texture2D<float4> t_blur_blurred: register(t4);
++
++struct BlurFragmentInput {
++    float4 position: SV_Position;
++    float2 uv: TEXCOORD0;
++};
++
++BlurFragmentInput blur_downsample_vertex(uint vertex_id: SV_VertexID) {
++    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
++    float2 dst_pos = blur_dst_rect.origin + unit_vertex * blur_dst_rect.size;
++    float2 ndc = dst_pos / blur_dst_viewport * float2(2.0, -2.0) + float2(-1.0, 1.0);
++    BlurFragmentInput output;
++    output.position = float4(ndc, 0.0, 1.0);
++    output.uv = dst_pos / blur_dst_viewport;
++    return output;
++}
++
++float4 blur_downsample_fragment(BlurFragmentInput input): SV_Target {
++    float2 o = 0.5 * blur_src_texel;
++    float4 c = t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2(-o.x, -o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++             + t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2( o.x, -o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++             + t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2(-o.x,  o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++             + t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2( o.x,  o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0);
++    return c * 0.25;
++}
++
++BlurFragmentInput blur_separable_vertex(uint vertex_id: SV_VertexID) {
++    return blur_downsample_vertex(vertex_id);
++}
++
++float4 blur_separable_fragment(BlurFragmentInput input): SV_Target {
++    static const float w0 = 0.155309;
++    static const float w1 = 0.259753;
++    static const float w2 = 0.127337;
++    static const float w3 = 0.035255;
++
++    float2 step = blur_step_dir * blur_src_texel * blur_scale;
++    float2 d1 = step * 1.4447;
++    float2 d2 = step * 3.3733;
++    float2 d3 = step * 5.3070;
++
++    float4 sum = t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0) * w0;
++    sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - d1, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++          + t_sprite.SampleLevel(s_sprite, clamp(input.uv + d1, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * w1;
++    sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - d2, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++          + t_sprite.SampleLevel(s_sprite, clamp(input.uv + d2, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * w2;
++    sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - d3, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++          + t_sprite.SampleLevel(s_sprite, clamp(input.uv + d3, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * w3;
++    return sum;
++}
++
++BlurFragmentInput blur_composite_vertex(uint vertex_id: SV_VertexID) {
++    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
++    float2 dst_pos = blur_dst_rect.origin + unit_vertex * blur_dst_rect.size;
++    float2 ndc = dst_pos / blur_dst_viewport * float2(2.0, -2.0) + float2(-1.0, 1.0);
++    BlurFragmentInput output;
++    output.position = float4(ndc, 0.0, 1.0);
++    output.uv = dst_pos * blur_src_texel;
++    return output;
++}
++
++float4 blur_composite_fragment(BlurFragmentInput input): SV_Target {
++    float4 sharp = t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0);
++    float2 q = blur_step_dir;
++    float4 blurred = (
++        t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2(-q.x, -q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++      + t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2( q.x, -q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++      + t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2(-q.x,  q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++      + t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2( q.x,  q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
++    ) * 0.25;
++    float distance = quad_sdf(input.position.xy, blur_panel_bounds, blur_corner_radii);
++    float mask = saturate(0.5 - distance) * blur_opacity;
++    return lerp(sharp, blurred, mask);
++}
+diff --git a/src/window.rs b/src/window.rs
+index b53f59418d04776303b2dcfe1cc52adfaf2e81d0..6bdfb51c6d096afb99450dc1ba0ca0974829f807 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -133,6 +133,7 @@ pub(crate) struct WindowsWindowInner {
+     pub(crate) popup: bool,
+     /// Arke: mouse input goes to the window below this popup (see `set_popup_mouse_passthrough`).
+     pub(crate) mouse_passthrough: Cell<bool>,
++    popup_frame_frozen: Cell<bool>,
+     /// Arke: the part of this popup that takes the mouse, in client pixels; elsewhere it goes to
+     /// the window below (see `set_popup_hit_area`). `None`: all of it.
+     pub(crate) hit_area: Cell<Option<RECT>>,
+@@ -342,6 +343,7 @@ impl WindowsWindowInner {
+             parent_hwnd: context.parent_hwnd,
+             popup: context.popup,
+             mouse_passthrough: Cell::new(false),
++            popup_frame_frozen: Cell::new(false),
+             hit_area: Cell::new(None),
+         }))
+     }
+@@ -470,7 +472,7 @@ pub(crate) struct Callbacks {
+     pub(crate) display_changed: Cell<Option<Box<dyn FnMut()>>>,
+     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
+     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
+-    pub(crate) hit_test_window_control: Cell<Option<Box<dyn FnMut() -> Option<WindowControlArea>>>>,
++    pub(crate) hit_test_window_control: Cell<Option<Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>>>,
+     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
+ }
+ 
+@@ -1246,7 +1248,7 @@ impl PlatformWindow for WindowsWindow {
+         self.state.callbacks.close.set(Some(callback));
+     }
+ 
+-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>) {
+         self.0
+             .state
+             .callbacks
+@@ -1263,6 +1265,9 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) {
++        if self.0.popup_frame_frozen.get() {
++            return;
++        }
+         // zed#63821: the renderer keeps the Windows 10 top border row clear.
+         let top_border_height = self.top_border_height();
+         self.state
+@@ -1817,17 +1822,34 @@ fn window_class_for(kind: &WindowKind) -> PCWSTR {
+ fn register_window_class(icon_handle: HICON) {
+     static ONCE: Once = Once::new();
+     ONCE.call_once(|| {
++        let module = get_module_handle();
++        let small_icon = unsafe {
++            let cx = GetSystemMetrics(SM_CXSMICON);
++            let cy = GetSystemMetrics(SM_CYSMICON);
++            LoadImageW(
++                Some(module.into()),
++                PCWSTR(1 as _),
++                IMAGE_ICON,
++                cx,
++                cy,
++                LR_DEFAULTCOLOR | LR_SHARED,
++            )
++            .map(|h| HICON(h.0))
++            .unwrap_or(icon_handle)
++        };
+         for class in [WINDOW_CLASS_NAME, POPUP_CLASS_NAME] {
+-            let wc = WNDCLASSW {
++            let wc = WNDCLASSEXW {
++                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                 lpfnWndProc: Some(window_procedure),
+                 hIcon: icon_handle,
++                hIconSm: small_icon,
+                 lpszClassName: PCWSTR(class.as_ptr()),
+                 style: CS_HREDRAW | CS_VREDRAW,
+-                hInstance: get_module_handle().into(),
++                hInstance: module.into(),
+                 hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00000000)) },
+                 ..Default::default()
+             };
+-            unsafe { RegisterClassW(&wc) };
++            unsafe { RegisterClassExW(&wc) };
+         }
+     });
+ }
+@@ -2014,6 +2036,66 @@ pub fn set_popup_hit_area(hwnd: isize, area: Option<(i32, i32, i32, i32)>) {
+     }
+ }
+ 
++/// Iris: enables Windows 11 rounded corners, immersive dark mode, and live Acrylic blur behind a
++/// non-activating popup (`WindowKind::AnchoredPopup`) so menus and dropdowns blur what is beneath
++/// them while the main window keeps focus.
++pub fn configure_acrylic_popup(hwnd: isize, dark: bool) {
++    let hwnd = HWND(hwnd as _);
++    if window_from_hwnd(hwnd).is_none_or(|w| !w.popup) {
++        return;
++    }
++    let dark_mode: BOOL = dark.into();
++    let corner_pref = DWMWCP_ROUND;
++    unsafe {
++        let _ = DwmSetWindowAttribute(
++            hwnd,
++            DWMWA_USE_IMMERSIVE_DARK_MODE,
++            &dark_mode as *const _ as _,
++            std::mem::size_of::<BOOL>() as u32,
++        );
++        let _ = DwmSetWindowAttribute(
++            hwnd,
++            DWMWA_WINDOW_CORNER_PREFERENCE,
++            &corner_pref as *const _ as _,
++            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
++        );
++    }
++    set_window_composition_attribute(hwnd, Some((0, 0, 0, 1)), 4);
++}
++
++/// Iris: disables the popup's backdrop blur (used when a dismissed menu begins fading out so no
++/// solid blur box lingers behind the fading panel).
++pub fn clear_popup_backdrop(hwnd: isize) {
++    let hwnd = HWND(hwnd as _);
++    if window_from_hwnd(hwnd).is_none_or(|w| !w.popup) {
++        return;
++    }
++    set_window_composition_attribute(hwnd, None, 0);
++}
++
++/// Animate one already-presented visual. Each channel is [start, end, linear, quadratic, cubic].
++/// A closing popup retains its last swap-chain image while the compositor finishes the exit.
++pub fn animate_popup(
++    hwnd: isize,
++    duration: Duration,
++    alpha: [f32; 5],
++    offset: [f32; 5],
++    closing: bool,
++) -> bool {
++    let Some(window) = window_from_hwnd(HWND(hwnd as _)).filter(|w| w.popup) else {
++        return false;
++    };
++    let applied = window
++        .state
++        .renderer
++        .borrow()
++        .animate_popup(duration, alpha, offset)
++        .log_err()
++        .unwrap_or(false);
++    window.popup_frame_frozen.set(applied && closing);
++    applied
++}
++
+ thread_local! {
+     /// Arke: an OLE drag started from inside GPUI's event dispatch is running on this thread.
+     static IN_MODAL_DRAG: Cell<bool> = const { Cell::new(false) };

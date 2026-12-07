@@ -326,7 +326,7 @@ impl Explorer {
                 .items_center()
                 .gap(layout::col_gap())
                 .when(self.display.show_checkboxes && !self.search.mode, |d| {
-                    d.child(self.header_checkbox(cx))
+                    d.child(self.header_checkbox(false, cx))
                 })
                 .child(div().w(self.name_lead_width()).flex_none())
                 .child(label),

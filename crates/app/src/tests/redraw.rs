@@ -139,7 +139,7 @@ fn changing_a_setting_redraws_every_window(cx: &mut TestAppContext) {
     let views = watch_both(&ws, second, true, cx);
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.show_checkboxes = !st.show_checkboxes, cx);
+            s.update(|st| st.show_checkboxes = Some(!st.item_checkboxes()), cx);
         });
     });
     cx.run_until_parked();

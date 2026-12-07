@@ -292,7 +292,16 @@ fn on_report(release: &Release, stop: &Arc<AtomicBool>, report: Report, cx: &mut
             q.stop = None;
             q.wanted = None;
             q.metered = true;
+            let generation = q.generation;
+            let release = release.clone();
             show_ready_or(UpdateState::Available(release.clone()), cx);
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_hours(1))
+                    .await;
+                cx.update(move |cx| resume_metered(release, generation, cx));
+            })
+            .detach();
             true
         }
         Report::Done(Ok(file)) => {
@@ -364,16 +373,25 @@ pub(crate) fn show_ready(cx: &mut App) -> bool {
     true
 }
 
-/// The hourly check: an update found on a metered connection downloads once it isn't.
-pub(crate) fn resume(cx: &mut App) {
-    if !enabled(cx) {
-        return;
-    }
-    let q = state(cx);
-    if q.wanted.is_some() || !q.metered {
-        return;
-    }
-    if let UpdateState::Available(release) = UpdateState::get(cx) {
+/// Retry the known download after deferring on a metered connection.
+fn resume_metered(release: Release, generation: u64, cx: &mut App) {
+    let pending = cx
+        .try_global::<Quiet>()
+        .is_some_and(|q| q.generation == generation && q.metered && q.wanted.is_none());
+    if pending
+        && matches!(
+            UpdateState::get(cx),
+            UpdateState::Available(_) | UpdateState::Ready(..)
+        )
+        && enabled(cx)
+        && visible_on(
+            &release,
+            crate::settings::SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .update_channel(),
+        )
+    {
         start(release, false, cx);
     }
 }

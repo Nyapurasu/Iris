@@ -117,6 +117,12 @@ macro_rules! command {
 
 pub(crate) static COMMANDS: &[Command] = &[
     command!(
+        "edit_layout",
+        WORKSPACE,
+        [],
+        crate::workspace::edit_layout::EditLayout
+    ),
+    command!(
         "command_palette",
         WORKSPACE,
         ["ctrl-shift-p"],
@@ -382,6 +388,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     command!("view_columns", EXPLORER, [], crate::explorer::ViewColumns),
     command!("toggle_tree", EXPLORER, [], crate::explorer::ToggleTree),
     command!("select_all", LIST, ["ctrl-a"], crate::explorer::SelectAll),
+    command!("open_in_split", LIST, [], crate::explorer::OpenInSplit),
     command!(
         "open_in_new_tab",
         LIST,

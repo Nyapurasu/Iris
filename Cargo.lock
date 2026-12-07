@@ -2362,14 +2362,14 @@ dependencies = [
 
 [[package]]
 name = "genfiles"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "genicon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ico",
  "image",
@@ -3499,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "iris-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "accesskit",
  "async-lock",
@@ -3540,7 +3540,7 @@ dependencies = [
 
 [[package]]
 name = "iris-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aho-corasick",
  "crc32fast",
@@ -3575,7 +3575,7 @@ dependencies = [
 
 [[package]]
 name = "iris-formats"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiff",
  "log",
@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "iris-indexd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "env_logger",
  "flume",
@@ -3601,7 +3601,7 @@ dependencies = [
 
 [[package]]
 name = "iris-launcher-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "iris-core",
  "iris-plugin-api",
@@ -3614,11 +3614,11 @@ dependencies = [
 
 [[package]]
 name = "iris-notes"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "iris-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flume",
  "image",
@@ -3638,7 +3638,7 @@ dependencies = [
 
 [[package]]
 name = "iris-plugin-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3646,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "iris-remote"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "flume",
@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "iris-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gpui-pre",
  "gpui-pre-windows",
@@ -8707,7 +8707,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64",

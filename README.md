@@ -251,7 +251,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 ## Privacy, Credits & License
 
-Iris sends **no telemetry**. Network connections only occur when opening your configured network/SFTP/WebDAV locations or checking GitHub Releases (hourly when enabled, or through your optional custom mirror/proxy route in **Settings → About → Updates**, strictly gated by Minisign signature verification).
+Iris sends **no telemetry**. Network connections only occur when opening your configured network/SFTP/WebDAV locations or checking GitHub Releases (on startup when enabled, or through your optional custom mirror/proxy route in **Settings → About → Updates**, strictly gated by Minisign signature verification).
 
 **About the Name**: Named after Iris from Greek mythology—the twin sister of Arke; both are winged messengers.
 

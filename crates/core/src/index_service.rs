@@ -48,8 +48,7 @@ mod checkpoint;
 mod folders;
 mod hot_folders;
 mod journal;
-pub use hot_folders::AutoExclusion;
-use hot_folders::HotFolders;
+pub use hot_folders::FolderActivity;
 mod rebuild;
 mod schedule;
 mod search;
@@ -201,8 +200,8 @@ pub struct IndexOptions {
     pub incremental: bool,
     /// Refresh schedule and listener policy.
     pub update: UpdatePolicy,
-    /// Optional real-time churn detector.
-    pub auto_exclude: Option<AutoExclusion>,
+    /// Receives counts of live changes to indexed folders, independently of index scope.
+    pub folder_activity: Option<Arc<FolderActivity>>,
     /// Omit explicit exclusions themselves as well as their contents.
     pub hide_excluded: bool,
 }
@@ -349,7 +348,6 @@ struct Shared {
     cargo_targets: Mutex<std::collections::HashMap<PathBuf, bool>>,
     /// Changed paths waiting for stat (`true`: moved-in folder, list its contents too).
     pending: Mutex<Vec<(PathBuf, bool)>>,
-    hot_folders: Mutex<Option<HotFolders>>,
     last_scan: Mutex<Option<SystemTime>>,
     draining: AtomicBool,
     watchers: Mutex<Vec<Box<dyn Send>>>,
@@ -452,11 +450,6 @@ impl IndexService {
         previous: Option<Arc<Self>>,
         on_change: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let hot_folders = opts
-            .auto_exclude
-            .as_ref()
-            .filter(|_| !opts.passive && opts.update.listens())
-            .map(HotFolders::new);
         let schedule_changed = previous
             .as_ref()
             .is_some_and(|old| old.shared.opts.update.schedule != opts.update.schedule);
@@ -464,7 +457,6 @@ impl IndexService {
             fs,
             rules: opts.rules(),
             opts,
-            hot_folders: Mutex::new(hot_folders),
             last_scan: Mutex::new(None),
             index: RwLock::new(None),
             overlay: Mutex::new(Overlay::default()),
@@ -673,15 +665,6 @@ impl IndexService {
         self.shared.stop();
     }
 
-    /// Newly detected automatic exclusions for persistence by the application.
-    pub fn take_auto_exclusions(&self) -> Vec<PathBuf> {
-        self.shared
-            .hot_folders
-            .lock()
-            .as_mut()
-            .map_or_else(Vec::new, HotFolders::take)
-    }
-
     /// Rewalks (no-op if a build is already running).
     pub fn rebuild(&self) {
         self.shared.request_build(Rebuild::Requested);
@@ -778,7 +761,6 @@ impl Shared {
         }
         let shared = Arc::clone(self);
         spawn("index-stop", &self.opts.thread_init, move || {
-            shared.hot_folders.lock().take();
             let watches = std::mem::take(&mut *shared.watchers.lock());
             let followers = std::mem::take(&mut *shared.followers.lock());
             drop(watches);

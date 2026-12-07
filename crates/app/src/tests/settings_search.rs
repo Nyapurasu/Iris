@@ -422,10 +422,10 @@ fn plugin_search_settings_opens_the_index_section(cx: &mut TestAppContext) {
 /// The names of the pages, in order.
 fn page_names() -> Vec<String> {
     [
+        "settings.general",
         "settings.appearance",
         "settings.files",
         "settings.sorting",
-        "settings.startup",
         "settings.search",
         "launcher.title",
         "settings.context_menu",
@@ -455,7 +455,7 @@ fn chinese_and_english_find_the_same_setting(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let shown = t!("settings.show_hidden").into_owned();
     assert_eq!(shown, "顯示隱藏的項目", "the UI is in Traditional Chinese");
-    let want = (1, shown.clone());
+    let want = (2, shown.clone());
 
     // Part of the Chinese name: the words after "show".
     let part: String = shown.chars().skip(2).collect();
@@ -512,11 +512,11 @@ fn launcher_page_records_and_resets_its_key(cx: &mut TestAppContext) {
 fn every_page_is_searched(cx: &mut TestAppContext) {
     let (_ws, cx) = settings_window(cx);
     let cases = [
-        (0, t!("settings.theme")),
-        (1, t!("settings.show_hidden")),
-        (1, t!("settings.fast_copy")),
-        (2, t!("settings.sort_by")),
-        (3, t!("settings.autostart")),
+        (1, t!("settings.theme")),
+        (2, t!("settings.show_hidden")),
+        (2, t!("settings.fast_copy")),
+        (3, t!("settings.sort_by")),
+        (0, t!("settings.autostart")),
         (4, t!("settings.index_at_startup")),
         (4, t!("settings.search_pinyin")),
         (6, t!("openwith.title")),
@@ -544,16 +544,16 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_shows_the_page_and_lights_the_setting(cx: &mut TestAppContext) {
     let (ws, cx) = settings_window(cx);
-    assert_eq!(target(&ws, cx), (0, None), "Appearance first");
+    assert_eq!(target(&ws, cx), (0, None), "Global first");
     let title = t!("settings.fast_recycle").into_owned();
     let found = search(cx, &title.to_lowercase());
-    assert_eq!(found.first(), Some(&(1, title.clone())), "{found:?}");
+    assert_eq!(found.first(), Some(&(2, title.clone())), "{found:?}");
     assert!(cx.debug_bounds("settings-search-results").is_some());
     assert!(cx.debug_bounds("settings-search-target").is_none());
 
     cx.simulate_keystrokes("enter");
     settle(cx);
-    assert_eq!(target(&ws, cx), (1, Some(title)), "Files, with the row lit");
+    assert_eq!(target(&ws, cx), (2, Some(title)), "Files, with the row lit");
     assert_eq!(typed(cx), "", "the box empties");
     assert!(cx.debug_bounds("settings-search-results").is_none());
     let lit = cx
@@ -589,7 +589,7 @@ fn arrows_pick_a_hit_and_a_click_goes_there(cx: &mut TestAppContext) {
     assert_eq!(target(&ws, cx), (page, lit));
 
     let found = search(cx, &t!("settings.autostart").to_lowercase());
-    assert_eq!(found.first().map(|h| h.0), Some(3), "{found:?}");
+    assert_eq!(found.first().map(|h| h.0), Some(0), "{found:?}");
     let bounds = cx
         .debug_bounds("settings-search-hit 0")
         .expect("the first hit is drawn");
@@ -597,7 +597,7 @@ fn arrows_pick_a_hit_and_a_click_goes_there(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         target(&ws, cx),
-        (3, Some(t!("settings.autostart").into_owned()))
+        (0, Some(t!("settings.autostart").into_owned()))
     );
 }
 
@@ -637,7 +637,7 @@ fn a_category_ends_the_search(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(typed(cx), "");
     assert!(cx.debug_bounds("settings-search-results").is_none());
-    assert_eq!(target(&ws, cx), (1, None), "the Files page is shown");
+    assert_eq!(target(&ws, cx), (2, None), "the Files page is shown");
 }
 
 /// What a drag with no key does is found by its name, on the Files page.
@@ -646,10 +646,10 @@ fn the_drag_default_setting_is_found(cx: &mut TestAppContext) {
     let (ws, cx) = settings_window(cx);
     let title = t!("settings.drag_default").into_owned();
     let found = search(cx, &title.to_lowercase());
-    assert_eq!(found.first(), Some(&(1, title.clone())), "{found:?}");
+    assert_eq!(found.first(), Some(&(2, title.clone())), "{found:?}");
     cx.simulate_keystrokes("enter");
     settle(cx);
-    assert_eq!(target(&ws, cx), (1, Some(title)), "Files, with the row lit");
+    assert_eq!(target(&ws, cx), (2, Some(title)), "Files, with the row lit");
 }
 
 #[test]
@@ -757,7 +757,7 @@ fn index_schedule_controls_follow_independent_preferences(cx: &mut TestAppContex
     settle(cx);
     let draw = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).is_some();
     assert!(draw(cx, "index-monitor"));
-    assert!(draw(cx, "index-auto-exclude"));
+    assert!(draw(cx, "frequent-index-folders"));
     assert!(draw(cx, "index-schedule-day"));
     assert!(draw(cx, "index-schedule-hour"));
     assert!(draw(cx, "index-catch-up"));
@@ -778,12 +778,12 @@ fn index_schedule_controls_follow_independent_preferences(cx: &mut TestAppContex
     };
 
     set(cx, false, IndexScheduleMode::Interval);
-    assert!(!draw(cx, "index-auto-exclude"));
+    assert!(draw(cx, "frequent-index-folders"));
     assert!(!draw(cx, "index-schedule-day"));
     assert!(draw(cx, "index-interval-unit"));
     assert!(draw(cx, "index-catch-up"));
     set(cx, true, IndexScheduleMode::Never);
-    assert!(draw(cx, "index-auto-exclude"));
+    assert!(draw(cx, "frequent-index-folders"));
     assert!(!draw(cx, "index-interval-unit"));
     assert!(!draw(cx, "index-catch-up"));
 }

@@ -5,8 +5,8 @@
 //!   `iris_core::loader`).
 //!   Each result is also kept compressed ([`iris_core::thumb_cache`]) in memory and on disk, so
 //!   seeing it again costs a 0.1–0.2 ms decode instead of reading the original.
-//! - Design files (PSD, PSB, AI) get the thumbnail they carry, on the same threads
-//!   (`iris_core::design`, #365); one without falls back to its type's icon.
+//! - Design files get their embedded preview when available. Windows can supply thumbnails for
+//!   media, documents, selected project formats and folders through the thumbnail host.
 //! - System icons: 1 background thread (COM STA), only for `.exe`, `.lnk`, `.ico`, and folders'
 //!   custom icons from their `desktop.ini` (#274).
 //! - Both only on local fixed drives (cached per drive letter; the check itself runs in the
@@ -21,7 +21,7 @@
 //! - Each view says per frame what it wants: [`MediaStore::drawing`] when it renders, then
 //!   [`MediaStore::want`] per list. The loaders are told when the frame ends, if that changed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -83,9 +83,12 @@ pub(crate) fn thumb_cache() -> &'static ThumbCache {
 pub(crate) enum MediaKind {
     Thumbnail,
     SystemIcon,
-    /// A video's thumbnail: a frame, from Windows, made in a separate process (`thumb_host.rs`);
-    /// for an audio file its cover art, the same way.
-    Video,
+    /// Windows thumbnail of a file, made in the thumbnail host.
+    ShellThumbnail,
+    /// A grid file whose format may have a Windows thumbnail handler.
+    RegisteredThumbnail,
+    /// Windows folder icon with its contents, made in the thumbnail host.
+    FolderPreview,
     /// A PDF's first page, rendered by Windows in process (the same renderer as the preview).
     Pdf,
     /// A folder's custom icon, named by its `desktop.ini` (#274), at `px` (up to the 256 px of
@@ -110,9 +113,23 @@ pub(crate) enum WindowsIconSource {
 }
 
 impl MediaKind {
+    const fn uses_thumbnail_host(self) -> bool {
+        matches!(
+            self,
+            Self::ShellThumbnail | Self::RegisteredThumbnail | Self::FolderPreview
+        )
+    }
+
     /// A picture of the content (shown like a photo), not an icon.
     pub(crate) const fn is_picture(self) -> bool {
-        matches!(self, Self::Thumbnail | Self::Video | Self::Pdf)
+        matches!(
+            self,
+            Self::Thumbnail
+                | Self::ShellThumbnail
+                | Self::RegisteredThumbnail
+                | Self::FolderPreview
+                | Self::Pdf
+        )
     }
 }
 
@@ -345,6 +362,7 @@ impl MediaKey {
 
     /// Media for an entry, with optional thumbnails decoded at `thumbnail_px`.
     /// `entry.name` may be a nested tree row's relative path.
+    #[cfg(test)]
     pub(crate) fn sized(dir: &Path, entry: &Entry, thumbnail_px: Option<u32>) -> Option<Self> {
         Self::at(dir.join(&*entry.name), entry, thumbnail_px)
     }
@@ -397,21 +415,29 @@ impl MediaKey {
         Self::picture_at(path, entry, thumbnail_px?)
     }
 
-    /// Key for a content thumbnail at an existing cache size.
-    pub(crate) fn picture_at(path: PathBuf, entry: &Entry, px: u32) -> Option<Self> {
-        let kind = if can_video_thumbnail(entry)
-            || can_audio_thumbnail(entry)
-            || maybe_transport_stream(entry)
-            || can_office_thumbnail(entry)
+    /// Content for an icon tile. Icon fallbacks are queued separately.
+    pub(crate) fn grid_picture(
+        dir: &Path,
+        entry: &Entry,
+        px: u32,
+        preview_folders: bool,
+    ) -> Option<Self> {
+        if entry.is_cloud_placeholder() {
+            return None;
+        }
+        let path = dir.join(&*entry.name);
+        let kind = if entry.kind == iris_core::EntryKind::Dir && preview_folders {
+            MediaKind::FolderPreview
+        } else if let Some(kind) = Self::picture_kind(entry)
+            .or_else(|| can_design_thumbnail(entry).then_some(MediaKind::Thumbnail))
+            .filter(|kind| *kind != MediaKind::Thumbnail || !has_no_preview(&path, entry))
         {
-            // Made by Windows in the thumbnail host. A `.ts` file is a video only if its first
-            // bytes say so, which the loader reads (D703): TypeScript keeps its icon. An Office
-            // document without a thumbnail from Windows keeps its icon too.
-            MediaKind::Video
-        } else if can_pdf_thumbnail(entry) {
-            MediaKind::Pdf
-        } else if can_thumbnail(entry) {
-            MediaKind::Thumbnail
+            kind
+        } else if entry.kind == iris_core::EntryKind::File
+            && entry.size > 0
+            && !entry.extension().is_empty()
+        {
+            MediaKind::RegisteredThumbnail
         } else {
             return None;
         };
@@ -422,6 +448,54 @@ impl MediaKey {
             kind,
             px,
         })
+    }
+
+    /// Read-ahead uses the established decoders and skips cloud placeholders.
+    pub(crate) fn prefetched_picture(dir: &Path, entry: &Entry, px: u32) -> Option<Self> {
+        if entry.is_cloud_placeholder() {
+            return None;
+        }
+        let kind = Self::picture_kind(entry)?;
+        let path = dir.join(&*entry.name);
+        if kind == MediaKind::Thumbnail && has_no_preview(&path, entry) {
+            return None;
+        }
+        Some(Self {
+            path,
+            modified: entry.modified,
+            size: entry.size,
+            kind,
+            px,
+        })
+    }
+
+    /// Key for a content thumbnail at an existing cache size.
+    pub(crate) fn picture_at(path: PathBuf, entry: &Entry, px: u32) -> Option<Self> {
+        let kind = Self::picture_kind(entry)?;
+        Some(Self {
+            path,
+            modified: entry.modified,
+            size: entry.size,
+            kind,
+            px,
+        })
+    }
+
+    fn picture_kind(entry: &Entry) -> Option<MediaKind> {
+        let kind = if can_video_thumbnail(entry)
+            || can_audio_thumbnail(entry)
+            || maybe_transport_stream(entry)
+            || can_office_thumbnail(entry)
+        {
+            MediaKind::ShellThumbnail
+        } else if can_pdf_thumbnail(entry) {
+            MediaKind::Pdf
+        } else if can_thumbnail(entry) {
+            MediaKind::Thumbnail
+        } else {
+            return None;
+        };
+        Some(kind)
     }
 
     /// Key for a folder's custom icon: only folders Windows would read a `desktop.ini` for (the
@@ -549,7 +623,8 @@ impl MediaKey {
                 shell,
                 &AtomicBool::new(false),
             )),
-            MediaKind::Video | MediaKind::Pdf => load_shell_thumbnail(self, |path, px| {
+            MediaKind::FolderPreview | MediaKind::RegisteredThumbnail => Ok(None),
+            MediaKind::ShellThumbnail | MediaKind::Pdf => load_shell_thumbnail(self, |path, px| {
                 crate::thumb_host::plugin_thumbnail(
                     path,
                     px,
@@ -577,7 +652,7 @@ fn load_image_thumbnail(key: &MediaKey, fs: &dyn iris_core::Fs) -> Option<Thumbn
             .ok()
             .and_then(|bytes| decode_thumbnail(&bytes, key.px.max(1)).ok()),
     });
-    if design.is_some() && thumb.is_none() {
+    if thumb.is_none() {
         remember_no_preview(key);
     }
     thumb
@@ -647,6 +722,17 @@ fn load_windows_icon(
     }
 }
 
+/// Read PowerPoint's embedded thumbnail if a Windows handler didn't return one.
+fn presentation_thumbnail(fs: &dyn iris_core::Fs, path: &Path, px: u32) -> Option<Thumbnail> {
+    use iris_core::office::{OfficeKind, office_kind, read_embedded_thumbnail};
+    let name = path.file_name()?.to_str()?;
+    if office_kind(name) != Some(OfficeKind::Presentation) {
+        return None;
+    }
+    let bytes = read_embedded_thumbnail(fs.open(path).ok()?).ok()??;
+    decode_thumbnail(&bytes, px).ok()
+}
+
 fn load_shell_thumbnail(
     key: &MediaKey,
     render: impl FnOnce(&Path, u32) -> Result<Option<Thumbnail>, crate::shell::ShellError>,
@@ -668,6 +754,7 @@ enum MediaEvent {
     Unavailable(MediaKey),
     CancelledIcon(MediaKey),
     LocalDisk(PathBuf, bool),
+    ThumbnailHandler(String, bool),
 }
 
 struct GlobalMedia(Entity<MediaStore>);
@@ -693,8 +780,12 @@ pub(crate) struct MediaStore {
     icons: Loader<MediaKey>,
     videos: Loader<MediaKey>,
     pdfs: Loader<MediaKey>,
+    handler_probe: Loader<String>,
+    thumbnail_handlers: HashMap<String, bool>,
+    folder_preview_changes: HashMap<PathBuf, SystemTime>,
     /// Compressed thumbnails were decoded on the UI thread this frame (eviction is due after it).
     decoded_in_frame: bool,
+    sync_decode_elapsed: Duration,
     /// The loaders are told what is wanted at the end of the next frame even if it didn't change
     /// (the thumbnail host couldn't be asked, and may start now).
     resend: bool,
@@ -993,14 +1084,17 @@ impl MediaStore {
             })
             .collect();
         self.want(view, wanted, cx);
-        keys.iter()
-            .map(|(fallback, exact)| {
-                exact
-                    .as_ref()
-                    .and_then(|key| self.get(key))
-                    .or_else(|| self.get(fallback))
-            })
-            .collect()
+        keys.iter().map(|keys| self.window_icon(keys)).collect()
+    }
+
+    pub(crate) fn window_icon(
+        &self,
+        (fallback, exact): &(MediaKey, Option<MediaKey>),
+    ) -> Option<Arc<RenderImage>> {
+        exact
+            .as_ref()
+            .and_then(|key| self.get(key))
+            .or_else(|| self.get(fallback))
     }
 
     /// Get the global media cache, creating it on first use.
@@ -1062,33 +1156,52 @@ impl MediaStore {
             let shell = Arc::clone(&services.shell);
             let fs = Arc::clone(&services.fs);
             let tx = tx.clone();
-            // Videos Windows had no thumbnail for: not asked again this run (each try can take
-            // seconds, and a broken file stays broken). A changed file has a new key. Not when the
-            // host couldn't be asked at all: that's not the file's doing.
-            let failed: Arc<parking_lot::Mutex<HashSet<ThumbKey>>> = Arc::default();
+            // Misses are per file version, shared across sizes. Keep only the newest misses.
+            let failed = Mutex::new((HashSet::new(), VecDeque::new()));
             // One at a time: the host makes them one by one anyway.
-            Loader::new("video-thumbnail", 1, move |key: &MediaKey| {
-                let thumb_key = key.thumb_key();
-                let thumb = if failed.lock().contains(&thumb_key) {
-                    None
-                } else if is_ts_path(&key.path)
+            Loader::new("shell-thumbnail", 1, move |key: &MediaKey| {
+                let mut thumb_key = key.thumb_key();
+                thumb_key.px = 0;
+                if failed.lock().0.contains(&thumb_key) {
+                    let _ = tx.send(MediaEvent::Loaded(key.clone(), None));
+                    return;
+                }
+                let thumb = if key.kind != MediaKind::FolderPreview
+                    && is_ts_path(&key.path)
                     && !is_ts_stream(fs.as_ref(), &key.path, key.modified, key.size)
                 {
                     // TypeScript, not a recording: Windows isn't asked.
-                    failed.lock().insert(thumb_key);
                     None
                 } else {
-                    let Ok(made) =
-                        load_shell_thumbnail(key, |path, px| shell.video_thumbnail(path, px))
-                    else {
+                    let Ok(made) = load_shell_thumbnail(key, |path, px| {
+                        if key.kind == MediaKind::FolderPreview {
+                            return shell.folder_thumbnail(path, px);
+                        }
+                        let native = shell.shell_thumbnail(path, px);
+                        if matches!(native, Ok(Some(_))) {
+                            return native;
+                        }
+                        if let Some(thumb) = presentation_thumbnail(fs.as_ref(), path, px) {
+                            Ok(Some(thumb))
+                        } else {
+                            native
+                        }
+                    }) else {
                         let _ = tx.send(MediaEvent::Unavailable(key.clone()));
                         return;
                     };
-                    if made.is_none() {
-                        failed.lock().insert(thumb_key);
-                    }
                     made
                 };
+                if thumb.is_none() {
+                    let (seen, order) = &mut *failed.lock();
+                    if order.len() == 8192
+                        && let Some(old) = order.pop_front()
+                    {
+                        seen.remove(&old);
+                    }
+                    seen.insert(thumb_key.clone());
+                    order.push_back(thumb_key);
+                }
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
             })
         };
@@ -1108,6 +1221,16 @@ impl MediaStore {
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
             })
         };
+        let handler_probe = {
+            let shell = Arc::clone(&services.shell);
+            let tx = tx.clone();
+            Loader::new("thumbnail-associations", 1, move |ext: &String| {
+                let _ = tx.send(MediaEvent::ThumbnailHandler(
+                    ext.clone(),
+                    shell.has_thumbnail_handler(ext),
+                ));
+            })
+        };
         thumb_cache().count_in_background();
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv_async().await {
@@ -1120,10 +1243,7 @@ impl MediaStore {
         let this = cx.weak_entity();
         let window_closed = cx.on_window_closed(move |cx, window| {
             let _ = this.update(cx, |this, cx| {
-                if this.pins.forget_window(window) {
-                    this.apply_wanted();
-                    this.evict(cx);
-                }
+                this.hide_window(window, cx);
             });
         });
         Self {
@@ -1136,7 +1256,11 @@ impl MediaStore {
             icons,
             videos,
             pdfs,
+            handler_probe,
+            thumbnail_handlers: HashMap::new(),
+            folder_preview_changes: HashMap::new(),
             decoded_in_frame: false,
+            sync_decode_elapsed: Duration::ZERO,
             resend: false,
             local_disk: HashMap::new(),
             local_pending: HashSet::new(),
@@ -1156,7 +1280,9 @@ impl MediaStore {
                     MediaKind::SystemIcon
                     | MediaKind::FolderIcon
                     | MediaKind::WindowsIcon { .. } => self.icons.acknowledge(&key),
-                    MediaKind::Video => self.videos.acknowledge(&key),
+                    MediaKind::ShellThumbnail
+                    | MediaKind::RegisteredThumbnail
+                    | MediaKind::FolderPreview => self.videos.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
                 }
                 if !matches!(key.kind, MediaKind::WindowsIcon { .. }) || self.pins.is_pinned(&key) {
@@ -1169,14 +1295,23 @@ impl MediaStore {
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
                     _ => self.videos.acknowledge(&key),
                 }
-                // Asked again when the next frame ends.
-                self.resend = true;
+                // A changed set of visible items can retry. Avoid issuing the same requests on
+                // every frame while the host is in its cooldown.
+                return;
             }
             MediaEvent::CancelledIcon(key) => {
                 self.icons.acknowledge(&key);
                 if self.pins.is_pinned(&key) {
                     self.apply_wanted();
                 }
+            }
+            MediaEvent::ThumbnailHandler(extension, present) => {
+                self.handler_probe.acknowledge(&extension);
+                if self.thumbnail_handlers.len() >= 2048 {
+                    self.thumbnail_handlers.clear();
+                }
+                self.thumbnail_handlers.insert(extension, present);
+                self.resend = true;
             }
             MediaEvent::LocalDisk(root, local) => {
                 self.local_pending.remove(&root);
@@ -1325,6 +1460,55 @@ impl MediaStore {
         thumb_cache().release_memory();
     }
 
+    pub(crate) fn grid_picture(
+        &self,
+        dir: &Path,
+        entry: &Entry,
+        px: u32,
+        preview_folders: bool,
+    ) -> Option<MediaKey> {
+        let mut key = MediaKey::grid_picture(dir, entry, px, preview_folders)?;
+        if key.kind == MediaKind::FolderPreview {
+            key.modified = key
+                .modified
+                .max(self.folder_preview_changes.get(&key.path).copied());
+        } else if key.kind == MediaKind::RegisteredThumbnail
+            && self.thumbnail_handlers.get(entry.extension()) == Some(&false)
+        {
+            return None;
+        }
+        Some(key)
+    }
+
+    /// Reuse the notification for an already watched directory to version its folder cover.
+    pub(crate) fn folder_preview_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.folder_preview_changes.len() >= 2048
+            && !self.folder_preview_changes.contains_key(path)
+        {
+            self.folder_preview_changes.retain(|_, change| {
+                change
+                    .elapsed()
+                    .is_ok_and(|age| age < Duration::from_secs(900))
+            });
+            if self.folder_preview_changes.len() >= 2048 {
+                self.folder_preview_changes.clear();
+            }
+        }
+        self.folder_preview_changes
+            .insert(path.to_path_buf(), SystemTime::now());
+        if self
+            .pins
+            .pinned()
+            .any(|key| key.kind == MediaKind::FolderPreview && key.path == path)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn has_image(&self, key: &MediaKey) -> bool {
+        self.cache(key).image(key).is_some()
+    }
+
     /// Loaded image (`None` if failed or not loaded yet).
     pub(crate) fn get(&self, key: &MediaKey) -> Option<Arc<RenderImage>> {
         self.cache(key).image(key).cloned()
@@ -1346,13 +1530,16 @@ impl MediaStore {
         if !key.kind.is_picture() {
             return None;
         }
-        let mut others: Vec<u32> = SOURCE_SIZES.into_iter().filter(|&s| s != key.px).collect();
-        others.sort_by_key(|&s| s.abs_diff(key.px));
+        let mut others = SOURCE_SIZES;
+        others.sort_unstable_by_key(|&s| s.abs_diff(key.px));
         let mut probe = key.clone();
-        others.into_iter().find_map(|px| {
-            probe.px = px;
-            self.decoded.image(&probe).is_some().then(|| probe.clone())
-        })
+        others
+            .into_iter()
+            .filter(|&px| px != key.px)
+            .find_map(|px| {
+                probe.px = px;
+                self.decoded.image(&probe).is_some().then(|| probe.clone())
+            })
     }
 
     /// Whether this folder can get thumbnails and system icons. The first time a drive is seen this
@@ -1410,10 +1597,22 @@ impl MediaStore {
     /// are decoded right away while that stays within a few milliseconds, so scrolling back shows
     /// them in the same frame.
     pub(crate) fn want(&mut self, view: EntityId, keys: Vec<MediaKey>, cx: &mut Context<Self>) {
+        self.want_grid(view, keys, true, cx);
+    }
+
+    /// During rapid scrolling keep decoded images (including cache hits this frame), but
+    /// withdraw work that would contact the Windows thumbnail host.
+    pub(crate) fn want_grid(
+        &mut self,
+        view: EntityId,
+        mut keys: Vec<MediaKey>,
+        load_shell: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.open_frame(cx);
         let start = Instant::now();
         for key in &keys {
-            if start.elapsed() > SYNC_DECODE {
+            if self.sync_decode_elapsed + start.elapsed() > SYNC_DECODE {
                 break;
             }
             if !key.kind.is_picture() || self.decoded.contains(key) {
@@ -1427,7 +1626,18 @@ impl MediaStore {
                 self.decoded_in_frame = true;
             }
         }
+        self.sync_decode_elapsed += start.elapsed();
+        if !load_shell {
+            keys.retain(|key| !key.kind.uses_thumbnail_host() || self.decoded.contains(key));
+        }
         self.pins.want(view, false, keys);
+    }
+
+    pub(crate) fn hide_window(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if self.pins.forget_window(window) {
+            self.apply_wanted();
+            self.evict(cx);
+        }
     }
 
     /// Items for `view`'s side column: queued after every main list and never cancel them.
@@ -1458,6 +1668,7 @@ impl MediaStore {
         let changed = self.pins.end_frame();
         let resend = std::mem::take(&mut self.resend);
         let decoded = std::mem::take(&mut self.decoded_in_frame);
+        self.sync_decode_elapsed = Duration::ZERO;
         if changed || resend {
             self.apply_wanted();
         }
@@ -1470,6 +1681,8 @@ impl MediaStore {
         let keys = self.pins.wanted();
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut extensions = Vec::new();
+        let mut seen = HashSet::new();
         for key in &keys {
             if self.cache(key).contains(key) {
                 continue;
@@ -1479,7 +1692,19 @@ impl MediaStore {
                 MediaKind::SystemIcon | MediaKind::FolderIcon | MediaKind::WindowsIcon { .. } => {
                     icons.push(key.clone());
                 }
-                MediaKind::Video => videos.push(key.clone()),
+                MediaKind::ShellThumbnail | MediaKind::FolderPreview => videos.push(key.clone()),
+                MediaKind::RegisteredThumbnail => {
+                    let Some(extension) = key.path.extension().and_then(|ext| ext.to_str()) else {
+                        continue;
+                    };
+                    let extension = extension.to_ascii_lowercase();
+                    match self.thumbnail_handlers.get(&extension) {
+                        Some(true) => videos.push(key.clone()),
+                        Some(false) => {}
+                        None if seen.insert(extension.clone()) => extensions.push(extension),
+                        None => {}
+                    }
+                }
                 MediaKind::Pdf => pdfs.push(key.clone()),
             }
         }
@@ -1487,6 +1712,7 @@ impl MediaStore {
         self.icons.set_wanted(icons);
         self.videos.set_wanted(videos);
         self.pdfs.set_wanted(pdfs);
+        self.handler_probe.set_wanted(extensions);
         // Wanted ones become the most recently used, the first (on screen) last: once no view
         // holds them, they are the last to go.
         for key in keys.iter().rev() {

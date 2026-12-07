@@ -404,6 +404,25 @@ impl PipeLine {
         Ok((name, line))
     }
 
+    fn write_with(
+        &self,
+        shell: &dyn Shell,
+        message: &[Piece],
+        item: &Path,
+    ) -> Result<(), ShellError> {
+        let sid = (self.name.contains(&Piece::Sid) || message.contains(&Piece::Sid))
+            .then(current_sid)
+            .flatten();
+        let paths = Paths {
+            file: Some(item),
+            sid,
+            ..Paths::default()
+        };
+        let name = plain(&self.name, &paths)?;
+        let mut line = plain(message, &paths)?;
+        line.push_str("\r\n");
+        shell.write_pipe(&name, &line)
+    }
     /// Writes the line for `item` to the pipe. Background thread.
     fn write(&self, shell: &dyn Shell, item: &Path) -> Result<(), ShellError> {
         let sid = self.needs_sid().then(current_sid).flatten();
@@ -471,6 +490,22 @@ impl Preview {
             Some(launch) => launch.start_preview(shell, item),
             None => Err(io::Error::from(io::ErrorKind::NotFound).into()),
         }
+    }
+    /// Tells the running preview that the selection moved to `item`: writes `message` (a line
+    /// with `{file}` and `{sid}`, as in the pipe form) to the setting's pipe. Never starts
+    /// anything; a setting without a pipe, or a pipe that isn't there, is an error. Background
+    /// thread.
+    pub(crate) fn switch(
+        &self,
+        shell: &dyn Shell,
+        message: &str,
+        item: &Path,
+    ) -> Result<(), ShellError> {
+        let Some(pipe) = &self.pipe else {
+            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+        };
+        let message = template(message.trim(), Use::Preview)?;
+        pipe.write_with(shell, &message, item)
     }
 }
 

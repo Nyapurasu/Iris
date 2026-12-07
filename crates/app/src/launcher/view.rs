@@ -182,8 +182,11 @@ impl Launcher {
             .w_full()
             .h(self.px(50.))
             .cursor_pointer()
-            .when(active, |d| d.bg(theme::list_selection(true)))
-            .when(!active, |d| d.hover(|d| d.bg(theme::wash())))
+            .relative()
+            .child(crate::motion::selection_mark(
+                active,
+                div().rounded(theme::r_4()).bg(theme::list_selection(true)),
+            ))
             .child(self.icon(row, false, window, cx))
             .child(
                 div()
@@ -205,13 +208,18 @@ impl Launcher {
                         .child(format!("Alt+{}", ix + 1)),
                 )
             })
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.menu.is_none() && this.selected != ix {
-                    this.selected = ix;
-                    this.navigated = true;
-                    cx.notify();
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if this.record_pointer(event.position, window)
+                        && this.menu.is_none()
+                        && this.selected != ix
+                    {
+                        this.selected = ix;
+                        this.navigated = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -779,6 +787,11 @@ impl Render for Launcher {
             .a11y_announce(|| self.rows.get(self.selected).map(|r| r.label.clone()))
             .key_context("IrisLauncher")
             .on_key_down(cx.listener(Self::quick_key))
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, _| {
+                    this.record_pointer(event.position, window);
+                }),
+            )
             .on_action(cx.listener(|this, _: &Previous, _, cx| {
                 this.select(this.selected.saturating_sub(1), cx);
             }))

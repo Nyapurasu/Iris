@@ -128,7 +128,7 @@ fn hero_of(services: &Services, row: &Row) -> (Option<Arc<RenderImage>>, bool, O
         || (iris_core::filetype::maybe_transport_stream(entry)
             && iris_core::filetype::sniffed_kind(services.fs.as_ref(), &row.path, entry)
                 == iris_core::filetype::FileKind::Video))
-        && let Ok(Some(frame)) = services.shell.video_thumbnail(&row.path, HERO_DECODE)
+        && let Ok(Some(frame)) = services.shell.shell_thumbnail(&row.path, HERO_DECODE)
     {
         let image = crate::media::to_render_image(frame);
         return (image.clone(), image.is_some(), None);

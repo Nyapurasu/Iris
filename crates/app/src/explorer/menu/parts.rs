@@ -51,6 +51,11 @@ type PartResult = Result<(ShellMenu, Duration), ShellError>;
 /// What comes back about the Windows menu for an open context menu.
 pub(crate) enum ShellMenuEvent {
     /// The whole menu, for "Show more options".
+    Packaged {
+        request: u64,
+        clsid: String,
+        result: PartResult,
+    },
     Whole {
         request: u64,
         result: Result<ShellMenu, ShellError>,
@@ -348,6 +353,47 @@ impl Explorer {
         cx.notify();
     }
 
+    /// A packaged app's command for the menu's items, read on its own (#809): kept until the
+    /// whole Windows menu is in, then put under "More options" unless that menu has it already.
+    /// Its rows run in its own menu, released with the others when the menu closes.
+    fn handle_packaged(
+        &mut self,
+        request: u64,
+        clsid: String,
+        result: PartResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok((part, took)) = result else {
+            return;
+        };
+        let Some(menu) = self
+            .context_menu
+            .open
+            .as_mut()
+            .filter(|m| m.shell_request == Some(request) || m.whole_request == Some(request))
+        else {
+            self.services.shell.release_shell_menu(part.session);
+            return;
+        };
+        if part.entries.is_empty() {
+            // Not shown for these items.
+            self.services.shell.release_shell_menu(part.session);
+            return;
+        }
+        log::info!("menu packaged command {clsid}: {} ms", took.as_millis());
+        let entries: Vec<MenuEntry> = part
+            .entries
+            .into_iter()
+            .map(|e| MenuEntry::from_shell_in(e, &[], Some(part.session)))
+            .collect();
+        menu.parts.push((part.session, entries.clone()));
+        menu.packaged.push((clsid, entries));
+        if menu.whole_request == Some(request) {
+            menu.add_packaged();
+            cx.notify();
+        }
+    }
+
     /// The whole menu is in: learn, in the background, where each pinned command in it comes
     /// from, for the ones not known yet, and the item kind packaged ones showed for.
     pub(super) fn learn_pin_owners(
@@ -436,6 +482,13 @@ impl Explorer {
             return;
         };
         match event {
+            ShellMenuEvent::Packaged {
+                request,
+                clsid,
+                result,
+            } => {
+                self.handle_packaged(request, clsid, result, cx);
+            }
             ShellMenuEvent::Whole { request, result } => {
                 self.handle_shell_menu(request, result, cx);
             }

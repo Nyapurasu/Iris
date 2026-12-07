@@ -22,8 +22,36 @@ pub(super) struct Control {
 
 #[derive(Default)]
 struct Menu {
+    motion: crate::motion::DropdownMotion<()>,
+    last_cursor: usize,
     cursor: Option<usize>,
     scroll: ScrollHandle,
+}
+
+#[derive(Default)]
+struct ChoiceWindows(std::collections::HashMap<gpui::AnyWindowHandle, gpui::WeakEntity<Menu>>);
+impl gpui::Global for ChoiceWindows {}
+
+/// One choice list per window, including any list still painting its exit.
+fn open_choice(state: &Entity<Menu>, cursor: usize, window: &Window, cx: &mut App) {
+    let lists = &mut cx.default_global::<ChoiceWindows>().0;
+    lists.retain(|_, menu| menu.upgrade().is_some());
+    if let Some(previous) = lists
+        .insert(window.window_handle(), state.downgrade())
+        .and_then(|menu| menu.upgrade())
+        && previous != *state
+    {
+        previous.update(cx, |menu, cx| {
+            menu.cursor = None;
+            menu.motion.clear();
+            cx.notify();
+        });
+    }
+    state.update(cx, |menu, cx| {
+        menu.cursor = Some(cursor);
+        menu.scroll.scroll_to_item(cursor);
+        cx.notify();
+    });
 }
 
 impl RenderOnce for Control {
@@ -40,12 +68,14 @@ impl RenderOnce for Control {
             })
             .to_owned();
         let trigger = self.trigger(label, current.unwrap_or(0), cursor.is_some(), &state);
+        let frame = state.read(cx).motion.frame(cursor.map(|_| ()), window, cx);
+        let last = state.read(cx).last_cursor;
         let viewport = window.viewport_size();
         div()
             .id(self.key.clone())
             .relative()
             .child(trigger)
-            .when_some(cursor, |root, cursor| {
+            .when(cursor.is_some(), |root| {
                 root.child(
                     deferred(
                         anchored().position(point(px(0.), px(0.))).child(
@@ -65,7 +95,17 @@ impl RenderOnce for Control {
                     )
                     .with_priority(1),
                 )
-                .child(
+            })
+            .when_some(frame, |root, ((), pose)| {
+                let at = cursor.unwrap_or(last);
+                let list = self.menu(at, viewport.height - theme::s_16(), &state, cx);
+                let list = pose.panel(list, false);
+                let list = if cursor.is_some() {
+                    list
+                } else {
+                    crate::motion::inert(list)
+                };
+                root.child(
                     div()
                         .absolute()
                         .right_0()
@@ -75,12 +115,7 @@ impl RenderOnce for Control {
                                 anchored()
                                     .anchor(Anchor::TopRight)
                                     .snap_to_window_with_margin(theme::s_8())
-                                    .child(self.menu(
-                                        cursor,
-                                        viewport.height - theme::s_16(),
-                                        &state,
-                                        cx,
-                                    )),
+                                    .child(list),
                             )
                             .with_priority(2),
                         ),
@@ -127,21 +162,13 @@ impl Control {
             })
             .hover(|style| style.bg(theme::wash_strong()))
             .child(div().min_w_0().truncate().child(label))
-            .child(
-                svg()
-                    .path(Icon::ChevronRight.path())
-                    .flex_none()
-                    .size(theme::icon_sm())
-                    .text_color(theme::text_subtle())
-                    .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        std::f32::consts::FRAC_PI_2,
-                    ))),
-            )
-            .on_click(move |_, _, cx| {
-                state.update(cx, |menu, cx| {
-                    menu.cursor = menu.cursor.is_none().then_some(current);
-                    cx.notify();
-                });
+            .child(crate::components::DropdownChevron(open))
+            .on_click(move |_, window, cx| {
+                if state.read(cx).cursor.is_some() {
+                    close(&state, cx);
+                    return;
+                }
+                open_choice(&state, current, window, cx);
             })
             .on_key_down(key_handler)
             .into_any_element()
@@ -158,7 +185,7 @@ impl Control {
             .iter()
             .map(|item| item.value.clone())
             .collect::<Vec<_>>();
-        move |event, _, cx| {
+        move |event, window, cx| {
             let cursor = state.read(cx).cursor;
             let last = values.len().saturating_sub(1);
             let key = &event.keystroke;
@@ -187,11 +214,7 @@ impl Control {
                         _ => at,
                     };
                     if cursor.is_some() || key.key == "f4" {
-                        state.update(cx, |menu, cx| {
-                            menu.cursor = Some(next);
-                            menu.scroll.scroll_to_item(next);
-                            cx.notify();
-                        });
+                        open_choice(&state, next, window, cx);
                     } else if let Some(value) = values.get(next) {
                         destination.set(&id, Value::String(value.clone()), cx);
                     }
@@ -239,8 +262,16 @@ impl Control {
                     .gap(theme::s_8())
                     .px(theme::s_8())
                     .rounded(theme::r_4())
-                    .when(index == cursor, |item| item.bg(theme::wash()))
-                    .hover(|item| item.bg(theme::wash_strong()))
+                    .relative()
+                    .child(crate::motion::selection_mark(
+                        index == cursor,
+                        div().rounded(theme::r_4()).bg(theme::wash()),
+                    ))
+                    .interaction_ink(crate::components::button_ink(
+                        theme::wash_strong(),
+                        theme::wash_strong(),
+                        None,
+                    ))
                     .cursor_pointer()
                     .child(
                         div()
@@ -262,7 +293,9 @@ impl Control {
 
 fn close(state: &Entity<Menu>, cx: &mut App) {
     state.update(cx, |menu, cx| {
-        menu.cursor = None;
+        if let Some(at) = menu.cursor.take() {
+            menu.last_cursor = at;
+        }
         cx.notify();
     });
 }

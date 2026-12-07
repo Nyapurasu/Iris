@@ -643,33 +643,45 @@ fn item_checkboxes_add_to_the_selection(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\k");
     wait_until(cx, &view, "load", loaded(r"C:\k"));
     cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.show_checkboxes = true, cx));
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.show_checkboxes = Some(true), cx)
+        });
     });
+    view.update(cx, |v, cx| {
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
+    });
+    cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
-    // The box is at the far left: the list's left inset, row padding 12 + half the box 8.
-    let box_x = bounds.left() + crate::theme::list_inset() + px(20.);
-    let at_row = |r: f32| point(box_x, bounds.top() + row * (r + 0.5));
-    cx.simulate_click(at_row(1.), Modifiers::none());
-    cx.simulate_click(at_row(3.), Modifiers::none());
+    let first = cx.debug_bounds("item-check-1").unwrap().center();
+    let second = cx.debug_bounds("item-check-3").unwrap().center();
+    for at in [first, second] {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
     assert_eq!(
         view.update(cx, |v, _| selected_names(v)).len(),
         2,
         "both boxes should be checked"
     );
     // Click again to deselect.
-    cx.simulate_click(at_row(3.), Modifiers::none());
+    cx.simulate_click(second, Modifiers::none());
     assert_eq!(view.update(cx, |v, _| selected_names(v)).len(), 1);
     // Clicking the row name selects only that item.
+    let row = cx.debug_bounds("row-4").unwrap();
     cx.simulate_click(
-        point(bounds.left() + px(200.), bounds.top() + row * 4.5),
+        point(row.left() + px(180.), row.center().y),
         Modifiers::none(),
     );
     assert_eq!(view.update(cx, |v, _| selected_names(v)).len(), 1);
     // Header box: select all, click again to clear.
-    let header = point(box_x, bounds.top() - crate::theme::h_header() / 2.);
+    let header = cx
+        .debug_bounds("selection-header-checkbox")
+        .unwrap()
+        .center();
     cx.simulate_click(header, Modifiers::none());
     assert_eq!(view.update(cx, |v, _| selected_names(v)).len(), 5);
+    cx.run_until_parked();
     cx.simulate_click(header, Modifiers::none());
     assert!(view.update(cx, |v, _| v.selection.is_empty()));
 }

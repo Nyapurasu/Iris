@@ -519,6 +519,21 @@ pub(crate) fn always_show_scrollbars() -> bool {
     )
 }
 
+/// File Explorer's "Item check boxes" preference, read once per Iris process.
+#[cfg(not(test))]
+pub(crate) fn system_item_checkboxes() -> bool {
+    use windows::Win32::UI::Shell::{SHELLSTATEA, SHGetSetSettings, SSF_AUTOCHECKSELECT};
+
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let mut state = SHELLSTATEA::default();
+        // SAFETY: `state` is writable for the call; false asks the shell to read the setting.
+        unsafe { SHGetSetSettings(Some(&raw mut state), SSF_AUTOCHECKSELECT, false) };
+        // fAutoCheckSelect is the fourth one-bit field in SHELLSTATEA's second flag word.
+        state._bitfield2 & (1 << 3) != 0
+    })
+}
+
 /// A removable drive is a floppy drive when its device is one (`\Device\Floppy0`, also USB
 /// floppy drives), or, when that can't be told, when it has A: or B:, which Windows keeps for them.
 fn looks_like_floppy(letter: char, device: Option<&str>) -> bool {
@@ -1345,13 +1360,17 @@ impl Shell for WinShell {
         })
     }
 
-    fn video_thumbnail(
+    fn has_thumbnail_handler(&self, extension: &str) -> bool {
+        iris_platform::windows::icons::has_thumbnail_handler(extension)
+    }
+
+    fn shell_thumbnail(
         &self,
         path: &Path,
         max_side: u32,
     ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
         debug_assert!(!iris_core::fs::is_ui_thread());
-        crate::thumb_host::video_thumbnail(path, max_side)
+        crate::thumb_host::shell_thumbnail(path, max_side)
             .map_err(|e| ShellError::Host(e.to_string()))
     }
 
@@ -1435,6 +1454,20 @@ impl Shell for WinShell {
         crate::shell_host::fill_submenu(session, index)
     }
 
+    fn packaged_commands_of_type(&self, kind: &str) -> Vec<String> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::packaged::commands_kept()
+            .iter()
+            .filter(|(_, types)| types.iter().any(|t| t.eq_ignore_ascii_case(kind)))
+            .map(|(clsid, _)| clsid.clone())
+            .collect()
+    }
+
+    fn blocked_shell_extensions(&self) -> Arc<[String]> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::menu_parts::blocked_extensions()
+    }
+
     fn shell_menu_kind(&self, paths: &[PathBuf], background: bool) -> Option<String> {
         debug_assert!(!iris_core::fs::is_ui_thread());
         crate::platform::windows::menu_parts::item_kind(paths, background)
@@ -1447,10 +1480,10 @@ impl Shell for WinShell {
 
     fn packaged_commands(&self, kind: &str) -> Vec<String> {
         debug_assert!(!iris_core::fs::is_ui_thread());
-        crate::platform::windows::packaged::commands()
-            .into_iter()
+        crate::platform::windows::packaged::commands_kept()
+            .iter()
             .filter(|(_, types)| crate::shell::kind_matches(types, kind))
-            .map(|(clsid, _)| clsid)
+            .map(|(clsid, _)| clsid.clone())
             .collect()
     }
 

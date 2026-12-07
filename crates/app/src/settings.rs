@@ -45,6 +45,7 @@ pub(crate) enum PinPlace {
 pub(crate) enum PinSlot {
     Tile(usize),
     List(usize),
+    Row(usize),
 }
 
 /// A sidebar section. Favorites, This PC and Network collapse to their heading; Home (its row)
@@ -765,6 +766,7 @@ pub(crate) enum Language {
     Fr,
     PtBr,
     Ru,
+    Ko,
 }
 
 impl Language {
@@ -784,6 +786,7 @@ impl Language {
             Self::Fr => "fr".into(),
             Self::PtBr => "pt-BR".into(),
             Self::Ru => "ru".into(),
+            Self::Ko => "ko".into(),
         }
     }
 }
@@ -1205,6 +1208,14 @@ pub(crate) struct Settings {
     pub(crate) recycle_pinned: bool,
     /// Recent folders, newest first (for Ctrl+T).
     pub(crate) recent: Vec<PathBuf>,
+    /// Files explicitly pinned to Home, most recently pinned first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) home_pinned_files: Vec<PathBuf>,
+    /// Preferred width of Home's recent files pane, at 100% interface scale.
+    pub(crate) home_recent_width: u32,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) batch_rename_templates:
+        std::collections::BTreeMap<String, crate::explorer::BatchOptions>,
     #[serde(deserialize_with = "lenient::tab_layout")]
     pub(crate) tab_layout: TabLayout,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
@@ -1223,6 +1234,7 @@ pub(crate) struct Settings {
     /// Iris's Quick Look (`external.rs`). Empty: off. Before 0.10 `space_quicklook` (see
     /// `legacy_tools::migrate`).
     pub(crate) external_preview: String,
+    pub(crate) external_preview_switch: String,
     /// Where the search box searches when Ctrl+F opens it (#513).
     #[serde(deserialize_with = "lenient::search_default")]
     pub(crate) search_default: crate::explorer::scope::Scope,
@@ -1256,11 +1268,8 @@ pub(crate) struct Settings {
     pub(crate) search_skipped_drives: Vec<PathBuf>,
     /// Folders manually excluded from the filename index.
     pub(crate) search_excluded: Vec<PathBuf>,
-    pub(crate) search_auto_excluded: Vec<PathBuf>,
-    pub(crate) search_auto_allowed: Vec<PathBuf>,
     #[serde(deserialize_with = "read_index_updates")]
     pub(crate) search_index_updates: IndexUpdates,
-    pub(crate) search_auto_exclude: bool,
     /// Recently opened network shares (`\\server\share`), newest first (sidebar Network section).
     pub(crate) net_places: Vec<PathBuf>,
     /// Saved SFTP and WebDAV locations (sidebar Network section). Never holds a password: those
@@ -1299,10 +1308,14 @@ pub(crate) struct Settings {
     /// sidebar's empty space (#323).
     #[serde(deserialize_with = "known_sections")]
     pub(crate) hidden_sections: Vec<SidebarSection>,
+    pub(crate) sidebar_section_order: Vec<SidebarSection>,
+    pub(crate) toolbar_order: Vec<crate::workspace::edit_layout::ToolbarItem>,
+    pub(crate) toolbar_hidden: Vec<crate::workspace::edit_layout::ToolbarItem>,
     #[serde(deserialize_with = "lenient::accent")]
     pub(crate) accent: Accent,
     #[serde(deserialize_with = "lenient::tint")]
     pub(crate) tint: Tint,
+    pub(crate) tint_strength: u8,
     /// Stored as `mica` plus `backdrop: "acrylic"` for Acrylic, see [`downgrade_material`].
     #[serde(deserialize_with = "lenient::material")]
     pub(crate) material: Material,
@@ -1338,6 +1351,7 @@ pub(crate) struct Settings {
     /// View mode for new tabs.
     #[serde(deserialize_with = "lenient::default_view")]
     pub(crate) default_view: ViewMode,
+    pub(crate) default_icon_size: crate::explorer::IconSize,
     /// Remember the view and sort for each folder (`folder_views.rs`), like Windows File Explorer.
     /// Off: every tab keeps its own view and sort, following the defaults until changed.
     pub(crate) remember_folder_views: bool,
@@ -1429,8 +1443,9 @@ pub(crate) struct Settings {
     /// Windows' "Single-click to open an item (point to select)" (#46). Off: it only highlights,
     /// as File Explorer on Windows 11 does.
     pub(crate) point_to_select: bool,
-    /// Selection checkboxes to the left of items.
-    pub(crate) show_checkboxes: bool,
+    /// Selection checkbox override. Without one, use the Windows File Explorer preference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) show_checkboxes: Option<bool>,
     /// The item count and the selection's summary in a thin status row under the list (#528).
     /// On by default; files from before it load with it on.
     pub(crate) status_chip: bool,
@@ -1475,6 +1490,8 @@ pub(crate) struct Settings {
     pub(crate) tray_icon: bool,
     /// Iris context menu entries turned off (keys from `workspace/menuprefs.rs`).
     pub(crate) menu_hidden: Vec<String>,
+    pub(crate) expand_more_options: bool,
+    pub(crate) more_options_rows: std::collections::BTreeMap<String, u32>,
     /// Iris context menu entries in the order dragged to in Settings › Context menu (keys from
     /// `menu_order::DEFAULT`), empty for the built-in order. Unknown keys are ignored and missing
     /// entries keep their built-in place, so files from other versions still load (#263).
@@ -1498,6 +1515,7 @@ pub(crate) struct Settings {
     pub(crate) menu_pin_seen: std::collections::BTreeMap<String, Vec<String>>,
     /// "More options" has shown, once, the line saying its pins keep a command in the main menu.
     pub(crate) pin_hint_seen: bool,
+    pub(crate) inline_pin_hint_seen: bool,
     /// How long reading each drive's whole file table through the index service took (`C:\`
     /// keys), as last measured by Properties: a folder walk that has taken longer than that is
     /// overtaken by a read of the table (`properties.rs`).
@@ -1507,12 +1525,10 @@ pub(crate) struct Settings {
     pub(crate) shortcuts: std::collections::BTreeMap<String, Vec<String>>,
     /// Commands run from the command palette, newest first.
     pub(crate) recent_commands: Vec<String>,
-    /// Auto update: channel (`None` follows this build's channel), whether to check automatically,
-    /// and the last check time (Unix seconds).
+    /// Auto update channel (`None` follows this build's channel).
     #[serde(deserialize_with = "lenient::update_channel_choice")]
     pub(crate) update_channel_choice: Option<crate::build_info::Channel>,
     pub(crate) update_auto: bool,
-    pub(crate) update_checked: Option<u64>,
     /// The update whose notice bar was closed (`Some("0.4.0")`): it doesn't come back for that
     /// version, only for a newer one.
     pub(crate) update_dismissed: Option<String>,
@@ -1573,6 +1589,9 @@ impl Default for Settings {
             quick_access_seen: None,
             recycle_pinned: true,
             recent: Vec::new(),
+            home_pinned_files: Vec::new(),
+            home_recent_width: crate::home::RECENT_WIDTH_DEFAULT,
+            batch_rename_templates: Default::default(),
             tab_layout: TabLayout::default(),
             one_tab_per_folder: true,
             new_tab: NewTabAction::default(),
@@ -1580,6 +1599,7 @@ impl Default for Settings {
             density: Density::default(),
             preview_pane: false,
             external_preview: String::new(),
+            external_preview_switch: String::new(),
             search_default: crate::explorer::scope::Scope::default(),
             global_search: false,
             #[cfg(feature = "plugins")]
@@ -1591,10 +1611,7 @@ impl Default for Settings {
             search_network_excluded: Vec::new(),
             search_skipped_drives: Vec::new(),
             search_excluded: Vec::new(),
-            search_auto_excluded: Vec::new(),
-            search_auto_allowed: Vec::new(),
             search_index_updates: IndexUpdates::default(),
-            search_auto_exclude: false,
             search_skip_build_dirs: false,
             search_spelling: iris_core::SearchSpelling::Pinyin,
             pinyin_matching: false,
@@ -1610,6 +1627,7 @@ impl Default for Settings {
             animations: None,
             accent: Accent::default(),
             tint: Tint::default(),
+            tint_strength: 100,
             material: Material::default(),
             dark_shade: DarkShade::default(),
             sidebar_collapsed: false,
@@ -1618,6 +1636,9 @@ impl Default for Settings {
             sidebar_follow: false,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
+            sidebar_section_order: Vec::new(),
+            toolbar_order: Vec::new(),
+            toolbar_hidden: Vec::new(),
             font: String::new(),
             background_image: None,
             background_opacity: 20,
@@ -1633,6 +1654,7 @@ impl Default for Settings {
             sort_descending: false,
             folders: FolderOrder::default(),
             default_view: ViewMode::default(),
+            default_icon_size: crate::explorer::IconSize::default(),
             remember_folder_views: true,
             keep_running: true,
             launcher_hotkey: DEFAULT_LAUNCHER_HOTKEY,
@@ -1689,18 +1711,20 @@ impl Default for Settings {
             size_format: None,
             tray_icon: true,
             menu_hidden: Vec::new(),
+            expand_more_options: false,
+            more_options_rows: Default::default(),
             menu_order: Vec::new(),
             menu_pinned: Vec::new(),
             menu_pin_owners: std::collections::BTreeMap::new(),
             menu_pin_types: std::collections::BTreeMap::new(),
             menu_pin_seen: std::collections::BTreeMap::new(),
             pin_hint_seen: false,
+            inline_pin_hint_seen: false,
             mft_list: std::collections::BTreeMap::new(),
             shortcuts: std::collections::BTreeMap::new(),
             recent_commands: Vec::new(),
             update_channel_choice: None,
             update_auto: true,
-            update_checked: None,
             update_dismissed: None,
             update_route: String::new(),
             redirection_guard_by_policy: false,
@@ -1708,7 +1732,7 @@ impl Default for Settings {
             whats_new_auto: true,
             whats_new_seen: None,
             open_with_extra: Vec::new(),
-            show_checkboxes: false,
+            show_checkboxes: None,
             status_chip: true,
             group_rows: false,
             details_tree: false,
@@ -1730,6 +1754,12 @@ impl Default for Settings {
 const NET_PLACES_MAX: usize = 6;
 
 impl Settings {
+    /// Whether to show selection checkboxes in file views.
+    pub(crate) fn item_checkboxes(&self) -> bool {
+        self.show_checkboxes
+            .unwrap_or_else(crate::platform::sys::system_item_checkboxes)
+    }
+
     /// Active date/time format (`None` migrates from legacy `full_dates`: `true` -> `IsoLocal`,
     /// `false` -> `Auto` following Windows regional settings).
     pub(crate) fn effective_date_format(&self) -> iris_core::format::DateTimeFormat {
@@ -1825,6 +1855,54 @@ impl Settings {
                 .take(FAVORITES_MAX)
                 .collect(),
         }
+    }
+
+    /// Sidebar order, including the favorites also shown on Home and the sidebar-only entries.
+    pub(crate) fn favorite_rows(&self, places: &[crate::shell::Place]) -> Vec<PathBuf> {
+        let mut paths = self.tiles(places);
+        let mut seen: std::collections::HashSet<_> = paths
+            .iter()
+            .map(|path| iris_core::path::key(path))
+            .collect();
+        paths.extend(
+            self.pinned
+                .iter()
+                .filter(|path| seen.insert(iris_core::path::key(path)))
+                .cloned(),
+        );
+        paths
+    }
+
+    fn place_favorite_row(
+        &mut self,
+        path: &Path,
+        at: usize,
+        insert: bool,
+        places: &[crate::shell::Place],
+    ) -> usize {
+        let mut paths = self.favorite_rows(places);
+        let mut home_count = self.tiles(places).len();
+        let from = paths
+            .iter()
+            .position(|item| iris_core::path::same(item, path));
+        let at = match from {
+            Some(from) => {
+                paths.remove(from);
+                if insert && from < at { at - 1 } else { at }
+            }
+            None if insert => {
+                if at <= home_count && home_count < FAVORITES_MAX {
+                    home_count += 1;
+                }
+                at
+            }
+            None => return at,
+        };
+        let at = at.min(paths.len());
+        paths.insert(at, path.to_path_buf());
+        self.pinned = paths.split_off(home_count.min(paths.len()));
+        self.favorites = Some(paths);
+        at
     }
 
     /// Whether the folder is pinned, on the tiles, in the list or in a group.
@@ -1969,6 +2047,10 @@ impl Settings {
     /// Drags a pinned folder to `slot`: reorders within an area, moves across areas.
     /// Dropping a list entry on full tiles swaps it with that tile (the displaced tile takes its list slot).
     pub(crate) fn place_pin(&mut self, path: &Path, slot: PinSlot, places: &[crate::shell::Place]) {
+        if let PinSlot::Row(at) = slot {
+            self.place_favorite_row(path, at, false, places);
+            return;
+        }
         let mut tiles = self.tiles(places);
         let mut list = self.pinned.clone();
         let in_tiles = tiles.iter().position(|p| p == path);
@@ -2013,6 +2095,9 @@ impl Settings {
         slot: PinSlot,
         places: &[crate::shell::Place],
     ) -> PinSlot {
+        if let PinSlot::Row(at) = slot {
+            return PinSlot::Row(self.place_favorite_row(path, at, true, places));
+        }
         let mut tiles = self.tiles(places);
         let mut list = self.pinned.clone();
         // Takes the folder out of `items`; `at` counted with it still there.
@@ -2043,6 +2128,7 @@ impl Settings {
                 list.insert(at, path.to_path_buf());
                 PinSlot::List(at)
             }
+            PinSlot::Row(_) => unreachable!("row insertion is handled above"),
         };
         self.favorites = Some(tiles);
         self.pinned = list;
@@ -2492,6 +2578,14 @@ fn decode(bytes: &[u8]) -> serde_json::Result<Settings> {
     if let Some(object) = value.as_object_mut() {
         object.remove("show_search_box");
         object.remove("icon_style");
+        // Only explicit user choices remain exclusions. Cached indexes validate their scope on load.
+        for key in [
+            "search_auto_exclude",
+            "search_auto_excluded",
+            "search_auto_allowed",
+        ] {
+            object.remove(key);
+        }
         for (old, new) in RENAMED_SETTINGS {
             if let Some(legacy) = object.remove(old) {
                 object.entry(new.to_owned()).or_insert(legacy);
@@ -3739,8 +3833,8 @@ mod tests {
         std::fs::write(&path, br#"{"tint":"accent","material":"mica_alt"}"#).unwrap();
         let look = load(&path).unwrap();
         assert_eq!(
-            (look.tint, look.material),
-            (Tint::Accent, Material::MicaAlt)
+            (look.tint, look.material, look.tint_strength),
+            (Tint::Accent, Material::MicaAlt, 100)
         );
         // Acrylic is stored where 0.10 can read it: `mica` plus a `backdrop`.
         std::fs::write(&path, br##"{"tint":"#102030"}"##).unwrap();
@@ -3791,13 +3885,38 @@ mod tests {
     fn the_status_chip_is_on_unless_turned_off() {
         assert!(Settings::default().status_chip);
         let old: Settings = serde_json::from_str(r#"{"show_checkboxes": true}"#).unwrap();
-        assert!(old.status_chip && old.show_checkboxes);
+        assert!(old.status_chip && old.item_checkboxes());
         let off = Settings {
             status_chip: false,
             ..Settings::default()
         };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.status_chip);
+    }
+
+    #[test]
+    fn item_checkboxes_follow_windows_until_iris_has_an_override() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            defaults.item_checkboxes(),
+            crate::platform::sys::system_item_checkboxes()
+        );
+        assert!(
+            serde_json::to_value(defaults)
+                .unwrap()
+                .get("show_checkboxes")
+                .is_none()
+        );
+
+        for enabled in [false, true] {
+            let json = format!(r#"{{"show_checkboxes":{enabled}}}"#);
+            let settings: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(settings.item_checkboxes(), enabled);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["show_checkboxes"],
+                enabled
+            );
+        }
     }
 
     #[test]
@@ -4850,15 +4969,8 @@ impl Settings {
         self.search_index_updates.policy()
     }
 
-    pub(crate) fn auto_index_exclusion(&self) -> Option<Vec<PathBuf>> {
-        (self.search_index_updates.realtime && self.search_auto_exclude)
-            .then(|| self.search_auto_allowed.clone())
-    }
-
     pub(crate) fn index_exclusions(&self) -> impl Iterator<Item = &PathBuf> {
-        self.search_excluded
-            .iter()
-            .chain(&self.search_auto_excluded)
+        self.search_excluded.iter()
     }
 
     pub(crate) fn exclude_index_folder(&mut self, path: PathBuf) {
@@ -4873,29 +4985,10 @@ impl Settings {
     pub(crate) fn restore_index_folder(&mut self, path: &std::path::Path) {
         self.search_excluded
             .retain(|p| !iris_core::path::same(p, path));
-        let before = self.search_auto_excluded.len();
-        self.search_auto_excluded
-            .retain(|p| !iris_core::path::same(p, path));
-        if self.search_auto_excluded.len() != before {
-            self.allow_auto_index_folder(path.to_path_buf());
-        }
     }
 
     pub(crate) fn clear_index_exclusions(&mut self) {
         self.search_excluded.clear();
-        for path in std::mem::take(&mut self.search_auto_excluded) {
-            self.allow_auto_index_folder(path);
-        }
-    }
-
-    fn allow_auto_index_folder(&mut self, path: PathBuf) {
-        if !self
-            .search_auto_allowed
-            .iter()
-            .any(|p| iris_core::path::same(p, &path))
-        {
-            self.search_auto_allowed.push(path);
-        }
     }
 }
 
@@ -4904,11 +4997,10 @@ mod index_settings_tests {
     use super::*;
 
     #[test]
-    fn existing_configs_keep_realtime_and_auto_exclusion_is_opt_in() {
+    fn existing_configs_keep_realtime_monitoring() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.index_update_policy().realtime);
         assert_eq!(settings.search_index_updates, IndexUpdates::default());
-        assert!(settings.auto_index_exclusion().is_none());
     }
 
     #[test]
@@ -4976,20 +5068,16 @@ mod index_settings_tests {
     }
 
     #[test]
-    fn restoring_auto_exclusions_persists_exceptions_by_normalized_path() {
-        let mut settings = Settings {
-            search_auto_excluded: vec![PathBuf::from(r"C:\Projects\app\target")],
-            ..Settings::default()
-        };
-        settings.restore_index_folder(std::path::Path::new(r"c:\projects\APP\target"));
-        assert!(settings.search_auto_excluded.is_empty());
-        let saved = serde_json::to_string(&settings).unwrap();
-        let restored: Settings = serde_json::from_str(&saved).unwrap();
-        assert_eq!(restored.search_auto_allowed.len(), 1);
-        assert!(iris_core::path::same(
-            &restored.search_auto_allowed[0],
-            std::path::Path::new(r"C:\Projects\app\target")
-        ));
+    fn old_automatic_exclusions_are_retired_without_removing_manual_choices() {
+        let manual = PathBuf::from(r"C:\work\manual");
+        let auto = PathBuf::from(r"C:\work\automatic");
+        let json = serde_json::json!({"search_auto_exclude":true,"search_auto_excluded":[auto,manual],"search_excluded":[manual],"search_auto_allowed":[auto]});
+        let settings = decode(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(settings.search_excluded, [manual]);
+        let saved = serde_json::to_value(settings).unwrap();
+        assert!(saved.get("search_auto_excluded").is_none());
+        assert!(saved.get("search_auto_exclude").is_none());
+        assert!(saved.get("search_auto_allowed").is_none());
     }
 
     #[test]

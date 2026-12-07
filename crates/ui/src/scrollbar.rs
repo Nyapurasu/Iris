@@ -287,6 +287,7 @@ fn bar(
             if moving {
                 window.request_animation_frame();
             }
+            let grow = grow * grow * (3. - 2. * grow);
             // Thumb hugs the outer edge (right, or bottom when sideways) and grows from a thin
             // line; the hit area is always the full track.
             let width = px(THUMB_THIN + (THUMB_WIDE - THUMB_THIN) * grow);

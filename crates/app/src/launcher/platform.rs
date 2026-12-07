@@ -7,6 +7,7 @@ pub(crate) use crate::platform::windows::popup_window::{
 #[cfg(test)]
 pub(super) use crate::platform::windows::popup_window::{monitor, window_rect};
 use crate::shell::ShellError;
+use gpui::{Pixels, Point, Window, point, px};
 use rust_i18n::t;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,21 @@ use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
     SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
+
+/// Use the physical cursor position: moving or resizing the popup can produce a mouse
+/// notification with different client coordinates even when the pointer stayed still.
+pub(super) fn cursor_on_screen(window: &Window, local: Point<Pixels>) -> Option<Point<Pixels>> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+
+    if crate::explorer::Explorer::owner_from(window).is_none() {
+        return Some(window.bounds().origin + local);
+    }
+    let mut cursor = POINT::default();
+    // SAFETY: the call writes to this live POINT on the current desktop.
+    unsafe { GetCursorPos(&raw mut cursor) }
+        .ok()
+        .map(|()| point(px(cursor.x as f32), px(cursor.y as f32)))
+}
 
 static FAILED: AtomicBool = AtomicBool::new(false);
 pub(super) fn failed() -> bool {

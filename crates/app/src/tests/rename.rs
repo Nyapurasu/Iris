@@ -259,6 +259,291 @@ fn renaming_several_items_numbers_them(cx: &mut TestAppContext) {
     );
 }
 
+fn assert_batch_columns_align(cx: &mut VisualTestContext) {
+    for (col, (head, first, second)) in [
+        ("br-heading-0", "br-cell-0-0", "br-cell-1-0"),
+        ("br-heading-1", "br-cell-0-1", "br-cell-1-1"),
+        ("br-heading-2", "br-cell-0-2", "br-cell-1-2"),
+        ("br-heading-3", "br-cell-0-3", "br-cell-1-3"),
+        ("br-heading-4", "br-cell-0-4", "br-cell-1-4"),
+        ("br-heading-5", "br-cell-0-5", "br-cell-1-5"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let header = cx.debug_bounds(head).unwrap();
+        for row in [first, second] {
+            let cell = cx.debug_bounds(row).unwrap();
+            assert_eq!(
+                (header.left(), header.size.width),
+                (cell.left(), cell.size.width),
+                "column {col}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn batch_rename_rules_are_visible_from_multi_item_f2(cx: &mut TestAppContext) {
+    let dir = Path::new(r"C:\rename-rules");
+    let fs = FakeFs::new();
+    fs.insert_dir(dir, vec![file("a.jpg", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), dir.to_str().unwrap());
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_keystrokes("home shift-end f2");
+    click_drawn(cx, "br-open-rules");
+    let rules = cx.debug_bounds("batch-rename-rules").unwrap();
+    let preview = cx.debug_bounds("br-preview-pane").unwrap();
+    assert!(rules.right() <= preview.left());
+    assert_batch_columns_align(cx);
+    for id in [
+        "br-regex",
+        "br-scope-ext",
+        "br-case-words",
+        "br-tok-cam",
+        "br-tok-lens",
+        "br-src-exif",
+        "br-df-time",
+    ] {
+        let at = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        assert!(rules.contains(&at), "{id} is outside the rules pane");
+    }
+    click_drawn(cx, "br-prefix");
+    cx.simulate_input("Trip-");
+    click_drawn(cx, "br-suffix");
+    cx.simulate_input("-final");
+    cx.simulate_resize(gpui::size(gpui::px(740.), gpui::px(540.)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let rules = cx.debug_bounds("batch-rename-rules").unwrap();
+    let preview = cx.debug_bounds("br-preview-pane").unwrap();
+    assert!(rules.bottom() <= preview.top());
+    assert_batch_columns_align(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: rules.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-900.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    assert!(rules.contains(&cx.debug_bounds("br-df-time").unwrap().center()));
+    click_drawn(cx, "br-df-time");
+    click_drawn(cx, "batch-rename-apply");
+    wait_shell("rename with prefix and suffix", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![
+                (dir.join("a.jpg"), "Trip-a-final.jpg".into()),
+                (dir.join("b.txt"), "Trip-b-final.txt".into()),
+            ]
+        }]
+    );
+}
+
+#[gpui::test]
+fn batch_rename_can_filter_and_skip_a_conflict(cx: &mut TestAppContext) {
+    let dir = Path::new(r"C:\batch");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        dir,
+        vec![
+            file("archive-a.txt", 1),
+            file("clip-a.txt", 1),
+            file("clip-b.txt", 1),
+        ],
+    );
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), dir.to_str().unwrap());
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    cx.simulate_keystrokes("end shift-up");
+    right_click(&view, cx, Some(1));
+    run_command(&view, cx, MenuCommand::BatchRename);
+    cx.simulate_input("clip");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("archive");
+    cx.simulate_keystrokes("enter");
+    assert!(shell.ops().is_empty());
+    assert!(view.read_with(cx, |v, _| v.batch_rename.is_some()));
+
+    click_drawn(cx, "br-preview-changes");
+    assert!(cx.debug_bounds("br-preview-row-0").is_none());
+    assert!(cx.debug_bounds("br-preview-row-1").is_some());
+    click_drawn(cx, "br-preview-problems");
+    assert!(cx.debug_bounds("br-preview-row-0").is_some());
+    assert!(cx.debug_bounds("br-preview-row-1").is_none());
+    click_drawn(cx, "br-include-0");
+    assert!(cx.debug_bounds("br-preview-row-0").is_none());
+    click_drawn(cx, "br-preview-all");
+    assert!(cx.debug_bounds("br-preview-row-0").is_some());
+
+    click_drawn(cx, "batch-rename-apply");
+    wait_shell("rename the included file", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![(dir.join("clip-b.txt"), "archive-b.txt".into())],
+        }]
+    );
+}
+
+#[gpui::test]
+fn sequential_batch_rename_accepts_a_typed_start_and_skips_numbering_excluded_items(
+    cx: &mut TestAppContext,
+) {
+    let dir = Path::new(r"C:\batch");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        dir,
+        vec![file("a.jpg", 1), file("b.png", 1), file("c.webp", 1)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), dir.to_str().unwrap());
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(740.), gpui::px(540.)));
+    cx.simulate_keystrokes("ctrl-a");
+    right_click(&view, cx, Some(1));
+    run_command(&view, cx, MenuCommand::BatchRename);
+    click_drawn(cx, "br-mode-seq");
+    cx.simulate_input("Trip");
+    click_drawn(cx, "br-include-1");
+    click_drawn(cx, "br-start-input");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("abc");
+    cx.simulate_keystrokes("enter");
+    assert!(shell.ops().is_empty());
+    assert!(view.read_with(cx, |v, _| v.batch_rename.is_some()));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("25");
+    click_drawn(cx, "batch-rename-apply");
+    wait_shell("sequential rename", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![
+                (dir.join("a.jpg"), "Trip_025.jpg".into()),
+                (dir.join("c.webp"), "Trip_026.webp".into()),
+            ],
+        }]
+    );
+}
+
+#[gpui::test]
+fn batch_rename_saved_template_reuses_counter_at_caret(cx: &mut TestAppContext) {
+    let dir = Path::new(r"C:\templates");
+    let fs = FakeFs::new();
+    fs.insert_dir(dir, vec![file("a.jpg", 1), file("b.png", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), dir.to_str().unwrap());
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_keystrokes("home shift-end");
+    right_click(&view, cx, Some(0));
+    run_command(&view, cx, MenuCommand::BatchRename);
+    click_drawn(cx, "br-mode-seq");
+    cx.simulate_input("集-章");
+    cx.simulate_keystrokes("left");
+    click_drawn(cx, "br-insert-sequence");
+    click_drawn(cx, "br-start-input");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("12");
+    click_drawn(cx, "br-presets");
+    cx.simulate_input("出版");
+    click_drawn(cx, "br-save-preset");
+    cx.update(|_, cx| {
+        use crate::settings::{Settings, SettingsStore};
+        let store = SettingsStore::global(cx);
+        let json = serde_json::to_string(&store.read(cx).settings).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.batch_rename_templates,
+            store.read(cx).settings.batch_rename_templates
+        );
+        assert!(restored.batch_rename_templates.contains_key("出版"));
+    });
+    click_drawn(cx, "batch-rename-cancel");
+    right_click(&view, cx, Some(0));
+    run_command(&view, cx, MenuCommand::BatchRename);
+    click_drawn(cx, "br-presets");
+    click_drawn(cx, "br-load-preset-0");
+    // Removing the loaded template keeps its rules in the editor and leaves other presets intact.
+    click_drawn(cx, "br-presets");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("B");
+    click_drawn(cx, "br-save-preset");
+    let chip = cx.debug_bounds("br-load-preset-1").unwrap();
+    let cross = cx.debug_bounds("br-delete-preset-1").unwrap();
+    assert!(cross.center().x >= chip.center().x && cross.center().y < chip.center().y);
+    click_drawn(cx, "br-delete-preset-1");
+    assert!(view.update(cx, |v, _| v.confirm_title().unwrap().contains("出版")));
+    assert!(
+        cx.debug_bounds("confirm-cancel").is_some(),
+        "confirmation must be drawn"
+    );
+    screen::connect(cx);
+    let screen = screen::Screen::read(cx);
+    let focused = screen.focused().expect("confirmation owns focus");
+    assert!(
+        focused.json()["element_id"]
+            .as_str()
+            .is_some_and(|id| id.contains("confirm-cancel")),
+        "focus: {:?}",
+        focused.json()
+    );
+    // Enter on the initial Cancel button is safe. Escape also returns to the template editor.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.confirm_title().is_none()));
+    click_drawn(cx, "br-delete-preset-1");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.batch_rename.is_some()
+        && v.confirm_title().is_none()));
+    click_drawn(cx, "br-delete-preset-1");
+    click_drawn(cx, "confirm-ok");
+    cx.update(|_, cx| {
+        use crate::settings::{Settings, SettingsStore};
+        let json = serde_json::to_string(&SettingsStore::global(cx).read(cx).settings).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored
+                .batch_rename_templates
+                .into_keys()
+                .collect::<Vec<_>>(),
+            ["B"]
+        );
+    });
+    click_drawn(cx, "br-delete-preset-0");
+    click_drawn(cx, "confirm-ok");
+    cx.update(|_, cx| {
+        assert!(
+            crate::settings::SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .batch_rename_templates
+                .is_empty()
+        )
+    });
+    assert!(shell.ops().is_empty());
+    click_drawn(cx, "batch-rename-apply");
+    wait_shell("apply restored naming template", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![
+                (dir.join("a.jpg"), "集-012章.jpg".into()),
+                (dir.join("b.png"), "集-013章.png".into()),
+            ]
+        }]
+    );
+}
+
 /// #89: a slow second click on the name of the only selected item renames it once the
 /// double-click time has passed, like Explorer. Not a double-click, a click beside the name, a
 /// key in between, or the click that selects.

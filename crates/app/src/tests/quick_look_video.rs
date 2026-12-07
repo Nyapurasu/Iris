@@ -115,7 +115,9 @@ fn quick_look_drawer_fades_without_moving_video_seek(cx: &mut TestAppContext) {
     let seek = stage_bounds(cx, "ql-video-seek").expect("visible seek bar");
     let picture = stage_bounds(cx, "ql-video").unwrap();
     let drawer = stage_bounds(cx, "ql-neighbors").unwrap();
-    assert!(drawer.bottom() <= seek.top());
+    let position = stage_bounds(cx, "ql-position").unwrap();
+    assert_eq!(drawer.bottom(), position.top());
+    assert!(position.bottom() <= seek.top());
 
     advance(cx, 1550);
     assert!(cx.debug_bounds("ql-neighbors").is_none());

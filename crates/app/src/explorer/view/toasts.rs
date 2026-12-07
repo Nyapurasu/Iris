@@ -140,6 +140,15 @@ impl Explorer {
         verb: &'static str,
         cx: &mut Context<V>,
     ) -> AnyElement {
+        Self::op_toast_with_queue(progress, verb, None, cx)
+    }
+
+    fn op_toast_with_queue<V: 'static>(
+        progress: &Arc<crate::shell::OpProgress>,
+        verb: &'static str,
+        queue: Option<(usize, usize)>,
+        cx: &mut Context<V>,
+    ) -> AnyElement {
         use std::sync::atomic::Ordering;
         let done = progress.done.load(Ordering::Relaxed);
         let total = progress.work_total.load(Ordering::Relaxed);
@@ -151,15 +160,30 @@ impl Explorer {
         let job = crate::op_center::OpCenter::jobs(cx)
             .iter()
             .find(|job| Arc::ptr_eq(&job.progress, progress))
-            .map(|job| (job.detail(), job.fraction()));
-        if let Some((detail, fraction)) = job.filter(|_| !cancelling) {
+            .map(|job| {
+                (
+                    job.transfer_detail(queue).unwrap_or_else(|| {
+                        t!("toast.op_detail", op = op, detail = job.detail()).into_owned()
+                    }),
+                    job.fraction(),
+                    job.queued(),
+                )
+            });
+        if let Some((detail, fraction, queued)) = job.filter(|_| !cancelling) {
             let cancel = Arc::clone(progress);
             return toast(
                 "toast-ops",
                 crate::op_center::op_icon(verb),
-                t!("toast.op_detail", op = op, detail = detail).into_owned(),
+                detail,
                 Tone::Normal,
-                fraction.map_or(Progress::Indeterminate, Progress::Fraction),
+                fraction.map_or(
+                    if queued {
+                        Progress::Fraction(0.)
+                    } else {
+                        Progress::Indeterminate
+                    },
+                    Progress::Fraction,
+                ),
                 vec![(
                     t!("toast.cancel"),
                     Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -309,13 +333,14 @@ impl Explorer {
                 .collect();
         if self.running.count() > 0 {
             // A card's own run shows on its card, and a dialog's in the dialog.
+            let active = self.running.toast_progress();
             let own_card = self.admin_dialog_waiting()
-                || self.running.progress.as_ref().is_some_and(|(progress, _)| {
+                || active.is_some_and(|(progress, _, _)| {
                     admin.iter().any(|(_, _, p, _)| Arc::ptr_eq(p, progress))
                 });
             if !own_card && ToastDelays::shown(cx, view, OPS_TOAST) {
-                if let Some((progress, verb)) = &self.running.progress {
-                    toasts.push(Self::op_toast(progress, verb, cx));
+                if let Some((progress, verb, queue)) = active {
+                    toasts.push(Self::op_toast_with_queue(progress, verb, queue, cx));
                 } else {
                     toasts.push(toast(
                         "toast-ops",
@@ -422,13 +447,20 @@ impl Explorer {
         Some(
             div()
                 .absolute()
+                .left(theme::s_16())
                 .right(theme::s_16())
                 .bottom(theme::s_16())
-                .w(crate::theme::scaled_px(360.))
                 .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .children(toasts)
+                .justify_end()
+                .child(
+                    div()
+                        .w(theme::scaled_px(360.))
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_8())
+                        .children(toasts),
+                )
                 .into_any_element(),
         )
     }
@@ -933,8 +965,6 @@ fn toast_body(
             glyph.size(theme::icon()).flex_none(),
             text,
             actions,
-            // Progress text changes as the job runs: its Cancel stays beside it rather than
-            // jumping between lines whenever the text gets a little longer or shorter.
             matches!(progress, Progress::None),
             keys,
         ))
@@ -973,9 +1003,8 @@ const TOAST_LINES: usize = 6;
 /// A toast's icon and message, then its buttons. Like a WinUI InfoBar, the buttons sit beside a
 /// message that fits on one line next to them ("Copied", Close) and, when `wrap` is set and it
 /// doesn't, move to a line of their own below it, right-aligned, so the message gets the toast's
-/// whole width instead of a narrow column beside them. Without `wrap` (progress) the message stays
-/// on one line, ending in "…" when it is too long, so the icon, the text and Cancel stay lined
-/// up on its middle (the operation center shows the whole line).
+/// whole width instead of a narrow column beside them. File operation progress wraps without a
+/// line limit, with Cancel below if the metrics do not fit beside it.
 fn toast_row(
     id: &'static str,
     glyph: impl IntoElement,
@@ -1007,7 +1036,12 @@ fn toast_row(
         .items_center()
         .gap_x(theme::s_8())
         .gap_y(theme::s_4());
-    let row = if wrap { row.flex_wrap() } else { row };
+    let operation = id == "toast-ops";
+    let row = if wrap || operation {
+        row.flex_wrap()
+    } else {
+        row
+    };
     row.child(
         // Grows from the message's own width (not `flex_1`'s zero basis), so a message too wide
         // to sit beside the buttons pushes them to the next line.
@@ -1020,7 +1054,9 @@ fn toast_row(
             .child(glyph)
             .child({
                 let message = div().debug_selector(move || format!("{id}-text")).min_w_0();
-                let message = if wrap {
+                let message = if operation {
+                    message.whitespace_normal()
+                } else if wrap {
                     message.line_clamp(TOAST_LINES).text_ellipsis()
                 } else {
                     message.truncate()

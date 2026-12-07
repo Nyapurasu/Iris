@@ -59,13 +59,20 @@ fn apply_window_theme(window: &mut Window, launcher: bool, cx: &mut App) {
     theme::set_dark_gray(look.dark_shade == crate::settings::DarkShade::Gray);
     theme::set_sidebar_collapsed(look.sidebar_is_collapsed());
     theme::set_accent(accent);
-    theme::set_tint(match look.tint {
-        crate::settings::Tint::None | crate::settings::Tint::Paper => None,
-        crate::settings::Tint::Accent => Some(accent.unwrap_or(theme::IRIS_ACCENT)),
-        crate::settings::Tint::Color(color) => Some(color),
-    });
+    theme::set_tint(
+        match look.tint {
+            crate::settings::Tint::None | crate::settings::Tint::Paper => None,
+            crate::settings::Tint::Accent => Some(accent.unwrap_or(theme::IRIS_ACCENT)),
+            crate::settings::Tint::Color(color) => Some(color),
+        },
+        look.tint_strength,
+    );
     // The sidebar and top bar in the file list's color (#576).
-    theme::set_frame_paper(look.tint == crate::settings::Tint::Paper);
+    theme::set_frame_paper(if look.tint == crate::settings::Tint::Paper {
+        look.tint_strength
+    } else {
+        0
+    });
     crate::prefs::apply(&look, cx);
     theme::set_font(&look.font);
     theme::set_scale(look.ui_scale);

@@ -432,7 +432,7 @@ impl Render for Properties {
                 .gap(theme::s_12())
                 .child(hero)
                 .child(grid)
-                .into_any_element()
+                .map(|d| crate::motion::appear_in_place(d, "properties-content-enter"))
         } else {
             estimate += 120.;
             div()

@@ -327,7 +327,7 @@ impl Sidebar {
         let group = SharedString::from(format!("tab-{ix}"));
         let titles = tab.titles.clone();
         let close_button = self.tab_close_button(ix);
-        let horizontal = Workspace::horizontal_tabs(cx);
+        let horizontal = !self.props.vertical;
         // Tabs on top: the close button sits over the end of the tab and takes its room from the
         // title only where it shows (the active tab, the one under the pointer), so the other
         // titles keep it (#533). The title doesn't move, its end is cut sooner.
@@ -394,7 +394,7 @@ impl Sidebar {
                         .rounded(theme::r_8())
                         .with_animation(
                             ("tab-flash", serial as usize),
-                            crate::motion::transition(crate::motion::FLASH),
+                            crate::motion::transition(crate::motion::FLASH).with_easing(crate::motion::ease_out_soft),
                             |el, t| el.bg(theme::blend(theme::signal_wash(), theme::clear(), t)),
                         ),
                 )

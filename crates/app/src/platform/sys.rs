@@ -37,11 +37,17 @@ pub(crate) use super::windows::{system_display_locale, text_locale, ui_locale, u
 // System UI preferences
 #[cfg(windows)]
 pub(crate) use super::windows::menu::keyboard_cues_always;
+#[cfg(all(windows, not(test)))]
+pub(crate) use super::windows::system_item_checkboxes;
 #[cfg(windows)]
 pub(crate) use super::windows::{
     double_click_time, mouse_hover_time, pointer_is_touch_or_pen, refresh_ui_settings,
     set_dark_frame, supports_mica, sync_ui_settings, system_accent,
 };
+#[cfg(any(not(windows), test))]
+pub(crate) fn system_item_checkboxes() -> bool {
+    false
+}
 
 // Iris's own windows
 // Requests other programs send to one of Iris's windows (Windows: `WM_COPYDATA`), answered with
@@ -174,7 +180,7 @@ pub(crate) use super::windows::process::{in_helper_job, process_alive};
 // Thumbnails made in this process (`thumb_host.rs` runs these in its helper process): a video's,
 // as the system's file manager shows it, and a PDF page. Test builds fake what the host makes.
 #[cfg(all(windows, not(test)))]
-pub(crate) use super::windows::icons::video_thumbnail as make_video_thumbnail;
+pub(crate) use super::windows::icons::shell_thumbnail as make_shell_thumbnail;
 #[cfg(all(windows, not(test)))]
 pub(crate) use super::windows::pdf::render_page as render_pdf_page;
 // A video's or audio file's details (frame size, length, bitrate) from the system's property

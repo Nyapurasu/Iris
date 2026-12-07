@@ -61,6 +61,39 @@ fn journal_catches_up_on_changes_made_while_closed() {
 }
 
 #[test]
+fn only_live_journal_changes_count_toward_folder_activity() {
+    let (_, cache, _tmp) = temp_cache("folder-activity");
+    let folder = Path::new(r"C:\work");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        folder,
+        vec![Entry::new("report.txt", EntryKind::File, 1, None, 0)],
+    );
+    let journal = FakeJournal::new(7);
+    {
+        let service = IndexService::start(Arc::<FakeFs>::clone(&fs), journal_opts(&cache, &journal), || {});
+        wait("built and following", || {
+            ready(&service) && service.status().live
+        });
+    }
+    let path = folder.join("report.txt");
+    for _ in 0..201 {
+        journal.push(&path, false);
+    }
+    let activity = Arc::new(FolderActivity::default());
+    let mut opts = journal_opts(&cache, &journal);
+    opts.folder_activity = Some(Arc::clone(&activity));
+    let service = IndexService::start(fs, opts, || {});
+    wait("backlog replayed", || service.status().live);
+    assert!(activity.frequent().is_empty());
+    for _ in 0..201 {
+        journal.push(&path, false);
+    }
+    assert_eq!(activity.frequent(), [(folder.to_owned(), 201)]);
+    assert_eq!(found(&service, "report"), [path.display().to_string()]);
+}
+
+#[test]
 fn journal_gaps_trigger_a_rebuild() {
     let (_, cache, _tmp) = temp_cache("gap");
     let fs = FakeFs::new();

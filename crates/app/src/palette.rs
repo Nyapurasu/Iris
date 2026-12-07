@@ -318,7 +318,7 @@ impl LocationPalette {
             .cursor_pointer()
             // The panel owns the keyboard, so the highlighted row looks like a focused list's
             // selection: the accent wash.
-            .when(on, |d| d.bg(theme::list_selection(true)))
+            .relative().child(crate::motion::selection_mark(on, div().rounded(theme::r_8()).bg(theme::list_selection(true))))
             .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
             .child(icon)
             .child(

@@ -542,9 +542,7 @@ fn app_main(mut args: Args) {
             #[cfg(feature = "plugins")]
             plugins::install(&store, &services, resident, cx);
         }
-        // Auto-update: delete the old binary left from last time; check a bit after startup so it
-        // doesn't compete, then every hour while Iris keeps running (it can stay in the
-        // notification area for days). `auto_check` skips a tick that comes too soon after a check.
+        // Auto-update: clean up the old binary and check once when this process starts.
         // A download that is waiting (from before Windows restarted) waits again; with
         // automatic updates on it goes in when Iris quits (`update_quiet.rs`).
         if bench.is_none() {
@@ -571,18 +569,13 @@ fn app_main(mut args: Args) {
                 .detach();
             }
             cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_secs(15))
-                    .await;
-                if let Ok(Some(file)) = pending_rx.recv_async().await {
-                    cx.update(|cx| update_quiet::restore(file, cx));
-                }
-                loop {
-                    cx.update(update::auto_check);
-                    cx.background_executor()
-                        .timer(Duration::from_secs(3600))
-                        .await;
-                }
+                let pending = pending_rx.recv_async().await.ok().flatten();
+                cx.update(move |cx| {
+                    if let Some(file) = pending {
+                        update_quiet::restore(file, cx);
+                    }
+                    update::check_at_startup(cx);
+                });
             })
             .detach();
         }

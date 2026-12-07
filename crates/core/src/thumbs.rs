@@ -170,6 +170,7 @@ pub fn design_thumbnail(
         crate::filetype::DesignFile::Illustrator => {
             crate::design::xmp_thumbnail(&fs.read_head(path, DESIGN_HEAD).ok()?)?
         }
+        crate::filetype::DesignFile::Epub => crate::epub::epub_cover(fs.open(path).ok()?)?,
     };
     embedded_thumbnail(&embedded, max_side)
 }

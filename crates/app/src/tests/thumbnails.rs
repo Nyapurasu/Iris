@@ -226,7 +226,7 @@ fn grid_view_tells_ts_recordings_from_typescript(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\rec703"));
 
     cx.simulate_keystrokes("ctrl-shift-2");
-    let expected = vec![(PathBuf::from(r"C:\rec703\tv.ts"), MediaKind::Video)];
+    let expected = vec![(PathBuf::from(r"C:\rec703\tv.ts"), MediaKind::ShellThumbnail)];
     let deadline = Instant::now() + Duration::from_secs(20);
     while loaded_media(&view, cx) != expected {
         assert!(
@@ -265,8 +265,14 @@ fn grid_view_shows_office_thumbnails(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("ctrl-shift-2");
     let expected = vec![
-        (PathBuf::from(r"C:\docs\budget.xlsx"), MediaKind::Video),
-        (PathBuf::from(r"C:\docs\report.docx"), MediaKind::Video),
+        (
+            PathBuf::from(r"C:\docs\budget.xlsx"),
+            MediaKind::ShellThumbnail,
+        ),
+        (
+            PathBuf::from(r"C:\docs\report.docx"),
+            MediaKind::ShellThumbnail,
+        ),
     ];
     let deadline = Instant::now() + Duration::from_secs(20);
     while loaded_media(&view, cx) != expected || shell.video_thumbs.lock().len() < 3 {
@@ -293,6 +299,207 @@ fn grid_view_shows_office_thumbnails(cx: &mut TestAppContext) {
     );
 }
 
+/// The large grid reads registered thumbnails, falls back to the embedded slide image,
+/// and requests folder contents without touching online-only folders.
+#[gpui::test]
+fn large_grid_shows_shell_and_folder_previews(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir = Path::new(r"C:\thumb-previews");
+    fs.insert_dir(
+        dir.to_str().unwrap(),
+        vec![
+            Entry::new("Photos", EntryKind::Dir, 0, None, 0),
+            Entry::new("Empty", EntryKind::Dir, 0, None, 0),
+            Entry::new("Online", EntryKind::Dir, 0, None, 0x40_0000),
+            file("deck.ppt", 100),
+            file("broken.pptx", 100),
+            file("chart.opju", 100),
+            file("registered.custompreview", 100),
+            file("also.custompreview", 100),
+            file("plain.unknownformat", 100),
+            file("poster.psd", 100),
+        ],
+    );
+    let photos = dir.join("Photos");
+    fs.insert_dir(&photos, vec![file("old.jpg", 100)]);
+    let thumbnail = jpeg_bytes(128, 96);
+    let deck = iris_core::office::fixtures::pptx(&[("Title", &[])], Some(&thumbnail));
+    fs.set_content(dir.join("broken.pptx").to_str().unwrap(), deck);
+    fs.set_content(
+        dir.join("poster.psd").to_str().unwrap(),
+        b"no embedded preview".to_vec(),
+    );
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(
+        cx,
+        Arc::clone(&fs),
+        Arc::clone(&shell),
+        dir.to_str().unwrap(),
+    );
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+
+    cx.simulate_keystrokes("ctrl-shift-3");
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| v.icons.size),
+        crate::explorer::IconSize::MEDIUM
+    );
+    assert!(shell.folder_thumbs.lock().is_empty());
+
+    cx.simulate_keystrokes("ctrl-shift-2");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let loaded = loaded_media(&view, cx);
+        let preview = [
+            ("Photos", MediaKind::FolderPreview),
+            ("deck.ppt", MediaKind::ShellThumbnail),
+            ("broken.pptx", MediaKind::ShellThumbnail),
+            ("chart.opju", MediaKind::RegisteredThumbnail),
+            ("registered.custompreview", MediaKind::RegisteredThumbnail),
+            ("also.custompreview", MediaKind::RegisteredThumbnail),
+            ("poster.psd", MediaKind::RegisteredThumbnail),
+        ];
+        if preview
+            .iter()
+            .all(|(name, kind)| loaded.contains(&(dir.join(name), *kind)))
+        {
+            assert!(!loaded.contains(&(dir.join("Empty"), MediaKind::FolderPreview)));
+            assert!(!shell.folder_thumbs.lock().contains(&dir.join("Online")));
+            assert!(
+                !shell
+                    .video_thumbs
+                    .lock()
+                    .contains(&dir.join("plain.unknownformat"))
+            );
+            assert_eq!(
+                shell
+                    .thumbnail_handler_queries
+                    .lock()
+                    .iter()
+                    .filter(|ext| *ext == "custompreview")
+                    .count(),
+                1
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing previews: {loaded:?}");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    view.update(cx, |v, cx| v.navigate(photos.clone(), NavKind::New, cx));
+    wait_until(cx, &view, "open folder", loaded(photos.to_str().unwrap()));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while fs.watcher_count(&photos) == 0 {
+        assert!(Instant::now() < deadline, "folder watcher did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs.add_file(&photos, "new.jpg", 100);
+    fs.emit_changed(&photos, &["new.jpg"]);
+    wait_until(cx, &view, "folder contents changed", |v| {
+        names(v).len() == 2
+    });
+    cx.simulate_keystrokes("alt-left");
+    wait_until(cx, &view, "return to parent", loaded(dir.to_str().unwrap()));
+    cx.simulate_keystrokes("ctrl-shift-2");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shell
+        .folder_thumbs
+        .lock()
+        .iter()
+        .filter(|path| **path == photos)
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < deadline, "folder preview did not refresh");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A rapid jump withdraws the previous page's requests and waits for the new page to settle.
+#[gpui::test]
+fn registered_grid_previews_follow_the_settled_viewport(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let path = r"C:\preview-scroll";
+    let dir = Path::new(path);
+    let count = 10_000;
+    fs.insert_dir(
+        dir,
+        (0..count)
+            .map(|i| file(&format!("{i:05}.custompreview"), 100))
+            .collect(),
+    );
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), path);
+    wait_until(cx, &view, "load", loaded(path));
+    cx.simulate_keystrokes("ctrl-shift-2");
+    let at_top = dir.join("00000.custompreview");
+    let at_end = dir.join("09999.custompreview");
+    let wait_for = |cx: &mut VisualTestContext, expected: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if loaded_media(&view, cx)
+                .contains(&(expected.to_path_buf(), MediaKind::RegisteredThumbnail))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing {expected:?}");
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(cx, &at_top);
+    assert!(shell.video_thumbs.lock().len() < 100);
+
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert!(
+        !shell.video_thumbs.lock().contains(&at_end),
+        "defer work during the jump"
+    );
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    assert!(
+        !shell.video_thumbs.lock().contains(&at_end),
+        "hidden window takes no new work"
+    );
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    wait_for(cx, &at_end);
+    assert!(
+        shell.video_thumbs.lock().len() < 200,
+        "only the two visible pages"
+    );
+    assert!(
+        !shell
+            .video_thumbs
+            .lock()
+            .contains(&dir.join("05000.custompreview"))
+    );
+
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(150));
+    wait_for(cx, &at_top);
+    assert_eq!(
+        shell.thumbnail_handler_queries.lock().as_slice(),
+        ["custompreview"]
+    );
+    assert_eq!(
+        shell
+            .video_thumbs
+            .lock()
+            .iter()
+            .filter(|path| **path == at_top)
+            .count(),
+        1
+    );
+}
+
 /// Grid view: videos get a frame from the shell (asked off the UI thread), shown like a photo. A
 /// video without one keeps its type icon and isn't asked again when it scrolls back into view.
 #[gpui::test]
@@ -314,8 +521,14 @@ fn grid_view_shows_video_frames(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("ctrl-shift-2");
     let expected = vec![
-        (PathBuf::from(r"C:\clips\holiday.mkv"), MediaKind::Video),
-        (PathBuf::from(r"C:\clips\trip.mp4"), MediaKind::Video),
+        (
+            PathBuf::from(r"C:\clips\holiday.mkv"),
+            MediaKind::ShellThumbnail,
+        ),
+        (
+            PathBuf::from(r"C:\clips\trip.mp4"),
+            MediaKind::ShellThumbnail,
+        ),
     ];
     let deadline = Instant::now() + Duration::from_secs(20);
     while loaded_media(&view, cx) != expected
@@ -569,8 +782,14 @@ fn songs_show_their_cover_and_videos_a_play_mark(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("ctrl-shift-1");
     let expected = vec![
-        (PathBuf::from(r"C:\music449\song.mp3"), MediaKind::Video),
-        (PathBuf::from(r"C:\music449\trip.mp4"), MediaKind::Video),
+        (
+            PathBuf::from(r"C:\music449\song.mp3"),
+            MediaKind::ShellThumbnail,
+        ),
+        (
+            PathBuf::from(r"C:\music449\trip.mp4"),
+            MediaKind::ShellThumbnail,
+        ),
     ];
     let deadline = Instant::now() + Duration::from_secs(20);
     while loaded_media(&view, cx) != expected

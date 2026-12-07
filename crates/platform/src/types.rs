@@ -715,6 +715,14 @@ pub struct RecycledItem {
 /// Written by the background thread, read by the UI thread.
 #[derive(Default)]
 pub struct OpProgress {
+    /// Original selected names, supplied as soon as a copy or move is known.
+    pub transfer_items: std::sync::OnceLock<std::sync::Arc<[String]>>,
+    /// Transfer roots left after resolving name conflicts.
+    pub transfer_selected: std::sync::atomic::AtomicU64,
+    /// Exact file count when the engine scans a tree before copying.
+    pub transfer_total: std::sync::atomic::AtomicU64,
+    /// Files processed by the engine that supplied `transfer_total`.
+    pub transfer_done: std::sync::atomic::AtomicU64,
     /// Optional item tracking, enabled by callers that need exact per-item outcomes.
     pub item_results: std::sync::OnceLock<parking_lot::Mutex<Vec<FileItemResult>>>,
     /// Cancel requested; stops before the next item starts.

@@ -703,7 +703,7 @@ impl Explorer {
 
     /// Items inside collapsed sections, in order. Empty when nothing is collapsed or the list
     /// isn't grouped.
-    fn hidden_items(&self) -> Vec<Range<usize>> {
+    pub(super) fn hidden_items(&self) -> Vec<Range<usize>> {
         if self.sections.collapsed.is_empty() {
             return Vec::new();
         }

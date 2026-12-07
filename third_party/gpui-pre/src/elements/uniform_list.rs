@@ -41,6 +41,7 @@ where
     UniformList {
         item_count,
         item_to_measure_index: 0,
+        fixed_item_size: None,
         render_items: Box::new(render_range),
         decorations: Vec::new(),
         interactivity: Interactivity {
@@ -58,6 +59,7 @@ where
 pub struct UniformList {
     item_count: usize,
     item_to_measure_index: usize,
+    fixed_item_size: Option<Size<Pixels>>,
     render_items: Box<
         dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>,
     >,
@@ -650,6 +652,12 @@ impl UniformList {
         self
     }
 
+    /// Supplies a known item size so layout need not render an off-screen item to measure it.
+    pub fn with_fixed_item_size(mut self, size: Size<Pixels>) -> Self {
+        self.fixed_item_size = Some(size);
+        self
+    }
+
     fn measure_item(
         &self,
         list_width: Option<Pixels>,
@@ -660,6 +668,9 @@ impl UniformList {
             return Size::default();
         }
 
+        if let Some(size) = self.fixed_item_size {
+            return size;
+        }
         let item_ix = cmp::min(self.item_to_measure_index, self.item_count - 1);
         let mut items = (self.render_items)(item_ix..item_ix + 1, window, cx);
         let Some(mut item_to_measure) = items.pop() else {

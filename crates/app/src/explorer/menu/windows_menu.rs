@@ -1,6 +1,7 @@
 //! The Windows menu under "Show more options": asked for from the menu host as the menu opens,
 //! put in place when it comes, its commands pinned to the top, and its items run.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,7 +15,21 @@ use super::{
 use crate::explorer::{AppEvent, Explorer, spawn_thread};
 use crate::media::MenuIcon;
 use crate::settings::SettingsStore;
-use crate::shell::{ShellMenu, ShellMenuEntry};
+use crate::shell::{MenuHandler, ShellMenu, ShellMenuEntry};
+
+/// Windows Terminal's "Open in Terminal" (its packaged command's class id): the same as Iris's
+/// own row (#735).
+const WINDOWS_TERMINAL: &str = "{9F156763-7844-4DC4-B2B1-901F640F5155}";
+
+fn has_iris_terminal(entries: &[MenuEntry]) -> bool {
+    entries.iter().any(
+        |entry| matches!(entry, MenuEntry::Item(item) if item.command == MenuCommand::OpenTerminal),
+    )
+}
+
+fn is_system_terminal(entry: &MenuEntry) -> bool {
+    matches!(entry, MenuEntry::Item(item) if item.verb.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(WINDOWS_TERMINAL)))
+}
 
 impl ContextMenu {
     /// Places pinned Windows commands directly above "Show more options", in pin order, skipping
@@ -37,9 +52,12 @@ impl ContextMenu {
         let Some((label, targets)) = &self.send_to else {
             return;
         };
-        let Some(MenuEntry::Submenu { children, .. }) =
-            self.shell_slot.and_then(|ix| self.entries.get_mut(ix))
-        else {
+        let Some(children) = shell_rows_mut(
+            self.expanded,
+            self.shell_slot,
+            &mut self.entries,
+            &mut self.source,
+        ) else {
             return;
         };
         for entry in children.iter_mut() {
@@ -57,14 +75,196 @@ impl ContextMenu {
         }
     }
 
+    /// The Windows menu's rows as read: the ones under "More options", or with the items
+    /// expanded into the main menu, the copy kept aside that its rows are drawn from.
+    pub(super) fn shell_children(&self) -> Option<&Vec<MenuEntry>> {
+        let slot = self.shell_slot?;
+        if self.expanded {
+            return Some(&self.source);
+        }
+        match self.entries.get(slot) {
+            Some(MenuEntry::Submenu { children, .. }) => Some(children),
+            _ => None,
+        }
+    }
+
+    /// [`Self::shell_children`], to change.
+    pub(super) fn shell_children_mut(&mut self) -> Option<&mut Vec<MenuEntry>> {
+        shell_rows_mut(
+            self.expanded,
+            self.shell_slot,
+            &mut self.entries,
+            &mut self.source,
+        )
+    }
+
+    /// Puts the Windows menu's items into the main menu in place of the "More options" row: empty
+    /// rows hold their place (`rows` of them, as many as last time) until they are read. Called
+    /// once, as the menu is made, with its request already asked for.
+    pub(super) fn expand(&mut self, rows: usize, tip: bool) {
+        let Some(slot) = self.shell_slot else {
+            return;
+        };
+        self.expanded = true;
+        self.loading_rows = rows.max(1);
+        self.pin_tip = tip;
+        // The one row of the submenu stands for the whole block until the block is built.
+        self.entries[slot] = placeholder(String::new());
+        self.inline_len = 1;
+        self.refresh_inline();
+    }
+
+    /// The kind of target, for how many rows its items had last time.
+    pub(super) fn target_kind(&self) -> &'static str {
+        if self.targets.is_empty() {
+            "background"
+        } else if self.targets.iter().all(|(_, is_dir)| *is_dir) {
+            "folder"
+        } else {
+            "file"
+        }
+    }
+
+    /// While expanded: how many rows of the main menu the items take, separators aside.
+    pub(super) fn inline_count(&self) -> usize {
+        let Some(slot) = self.shell_slot else {
+            return 0;
+        };
+        self.entries
+            .iter()
+            .skip(slot)
+            .take(self.inline_len)
+            .filter(|e| !matches!(e, MenuEntry::Separator))
+            .count()
+    }
+
+    /// What the block of the items in the main menu holds now: empty rows while they are read,
+    /// then the rows of `source` without the ones pinned to the top.
+    fn inline_rows(&self) -> Vec<MenuEntry> {
+        if self.shell_request.is_some() {
+            return (0..self.loading_rows)
+                .map(|ix| {
+                    placeholder(if ix == 0 {
+                        t!("menu.reading_others").into_owned()
+                    } else {
+                        String::new()
+                    })
+                })
+                .collect();
+        }
+        let mut rows: Vec<MenuEntry> = Vec::new();
+        for entry in &self.source {
+            if entry_pin(entry).is_some_and(|key| self.pinned_keys.iter().any(|k| k == key)) {
+                continue;
+            }
+            // No leading line, and no two in a row.
+            if matches!(entry, MenuEntry::Separator)
+                && rows
+                    .last()
+                    .is_none_or(|r| matches!(r, MenuEntry::Separator))
+            {
+                continue;
+            }
+            rows.push(entry.clone());
+        }
+        if matches!(rows.last(), Some(MenuEntry::Separator)) {
+            rows.pop();
+        }
+        if rows.is_empty() && !self.source.is_empty() {
+            rows.push(placeholder(t!("menu.no_more_options")));
+        }
+        rows
+    }
+
+    /// While expanded: makes the block of the items in the main menu follow `source` (they came
+    /// in, a submenu filled, a pin changed). Open submenus and the highlight stay on their rows
+    /// (by name), and the rows below move with the block.
+    pub(super) fn refresh_inline(&mut self) {
+        if !self.expanded {
+            return;
+        }
+        let Some(slot) = self.shell_slot else {
+            return;
+        };
+        let mut rows = self.inline_rows();
+        let old_len = self.inline_len;
+        let old_end = (slot + old_len).min(self.entries.len());
+        // Two rows of a menu never share an access key: the items give up the ones Iris's rows
+        // have, as rows added to a menu do (`access::add_rows`).
+        let taken: Vec<char> = self.entries[..slot]
+            .iter()
+            .chain(&self.entries[old_end..])
+            .filter_map(access_key)
+            .collect();
+        for row in &mut rows {
+            if access_key(row).is_some_and(|key| taken.contains(&key)) {
+                match row {
+                    MenuEntry::Item(item) => item.access = None,
+                    MenuEntry::Submenu { access, .. } => *access = None,
+                    MenuEntry::Actions(_) | MenuEntry::Separator => {}
+                }
+            }
+        }
+        let name = |e: &MenuEntry| match e {
+            MenuEntry::Item(i) => i.label.to_string(),
+            MenuEntry::Submenu { label, .. } => label.to_string(),
+            MenuEntry::Actions(_) | MenuEntry::Separator => String::new(),
+        };
+        let before: Vec<String> = self.entries[slot..old_end].iter().map(name).collect();
+        let after: Vec<String> = rows.iter().map(name).collect();
+        let new_len = rows.len();
+        self.entries.splice(slot..old_end, rows);
+        self.inline_len = new_len;
+        // Where a row now is; `None` for one that went away.
+        let shift = |ix: usize| {
+            if ix < slot {
+                Some(ix)
+            } else if ix >= old_end {
+                Some(ix + new_len - (old_end - slot))
+            } else {
+                let key = before.get(ix - slot).filter(|k| !k.is_empty())?;
+                after.iter().position(|k| k == key).map(|at| slot + at)
+            }
+        };
+        if let Some(&first) = self.open.first() {
+            if let Some(first) = shift(first) {
+                self.open[0] = first;
+            } else {
+                self.open.clear();
+                self.highlighted = None;
+            }
+        } else {
+            self.highlighted = self.highlighted.and_then(shift);
+        }
+    }
+
+    /// Where the row named `label` of the items is in the main menu (expanded).
+    pub(super) fn inline_position(&self, label: &str) -> Option<usize> {
+        let slot = self.shell_slot?;
+        self.entries
+            .iter()
+            .enumerate()
+            .skip(slot)
+            .take(self.inline_len)
+            .find_map(|(ix, e)| match e {
+                MenuEntry::Item(i) if &*i.label == label => Some(ix),
+                MenuEntry::Submenu { label: l, .. } if &**l == label => Some(ix),
+                _ => None,
+            })
+    }
+
     pub(super) fn sync_pinned(&mut self, pinned: &[String]) {
         let Some(slot) = self.shell_slot else {
             return;
         };
         let start = slot - self.pinned_rows;
         let whole_in = self.shell_session.is_some() && !self.whole_partial;
+        let own_terminal = has_iris_terminal(&self.entries);
         let mut found: Vec<MenuEntry> = Vec::new();
-        if let Some(MenuEntry::Submenu { children, .. }) = self.entries.get(slot) {
+        if self.expanded {
+            self.pinned_keys = pinned.to_vec();
+        }
+        if let Some(children) = self.shell_children() {
             // From the whole Windows menu once it's in, until then from the sources read on
             // their own, and for the ones known to be coming, their row ahead of them. A pinned
             // submenu comes whole, its rows filled the same way as under "More options" (#88).
@@ -74,6 +274,9 @@ impl ContextMenu {
                         .iter()
                         .find_map(|(_, entries)| find_pinned(entries, key))
                 }) {
+                    if own_terminal && is_system_terminal(entry) {
+                        continue;
+                    }
                     remember_pin(key, entry);
                     found.push(entry.clone());
                 } else if !whole_in
@@ -133,6 +336,7 @@ impl ContextMenu {
         {
             self.highlighted = self.level(1).iter().position(MenuEntry::selectable);
         }
+        self.refresh_inline();
     }
 }
 
@@ -151,7 +355,8 @@ impl Explorer {
         self.context_menu.open = Some(menu);
     }
 
-    /// Requests the menu for the selected items, or the folder background menu for empty space.
+    /// Requests the menu for the selected items, or the folder background menu for empty space,
+    /// and beside it the packaged apps' commands for them (#809).
     pub(super) fn request_shell_menu(&self, menu: &mut ContextMenu) {
         let Some((paths, background)) = self.menu_paths(menu) else {
             return;
@@ -159,11 +364,18 @@ impl Explorer {
         let extended = menu.extended;
         let request = next_request();
         menu.shell_request = Some(request);
+        self.request_packaged(&paths, background, extended, request);
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("more-options", move || {
             let started = Instant::now();
             let result = shell.shell_menu(&paths, background, extended);
+            // What is blocked for File Explorer stays out here too (#731).
+            let result = result.map(|mut whole| {
+                let blocked = shell.blocked_shell_extensions();
+                whole.entries = without_blocked(whole.entries, &blocked);
+                whole
+            });
             // What a slow menu was waiting on can be named from the log (#278).
             if let Ok(menu) = &result {
                 let names: Vec<&str> = menu.filling.iter().map(|(_, l)| l.as_str()).collect();
@@ -207,7 +419,9 @@ impl Explorer {
         };
         menu.shell_request = None;
         menu.whole_request = Some(request);
-        let hint = !SettingsStore::global(cx).read(cx).settings.pin_hint_seen;
+        // Expanded into the main menu there is no "More options" to end with it: the strip at
+        // the top says it instead.
+        let hint = !menu.expanded && !SettingsStore::global(cx).read(cx).settings.pin_hint_seen;
         let mut filling = Vec::new();
         let children = match result {
             Ok(shell_menu) => {
@@ -233,11 +447,10 @@ impl Explorer {
             }
             Err(e) => vec![error_line(t!("menu.load_failed", error = e))],
         };
-        if let Some(MenuEntry::Submenu { children: c, .. }) =
-            menu.shell_slot.and_then(|ix| menu.entries.get_mut(ix))
-        {
+        if let Some(c) = menu.shell_children_mut() {
             *c = children;
         }
+        menu.add_packaged();
         menu.apply_send_to();
         let pinned = SettingsStore::global(cx)
             .read(cx)
@@ -246,6 +459,13 @@ impl Explorer {
             .clone();
         menu.sync_pinned(&pinned);
         let slot = menu.shell_slot;
+        // What the items came to, for the empty rows that hold their place next time.
+        let learned = menu
+            .expanded
+            .then(|| (menu.target_kind(), menu.inline_count()));
+        if let Some((kind, count)) = learned {
+            remember_rows(kind, count, cx);
+        }
         self.run_pending_pin(cx);
         let Some(menu) = self.context_menu.open.as_mut() else {
             return;
@@ -253,7 +473,8 @@ impl Explorer {
         // Keyboard already entered "Show more options" while it held only the disabled "Loading..."
         // row:
         // select the first item.
-        if menu.open.len() == 1
+        if !menu.expanded
+            && menu.open.len() == 1
             && menu.open.first() == slot.as_ref()
             && menu.highlighted.is_none()
             && menu.keyboard
@@ -371,27 +592,56 @@ impl Explorer {
     }
 }
 
+/// The access key of a row, lowercase.
+fn access_key(entry: &MenuEntry) -> Option<char> {
+    match entry {
+        MenuEntry::Item(row) => row.access.map(|a| a.key.to_ascii_lowercase()),
+        MenuEntry::Submenu { access, .. } => access.map(|a| a.key.to_ascii_lowercase()),
+        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+    }
+}
+
+/// The rows of the Windows menu, to change, from the fields of a menu: the submenu at `slot`, or
+/// `source` when expanded.
+pub(super) fn shell_rows_mut<'a>(
+    expanded: bool,
+    slot: Option<usize>,
+    entries: &'a mut [MenuEntry],
+    source: &'a mut Vec<MenuEntry>,
+) -> Option<&'a mut Vec<MenuEntry>> {
+    let slot = slot?;
+    if expanded {
+        return Some(source);
+    }
+    match entries.get_mut(slot) {
+        Some(MenuEntry::Submenu { children, .. }) => Some(children),
+        _ => None,
+    }
+}
+
+/// Remembers how many rows the expanded items had for this kind of target, if that changed.
+fn remember_rows(kind: &'static str, count: usize, cx: &mut Context<Explorer>) {
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    let store = SettingsStore::global(cx);
+    if store.read(cx).settings.more_options_rows.get(kind) == Some(&count) {
+        return;
+    }
+    store.update(cx, |store, cx| {
+        store.update(
+            |s| {
+                s.more_options_rows.insert(kind.to_owned(), count);
+            },
+            cx,
+        );
+    });
+}
+
 /// Windows menu items that only File Explorer itself may run: from any other program Windows
 /// answers "access denied" (#344). Files hides them too.
 const EXPLORER_ONLY_VERBS: &[&str] = &["pintostartscreen", "unpinfromstartscreen"];
 
-/// Standard OS-localized titles Windows uses for its `NewMenu` submenu.
-const WINDOWS_NEW_LABELS: &[&str] = &[
-    "New",
-    "新建",
-    "新增",
-    "Neu",
-    "Nuevo",
-    "Novo",
-    "新規作成",
-    "Nouveau",
-    "새로 만들기",
-    "Создать",
-    "Nuovo",
-    "Nieuw",
-    "Nowy",
-    "Yeni",
-];
+/// Windows titles in languages outside Iris's translation catalog.
+const WINDOWS_NEW_LABELS: &[&str] = &["Nuovo", "Nieuw", "Nowy", "Yeni"];
 
 /// Whether `label` is Windows' native "New" submenu (matched against Iris's current UI translation
 /// or Windows' standard localized titles).
@@ -404,6 +654,11 @@ fn is_windows_new_submenu(label: &str) -> bool {
     WINDOWS_NEW_LABELS
         .iter()
         .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
+        || [
+            "en", "zh-CN", "zh-TW", "ja", "ko", "de", "es", "pt-BR", "fr", "ru",
+        ]
+        .into_iter()
+        .any(|locale| trimmed.eq_ignore_ascii_case(t!("menu.new", locale = locale).trim()))
 }
 
 /// Drops items from "Show more options" that Iris's menu already has (open, cut, copy, delete,
@@ -440,6 +695,7 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
             C::CopyPath => &["copyaspath"][..],
             C::Properties => &["properties"][..],
             C::OpenInNewWindow => &["opennewwindow"][..],
+            C::OpenTerminal => &[WINDOWS_TERMINAL][..],
             _ => &[][..],
         })
         .copied()
@@ -456,6 +712,178 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
         })
         .collect();
     crate::shell::tidy_separators(kept)
+}
+
+/// The Windows menu without what is blocked for File Explorer (`Shell Extensions\Blocked`,
+/// #731): the rows whose canonical verb is a blocked class id (a packaged app's command), at any
+/// level. A submenu left with nothing goes too.
+fn without_blocked(entries: Vec<ShellMenuEntry>, blocked: &[String]) -> Vec<ShellMenuEntry> {
+    if blocked.is_empty() {
+        return entries;
+    }
+    let kept = entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            ShellMenuEntry::Item {
+                verb: Some(ref verb),
+                ..
+            } if is_blocked(verb, blocked) => None,
+            ShellMenuEntry::Submenu {
+                label,
+                access,
+                enabled,
+                icon,
+                children,
+                lazy,
+            } => {
+                let had = !children.is_empty();
+                let children = without_blocked(children, blocked);
+                (!had || !children.is_empty() || lazy.is_some()).then_some(
+                    ShellMenuEntry::Submenu {
+                        label,
+                        access,
+                        enabled,
+                        icon,
+                        children,
+                        lazy,
+                    },
+                )
+            }
+            other => Some(other),
+        })
+        .collect();
+    crate::shell::tidy_separators(kept)
+}
+
+/// Whether two menu texts are the same, case and the spaces around them aside.
+fn same_label(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Whether class id `clsid` (`{...}`, any case, with braces or without) is among `blocked`.
+fn is_blocked(clsid: &str, blocked: &[String]) -> bool {
+    let bare = |s: &str| {
+        s.trim()
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+            .to_ascii_lowercase()
+    };
+    let clsid = bare(clsid);
+    clsid.len() == 36 && blocked.iter().any(|b| bare(b) == clsid)
+}
+
+/// Whether a Windows menu has a row with canonical verb `verb`, at any level.
+fn has_verb_in(entries: &[MenuEntry], verb: &str) -> bool {
+    entries.iter().any(|e| match e {
+        MenuEntry::Item(item) => item
+            .verb
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case(verb)),
+        MenuEntry::Submenu { children, .. } => has_verb_in(children, verb),
+        MenuEntry::Actions(_) | MenuEntry::Separator => false,
+    })
+}
+
+impl ContextMenu {
+    /// Puts the packaged apps' commands read on their own (#809) under "More options", once the
+    /// whole Windows menu is there: the ones it didn't bring (by class id, or a submenu by its
+    /// name), after its rows and before the line about pins.
+    pub(super) fn add_packaged(&mut self) {
+        self.put_packaged();
+        self.refresh_inline();
+    }
+
+    fn put_packaged(&mut self) {
+        if self.packaged.is_empty() || self.whole_request.is_none() {
+            return;
+        }
+        let hint = self.pin_hint;
+        let own_terminal = has_iris_terminal(&self.entries);
+        let Some(children) = shell_rows_mut(
+            self.expanded,
+            self.shell_slot,
+            &mut self.entries,
+            &mut self.source,
+        ) else {
+            return;
+        };
+        let mut added: Vec<MenuEntry> = Vec::new();
+        for (_, rows) in self.packaged.drain(..) {
+            for row in rows {
+                let there = match &row {
+                    MenuEntry::Item(item) => item
+                        .verb
+                        .as_deref()
+                        .is_some_and(|verb| has_verb_in(children, verb)),
+                    MenuEntry::Submenu { label, .. } => children.iter().any(|c| match c {
+                        MenuEntry::Submenu { label: l, .. } => same_label(l, label),
+                        _ => false,
+                    }),
+                    MenuEntry::Actions(_) | MenuEntry::Separator => true,
+                };
+                if !there && !(own_terminal && is_system_terminal(&row)) {
+                    added.push(row);
+                }
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        // Only "No other options" there: the commands take its place.
+        let nothing_else = match children.as_slice() {
+            [MenuEntry::Item(only)] => {
+                !only.enabled && !only.danger && only.command == MenuCommand::MoreOptions
+            }
+            _ => false,
+        };
+        if nothing_else {
+            *children = added;
+            return;
+        }
+        let end = if hint {
+            children.len().saturating_sub(2)
+        } else {
+            children.len()
+        };
+        children.splice(end..end, std::iter::once(MenuEntry::Separator).chain(added));
+    }
+}
+
+impl Explorer {
+    /// The packaged apps' commands registered for this kind of item itself (`desktop5:ItemType`
+    /// in their manifests, the list kept by the platform), each read on its own beside the whole
+    /// Windows menu, which leaves them out (#809); what it has anyway is dropped once it is in
+    /// (`add_packaged`). Ones blocked for File Explorer are left out (#731). Background threads:
+    /// the menu never waits for them.
+    fn request_packaged(&self, paths: &[PathBuf], background: bool, extended: bool, request: u64) {
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        let paths = paths.to_vec();
+        spawn_thread("menu-packaged", move || {
+            let Some(kind) = shell.shell_menu_kind(&paths, background) else {
+                return;
+            };
+            let blocked = shell.blocked_shell_extensions();
+            // Only those registered for this kind of item itself: the ones for every file (`*`)
+            // come with the classic menu, and reading them again would only cost time.
+            for clsid in shell.packaged_commands_of_type(&kind) {
+                if is_blocked(&clsid, &blocked) {
+                    continue;
+                }
+                let (shell, tx, paths) = (Arc::clone(&shell), tx.clone(), paths.clone());
+                spawn_thread("menu-packaged-one", move || {
+                    let handler = MenuHandler::command(&clsid);
+                    let result =
+                        shell.shell_menu_handler(&paths, background, extended, &handler, request);
+                    let _ = tx.send(AppEvent::ShellMenu(ShellMenuEvent::Packaged {
+                        request,
+                        clsid,
+                        result,
+                    }));
+                });
+            }
+        });
+    }
 }
 
 /// Pin key of a Windows menu item: enclosing submenu names and its own, joined with " › ".
@@ -574,6 +1002,153 @@ pub(super) fn find_pinned<'a>(entries: &'a [MenuEntry], key: &str) -> Option<&'a
     })
 }
 
+/// What "More options" leaves out (#702, #735, #731).
+#[cfg(test)]
+mod duplicate_tests {
+    use super::super::item;
+    use super::*;
+
+    fn shell_item(label: &str, verb: Option<&str>) -> ShellMenuEntry {
+        ShellMenuEntry::Item {
+            id: 1,
+            verb: verb.map(Into::into),
+            label: label.into(),
+            access: None,
+            enabled: true,
+            checked: false,
+            default: false,
+            icon: None,
+        }
+    }
+
+    fn shell_submenu(label: &str, children: Vec<ShellMenuEntry>) -> ShellMenuEntry {
+        ShellMenuEntry::Submenu {
+            label: label.into(),
+            access: None,
+            enabled: true,
+            icon: None,
+            children,
+            lazy: None,
+        }
+    }
+
+    fn iris_new() -> MenuEntry {
+        MenuEntry::Submenu {
+            label: "New".into(),
+            access: None,
+            enabled: true,
+            icon: None,
+            glyph: None,
+            children: Vec::new(),
+            shell: false,
+            lazy: None,
+            key: Some("new"),
+            pin: None,
+        }
+    }
+
+    fn labels(entries: &[ShellMenuEntry]) -> Vec<&str> {
+        entries
+            .iter()
+            .map(|e| match e {
+                ShellMenuEntry::Item { label, .. } | ShellMenuEntry::Submenu { label, .. } => {
+                    label.as_str()
+                }
+                ShellMenuEntry::Separator => "—",
+            })
+            .collect()
+    }
+
+    /// Windows' menu as it comes for a file and a folder's empty space, every kind of row Iris
+    /// has its own of, and some it hasn't.
+    fn windows_menu() -> Vec<ShellMenuEntry> {
+        vec![
+            shell_item("Open in Terminal", Some(WINDOWS_TERMINAL)),
+            shell_item("Open with...", Some("OpenAs")),
+            shell_submenu(
+                "Open with",
+                vec![
+                    shell_item("Photos", None),
+                    ShellMenuEntry::Separator,
+                    shell_item("Choose another app", Some("openas")),
+                ],
+            ),
+            ShellMenuEntry::Separator,
+            shell_submenu("Give access to", vec![shell_item("Specific people…", None)]),
+            shell_submenu("Nouveau", Vec::new()),
+            shell_item("Scan with Defender", None),
+        ]
+    }
+
+    #[test]
+    fn rows_iris_has_go() {
+        use MenuCommand as C;
+        let ours = vec![
+            item("Open in Terminal".to_owned(), None, C::OpenTerminal),
+            item("Open with…".to_owned(), None, C::ChooseApp),
+            iris_new(),
+        ];
+        // The Windows app picker remains available; Iris already provides New and Terminal.
+        let kept = without_duplicates(windows_menu(), &ours);
+        assert_eq!(
+            labels(&kept),
+            [
+                "Open with...",
+                "Open with",
+                "—",
+                "Give access to",
+                "Scan with Defender"
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_iris_hasnt_stay() {
+        // A file's menu: no "New" of Iris's, so Windows' stays whatever it is called; Open in
+        // Terminal and Open with hidden in Settings, so Windows' stay too.
+        let kept = without_duplicates(windows_menu(), &[]);
+        assert_eq!(
+            labels(&kept),
+            [
+                "Open in Terminal",
+                "Open with...",
+                "Open with",
+                "—",
+                "Give access to",
+                "Nouveau",
+                "Scan with Defender"
+            ]
+        );
+    }
+
+    #[test]
+    fn blocked_commands_go_at_any_level() {
+        let menu = vec![
+            shell_item("Open in Terminal", Some(WINDOWS_TERMINAL)),
+            ShellMenuEntry::Separator,
+            shell_submenu(
+                "Tools",
+                vec![shell_item(
+                    "Ask Copilot",
+                    Some("{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}"),
+                )],
+            ),
+            shell_item("Properties", Some("properties")),
+        ];
+        let blocked = [
+            "9f156763-7844-4dc4-b2b1-901f640f5155".to_owned(),
+            "{cb3b0003-8088-4ede-8769-8b354ab2ff8c}".to_owned(),
+        ];
+        assert_eq!(
+            labels(&without_blocked(menu.clone(), &blocked)),
+            ["Properties"]
+        );
+        assert_eq!(labels(&without_blocked(menu, &[])).len(), 4);
+        assert!(!is_blocked("properties", &blocked));
+        assert!(is_blocked(WINDOWS_TERMINAL, &blocked));
+    }
+}
+
 #[cfg(test)]
 mod submenu_tests {
     #[test]
@@ -596,49 +1171,5 @@ mod submenu_tests {
         );
         assert_eq!(pin_key(&["添加到“photos.zip”"]), "添加到“…”");
         assert_eq!(pin_key(&["Send to", "Desktop"]), "Send to › Desktop");
-    }
-
-    #[test]
-    fn without_duplicates_strips_windows_new_submenu() {
-        use super::{MenuEntry, ShellMenuEntry, without_duplicates};
-        let ours = vec![MenuEntry::Submenu {
-            label: "New".into(),
-            access: None,
-            enabled: true,
-            icon: None,
-            glyph: None,
-            children: Vec::new(),
-            shell: false,
-            lazy: None,
-            key: Some("new"),
-            pin: None,
-        }];
-        let shell = vec![
-            ShellMenuEntry::Submenu {
-                label: "新建".into(),
-                access: None,
-                enabled: true,
-                icon: None,
-                children: Vec::new(),
-                lazy: None,
-            },
-            ShellMenuEntry::Separator,
-            ShellMenuEntry::Item {
-                id: 1,
-                label: "Git Bash Here".into(),
-                access: None,
-                enabled: true,
-                checked: false,
-                default: false,
-                icon: None,
-                verb: None,
-            },
-        ];
-        let kept = without_duplicates(shell, &ours);
-        assert_eq!(kept.len(), 1);
-        assert!(matches!(
-            &kept[0],
-            ShellMenuEntry::Item { label, .. } if label == "Git Bash Here"
-        ));
     }
 }

@@ -86,7 +86,8 @@ pub fn kind_for_extension(ext: &str) -> FileKind {
         "pdf" => FileKind::Pdf,
         "doc" | "docx" | "odt" | "pages" => FileKind::Document,
         "xls" | "xlsx" | "xlsm" | "ods" | "numbers" => FileKind::Spreadsheet,
-        "ppt" | "pptx" | "odp" | "key" => FileKind::Presentation,
+        "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "ppsm" | "pot" | "potx" | "potm" | "odp"
+        | "key" => FileKind::Presentation,
         "exe" | "msi" | "dll" | "sys" | "com" | "appx" | "msix" => FileKind::Executable,
         "lnk" | "url" => FileKind::Shortcut,
         "ttf" | "otf" | "woff" | "woff2" | "ttc" => FileKind::Font,
@@ -255,6 +256,8 @@ pub enum DesignFile {
     Photoshop,
     /// Illustrator (`.ai`): the thumbnail in its XMP metadata.
     Illustrator,
+    /// EPUB (`.epub`): the cover image named in the package manifest.
+    Epub,
 }
 
 /// Which design file a lowercase extension is, if it is one that carries a thumbnail.
@@ -262,6 +265,7 @@ pub fn design_file(ext: &str) -> Option<DesignFile> {
     match ext {
         "psd" | "psb" => Some(DesignFile::Photoshop),
         "ai" => Some(DesignFile::Illustrator),
+        "epub" => Some(DesignFile::Epub),
         _ => None,
     }
 }
@@ -431,6 +435,7 @@ mod tests {
         assert!(can_design_thumbnail(&file("Poster.PSD", 1000)));
         assert!(can_design_thumbnail(&file("big.psb", 8 << 30)));
         assert!(can_design_thumbnail(&file("logo.ai", 1000)));
+        assert!(can_design_thumbnail(&file("Book.EPUB", 1000)));
         assert!(!can_design_thumbnail(&file("logo.ai", 0)));
         assert!(!can_design_thumbnail(&file("logo.eps", 1000)));
         assert_eq!(design_file("psb"), Some(DesignFile::Photoshop));

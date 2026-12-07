@@ -1025,26 +1025,26 @@ fn arrows_change_a_closed_dropdown(cx: &mut TestAppContext) {
 fn arrows_pick_a_theme(cx: &mut TestAppContext) {
     let (_ws, cx) = window(cx);
     settings_at(cx, 0);
-    // The Theme section is open from the start: its header, then its tiles.
-    cx.simulate_keystrokes("tab tab");
-    let first = focus_desc(&tree(cx)).expect("a tile has the focus");
+    // The title is on its own row. The first Tab enters the theme choices.
+    cx.simulate_keystrokes("tab");
+    let first = focus_desc(&tree(cx)).expect("the system theme tile has focus");
     assert!(first.starts_with("RadioButton "), "{first}");
-    let before = settings_now(cx).theme;
+    assert_eq!(settings_now(cx).theme, crate::settings::ThemeMode::System);
     cx.simulate_keystrokes("right");
-    let next = focus_desc(&tree(cx)).expect("a tile has the focus");
+    let next = focus_desc(&tree(cx)).expect("the light theme tile has focus");
     assert!(
         next.starts_with("RadioButton ") && next != first,
         "{first} then {next}"
     );
-    assert_ne!(settings_now(cx).theme, before, "Right picks the next theme");
+    assert_eq!(settings_now(cx).theme, crate::settings::ThemeMode::Light);
     cx.simulate_keystrokes("left");
-    assert_eq!(focus_desc(&tree(cx)), Some(first), "Left picks it back");
+    assert_eq!(settings_now(cx).theme, crate::settings::ThemeMode::System);
+    assert_eq!(focus_desc(&tree(cx)), Some(first.clone()));
     cx.simulate_keystrokes("tab");
-    assert!(
-        !focus_desc(&tree(cx))
-            .unwrap_or_default()
-            .starts_with("RadioButton "),
-        "Tab leaves the tiles"
+    assert_ne!(
+        focus_desc(&tree(cx)),
+        Some(first),
+        "Tab leaves the theme choices"
     );
 }
 
@@ -1807,9 +1807,8 @@ fn a_clicked_tab_menu_gives_the_keys_back(cx: &mut TestAppContext) {
     assert_eq!(focused(&tree(cx)), file, "back on the file");
 }
 
-/// Quick look is read as what is focused while it is open, with its details (type, size) as the
-/// description; the arrows still move the list and the card follows, and once it closes the file
-/// under the cursor is read again (#795).
+/// Quick Look is read as focused while open, with the file details as its description.
+/// Arrows change the preview, and closing it returns focus to the selected file (#795).
 #[gpui::test]
 fn quick_look_is_read_while_it_is_open(cx: &mut TestAppContext) {
     let (_ws, cx) = window(cx);
@@ -1840,8 +1839,10 @@ fn quick_look_is_read_while_it_is_open(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("escape");
     let back = focused(&tree(cx));
-    assert_eq!(back.0, "ListBoxOption", "{back:?}");
-    assert!(back.1.starts_with(&next.1), "{back:?} after {next:?}");
+    assert_eq!(
+        back, file,
+        "focus returns to the file selected before preview"
+    );
 }
 
 /// The rows of the file list's menu tell their key and their access key, as a Windows menu's

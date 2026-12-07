@@ -49,22 +49,21 @@ mod fusion;
 mod layout;
 mod menu;
 mod pin_drag;
-mod sections;
+pub(super) mod sections;
 mod tabs;
-mod tiles;
 mod tree;
 
 pub(super) use favorites::{favorite_groups_resolved, favorite_tiles};
 pub(super) use layout::scrolling;
 pub(super) use menu::{MenuFor, SidebarMenu, file_menu};
 pub(super) use sections::{section_hidden, section_menu};
-pub(super) use tiles::TILE_LIFT;
 pub(super) use tree::place_default_name;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SidebarAction {
     OpenInNewTab(PathBuf),
     TogglePin(PathBuf),
+    SetHomeFilePinned(PathBuf, bool),
     /// Move a tile down to the pinned list.
     MoveToList(PathBuf),
     /// Move a pinned list entry up to the tiles.
@@ -87,6 +86,8 @@ pub(super) enum SidebarAction {
     CloseTab(usize),
     DuplicateTab(usize),
     CloseOtherTabs(usize),
+    CloseTabsAfter(usize),
+    CloseDuplicateTabs,
     CloseAllTabs,
     TogglePinTab(usize),
     ReopenClosedTab,
@@ -162,25 +163,12 @@ fn row(label: std::borrow::Cow<'_, str>, action: SidebarAction) -> SidebarRow {
     (label.into_owned().into(), action)
 }
 
-/// How a dragged tile looks in its slot, for its copy under the pointer.
-#[derive(Clone, Copy)]
-struct TileLook {
-    size: gpui::Size<Pixels>,
-    large: bool,
-    /// It is the current location (its icon in the accent color).
-    here: bool,
-}
-
-/// A pinned folder being dragged, from the tiles or the list.
+/// A favorite folder being dragged in the sidebar.
 #[derive(Clone)]
 pub(crate) struct DraggedPin {
     pub(super) path: PathBuf,
     label: SharedString,
     icon: Icon,
-    /// Dragged from the tiles: reorders them live while over other tiles (`workspace/tabdrag.rs`).
-    pub(super) from_tile: bool,
-    /// From the tiles: how the tile looks, so the copy under the pointer is the tile itself.
-    look: Option<TileLook>,
 }
 
 /// What the sidebar draws from the window's state, which the window keeps current
@@ -191,6 +179,11 @@ pub(crate) struct DraggedPin {
     reason = "each page flag mirrors one page the window can show; the sidebar compares them, not a state machine"
 )]
 pub(super) struct SidebarProps {
+    pub(super) edit_sections: Option<(
+        Vec<SidebarSection>,
+        Vec<SidebarSection>,
+        super::edit_layout::LayoutFeedback,
+    )>,
     pub(super) fusion_width: gpui::Pixels,
     pub(super) vertical: bool,
     pub(super) dock_offset: Option<gpui::Pixels>,
@@ -437,17 +430,6 @@ pub(crate) struct Sidebar {
     pub(super) follows_scheduled: std::cell::Cell<usize>,
     /// Index among the places of the current folder's row under This PC, while drawing it.
     pub(super) here_row: std::cell::Cell<Option<usize>>,
-    /// The places were just scrolled to the current folder's row: next frame, a row of tiles cut
-    /// in half at the top is scrolled on to a whole one (`Workspace::snap_tile_rows`).
-    pub(super) snap_tiles: std::cell::Cell<bool>,
-    /// Rows of favorite tiles drawn last frame.
-    pub(super) tile_rows: std::cell::Cell<usize>,
-    /// Index among the places of the tiles' grid drawn last frame: under the Favorites heading
-    /// (and the rule above it), not first (#648).
-    pub(super) tiles_item: std::cell::Cell<usize>,
-    /// Height of the tile grid drawn last frame, with the "Move to the tiles" slot
-    /// (`Workspace::keep_rows_under_tiles_still`).
-    pub(super) grid_height: std::cell::Cell<Option<f32>>,
     /// A section heading was just clicked: its chevron turns and, expanding, its rows drop in.
     pub(super) section_cue: (Option<crate::settings::SidebarSection>, crate::motion::Cue),
     /// The Shelf row was just clicked: the same for its items.
@@ -505,10 +487,6 @@ impl Sidebar {
             #[cfg(test)]
             follows_scheduled: std::cell::Cell::new(0),
             here_row: std::cell::Cell::new(None),
-            snap_tiles: std::cell::Cell::new(false),
-            tile_rows: std::cell::Cell::new(0),
-            tiles_item: std::cell::Cell::new(0),
-            grid_height: std::cell::Cell::new(None),
             section_cue: (None, crate::motion::Cue::default()),
             shelf_cue: crate::motion::Cue::default(),
             frame_wanted: std::cell::Cell::new(false),
@@ -637,23 +615,11 @@ impl Sidebar {
         self.keys.cursor.borrow().as_ref().map(ToString::to_string)
     }
 
-    /// Where the tile at `path` slides in from (its offset from its slot), while it slides.
-    pub(crate) fn tile_slide_from(&self, path: &Path) -> Option<(f32, f32)> {
-        self.favorite_drag.tiles.sliding_from(&path.to_path_buf())
-    }
-
     /// Where the pinned folder `path`'s row slides in from (its offset from where it is laid
     /// out, down), while it slides; `None` for the Recycle Bin's row.
     pub(crate) fn list_row_slide_from(&self, path: Option<&Path>) -> Option<f32> {
         let key = path.map_or(PlaceRow::Recycle, |p| PlaceRow::Pinned(p.to_path_buf(), 0));
         self.favorite_drag.rows.sliding_from(&key).map(|(_, dy)| dy)
-    }
-
-    /// The favorite tiles sliding from their old slots after a reorder, sorted.
-    pub(crate) fn tiles_sliding(&self) -> Vec<PathBuf> {
-        let mut sliding = self.favorite_drag.tiles.sliding();
-        sliding.sort();
-        sliding
     }
 
     /// Whether the full sidebar is open over the collapsed one.
@@ -911,15 +877,19 @@ impl Workspace {
             layout: Rc::clone(&self.tab_layout),
         };
         SidebarProps {
+            edit_sections: self
+                .layout_editor
+                .as_ref()
+                .map(|ed| (ed.sidebar.clone(), ed.hidden_sections.clone(), ed.feedback)),
             fusion_width: self.fusion_sidebar_width(),
-            vertical: !Self::horizontal_tabs(cx),
+            vertical: !self.tabs_horizontal(cx),
             dock_offset: self.sidebar_width_motion.map(|motion| motion.offset(cx)),
             dock_visual: self
                 .sidebar_width_motion
                 .map(|motion| (motion.visual_width(cx), motion.floating(cx))),
             peek_width: None,
-            collapsed: Self::sidebar_collapsed(cx),
-            use_drawer: !Self::horizontal_tabs(cx) && self.narrow_sidebar_open,
+            collapsed: self.layout_editor.is_none() && Self::sidebar_collapsed(cx),
+            use_drawer: !self.tabs_horizontal(cx) && self.narrow_sidebar_open,
             home_open: self.home_open(),
             recycle_open: self.recycle_open(),
             settings_open: self.settings_open(),
@@ -967,7 +937,7 @@ impl Sidebar {
     /// icons was (its right edge starting at the column's) while it fades in; it is in place and
     /// takes clicks from the first frame.
     pub(super) fn full_sidebar_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let horizontal = Workspace::horizontal_tabs(cx);
+        let horizontal = !self.props.vertical;
         let body = div()
             .flex_1()
             .min_h_0()

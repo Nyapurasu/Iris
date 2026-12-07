@@ -57,7 +57,7 @@ pub use virtual_drop::{
 // Arke: menus in popup windows (see `WindowKind::AnchoredPopup` in `window.rs`).
 pub use window::{
     clear_popup_backdrop, configure_acrylic_popup, set_popup_hit_area,
-    set_popup_mouse_passthrough, set_popup_visual,
+    set_popup_mouse_passthrough, animate_popup,
 };
 // Arke: Windows' modal drag loop runs inside event dispatch (see `begin_modal_drag`).
 pub use window::{ModalDragGuard, begin_modal_drag};

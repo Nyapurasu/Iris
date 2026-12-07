@@ -340,7 +340,7 @@ impl Workspace {
         if slots.len() != self.tabs.len() {
             return self.tabs.len();
         }
-        insert_index(&slots, local, Self::horizontal_tabs(cx))
+        insert_index(&slots, local, self.tabs_horizontal(cx))
     }
 
     /// Tab `ix` as it would move to another window. `None` when no pane shows a folder.

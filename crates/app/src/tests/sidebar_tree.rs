@@ -414,10 +414,10 @@ fn following_the_folder_can_be_turned_off(cx: &mut TestAppContext) {
     assert!(expanded(&ws, cx, r"C:\"), "what was open stays open");
 }
 
-/// The favorite tiles are drawn whole under Home while the tree opens to the current folder on
+/// The favorite rows are drawn whole under Home while the tree opens to the current folder on
 /// start: following the folder doesn't scroll them away or leave them cut.
 #[gpui::test]
-fn the_tiles_stay_in_view_while_the_tree_follows(cx: &mut TestAppContext) {
+fn favorite_rows_stay_in_view_while_the_tree_follows(cx: &mut TestAppContext) {
     let (_ws, cx) = window_at(cx, fs(), r"C:\work\reports\2026");
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
@@ -435,10 +435,8 @@ fn the_tiles_stay_in_view_while_the_tree_follows(cx: &mut TestAppContext) {
     let frame = cx
         .debug_bounds("sidebar-places-frame")
         .expect("the places are drawn");
-    let tiles = cx.debug_bounds("pin-tiles").expect("the tiles are drawn");
-    assert!(tiles.size.height > gpui::px(40.), "{tiles:?}");
-    for slot in ["tile-slot-0", "tile-slot-1"] {
-        let tile = cx.debug_bounds(slot).expect("a tile");
+    for slot in ["pin-row-0", "pin-row-1"] {
+        let tile = cx.debug_bounds(slot).expect("a favorite row");
         assert!(
             tile.top() >= frame.top() - gpui::px(1.)
                 && tile.bottom() <= frame.bottom() + gpui::px(1.),
@@ -613,30 +611,25 @@ fn unpinning_the_current_folder_follows_it(cx: &mut TestAppContext) {
     assert!(expanded(&ws, cx, r"C:\"));
 }
 
-/// #424: a favorite's row and the row of the same folder under This PC open and close on their
-/// own, whichever is clicked.
+/// A shortcut in Favorites leaves the regular This PC tree free to expand.
 #[gpui::test]
-fn a_favorite_and_its_twin_under_this_pc_open_on_their_own(cx: &mut TestAppContext) {
+fn a_favorite_row_has_no_chevron_but_its_twin_can_expand(cx: &mut TestAppContext) {
     let (ws, cx) = window_following(cx, fs(), r"C:\music", false);
-    change(cx, |st| st.pinned = vec![PathBuf::from(r"C:\work")]);
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+        st.pinned = vec![PathBuf::from(r"C:\work")];
+    });
     refresh(cx);
-    // The drive open, so This PC draws a row for `work` too.
+    assert!(cx.debug_bounds(r"fchev-0-C:\work").is_none());
     if !expanded(&ws, cx, r"C:\") {
         click_chevron(cx, r"chev-0-C:\");
     }
-    click_chevron(cx, r"fchev-0-C:\work");
-    assert!(favorite_expanded(&ws, cx, r"C:\work"));
-    assert!(!expanded(&ws, cx, r"C:\work"), "This PC's row stays closed");
-
+    settle(cx, "the normal folder row", |cx| {
+        cx.debug_bounds(r"chev-1-C:\work").is_some()
+    });
     click_chevron(cx, r"chev-1-C:\work");
-    assert!(favorite_expanded(&ws, cx, r"C:\work") && expanded(&ws, cx, r"C:\work"));
-
-    click_chevron(cx, r"fchev-0-C:\work");
+    assert!(expanded(&ws, cx, r"C:\work"));
     assert!(!favorite_expanded(&ws, cx, r"C:\work"));
-    assert!(
-        expanded(&ws, cx, r"C:\work"),
-        "closing one leaves the other"
-    );
 }
 
 /// #673: a drive's usage bar stays inside its row at every density. A compact row was shorter

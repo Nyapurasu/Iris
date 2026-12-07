@@ -81,7 +81,9 @@ fn check_box_draws_over_the_thumbnail(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), DIR);
     wait_until(cx, &view, "load", loaded(DIR));
     cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.show_checkboxes = true, cx));
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.show_checkboxes = Some(true), cx)
+        });
     });
     cx.run_until_parked();
 
@@ -132,4 +134,65 @@ fn check_box_draws_over_the_thumbnail(cx: &mut TestAppContext) {
         on_picture.contains(&"ctrl-shift-1"),
         "the box lies on the extra large thumbnail: {on_picture:?}"
     );
+}
+
+#[gpui::test]
+fn icon_checkboxes_follow_hover_and_selection(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        DIR,
+        vec![file("a.txt", 1), file("b.txt", 1), file("c.txt", 1)],
+    );
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), DIR);
+    wait_until(cx, &view, "load", loaded(DIR));
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.show_checkboxes = Some(true), cx)
+        });
+    });
+    cx.simulate_keystrokes("ctrl-shift-3");
+    let refresh = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    refresh(cx);
+    let check = ["item-check-0", "item-check-1", "item-check-2"]
+        .map(|id| cx.debug_bounds(id).expect("the tile checkbox bounds"));
+    let painted = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let quads = window.painted_quads();
+            check.map(|bounds| {
+                let expected = bounds.scale(window.scale_factor());
+                let near = |a: f32, b: f32| (a - b).abs() <= 1.5;
+                quads.iter().any(|q| {
+                    near(q.bounds.origin.x.0, expected.origin.x.0)
+                        && near(q.bounds.origin.y.0, expected.origin.y.0)
+                        && near(q.bounds.size.width.0, expected.size.width.0)
+                        && near(q.bounds.size.height.0, expected.size.height.0)
+                })
+            })
+        })
+    };
+    cx.simulate_mouse_move(check[0].center(), None, Modifiers::none());
+    refresh(cx);
+    assert_eq!(painted(cx), [true, false, false]);
+    cx.simulate_click(check[0].center(), Modifiers::none());
+    cx.simulate_mouse_move(check[1].center(), None, Modifiers::none());
+    refresh(cx);
+    assert_eq!(painted(cx), [true, true, false]);
+    cx.simulate_click(check[1].center(), Modifiers::none());
+    refresh(cx);
+    assert_eq!(view.update(cx, |v, _| v.selection.len()), 2);
+    let header = cx
+        .debug_bounds("selection-header-checkbox")
+        .unwrap()
+        .center();
+    cx.simulate_click(header, Modifiers::none());
+    refresh(cx);
+    assert_eq!(view.update(cx, |v, _| v.selection.len()), 3);
+    assert_eq!(painted(cx), [true, true, true]);
+    cx.simulate_click(header, Modifiers::none());
+    refresh(cx);
+    assert!(view.update(cx, |v, _| v.selection.is_empty()));
+    assert_eq!(painted(cx), [false, false, false]);
 }

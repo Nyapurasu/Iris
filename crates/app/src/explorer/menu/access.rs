@@ -9,7 +9,7 @@ use crate::shell::Access;
 
 /// Whether `locale` writes the key after the text, as `(C)`, not under a letter of it.
 fn writes_key_after(locale: &str) -> bool {
-    locale.starts_with("zh") || locale.starts_with("ja")
+    locale.starts_with("zh") || locale.starts_with("ja") || locale.starts_with("ko")
 }
 
 /// The access key for `letter` in `label`: its first occurrence there, compared without case and
@@ -241,13 +241,13 @@ mod access_tests {
     const MENUS: &[(&str, &str)] = &[
         (
             "folder",
-            "open open_tab new search_folder fav_add terminal compress move_new new_window shelf \
+            "open open_tab open_split new search_folder fav_add terminal compress move_new new_window shelf \
          copy_path reveal props more new_folder cut copy rename delete copy_rel link keep \
          free",
         ),
         (
             "folder_rm",
-            "open open_tab new search_folder fav_remove terminal compress move_new new_window \
+            "open open_tab open_split new search_folder fav_remove terminal compress move_new new_window \
          shelf copy_path reveal props more new_folder cut copy rename delete copy_rel link \
          keep free",
         ),
@@ -286,6 +286,7 @@ mod access_tests {
             "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_remove \
          props more undo",
         ),
+        ("toolbar_more", "sort_by sync"),
         ("view_sub", "view_details view_icons view_columns"),
         ("new_bg", "new_folder new_text"),
         ("new_in", "new_file_in new_folder_in"),
@@ -320,12 +321,12 @@ mod access_tests {
         ("side_file", "open file_location copy_path props"),
         (
             "side_tab",
-            "pin_tab dup_tab fav_add close_tab close_others close_all reopen_tab unsplit \
+            "pin_tab dup_tab fav_add close_tab close_others close_after close_dups close_all reopen_tab unsplit \
          close_side",
         ),
         (
             "side_tab_rm",
-            "pin_tab dup_tab fav_remove close_tab close_others close_all reopen_tab unsplit \
+            "pin_tab dup_tab fav_remove close_tab close_others close_after close_dups close_all reopen_tab unsplit \
          close_side",
         ),
         (
@@ -336,7 +337,7 @@ mod access_tests {
     ];
 
     /// The `access.*` key of each row and the `menu.*`-style key of the label it comes with.
-    const LABELS: &str = "open=menu.open open_tab=menu.open_in_new_tab new=menu.new new_folder=menu.new_folder \
+    const LABELS: &str = "open=menu.open open_tab=menu.open_in_new_tab open_split=menu.open_in_split new=menu.new new_folder=menu.new_folder \
          new_text=menu.new_text_file new_file_in=menu.new_file_in \
          new_folder_in=menu.new_folder_in search_folder=menu.search_in_folder \
          fav_add=sidebar.add_favorite fav_remove=sidebar.remove_favorite \
@@ -362,39 +363,11 @@ mod access_tests {
          cleanup=menu.disk_cleanup search_net=sidebar.search_network \
          forget=sidebar.forget_share secure=sidebar.require_secure pin_tab=sidebar.pin_tab \
          dup_tab=sidebar.duplicate_tab close_tab=sidebar.close_tab \
-         close_others=sidebar.close_other_tabs close_all=sidebar.close_all_tabs \
+         close_others=sidebar.close_other_tabs close_after=sidebar.close_tabs_right \
+         close_dups=sidebar.close_duplicate_tabs close_all=sidebar.close_all_tabs \
          reopen_tab=sidebar.reopen_closed_tab unsplit=sidebar.unsplit \
          close_side=sidebar.close_side win_min=window.minimize win_max=window.maximize \
          win_restore=window.restore win_close=window.close settings=settings.menu";
-
-    /// The pane row's "⋯" adds to a menu (#474): "Sort by" to the selection's, and in a split
-    /// tab synchronized browsing and compare to it or to the folder's.
-    fn more_menus() -> Vec<(String, String)> {
-        const SELECTION: [&str; 7] = [
-            "folder",
-            "folder_rm",
-            "file_archive",
-            "files_archives",
-            "file_image",
-            "file_json",
-            "file_lnk",
-        ];
-        MENUS
-            .iter()
-            .filter_map(|(menu, names)| {
-                let added = if menu.starts_with("background") {
-                    "sync compare"
-                } else if SELECTION.contains(menu) {
-                    // "Sort by" comes too, but keeps its key only where no row has it
-                    // (`add_rows`): beside Open, every language's is taken.
-                    "sync compare"
-                } else {
-                    return None;
-                };
-                Some((format!("{menu}, from ⋯"), format!("{names} {added}")))
-            })
-            .collect()
-    }
 
     fn letter(locale: &str, name: &str) -> Option<char> {
         let key = format!("access.{name}");
@@ -405,13 +378,8 @@ mod access_tests {
 
     #[test]
     fn no_two_items_of_a_menu_share_an_access_key() {
-        let menus: Vec<(String, String)> = MENUS
-            .iter()
-            .map(|(menu, names)| ((*menu).to_owned(), (*names).to_owned()))
-            .chain(more_menus())
-            .collect();
         for locale in LOCALES {
-            for (menu, names) in &menus {
+            for &(menu, names) in MENUS {
                 let mut seen: Vec<(char, &str)> = Vec::new();
                 for name in names.split_whitespace() {
                     let Some(letter) = letter(locale, name) else {
@@ -558,7 +526,7 @@ mod access_tests {
                 MenuEntry::Separator,
                 submenu("Sort by", 'o', true),
                 keyed("Synchronized browsing", 'n', C::ToggleSync),
-                keyed("Compare folders", 'm', C::ToggleCompare),
+                keyed("Batch rename", 'm', C::BatchRename),
             ],
         );
         let keys: Vec<Option<char>> = entries
@@ -569,7 +537,7 @@ mod access_tests {
                 _ => None,
             })
             .collect();
-        // Sort by loses the O Open has; Compare keeps the M it shares with a button.
+        // Sort by loses the O Open has; Batch rename keeps the M it shares with a button.
         assert_eq!(keys, [Some('O'), None, None, None, Some('n'), Some('m')]);
         assert_eq!(access_hit(&entries, None, 'o'), AccessHit::Run(C::Open));
     }

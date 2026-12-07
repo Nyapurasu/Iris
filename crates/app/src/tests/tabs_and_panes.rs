@@ -232,6 +232,35 @@ fn reopen_duplicate_and_close_other_tabs(cx: &mut TestAppContext) {
     assert_eq!(paths(cx).len(), 2);
 }
 
+#[gpui::test]
+fn batch_tab_closing_keeps_active_and_pinned_duplicates(cx: &mut TestAppContext) {
+    let root = r"C:\t";
+    let child = r"C:\t\one";
+    let fs = FakeFs::new();
+    fs.insert_dir(root, vec![dir("one")]);
+    fs.insert_many(child, 1);
+    let (ws, cx) = setup_workspace(cx, fs, root);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.toggle_pin(0, cx);
+        for path in [root, child, child] {
+            let at = ws.tab_views().count();
+            ws.open_tab(PathBuf::from(path), at, true, window, cx);
+        }
+    });
+    cx.run_until_parked();
+    ws.update_in(cx, Workspace::close_duplicate_tabs);
+    assert_eq!(
+        ws.update(cx, |ws, cx| tab_paths(ws, cx)),
+        [Some(root.into()), Some(child.into())]
+    );
+    assert_eq!(ws.update(cx, |ws, _| ws.active), 1);
+    ws.update_in(cx, |ws, window, cx| ws.close_tabs_after(0, window, cx));
+    assert_eq!(
+        ws.update(cx, |ws, cx| tab_paths(ws, cx)),
+        [Some(root.into())]
+    );
+}
+
 /// Home and settings are tabs: they survive switching away and back. Settings opens in a new tab
 /// that closes with it.
 #[gpui::test]

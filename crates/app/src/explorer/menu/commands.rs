@@ -83,6 +83,11 @@ impl Explorer {
                 }
             }
             C::Open => self.open_targets(&targets, cx),
+            C::OpenInSplit => {
+                if let Some((path, true)) = targets.first() {
+                    cx.emit(ExplorerEvent::OpenInSplit { path: path.clone() });
+                }
+            }
             C::OpenInNewTab => {
                 if let Some((path, true)) = targets.first().cloned() {
                     cx.emit(ExplorerEvent::OpenInNewTab {
@@ -285,7 +290,6 @@ impl Explorer {
             }
             // The same as the buttons in the pane row.
             C::ToggleSync => cx.emit(ExplorerEvent::ToggleSync),
-            C::ToggleCompare => cx.emit(ExplorerEvent::ToggleCompare),
             C::SetBackground => {
                 if let Some((path, false)) = targets.first().cloned() {
                     crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {

@@ -141,10 +141,9 @@ fn quick_look_fades_out_and_keeps_its_item_until_then(cx: &mut TestAppContext) {
     );
 }
 
-/// The view options flyout retracts when closed by its button, and reopening during the exit
-/// shows the live flyout only.
+/// A visible dropdown retains its rows through exit and can reverse before the deadline.
 #[gpui::test]
-fn view_options_flyout_retracts(cx: &mut TestAppContext) {
+fn view_options_flyout_reverses_until_exit_completes(cx: &mut TestAppContext) {
     let _motion = Motion::on();
     let fs = FakeFs::new();
     fs.insert_many(r"C:\v", 10);
@@ -159,20 +158,26 @@ fn view_options_flyout_retracts(cx: &mut TestAppContext) {
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
     };
-    let state = |cx: &mut VisualTestContext| {
-        view.update(cx, |v, _| {
-            (v.view_options.is_open(), v.view_options.closing.is_some())
-        })
-    };
-    toggle(cx);
-    assert_eq!(state(cx), (true, false));
-    toggle(cx);
-    assert_eq!(state(cx), (false, true));
-    toggle(cx);
-    assert_eq!(state(cx), (true, false), "reopened: the ghost is dropped");
     toggle(cx);
     after_exit(cx);
-    assert_eq!(state(cx), (false, false));
+    assert!(cx.debug_bounds("vo-details").is_some());
+    toggle(cx);
+    assert!(
+        cx.debug_bounds("vo-details").is_some(),
+        "the outgoing rows are still painted"
+    );
+    cx.executor().advance_clock(Duration::from_millis(40));
+    toggle(cx);
+    after_exit(cx);
+    assert!(
+        cx.debug_bounds("vo-details").is_some(),
+        "the new list survives the old deadline"
+    );
+    toggle(cx);
+    after_exit(cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("vo-details").is_none());
 }
 
 /// The operation center's list fades out when its button closes it, and reopening during the
@@ -366,4 +371,106 @@ fn a_refresh_without_animations_tints_the_button_for_a_moment(cx: &mut TestAppCo
         .advance_clock(crate::explorer::REFRESH_TINT + Duration::from_millis(10));
     cx.run_until_parked();
     assert!(!view.update(cx, |v, _| v.refresh_tinted()), "and back");
+}
+
+#[gpui::test]
+fn batch_rename_template_drawer_can_reverse_midway(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir = r"C:\templates";
+    fs.insert_dir(dir, vec![file("a.txt", 1), file("b.txt", 2)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), dir);
+    wait_until(cx, &view, "load", loaded(dir));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_keystrokes("home shift-end");
+    right_click(&view, cx, Some(0));
+    let _motion = Motion::on();
+    run_command(&view, cx, MenuCommand::BatchRename);
+    let panel_top = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.debug_bounds("batch-rename-dialog").unwrap().origin.y
+    };
+    let entering = panel_top(cx);
+    cx.executor().advance_clock(Duration::from_millis(120));
+    let halfway = panel_top(cx);
+    cx.executor().advance_clock(Duration::from_millis(160));
+    let resting = panel_top(cx);
+    assert!(entering > halfway && halfway > resting);
+    let preview_top = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.debug_bounds("br-preview-pane").unwrap().origin.y
+            - cx.debug_bounds("br-presets").unwrap().origin.y
+    };
+    let closed = preview_top(cx);
+    click_drawn(cx, "br-presets");
+    cx.executor().advance_clock(Duration::from_millis(50));
+    let opening = preview_top(cx);
+    assert!(opening > closed);
+    click_drawn(cx, "br-presets");
+    let turning = preview_top(cx);
+    assert!((turning - opening).abs() <= gpui::px(1.));
+    cx.executor().advance_clock(Duration::from_millis(30));
+    let closing = preview_top(cx);
+    assert!(closing < opening && closing > closed);
+    cx.executor().advance_clock(Duration::from_millis(240));
+    assert_eq!(preview_top(cx), closed);
+    click_drawn(cx, "br-presets");
+    cx.executor().advance_clock(Duration::from_millis(260));
+    let empty_drawer = preview_top(cx);
+    cx.simulate_input("Test preset");
+    click_drawn(cx, "br-save-preset");
+    assert_eq!(preview_top(cx), empty_drawer);
+    cx.executor().advance_clock(Duration::from_millis(45));
+    let growing = preview_top(cx);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    let populated = preview_top(cx);
+    assert!(empty_drawer < growing && growing < populated);
+    click_drawn(cx, "batch-rename-cancel");
+    assert!(view.update(cx, |v, _| v.batch_rename.is_none()
+        && v.batch_rename_closing.is_some()));
+    cx.executor().advance_clock(Duration::from_millis(60));
+    assert!(panel_top(cx) > resting);
+    after_exit(cx);
+    assert!(view.update(cx, |v, _| v.batch_rename_closing.is_none()));
+}
+
+#[gpui::test]
+fn batch_rename_mode_indicator_and_pages_travel_together(cx: &mut TestAppContext) {
+    let _motion = Motion::on();
+    let fs = FakeFs::new();
+    let dir = r"C:\rules";
+    fs.insert_dir(dir, vec![file("a.txt", 1), file("b.txt", 2)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), dir);
+    wait_until(cx, &view, "load", loaded(dir));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_keystrokes("home shift-end");
+    right_click(&view, cx, Some(0));
+    run_command(&view, cx, MenuCommand::BatchRename);
+    let advance = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    advance(cx, 300);
+    let x = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap().center().x;
+    let from = x(cx, "br-mode-replace");
+    let to = x(cx, "br-mode-seq");
+    let page = x(cx, "br-page-replace");
+    assert!((x(cx, "br-mode-indicator") - from).abs() <= gpui::px(1.));
+    click_drawn(cx, "br-mode-seq");
+    advance(cx, 95);
+    let mid = x(cx, "br-mode-indicator");
+    assert!(from < mid && mid < to);
+    assert!(x(cx, "br-page-replace") < page && x(cx, "br-page-seq") > page);
+    click_drawn(cx, "br-mode-replace");
+    assert!((x(cx, "br-mode-indicator") - mid).abs() <= gpui::px(1.));
+    advance(cx, 300);
+    assert_eq!(x(cx, "br-mode-indicator"), from);
+    assert!(cx.debug_bounds("br-page-seq").is_none());
+    click_drawn(cx, "br-mode-seq");
+    cx.simulate_input("Archive");
+    advance(cx, 300);
+    assert_eq!(x(cx, "br-mode-indicator"), to);
+    assert!(cx.debug_bounds("br-page-replace").is_none());
 }

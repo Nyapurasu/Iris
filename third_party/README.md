@@ -411,8 +411,8 @@ for (its `CHANGELOG.md` is left out):
 - `src/window.rs` and `src/elements/div.rs` cache clipped native caption and client rectangles per frame for allocation-free Windows hit tests.
 
 - `WindowKind::Embedded` carries the Windows container handle for an attached Arke preview.
-- Dropdown windows can animate the opacity and vertical offset of their DirectComposition
-  visual without resizing the popup or asking GPUI to redraw its content.
+- Dropdowns submit opacity and vertical offset curves to DirectComposition together. Closing freezes
+  the last presented scene until the exit completes. Transparent popups suppress the black erase brush.
 
 Zed's GPUI (Apache-2.0), unchanged except for:
 

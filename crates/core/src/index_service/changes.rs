@@ -98,7 +98,7 @@ impl Shared {
             self.watch_alive.store(false, Ordering::Release);
         }
         match event {
-            WatchEvent::Changed(paths) => self.enqueue(paths.into_iter().map(|p| (p, false))),
+            WatchEvent::Changed(paths) => self.enqueue(paths.into_iter().map(|p| (p, false)), true),
             WatchEvent::Rescan => match self.age() {
                 Some(age) if age < RESCAN_MIN_GAP => {
                     let wait = RESCAN_MIN_GAP.saturating_sub(age);
@@ -152,13 +152,17 @@ impl Shared {
     /// the index skips only marks that folder changed ([`SkippedChanges`]).
     ///
     /// [`SkippedChanges`]: super::SkippedChanges
-    pub(super) fn enqueue(self: &Arc<Self>, paths: impl Iterator<Item = (PathBuf, bool)>) {
+    pub(super) fn enqueue(
+        self: &Arc<Self>,
+        paths: impl Iterator<Item = (PathBuf, bool)>,
+        live: bool,
+    ) {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
         let roots = &self.opts.roots;
-        let now = Instant::now();
-        let mut discovered = false;
+        let activity = self.opts.folder_activity.as_deref().filter(|_| live);
+        let mut counts = HashMap::<PathBuf, u64>::new();
         let mut skipped: Vec<PathBuf> = Vec::new();
         let too_many = {
             let mut pending = self.pending.lock();
@@ -167,10 +171,14 @@ impl Shared {
                     return false;
                 }
                 let Some(folder) = self.skipped_folder_of(p) else {
-                    if self.opts.auto_exclude.is_some()
-                        && let Some(hot) = self.hot_folders.lock().as_mut()
+                    if activity.is_some()
+                        && let Some(parent) = p.parent()
                     {
-                        discovered |= hot.record(p, now);
+                        if let Some(n) = counts.get_mut(parent) {
+                            *n += 1;
+                        } else {
+                            counts.insert(parent.to_owned(), 1);
+                        }
                     }
                     return true;
                 };
@@ -187,8 +195,8 @@ impl Shared {
             }
             too_many
         };
-        if discovered {
-            (self.on_change)();
+        if let Some(activity) = activity {
+            activity.record(counts);
         }
         if !skipped.is_empty() {
             let mut changes = self.skipped.lock();

@@ -46,17 +46,24 @@ impl Explorer {
                 MenuEntry::Item(action(label, command, enabled))
             })
             .collect::<Vec<_>>();
-        if let Some(layout) = self.row_fold.row {
-            if layout.sort_folded() && !self.search.mode {
-                add_rows(
-                    &mut entries,
-                    vec![MenuEntry::Separator, self.sort_submenu()],
-                );
+        if self.row_fold.sort || self.row_fold.sync {
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
             }
-            if layout.toggles_folded() && self.pane.pair_toggles {
-                add_rows(&mut entries, self.dual_toggle_items());
+            if self.row_fold.sort {
+                entries.push(self.sort_submenu());
+            }
+            if self.row_fold.sync {
+                let sync = checked_item(
+                    lab("sync", t!("compare.sync_tip")),
+                    Some("Ctrl+Shift+S"),
+                    MenuCommand::ToggleSync,
+                    self.pane.synced,
+                );
+                add_rows(&mut entries, vec![sync]);
             }
         }
+        decorate(&mut entries);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.release_shell_menu();
@@ -152,8 +159,31 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let size = window.viewport_size();
-        self.open_context_menu(point(size.width / 2., size.height / 3.), window, cx);
+        self.open_context_menu_with_shift(
+            point(size.width / 2., size.height / 3.),
+            false,
+            window,
+            cx,
+        );
         // Opened from the keyboard: the access keys are underlined from the start.
+        if let Some(menu) = self.context_menu.open.as_mut() {
+            menu.cues = Cues::opened(true, menu.cues.shown());
+        }
+    }
+
+    pub(in crate::explorer) fn open_extended_context_menu_action(
+        &mut self,
+        _: &super::OpenExtendedContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let size = window.viewport_size();
+        self.open_context_menu_with_shift(
+            point(size.width / 2., size.height / 3.),
+            true,
+            window,
+            cx,
+        );
         if let Some(menu) = self.context_menu.open.as_mut() {
             menu.cues = Cues::opened(true, menu.cues.shown());
         }
@@ -197,7 +227,16 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let extended = window.modifiers().shift;
+        self.open_context_menu_with_shift(position, window.modifiers().shift, window, cx);
+    }
+
+    fn open_context_menu_with_shift(
+        &mut self,
+        position: Point<Pixels>,
+        extended: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let targets = self.menu_targets();
         let (mut menu, early_events) = match self.context_menu.early.take() {
             Some(early)
@@ -259,6 +298,10 @@ impl Explorer {
                     result: Ok(menu), ..
                 }
                 | ShellMenuEvent::Part {
+                    result: Ok((menu, _)),
+                    ..
+                }
+                | ShellMenuEvent::Packaged {
                     result: Ok((menu, _)),
                     ..
                 } => shell.release_shell_menu(menu.session),
@@ -378,27 +421,11 @@ impl Explorer {
             || self.on_remote(),
             |(p, _)| iris_core::remote::is_remote(p),
         );
-        let mut entries = if on_server {
+        let entries = if on_server {
             remote_menu(entries)
         } else {
             entries
         };
-        // Opened from the pane row's "⋯" with Sort folded into it (#474): its choices come along.
-        // The background menu has them anyway.
-        // The background menu has "Sort by" anyway, and while searching there is no Sort.
-        let from_more = std::mem::take(&mut self.row_fold.menu_from_more);
-        let row = self.row_fold.row.filter(|_| from_more);
-        if row.is_some_and(|row| row.sort_folded()) && !self.search.mode && !targets.is_empty() {
-            add_rows(
-                &mut entries,
-                vec![MenuEntry::Separator, self.sort_submenu()],
-            );
-        }
-        // With synchronized browsing and compare folded into it: they come along, checked while
-        // on, as the buttons show them (#474).
-        if row.is_some_and(|row| row.toggles_folded()) && self.pane.pair_toggles {
-            add_rows(&mut entries, self.dual_toggle_items());
-        }
         let mut menu = ContextMenu::new(position, entries, cx.focus_handle(), targets);
         menu.direct_targets = direct_targets;
         #[cfg(feature = "plugins")]
@@ -410,10 +437,27 @@ impl Explorer {
             .entries
             .iter()
             .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }));
-        if menu.shell_slot.is_some() && self.services.shell.shell_menu_prefetch() {
+        let (expand, rows, tip) = {
+            let store = SettingsStore::global(cx).read(cx);
+            let settings = &store.settings;
+            (
+                settings.expand_more_options,
+                settings
+                    .more_options_rows
+                    .get(menu.target_kind())
+                    .copied()
+                    .unwrap_or(3)
+                    .clamp(1, 30) as usize,
+                !settings.inline_pin_hint_seen,
+            )
+        };
+        if menu.shell_slot.is_some() && (expand || self.services.shell.shell_menu_prefetch()) {
             self.request_shell_menu(&mut menu);
             if let Some(request) = menu.shell_request {
                 self.request_menu_parts(&mut menu, request, cx);
+                if expand {
+                    menu.expand(rows, tip);
+                }
             }
         }
         menu
@@ -509,29 +553,6 @@ impl Explorer {
             key: Some("view"),
             pin: None,
         }
-    }
-
-    /// Split view's synchronized browsing and compare as menu rows, checked while on, after a
-    /// separator. A pinned tab has no synchronized browsing.
-    fn dual_toggle_items(&self) -> Vec<MenuEntry> {
-        use MenuCommand as C;
-        let mut items = vec![MenuEntry::Separator];
-        if !self.locked {
-            items.push(checked_item(
-                lab("sync", t!("compare.sync_tip")),
-                Some("Ctrl+Shift+S"),
-                C::ToggleSync,
-                self.pane.synced,
-            ));
-        }
-        items.push(checked_item(
-            lab("compare", t!("compare.compare_tip")),
-            Some("Ctrl+Shift+D"),
-            C::ToggleCompare,
-            self.pane.comparing,
-        ));
-        decorate(&mut items);
-        items
     }
 
     /// Builds the "New" submenu from Windows Explorer's startup-cached `ShellNew` entries on
@@ -777,6 +798,11 @@ impl Explorer {
                 lab("open_tab", t!("menu.open_in_new_tab")),
                 Some("Ctrl+Enter"),
                 C::OpenInNewTab,
+            ));
+            entries.push(item(
+                lab("open_split", t!("menu.open_in_split")),
+                None,
+                C::OpenInSplit,
             ));
             entries.push(MenuEntry::Separator);
             if new_in {

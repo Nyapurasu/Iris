@@ -78,8 +78,8 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             Icon::Check,
             t!("settings.checkboxes"),
             Some(t!("settings.checkboxes_desc")),
-            switch("show-checkboxes", s.show_checkboxes, |st| {
-                st.show_checkboxes = !st.show_checkboxes;
+            switch("show-checkboxes", s.item_checkboxes(), |st| {
+                st.show_checkboxes = Some(!st.item_checkboxes());
             }),
         ),
         card(
@@ -206,6 +206,17 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 double_click,
                 preview,
                 external_preview,
+                card(
+                    Icon::External,
+                    t!("settings.external_preview_switch"),
+                    Some(t!("settings.external_preview_switch_desc")),
+                    command_field((
+                        &page.preview_switch_input,
+                        page.preview_switch_input
+                            .focus_handle(cx)
+                            .is_focused(window),
+                    )),
+                ),
             ],
         ),
         group(Some(t!("settings.group_navigation")), vec![navigation]),

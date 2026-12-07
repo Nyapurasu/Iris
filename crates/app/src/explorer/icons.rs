@@ -11,6 +11,7 @@
 //!   pixels than shown.
 
 use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Pixels, ScrollDelta, ScrollEvent, Window, prelude::*, px};
 use rust_i18n::t;
@@ -56,6 +57,58 @@ pub(crate) struct IconZoom {
     pub(super) cached_source: Option<ZoomTarget>,
     pub(super) zoom_anchor: Option<usize>,
     settle: Option<gpui::Task<()>>,
+    pub(super) thumbnail_scroll: ThumbnailScroll,
+}
+
+/// Defers Windows extraction while the user is moving quickly through the grid.
+#[derive(Default)]
+pub(super) struct ThumbnailScroll {
+    last: Option<(iris_core::Gen, Pixels, Instant)>,
+    settle: Option<gpui::Task<()>>,
+}
+
+impl ThumbnailScroll {
+    const SETTLE: Duration = Duration::from_millis(120);
+
+    pub(super) fn update(
+        &mut self,
+        generation: iris_core::Gen,
+        offset: Pixels,
+        cx: &mut Context<Explorer>,
+    ) {
+        let now = Instant::now();
+        let Some((old_generation, old_offset, at)) = self.last else {
+            self.last = Some((generation, offset, now));
+            return;
+        };
+        if old_generation != generation {
+            self.settle = None;
+            self.last = Some((generation, offset, now));
+            return;
+        }
+        let movement = (offset - old_offset).abs();
+        if movement < px(1.) {
+            return;
+        }
+        self.last = Some((generation, offset, now));
+        let fast = movement >= px(96.)
+            || (now.duration_since(at) <= Self::SETTLE
+                && movement >= px(12.)
+                && movement >= px(900. * now.duration_since(at).as_secs_f32()));
+        if fast || self.settle.is_some() {
+            self.settle = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Self::SETTLE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.icons.thumbnail_scroll.settle = None;
+                    cx.notify();
+                });
+            }));
+        }
+    }
+
+    pub(super) const fn paused(&self) -> bool {
+        self.settle.is_some()
+    }
 }
 
 impl Default for IconSize {

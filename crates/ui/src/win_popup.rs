@@ -3,6 +3,10 @@
 //! panel.
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMWA_NCRENDERING_POLICY,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
@@ -123,6 +127,20 @@ pub(crate) fn hide_popup(hwnd: isize) {
     let _ = unsafe { ShowWindow(HWND(hwnd as _), SW_HIDE) };
 }
 
+/// Iris already animates this popup. A second DWM transition can keep the old frame on screen.
+pub(crate) fn disable_dropdown_system_transition(hwnd: isize) {
+    let disabled = BOOL(1);
+    // SAFETY: DWM copies the BOOL during this call.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const disabled).cast(),
+            size_of_val(&disabled) as u32,
+        )
+    };
+}
+
 /// Lets the mouse through popup window `hwnd` to Iris's window below it (a menu fading out).
 pub(crate) fn pass_mouse_through(hwnd: isize) {
     gpui_windows::set_popup_mouse_passthrough(hwnd, true);
@@ -133,6 +151,24 @@ pub(crate) fn pass_mouse_through(hwnd: isize) {
 /// shadow) go to the window below it, as if the popup weren't there.
 pub(crate) fn set_hit_area(hwnd: isize, area: ScreenRect) {
     gpui_windows::set_popup_hit_area(hwnd, Some((area.left, area.top, area.right, area.bottom)));
+}
+
+/// Hide DWM's fixed shadow while the app animates the panel inside this window.
+pub(crate) fn dropdown_frame(hwnd: isize, visible: bool) {
+    let policy = if visible {
+        DWMNCRP_USEWINDOWSTYLE
+    } else {
+        DWMNCRP_DISABLED
+    };
+    // SAFETY: DWM copies the attribute value before returning.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_NCRENDERING_POLICY,
+            (&raw const policy).cast(),
+            size_of_val(&policy) as u32,
+        )
+    };
 }
 
 /// Applies Windows 11 rounded corners and Acrylic blur behind popup window `hwnd`.

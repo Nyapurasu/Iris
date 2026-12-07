@@ -251,7 +251,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 ## Privacidad, créditos y licencia
 
-Iris **no envía telemetría**. Las conexiones de red solo se producen al abrir tus ubicaciones configuradas de red/SFTP/WebDAV o al comprobar GitHub Releases (cada hora cuando está habilitado, o a través de tu ruta personalizada opcional de espejo/proxy en **Ajustes → Acerca de → Actualizaciones**, estrictamente verificada mediante firma Minisign).
+Iris **no envía telemetría**. Las conexiones de red solo se producen al abrir tus ubicaciones configuradas de red/SFTP/WebDAV o al comprobar GitHub Releases (al iniciar si está habilitado, o a través de tu ruta personalizada opcional de espejo/proxy en **Ajustes → Acerca de → Actualizaciones**, estrictamente verificada mediante firma Minisign).
 
 **Origen del nombre**: Su nombre proviene de Iris en la mitología griega, la hermana gemela de Arke; ambas son mensajeras aladas.
 

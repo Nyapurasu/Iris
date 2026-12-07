@@ -41,13 +41,10 @@ pub(super) fn segment_h() -> gpui::Pixels {
 /// The densities offered, in order.
 const DENSITIES: [Density; 3] = [Density::Compact, Density::Standard, Density::Comfortable];
 
-/// The view options flyout's own state: whether it is open, its fade out and the icon size
-/// slider's drag. Only this module changes it; the toolbar and tests ask whether it is open,
-/// and tests see it fading.
+/// The view options flyout and its icon size control.
 pub(crate) struct ViewOptions {
     open: bool,
-    /// Just closed and fading out.
-    pub(crate) closing: Option<crate::motion::Leaving<()>>,
+    pub(super) motion: crate::motion::DropdownMotion<()>,
     /// The icon size slider is being dragged.
     slider_drag: Rc<std::cell::Cell<bool>>,
 }
@@ -56,7 +53,7 @@ impl ViewOptions {
     pub(super) fn new() -> Self {
         Self {
             open: false,
-            closing: None,
+            motion: Default::default(),
             slider_drag: Rc::default(),
         }
     }
@@ -113,18 +110,17 @@ impl Explorer {
         if !self.close_view_options(cx) {
             // One flyout at a time.
             self.close_sort_options(cx);
+            self.sort_options.motion.clear();
             self.view_options.open = true;
-            self.view_options.closing = None;
             cx.notify();
         }
     }
 
-    /// Closes the flyout (it fades out); returns whether it was open (Esc).
+    /// Closes the flyout; returns whether it was open (Esc).
     pub(super) fn close_view_options(&mut self, cx: &mut Context<Self>) -> bool {
         if !std::mem::take(&mut self.view_options.open) {
             return false;
         }
-        crate::motion::Leaving::start(self, (), |this| &mut this.view_options.closing, cx);
         cx.notify();
         true
     }
@@ -204,18 +200,20 @@ impl Explorer {
                 ),
             )
             .with_priority(1);
-            let panel = crate::motion::dropdown_enter(
-                self.view_options_panel(window, cx),
-                "view-options-appear",
-                true,
-            );
-            root = root.child(scrim).child(Self::view_options_above(panel));
-        } else if let Some(ghost) = &self.view_options.closing {
-            let panel = crate::motion::dropdown_exit(
-                self.view_options_panel(window, cx),
-                ghost.id("view-options-leave"),
-                true,
-            );
+            root = root.child(scrim);
+        }
+        if let Some(((), pose)) = self
+            .view_options
+            .motion
+            .frame(open.then_some(()), window, cx)
+        {
+            let panel = self.view_options_panel(window, cx);
+            let panel = pose.panel(panel, true);
+            let panel = if open {
+                panel
+            } else {
+                crate::motion::inert(panel)
+            };
             root = root.child(Self::view_options_above(panel));
         }
         root.into_any_element()

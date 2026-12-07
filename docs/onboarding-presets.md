@@ -33,7 +33,7 @@ preset rather than guessed.
 | New windows open to | Home | Documented as above: File Explorer opens to Home by default ([Microsoft Q&A](https://learn.microsoft.com/en-us/answers/a/12283558)) |
 | Back and forward | Within the current tab | Fresh-install behavior: each tab has its own history |
 | Open This PC to the current folder | Off | Fresh-install behavior: navigation pane "Expand to open folder" is off (same reason as Arke's own default, #416) |
-| Item check boxes | Off | Fresh-install behavior on a desktop PC (touch devices turn them on) |
+| Item check boxes | Follow File Explorer | Reads the current Windows user's Item check boxes preference when Iris starts |
 | Ask before moving to the Recycle Bin | Off | Fresh-install behavior since Windows 8: "Display delete confirmation dialog" is off |
 
 ## Total Commander / Double Commander

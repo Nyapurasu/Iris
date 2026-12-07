@@ -69,19 +69,29 @@ pub fn segment_radius() -> Pixels {
 /// `idle` text with a wash and the text color under the pointer and the strong wash while pressed.
 /// The caller sets its size and content, and adds no hover of its own (it would replace this
 /// one).
-pub fn segment<E: Styled + StatefulInteractiveElement>(
+pub fn segment<E: Styled + StatefulInteractiveElement + ParentElement>(
     el: E,
     on: bool,
     idle: impl Into<Hsla>,
 ) -> E {
-    let el = el.rounded(segment_radius());
+    let el = el
+        .relative()
+        .rounded(segment_radius())
+        .child(crate::motion::selection_mark(
+            on,
+            div()
+                .rounded(segment_radius())
+                .bg(theme::segment_thumb())
+                .shadow(theme::elev_thumb()),
+        ));
     if on {
-        el.bg(theme::segment_thumb())
-            .shadow(theme::elev_thumb())
-            .text_color(theme::text())
+        el.text_color(theme::text())
     } else {
-        el.text_color(idle)
-            .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
-            .active(|s| s.bg(theme::wash_strong()))
+        let idle = idle.into();
+        el.text_color(idle).interaction_ink(super::button_ink(
+            theme::wash(),
+            theme::wash_strong(),
+            Some((idle.into(), theme::text())),
+        ))
     }
 }

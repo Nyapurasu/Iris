@@ -251,7 +251,7 @@ cargo build --locked --profile release-fast -p iris-app
 
 ## 隱私、致謝與授權條款
 
-Iris **不傳送任何遙測資料**。僅在開啟您所設定的網路共用／SFTP／WebDAV 位置，或檢查 GitHub Releases 更新時（啟用後每小時檢查一次，或透過您在 **設定 → 關於 → 更新** 中設定的可選自訂鏡像／Proxy 路徑，且嚴格受限於 Minisign 簽章驗證）才會建立網路連線。
+Iris **不傳送任何遙測資料**。僅在開啟您所設定的網路共用／SFTP／WebDAV 位置，或檢查 GitHub Releases 更新時（啟用後每次啟動時檢查，或透過您在 **設定 → 關於 → 更新** 中設定的可選自訂鏡像／Proxy 路徑，且嚴格受限於 Minisign 簽章驗證）才會建立網路連線。
 
 **名稱由來**：Iris 源自希臘神話——她是 Arke 的雙胞胎姊妹，兩人皆為長著翅膀的信使。
 

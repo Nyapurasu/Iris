@@ -69,9 +69,9 @@ impl Workspace {
                 .on_double_click(cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     Self::reset_sidebar_width(cx);
                 }))
-                .on_drag(cx.listener(|_, e: &MouseMoveEvent, _, cx| {
+                .on_drag(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                     let base = f32::from(e.position.x) * 100. / theme::scale_pct() as f32;
-                    let base = if Self::horizontal_tabs(cx) {
+                    let base = if this.tabs_horizontal(cx) {
                         base
                     } else {
                         base.clamp(180., 360.)

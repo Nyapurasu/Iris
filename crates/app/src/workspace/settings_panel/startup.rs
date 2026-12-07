@@ -1,13 +1,12 @@
-//! Settings › Startup: the Start menu, starting with Windows, the tray, where Iris starts, and
-//! opening folders in place of File Explorer.
+//! Settings › Global: language, startup, Windows integration and settings backup.
 
 use gpui::{AnyElement, App, Context, div, prelude::*};
 use rust_i18n::t;
 
-use super::rows::{card, choice, group, nested, nested_row, switch};
-use super::{Page, SettingsPanel, search};
+use super::rows::{card, choice, expander, group, nested, nested_row, switch};
+use super::{Page, SettingsPanel, backup, search};
 use crate::assets::Icon;
-use crate::settings::StartLocation;
+use crate::settings::{Language, StartLocation};
 use crate::theme;
 
 #[expect(
@@ -120,9 +119,47 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
     }
     behavior.push(single_window);
     integration.push(tray);
+    let language = card(
+        Icon::Globe,
+        t!("settings.language"),
+        None,
+        choice(
+            "language",
+            &[
+                (Language::System, t!("settings.language_system")),
+                // Language names are written in their own language, so every locale uses the same strings.
+                (Language::ZhTw, t!("settings.language_zh")),
+                (Language::ZhCn, t!("settings.language_zh_cn")),
+                (Language::En, t!("settings.language_en")),
+                (Language::Ja, t!("settings.language_ja")),
+                (Language::De, t!("settings.language_de")),
+                (Language::Es, t!("settings.language_es")),
+                (Language::Fr, t!("settings.language_fr")),
+                (Language::PtBr, t!("settings.language_pt_br")),
+                (Language::Ru, t!("settings.language_ru")),
+                (Language::Ko, t!("settings.language_ko")),
+            ],
+            s.language,
+            |st, v| st.language = v,
+            ui,
+        ),
+    );
+    let data = expander(
+        "backup",
+        Icon::Restore,
+        t!("backup.title"),
+        t!("backup.desc"),
+        backup::backup_summary(),
+        p.panel.expanded.contains("backup"),
+        backup::backup_body(p.panel.backup.as_ref(), &p.panel.import_input, p.window, cx),
+        ui,
+        cx,
+    );
     vec![
+        group(None, vec![language]),
         group(Some(t!("settings.group_behavior")), behavior),
         group(Some(t!("settings.group_system_integration")), integration),
+        group(None, vec![data]),
     ]
 }
 

@@ -125,7 +125,6 @@ impl Sidebar {
         let Some(view) = self.props.view.clone() else {
             return div().id("sidebar");
         };
-        self.snap_tile_rows();
         self.tree.begin_frame();
         if let Some(row) = self.keys.start_frame() {
             self.reveal_row(row);
@@ -150,9 +149,9 @@ impl Sidebar {
             let settings = &SettingsStore::global(cx).read(cx).settings;
             (
                 settings.is_collapsed(SidebarSection::ThisPc),
-                settings.is_hidden(SidebarSection::ThisPc),
+                self.section_hidden_live(SidebarSection::ThisPc, cx),
                 settings.is_collapsed(SidebarSection::Network),
-                settings.is_hidden(SidebarSection::Network),
+                self.section_hidden_live(SidebarSection::Network, cx),
             )
         };
         // Places (pins, This PC, Network) and the vertical tab list each scroll on their own. When
@@ -160,11 +159,8 @@ impl Sidebar {
         // tabs doesn't squeeze the places; only then do the places shrink too. The tabs never
         // fall below the fold, where nothing showed they were there. With room to spare, nothing
         // changes: the places take their height and the tabs follow right under them.
-        let horizontal = places_only || Workspace::horizontal_tabs(cx);
+        let horizontal = places_only || !self.props.vertical;
         // The favorites, their list and the Shelf.
-        self.favorite_drag
-            .tiles
-            .frame(self.favorite_drag.pin_dragging);
         self.favorite_drag
             .rows
             .frame(self.favorite_drag.pin_dragging);
@@ -174,11 +170,7 @@ impl Sidebar {
         // The Shelf's rows, under the favorites unless they are folded (#648) or it is hidden
         // (#323).
         if let Some(start) = favorites_start {
-            if !SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .is_hidden(SidebarSection::Shelf)
-            {
+            if !self.section_hidden_live(SidebarSection::Shelf, cx) {
                 let shelf_rows = self.render_shelf(cx);
                 items.extend(
                     shelf_rows
@@ -205,32 +197,58 @@ impl Sidebar {
                 self.section_header(SidebarSection::ThisPc, this_pc_collapsed, Vec::new(), cx)
                     .into_any_element(),
             );
-            if !this_pc_collapsed {
+            if !this_pc_collapsed && !this_pc_hidden {
                 let start = items.len();
                 self.render_this_pc(&places, current.as_deref(), network_hidden, &mut items, cx);
                 self.drop_in(SidebarSection::ThisPc, &mut items, start);
             }
         }
+        let this_pc_end = items.len();
         // Hidden (#387): no heading, rows or add button.
         if !network_hidden {
             self.render_network(
                 &places,
                 current.as_deref(),
-                network_collapsed,
+                network_collapsed || network_hidden,
                 &mut items,
                 cx,
             );
         }
-        self.apply_tree_collapse_motion(&mut items);
-        // Under the favorites, rows move with them: a row more or less in the list moves them all.
-        if self.favorite_drag.rows.wanted() {
-            let after: Vec<AnyElement> = items.drain(pins_end..).collect();
-            items.extend(
-                after
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, row)| self.favorite_drag.rows.item(PlaceRow::After(ix), row)),
-            );
+        let saved_order = super::super::edit_layout::ordered(
+            &SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .sidebar_section_order,
+            &super::super::edit_layout::SIDEBAR_ORDER,
+        );
+        let order = self
+            .props
+            .edit_sections
+            .as_ref()
+            .map_or(saved_order, |(order, _, _)| order.clone());
+        if order == super::super::edit_layout::SIDEBAR_ORDER {
+            self.apply_tree_collapse_motion(&mut items);
+            if self.favorite_drag.rows.wanted() && pins_end <= items.len() {
+                let after: Vec<AnyElement> = items.drain(pins_end..).collect();
+                items.extend(
+                    after
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, row)| self.favorite_drag.rows.item(PlaceRow::After(ix), row)),
+                );
+            }
+        } else {
+            let mut network = items.split_off(this_pc_end);
+            let mut this_pc = items.split_off(pins_end);
+            let mut favorites = std::mem::take(&mut items);
+            for section in order {
+                match section {
+                    SidebarSection::Favorites => items.append(&mut favorites),
+                    SidebarSection::ThisPc => items.append(&mut this_pc),
+                    SidebarSection::Network => items.append(&mut network),
+                    _ => {}
+                }
+            }
         }
         // The tiles and rows went under the Home row: a shadow there says so.
         let scrolled = self.places_scroll.offset().y < px(-0.5);

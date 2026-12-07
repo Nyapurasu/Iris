@@ -11,6 +11,24 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::theme::{self, UiFont as _};
 
+/// The disclosure arrow of a dropdown trigger. It turns as the list opens and closes.
+#[derive(IntoElement)]
+pub struct DropdownChevron(pub bool);
+
+impl RenderOnce for DropdownChevron {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let fraction = crate::motion::control_fraction("dropdown-chevron", self.0, window, cx);
+        svg()
+            .path(Icon::ChevronRight.path())
+            .flex_none()
+            .size(theme::icon_sm())
+            .text_color(theme::text_subtle())
+            .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                std::f32::consts::FRAC_PI_2 * (1. - 2. * fraction),
+            )))
+    }
+}
+
 /// A dropdown's open list: a floating panel drawn as a menu ([`theme::r_12`], [`theme::elev_menu`],
 /// no border, [`theme::menu_inset`] above and below). Its options are [`DropdownOption`]s,
 /// given with `.child(...)`, or a caller's
@@ -267,9 +285,8 @@ impl RenderOnce for DropdownOption {
             .whitespace_nowrap()
             .cursor_pointer()
             .when(selected, |d| d.font_weight(theme::FW_STRONG))
-            .when(highlighted, |d| d.bg(theme::wash_strong()))
-            .hover(|s| s.bg(theme::wash()))
-            .active(|s| s.bg(theme::wash_strong()))
+            .relative().child(crate::motion::selection_mark(highlighted, div().rounded(theme::r_8()).bg(theme::wash_strong())))
+            .interaction_ink(super::button_ink(theme::wash(), theme::wash_strong(), None))
             .child(
                 // The column is kept on every row, so the labels line up.
                 svg()

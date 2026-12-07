@@ -122,6 +122,7 @@ pub(super) struct SettingsPage {
 /// What the Settings page asks of the window it is in: what touches tabs, panes or the window's
 /// file picker. The workspace subscribes to these.
 pub(super) enum SettingsEvent {
+    EditLayout,
     /// Esc with nothing open on the page: leave it.
     Close,
     /// Leave the page and show this file, selected, in the active tab (the settings file, an
@@ -159,6 +160,7 @@ pub(crate) struct SettingsPanel {
     nav_focus: FocusHandle,
     /// The theme, accent and tint tile groups, one tab stop each (#322).
     radios: [FocusHandle; 3],
+    activity_refresh_pending: bool,
     scroll: ScrollHandle,
     scrollbar_drag: ScrollbarDrag,
     /// The report text box in About › Report a problem, which scrolls inside the page.
@@ -168,6 +170,11 @@ pub(crate) struct SettingsPanel {
     accent_input: Entity<TextInput>,
     /// Expanded cards.
     expanded: HashSet<&'static str>,
+    custom_accent: Option<crate::theme::PickerColor>,
+    accent_closing: Option<crate::motion::Leaving<crate::theme::PickerColor>>,
+    picker_target: appearance::ColorTarget,
+    tint_slider_drag: Rc<Cell<bool>>,
+    accent_picker_focus: FocusHandle,
     /// Active expand/collapse transitions for expander cards.
     card_motion: HashMap<&'static str, CardMotion>,
     /// Last measured natural body height of each expander card.
@@ -190,6 +197,7 @@ pub(crate) struct SettingsPanel {
     /// The external copy and preview programs' command lines (`external.rs`).
     copy_input: Entity<TextInput>,
     preview_input: Entity<TextInput>,
+    preview_switch_input: Entity<TextInput>,
     /// Keyboard shortcuts: search and the key being recorded.
     shortcuts: shortcuts::Page,
     /// Unified mouse & touchpad gesture editors.
@@ -199,9 +207,6 @@ pub(crate) struct SettingsPanel {
     backup: Option<backup::BackupNote>,
     /// Open dropdown.
     dropdown: Option<rows::Dropdown>,
-    /// Dismissed dropdown fading & sliding out while its popup window stays alive for `EXIT`.
-    dropdown_closing:
-        Option<crate::motion::Leaving<(u64, rows::PanelBuilder, gpui::AnyWindowHandle)>>,
     /// Scroll position of a long dropdown list (fonts), so the open list can show the selection.
     list_scroll: UniformListScrollHandle,
     /// The open dropdown's list, as last drawn, for the window it is shown in.
@@ -319,6 +324,11 @@ struct PageDef {
 /// index here (#400).
 const PAGES: &[PageDef] = &[
     PageDef {
+        title: "settings.general",
+        icon: Icon::Settings,
+        draw: startup::draw,
+    },
+    PageDef {
         title: "settings.appearance",
         icon: Icon::Palette,
         draw: appearance::draw,
@@ -332,11 +342,6 @@ const PAGES: &[PageDef] = &[
         title: "settings.sorting",
         icon: Icon::Sort,
         draw: sorting::draw,
-    },
-    PageDef {
-        title: "settings.startup",
-        icon: Icon::Power,
-        draw: startup::draw,
     },
     PageDef {
         title: "settings.search",
@@ -381,8 +386,8 @@ const PAGES: &[PageDef] = &[
     },
 ];
 
-/// Index of the About category; the "Import Iris settings" context menu opens it directly.
-pub(super) const ABOUT: usize = PAGES.len() - 1;
+/// Global contains backup and import.
+pub(super) const GENERAL: usize = 0;
 
 const SEARCH: usize = 4;
 
@@ -534,6 +539,7 @@ impl Workspace {
     ) {
         match event {
             SettingsEvent::Close => self.close_settings(&CloseSettings, window, cx),
+            SettingsEvent::EditLayout => self.open_layout_editor(window, cx),
             SettingsEvent::Reveal(path) => self.reveal_in_tab(path, window, cx),
             SettingsEvent::SearchFiles(query) => {
                 while let Some(owner) = self.take_shown_page() {
@@ -827,6 +833,18 @@ impl SettingsPanel {
                 this.on_command_input(input, event, |s| &mut s.external_preview, window, cx);
             },
         ));
+        let preview_switch_input = cx.new(|cx| {
+            let mut input = TextInput::new("Switch|{file}", cx).key_stop();
+            input.set_text(settings.external_preview_switch.clone(), cx);
+            input
+        });
+        subscriptions.push(cx.subscribe_in(
+            &preview_switch_input,
+            window,
+            |this, input, event, window, cx| {
+                this.on_command_input(input, event, |s| &mut s.external_preview_switch, window, cx);
+            },
+        ));
         // The settings change from anywhere (the swatches, an image's context menu, another
         // window): the boxes follow and the page redraws.
         let store = SettingsStore::global(cx);
@@ -891,6 +909,7 @@ impl SettingsPanel {
             focus: cx.focus_handle(),
             nav_focus: stop_handle(cx),
             radios: std::array::from_fn(|_| stop_handle(cx)),
+            activity_refresh_pending: false,
             scroll: ScrollHandle::new(),
             scrollbar_drag: ScrollbarDrag::default(),
             report_scroll: ScrollHandle::new(),
@@ -899,6 +918,11 @@ impl SettingsPanel {
             // Theme and accent show their previews right away; the rest stay collapsed to keep
             // the page short.
             expanded: HashSet::from(["theme", "accent"]),
+            custom_accent: None,
+            accent_closing: None,
+            picker_target: appearance::ColorTarget::Accent,
+            tint_slider_drag: Rc::default(),
+            accent_picker_focus: cx.focus_handle(),
             card_motion: HashMap::new(),
             card_heights: Rc::default(),
             image_input,
@@ -912,12 +936,12 @@ impl SettingsPanel {
             index_interval_input,
             copy_input,
             preview_input,
+            preview_switch_input,
             shortcuts,
             gestures,
             favorites,
             backup: None,
             dropdown: None,
-            dropdown_closing: None,
             list_scroll: UniformListScrollHandle::new(),
             dropdown_panel: Rc::default(),
             dropdown_shown: Rc::default(),
@@ -1057,61 +1081,31 @@ impl SettingsPanel {
     }
 
     /// Esc: an open dropdown closes first, then the page is left.
-    fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_dropdown(cx) {
+    fn close(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.custom_accent.is_some() {
+            self.close_accent(window, cx);
+        } else if !self.close_dropdown(cx) {
             cx.emit(SettingsEvent::Close);
         }
     }
 
-    /// Opens a dropdown, immediately finishing any previous dropdown's close animation.
+    /// Replace the active dropdown before drawing the new list.
     fn open_dropdown(&mut self, dropdown: rows::Dropdown, cx: &mut Context<Self>) {
-        if let Some(closing) = self.dropdown_closing.take() {
-            let win = closing.value.2;
-            let _ = win.update(cx, |_, w, _| w.refresh());
-        }
+        self.close_dropdown(cx);
         self.dropdown = Some(dropdown);
         cx.notify();
     }
 
-    /// Closes the open dropdown with an exit animation when motion is enabled; `false` when none
-    /// was open.
+    /// Release the native list before the owner handles the next selection or open.
     pub(super) fn close_dropdown(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(old) = self.dropdown.take() else {
             return false;
         };
-        let serial = old.popup.serial();
-        let win = old.popup.window();
-        let builder = self.dropdown_panel.borrow().clone();
-        if crate::motion::enabled()
-            && let Some(win) = win
-            && let Some(builder) = builder
-        {
-            crate::motion::Leaving::start(
-                self,
-                (serial, builder, win),
-                |this| &mut this.dropdown_closing,
-                cx,
-            );
-            crate::popup::retract_dropdown(win, cx);
-            self.dropdown_shown.set(serial);
-            self.dropdown_window.set(Some(win));
-            let _ = win.update(cx, |_, w, _| w.refresh());
-            cx.spawn(async move |_, cx| {
-                cx.background_executor()
-                    .timer(crate::motion::EXIT + std::time::Duration::from_millis(30))
-                    .await;
-                cx.update(|cx| {
-                    let _ = win.update(cx, |_, w, _| w.refresh());
-                });
-            })
-            .detach();
-        } else {
-            self.dropdown_shown.set(0);
-            if let Some(win) = win {
-                let _ = win.update(cx, |_, w, _| w.refresh());
-            }
-            cx.notify();
-        }
+        self.dropdown_shown.set(0);
+        self.dropdown_window.set(None);
+        self.dropdown_panel.borrow_mut().take();
+        old.popup.dismiss_dropdown(cx);
+        cx.notify();
         true
     }
 
@@ -1154,14 +1148,8 @@ impl SettingsPanel {
                 .set(self.dropdown.as_ref().and_then(|d| d.popup.window()));
             return;
         }
-        if let Some(ghost) = self.dropdown_closing.as_ref() {
-            self.dropdown_shown.set(ghost.value.0);
-            *self.dropdown_panel.borrow_mut() = Some(Rc::clone(&ghost.value.1));
-            self.dropdown_window.set(Some(ghost.value.2));
-        } else {
-            self.dropdown_shown.set(0);
-            self.dropdown_window.set(None);
-        }
+        self.dropdown_shown.set(0);
+        self.dropdown_window.set(None);
     }
 
     /// Arrow keys move and Enter selects while a dropdown is open.
@@ -1468,6 +1456,26 @@ impl Render for SettingsPanel {
         self.sync_dropdown_popup(window, cx);
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let query = self.search.query(cx);
+        // Reschedule on paint so a hidden Settings tab does not keep polling the index.
+        if self.category == SEARCH
+            && query.is_empty()
+            && !self.activity_refresh_pending
+            && crate::global_search::GlobalSearch::global(cx).is_some()
+        {
+            self.activity_refresh_pending = true;
+            cx.spawn(async |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.activity_refresh_pending = false;
+                    if this.category == SEARCH {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let file_search = (!query.is_empty()).then(|| search::file_search_entry(query, cx));
         #[cfg(windows)]
         let uninstall_dialog = self.render_uninstall_dialog(cx);
@@ -1487,6 +1495,7 @@ impl Render for SettingsPanel {
         crate::keynav::set_view(Some(self.scroll.clone()));
         let nav = self.render_nav(compact, window, cx);
         let content = self.render_content(&s, window, cx);
+        let accent_dialog = appearance::accent_dialog(self, window, cx);
         let body = div()
             .id("settings-scroll")
             .w_full()
@@ -1564,7 +1573,8 @@ impl Render for SettingsPanel {
                         self.scroll.clone(),
                         Rc::clone(&self.scrollbar_drag),
                     ))
-                    .children(uninstall_dialog),
+                    .children(uninstall_dialog)
+                    .children(accent_dialog),
             )
     }
 }
@@ -1602,10 +1612,10 @@ impl SettingsPanel {
 mod tests {
     use super::*;
 
-    /// The About page's index is the one the "Import Iris settings" menu opens.
+    /// The Global page's index is the one the "Import Iris settings" menu opens.
     #[test]
-    fn about_is_the_page_the_import_opens() {
-        assert_eq!(PAGES[ABOUT].title, "settings.about");
+    fn global_is_the_page_the_import_opens() {
+        assert_eq!(PAGES[GENERAL].title, "settings.general");
     }
 
     #[gpui::test]

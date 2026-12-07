@@ -804,6 +804,7 @@ impl Render for PluginSettingsWindow {
                     .children(preview),
             )
             .children(form_footer)
+            .map(|d| crate::motion::appear_in_place(d, "plugin-settings-enter"))
     }
 }
 

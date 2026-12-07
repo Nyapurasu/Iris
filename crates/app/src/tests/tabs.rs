@@ -414,7 +414,7 @@ fn save_workspace_as(cx: &mut VisualTestContext, name: &str) {
     cx.run_until_parked();
 }
 
-/// Clicks a saved workspace's Rename or Delete button (`ws-rename-0`, `ws-delete-1`), which shows
+/// Clicks a saved workspace's row action (`ws-rename-0`, `ws-delete-1`), which shows
 /// only while the pointer is over its row: the pointer goes there first.
 fn click_row_button(cx: &mut VisualTestContext, selector: &'static str) {
     use gpui::Modifiers;
@@ -628,6 +628,48 @@ fn a_deleted_workspace_comes_back_with_undo(cx: &mut TestAppContext) {
     cx.simulate_click(undo, gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(names(cx), ["One", "Two", "Three"], "back in its place");
+}
+
+#[gpui::test]
+fn updating_a_saved_workspace_replaces_its_tabs_and_can_be_undone(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\w", 1);
+    fs.insert_many(r"C:\other", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\w"));
+    cx.dispatch_action(OpenWorkspaces);
+    cx.run_until_parked();
+    save_workspace_as(cx, "Work");
+
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_tab(PathBuf::from(r"C:\other"), 1, true, window, cx);
+    });
+    let other = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &other, "load", loaded(r"C:\other"));
+    let saved_size = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            WorkspaceStore::global(cx)
+                .read(cx)
+                .workspaces()
+                .get("Work")
+                .unwrap()
+                .tabs
+                .len()
+        })
+    };
+    assert_eq!(saved_size(cx), 1);
+    cx.dispatch_action(OpenWorkspaces);
+    click_row_button(cx, "ws-update-0");
+    assert_eq!(saved_size(cx), 2);
+    assert!(!workspaces_panel_shown(cx));
+    let undo = cx
+        .debug_bounds("toast-notice-action-0")
+        .expect("the toast offers Undo")
+        .center();
+    cx.simulate_click(undo, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(saved_size(cx), 1);
 }
 
 /// The workspace name comes back with the last session (#269): only on the tabs that came from

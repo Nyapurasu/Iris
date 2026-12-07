@@ -151,7 +151,11 @@ impl Popup {
             .w_full()
             .h(self.px(50.))
             .cursor_pointer()
-            .when(active, |d| d.bg(theme::list_selection(true)))
+            .relative()
+            .child(crate::motion::selection_mark(
+                active,
+                div().bg(theme::list_selection(true)),
+            ))
             .when(!active, |d| d.hover(|d| d.bg(theme::wash())))
             .child(self.icon(row, false, window, cx))
             .child(
@@ -470,7 +474,8 @@ impl Popup {
                                     view.menu_action(&command, window, cx);
                                 }))
                         },
-                    )),
+                    ))
+                    .map(|d| crate::motion::appear_in_place(d, "plugin-search-menu-enter")),
             )
             .into_any_element()
     }
@@ -679,7 +684,7 @@ impl Render for Popup {
         div()
             .relative()
             .size_full()
-            .child(root)
+            .child(crate::motion::appear_in_place(root, "plugin-search-enter"))
             .children(self.confirm_overlay(cx))
     }
 }

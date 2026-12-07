@@ -732,7 +732,7 @@ static MICA: AtomicBool = AtomicBool::new(false);
 /// The backdrop is Acrylic rather than Mica (only counts while [`MICA`] is on).
 static ACRYLIC: AtomicBool = AtomicBool::new(false);
 /// The frame (sidebar, top bar) takes the paper's color, as the file list (#576).
-static FRAME_PAPER: AtomicBool = AtomicBool::new(false);
+static FRAME_PAPER: AtomicU32 = AtomicU32::new(0);
 /// Bumped on every mode or accent change. Each window remembers the version it drew and repaints fully on mismatch.
 static LOOK: AtomicU32 = AtomicU32::new(0);
 
@@ -779,6 +779,48 @@ pub const ACCENT_PRESETS: [(&str, u32); 9] = [
     ("teal", 0x0e8a8a),
     ("graphite", 0x69797e),
 ];
+
+/// HSV color shared by the accent and background tint pickers, with channels in 0–1.
+#[derive(Clone, Copy)]
+pub struct PickerColor {
+    /// Position around the hue wheel, starting at red.
+    pub hue: f32,
+    /// Distance from gray to the fully saturated hue.
+    pub saturation: f32,
+    /// Brightness from black to the brightest channel value.
+    pub value: f32,
+}
+impl PickerColor {
+    /// Reads a packed 24-bit sRGB color.
+    pub fn from_rgb(rgb: u32) -> Self {
+        let rgba = gpui::rgb(rgb);
+        let value = rgba.r.max(rgba.g).max(rgba.b);
+        let min = rgba.r.min(rgba.g).min(rgba.b);
+        Self {
+            hue: gpui::Hsla::from(rgba).h,
+            saturation: if value == 0. {
+                0.
+            } else {
+                (value - min) / value
+            },
+            value,
+        }
+    }
+    /// Returns the selected color as a packed 24-bit sRGB value.
+    pub fn rgb(self) -> u32 {
+        let l = self.value * (1. - self.saturation / 2.);
+        let s = if l <= 0. || l >= 1. {
+            0.
+        } else {
+            (self.value - l) / l.min(1. - l)
+        };
+        pack(gpui::Rgba::from(gpui::hsla(self.hue, s, l, 1.)))
+    }
+    /// Fully saturated stop on the picker's hue strip.
+    pub fn hue_stop(hue: f32) -> gpui::Hsla {
+        gpui::hsla(hue, 1., 0.5, 1.)
+    }
+}
 
 /// Color of one hue strip cell (`hue` is the OKLCH angle).
 pub fn accent_from_hue(hue: f32) -> u32 {
@@ -990,6 +1032,7 @@ fn over_material(mica: f32, cover: f32) -> f32 {
 // --- Background tint ---
 
 /// Frame (sidebar, top bar) tint: light theme ground, dark theme ground (0xRRGGBB).
+static TINT_STRENGTH: AtomicU32 = AtomicU32::new(0);
 static TINT: [AtomicU32; 2] = [AtomicU32::new(NO_ACCENT), AtomicU32::new(NO_ACCENT)];
 /// Paper gets a lighter tint: light and dark surface, plus the translucent paper base under Mica (light, dark).
 static PAPER_TINT: [AtomicU32; 4] = [
@@ -1014,14 +1057,25 @@ const FRAME_OVER_MICA_LIGHT: f32 = 0.35;
 const TINTED_FRAME_OVER_MICA: f32 = 0.78;
 
 /// Tints the frame with the hue of `color` (`None` is neutral gray). Returns whether it changed.
-pub fn set_tint(color: Option<u32>) -> bool {
+pub fn set_tint(color: Option<u32>, strength: u8) -> bool {
+    let percent = if color.is_some() {
+        u32::from(strength.min(100))
+    } else {
+        0
+    };
+    let color = color.filter(|_| percent > 0);
+    let strength = percent as f32 / 100.;
     let values = match color {
         None => [NO_ACCENT; 2],
         Some(rgb) => {
             let color = hex(rgb & 0x00ff_ffff);
             [
-                pack(tint_for(color, &LIGHT)),
-                pack(tint_for(color, dark_palette())),
+                pack(mix(LIGHT.ground, tint_for(color, &LIGHT), strength)),
+                pack(mix(
+                    dark_palette().ground,
+                    tint_for(color, dark_palette()),
+                    strength,
+                )),
             ]
         }
     };
@@ -1029,7 +1083,13 @@ pub fn set_tint(color: Option<u32>) -> bool {
         None => [NO_ACCENT; 4],
         Some(rgb) => {
             let color = hex(rgb & 0x00ff_ffff);
-            let like = |base: Rgba| pack(tint_like(color, base, PAPER_TINT_CHROMA));
+            let like = |base: Rgba| {
+                pack(mix(
+                    base,
+                    tint_like(color, base, PAPER_TINT_CHROMA),
+                    strength,
+                ))
+            };
             [
                 like(LIGHT.surface),
                 like(dark_palette().surface),
@@ -1038,7 +1098,7 @@ pub fn set_tint(color: Option<u32>) -> bool {
             ]
         }
     };
-    let mut changed = false;
+    let mut changed = TINT_STRENGTH.swap(percent, Ordering::Relaxed) != percent;
     for (slot, value) in TINT.iter().zip(values) {
         changed |= slot.swap(value, Ordering::Relaxed) != value;
     }
@@ -1097,7 +1157,7 @@ pub fn mode_preview(dark: bool, gray: bool) -> ModePreview {
     let tinted = |value: u32| stored(value).filter(|_| in_use);
     ModePreview {
         frame: if frame_is_paper() {
-            palette.surface
+            mix(palette.ground, palette.surface, frame_paper_strength())
         } else {
             tinted(TINT[slot].load(Ordering::Relaxed)).unwrap_or(palette.ground)
         },
@@ -1130,8 +1190,9 @@ fn paper_tint(which: usize) -> Option<Rgba> {
 /// the light theme, its dark in the dark one, instead of a frame of its own (#576). Under a
 /// translucent material it is the paper's layer, so the material shows through as much as it
 /// does under the list. Returns whether it changed.
-pub fn set_frame_paper(on: bool) -> bool {
-    let changed = FRAME_PAPER.swap(on, Ordering::Relaxed) != on;
+pub fn set_frame_paper(strength: u8) -> bool {
+    let strength = u32::from(strength.min(100));
+    let changed = FRAME_PAPER.swap(strength, Ordering::Relaxed) != strength;
     if changed {
         LOOK.fetch_add(1, Ordering::Relaxed);
     }
@@ -1140,7 +1201,11 @@ pub fn set_frame_paper(on: bool) -> bool {
 
 /// Whether the frame is drawn in the paper's color ([`set_frame_paper`]).
 pub fn frame_is_paper() -> bool {
-    FRAME_PAPER.load(Ordering::Relaxed)
+    FRAME_PAPER.load(Ordering::Relaxed) != 0
+}
+
+fn frame_paper_strength() -> f32 {
+    FRAME_PAPER.load(Ordering::Relaxed) as f32 / 100.
 }
 
 /// Window ground, tinted when a background tint is set.
@@ -1151,10 +1216,6 @@ fn ground() -> Rgba {
     } else {
         hex(value)
     }
-}
-
-fn tinted() -> bool {
-    TINT[usize::from(is_dark())].load(Ordering::Relaxed) != NO_ACCENT
 }
 
 /// Switches theme to follow the system light/dark mode. Windows must repaint afterwards.
@@ -1228,36 +1289,44 @@ fn mix(base: Rgba, other: Rgba, t: f32) -> Rgba {
 /// Frame the sidebar and top bar are drawn on. Nearly transparent under Mica, with a slight scrim
 /// so text stays readable on bright wallpapers.
 pub fn frame() -> Rgba {
-    if frame_is_paper() {
-        return paper();
-    }
     let base = mix(ground(), signal(), p().frame_tint);
-    if !mica() {
-        return base;
+    let base = if mica() {
+        let normal = if is_dark() {
+            dark_shade().frame_over_mica
+        } else {
+            FRAME_OVER_MICA_LIGHT
+        };
+        let fraction = TINT_STRENGTH.load(Ordering::Relaxed) as f32 / 100.;
+        alpha(
+            base,
+            over_material(
+                normal + (TINTED_FRAME_OVER_MICA - normal) * fraction,
+                ACRYLIC_FRAME_COVER,
+            ),
+        )
+    } else {
+        base
+    };
+    if frame_is_paper() {
+        let paper = paper();
+        let strength = frame_paper_strength();
+        alpha(
+            mix(base, paper, strength),
+            base.a + (paper.a - base.a) * strength,
+        )
+    } else {
+        base
     }
-    // Use a heavier layer when tinted, otherwise the material washes out the color.
-    alpha(
-        base,
-        over_material(
-            if tinted() {
-                TINTED_FRAME_OVER_MICA
-            } else if is_dark() {
-                dark_shade().frame_over_mica
-            } else {
-                FRAME_OVER_MICA_LIGHT
-            },
-            ACRYLIC_FRAME_COVER,
-        ),
-    )
 }
 
-/// The frame's color without Mica's transparency, for what is drawn over the content (the
-/// collapsed sidebar opened on hover), which must hide what is under it.
+/// The opaque counterpart of the frame for surfaces floating over content.
 pub fn frame_solid() -> Rgba {
+    let base = mix(ground(), signal(), p().frame_tint);
     if frame_is_paper() {
-        return surface();
+        mix(base, surface(), frame_paper_strength())
+    } else {
+        base
     }
-    mix(ground(), signal(), p().frame_tint)
 }
 
 /// The highlight of the current place in the sidebar (a favorite tile, the active tab): the

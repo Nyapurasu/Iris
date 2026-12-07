@@ -1049,10 +1049,15 @@ pub(crate) trait Shell: Send + Sync + 'static {
         None
     }
 
-    /// Windows' thumbnail of a video (a frame), fitted within `max_side`, made in a separate
+    /// Whether the installed Windows associations include a thumbnail handler for this extension.
+    fn has_thumbnail_handler(&self, _extension: &str) -> bool {
+        false
+    }
+
+    /// Windows' content thumbnail of a file, fitted within `max_side`, made in a separate
     /// process. Background thread; may take seconds. `Ok(None)`: the file has none. `Err`: none
     /// could be asked for (the process can't start), which says nothing about the file.
-    fn video_thumbnail(
+    fn shell_thumbnail(
         &self,
         path: &Path,
         max_side: u32,
@@ -1061,8 +1066,17 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Windows' folder thumbnail. When it has none, the caller keeps the folder icon.
+    fn folder_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        self.shell_thumbnail(path, max_side)
+    }
+
     /// A video's or audio file's details (frame size, length, bitrate), from the system's
-    /// property handlers in a separate process, like [`Shell::video_thumbnail`]. Background
+    /// property handlers in a separate process, like [`Shell::shell_thumbnail`]. Background
     /// thread. `Ok(None)`: nothing known. `Err`: the process can't start.
     fn media_details(
         &self,
@@ -1148,6 +1162,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
     }
     /// What kind of item a menu for `paths` is for, as packaged apps register their commands
     /// (`win_menu_parts::item_kind`: `Directory`, `.txt`...). Background thread.
+    /// The packaged apps' commands registered for item kind `kind` itself (`.txt`, `Directory`,
+    /// `Drive`, `Directory\Background`), not only for every file (`*`): the classic Windows
+    /// menu brings those already, so only these are read on their own (#809). Background thread.
+    fn packaged_commands_of_type(&self, _kind: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Class ids of the shell extensions and commands blocked for File Explorer
+    /// (`Shell Extensions\Blocked`): left out of "More options" too (#731). Kept a few minutes
+    /// by the platform. Background thread.
+    fn blocked_shell_extensions(&self) -> Arc<[String]> {
+        Vec::new().into()
+    }
     fn shell_menu_kind(&self, _paths: &[PathBuf], _background: bool) -> Option<String> {
         None
     }

@@ -116,11 +116,7 @@ impl Sidebar {
             .on_mouse_down(
                 MouseButton::Right,
                 self.on_window(|this, e: &MouseDownEvent, _, cx| {
-                    this.open_sidebar_menu(
-                        e.position,
-                        Workspace::tab_layout_choices(cx).into(),
-                        cx,
-                    );
+                    this.open_sidebar_menu(e.position, this.tab_layout_choices(cx).into(), cx);
                     cx.stop_propagation();
                 }),
             )
@@ -250,7 +246,7 @@ impl Sidebar {
                 )
             })
             .filter(|place| {
-                settings.is_hidden(SidebarSection::Favorites)
+                self.section_hidden_live(SidebarSection::Favorites, cx)
                     || !pins
                         .iter()
                         .any(|(path, ..)| iris_core::path::same(path, &place.path))

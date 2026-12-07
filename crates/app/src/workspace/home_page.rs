@@ -42,7 +42,7 @@ impl super::sidebar::Sidebar {
     /// Home is hidden (#323): a right click on it offers that.
     pub(super) fn render_home_button(&self, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
         use crate::settings::SidebarSection;
-        if super::sidebar::section_hidden(SidebarSection::Home, cx) {
+        if self.section_hidden_live(SidebarSection::Home, cx) {
             return None;
         }
         let open = self.props.home_open;
@@ -95,7 +95,7 @@ impl super::sidebar::Sidebar {
                     this.open_sidebar_menu(e.position, items, cx);
                 }),
             );
-        Some(row)
+        Some(self.editable_section(SidebarSection::Home, row))
     }
 }
 
@@ -306,7 +306,12 @@ impl Workspace {
                 return;
             }
             HomeEvent::FileMenu { path, position } => {
-                let items = super::sidebar::file_menu(path);
+                let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+                let pinned = settings
+                    .home_pinned_files
+                    .iter()
+                    .any(|file| iris_core::path::same(file, path));
+                let items = super::sidebar::file_menu(path, pinned);
                 self.open_sidebar_menu(*position, items, cx);
                 return;
             }

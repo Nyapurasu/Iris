@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use gpui::{
     App, AppContext, Context, Entity, Focusable, Global, KeyBinding, ScrollStrategy, Subscription,
@@ -399,7 +400,9 @@ pub(crate) struct PendingCreate {
 pub(crate) struct Running {
     count: usize,
     /// Progress of the running file operation (drawn by Iris) and which operation it is.
-    pub(crate) progress: Option<(Arc<crate::shell::OpProgress>, &'static str)>,
+    progress: Option<(Arc<OpProgress>, &'static str)>,
+    listed: Vec<(u64, Arc<OpProgress>, &'static str)>,
+    submitted: usize,
 }
 
 impl Running {
@@ -413,10 +416,45 @@ impl Running {
         self.count += 1;
     }
 
-    /// One finished.
-    fn finish(&mut self) {
+    fn track(&mut self, id: Option<u64>, progress: &Arc<OpProgress>, verb: &'static str) {
+        if let Some(id) = id {
+            self.listed.push((id, Arc::clone(progress), verb));
+            self.submitted += 1;
+        } else {
+            self.progress = Some((Arc::clone(progress), verb));
+        }
+    }
+
+    /// Prefer work that has already left the queue, in submission order.
+    pub(crate) fn toast_progress(
+        &self,
+    ) -> Option<(&Arc<OpProgress>, &'static str, Option<(usize, usize)>)> {
+        if let Some((_, progress, verb)) = self
+            .listed
+            .iter()
+            .find(|(_, progress, _)| !progress.queued.load(Ordering::Relaxed))
+            .or_else(|| self.listed.first())
+        {
+            let done = self.submitted - self.listed.len();
+            return Some((
+                progress,
+                *verb,
+                (self.submitted > 1).then_some((done + 1, self.submitted)),
+            ));
+        }
+        self.progress
+            .as_ref()
+            .map(|(progress, verb)| (progress, *verb, None))
+    }
+
+    fn finish(&mut self, job: Option<u64>) {
         self.count = self.count.saturating_sub(1);
-        if self.count == 0 {
+        if let Some(id) = job {
+            self.listed.retain(|(current, _, _)| *current != id);
+            if self.listed.is_empty() {
+                self.submitted = 0;
+            }
+        } else {
             self.progress = None;
         }
     }
@@ -640,6 +678,7 @@ impl JobEnv {
         progress: &Arc<OpProgress>,
         transfer: impl FnOnce(&SettledOp) -> (Result<OpOutcome, ShellError>, Option<Undo>),
     ) -> JobOutcome {
+        note_transfer(op, progress);
         if changes_share_list(op) {
             let refused = std::io::Error::other(t!("error.share_list").into_owned());
             return (Err(refused.into()), None, false, None, None);
@@ -685,6 +724,11 @@ impl JobEnv {
         };
         #[cfg(feature = "plugins")]
         crate::plugins::file_operations::record_skipped(op, Some(&settled.op), progress);
+        if let FileOp::Copy { sources, .. } | FileOp::Move { sources, .. } = &settled.op {
+            progress
+                .transfer_selected
+                .store(sources.len() as u64, Ordering::Relaxed);
+        }
         let (result, undo) = transfer(&settled);
         let result = self.verified(&settled, remote, result, undo.as_ref(), progress);
         // Looked into only when items failed: nothing more to do otherwise.
@@ -725,6 +769,7 @@ impl JobEnv {
         progress: &Arc<OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            note_transfer(&settled.op, progress);
             let paths = op_paths(&settled.op);
             let _turn = match self.turn(&paths, progress) {
                 Ok(turn) => turn,
@@ -1379,12 +1424,6 @@ impl Explorer {
                         }
                     }
                 }
-                // Cut and pasted back into the same folder: nothing to do.
-                Ok(Some((files, _)))
-                    if files.cut && files.paths.iter().all(|p| p.parent() == Some(&*dest)) =>
-                {
-                    Ok(OpOutcome::Done)
-                }
                 Ok(Some((files, seq))) => {
                     follow.select = files
                         .paths
@@ -1398,6 +1437,11 @@ impl Explorer {
                         .first()
                         .and_then(|p| p.file_name())
                         .map(|n| (n.to_string_lossy().into_owned(), files.paths.len()));
+                    let same_folder = cut
+                        && files
+                            .paths
+                            .iter()
+                            .all(|path| path.parent() == Some(dest.as_path()));
                     let op = if cut {
                         FileOp::Move {
                             sources: files.paths,
@@ -1410,7 +1454,13 @@ impl Explorer {
                         }
                     };
                     verb = op.verb();
-                    let (result, undo, handed_off, landed, lossy) = env.run(&op, &progress);
+                    let (result, undo, handed_off, landed, lossy) = if same_folder {
+                        note_transfer(&op, &progress);
+                        follow.select.clear();
+                        (Ok(OpOutcome::Done), None, false, None, None)
+                    } else {
+                        env.run(&op, &progress)
+                    };
                     if let Some(names) = landed {
                         follow.select = names;
                     }
@@ -1419,7 +1469,7 @@ impl Explorer {
                     follow.op = Some(Box::new(op));
                     follow.handed_off = handed_off;
                     // Like Explorer, cut items leave the clipboard once pasted.
-                    if cut && matches!(result, Ok(OpOutcome::Done)) {
+                    if cut && !same_folder && matches!(result, Ok(OpOutcome::Done)) {
                         shell.clear_clipboard_if(seq);
                     }
                     result
@@ -2437,7 +2487,7 @@ impl Explorer {
         } else {
             (None, Arc::new(crate::shell::OpProgress::default()))
         };
-        self.running.progress = Some((Arc::clone(&progress), verb));
+        self.running.track(job, &progress, verb);
         (job, progress)
     }
 
@@ -2560,7 +2610,7 @@ impl Explorer {
         let verb = op.verb();
         let (job, progress) = match job {
             Some((id, progress)) => {
-                self.running.progress = Some((Arc::clone(&progress), verb));
+                self.running.track(Some(id), &progress, verb);
                 (Some(id), progress)
             }
             None => self.track_op(verb, op.subject(), false, cx),
@@ -2584,6 +2634,7 @@ impl Explorer {
             ..OpFollowUp::default()
         };
         spawn_thread("file-op-elevated", move || {
+            note_transfer(&op, &progress);
             let (result, landed) = env.run_elevated(&op, &progress, &answers);
             let refused = progress.refused.load(std::sync::atomic::Ordering::Relaxed);
             let _ = tx.send(AppEvent::OpFinished {
@@ -2850,7 +2901,7 @@ impl Explorer {
         follow: OpFollowUp,
         cx: &mut Context<Self>,
     ) {
-        self.running.finish();
+        self.running.finish(follow.job);
         if follow.refused {
             match follow.job {
                 Some(id) => crate::op_center::OpCenter::admin_refused(cx, id),
@@ -3047,6 +3098,25 @@ fn split_by_recycle_bin(
 }
 
 /// First name and item count of an undo, for the progress center title.
+/// Publishes the clipboard or command's filenames before a transfer waits on a drive.
+fn note_transfer(op: &FileOp, progress: &OpProgress) {
+    let sources = match op {
+        FileOp::Copy { sources, .. } | FileOp::Move { sources, .. } => sources,
+        _ => return,
+    };
+    progress.transfer_items.get_or_init(|| {
+        sources
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    });
+}
+
 fn undo_subject(undo: &Undo) -> Option<(String, usize)> {
     let first = match undo {
         Undo::PutBack(items) => items.first().map(|i| i.name.clone()),

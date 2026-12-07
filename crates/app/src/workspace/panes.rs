@@ -32,7 +32,7 @@ impl Workspace {
         let pane = self.make_pane(path, None, Instant::now(), window, cx);
         self.split_cue.0 = Some(pane.view.entity_id());
         self.split_cue.1.fire();
-        if !Self::horizontal_tabs(cx) {
+        if !self.tabs_horizontal(cx) {
             self.tab_lifecycle
                 .split_changed(self.tabs[tab_ix].id, None, cx);
         }
@@ -80,7 +80,7 @@ impl Workspace {
         let moved = self.tabs.remove(from);
         let into = if from < into { into - 1 } else { into };
         self.tabs[into].synced = false;
-        if !Self::horizontal_tabs(cx) {
+        if !self.tabs_horizontal(cx) {
             self.tab_lifecycle
                 .split_changed(self.tabs[into].id, None, cx);
         }
@@ -133,9 +133,15 @@ impl Workspace {
             .map(|p| p.view.read(cx).current_path().map(Path::to_path_buf))
             .collect();
         let last = tab.panes.len() - 1;
-        let toolbar_at_top = !split && !Self::horizontal_tabs(cx) && !self.page_shown();
+        let toolbar_at_top = !split
+            && !self.tabs_horizontal(cx)
+            && (!self.page_shown() || self.layout_editor.is_some());
         for (i, pane) in tab.panes.iter().enumerate() {
             let info = PaneInfo {
+                layout_edit: self
+                    .layout_editor
+                    .as_ref()
+                    .map(|ed| ed.toolbar(cx.entity().downgrade(), i)),
                 gestures_blocked,
                 toolbar_at_top,
                 split,
@@ -310,7 +316,7 @@ impl Workspace {
             div()
                 .id("split-drop-zone")
                 .absolute()
-                .top(if Self::horizontal_tabs(cx) {
+                .top(if self.tabs_horizontal(cx) {
                     theme::h_tab_bar() + theme::h_ctx()
                 } else {
                     theme::h_bar()

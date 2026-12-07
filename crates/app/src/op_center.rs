@@ -113,6 +113,7 @@ pub(crate) struct Job {
     pub(crate) admin: Option<AdminAsk>,
     /// For a job that failed on several items: every one of them, behind the summary (#575).
     pub(crate) failures: Option<crate::shell::FailureList>,
+    pub(crate) names_open: bool,
     /// What the user chose about the names taken in its destination, with each conflict as it
     /// was: run again as administrator, it settles the same conflicts the same way instead of
     /// asking again (#586).
@@ -209,6 +210,12 @@ impl Job {
     /// file), else the sum of finished files.
     fn bytes_so_far(&self) -> u64 {
         let total = self.progress.bytes_total.load(Ordering::Relaxed);
+        if self.progress.work_in_bytes.load(Ordering::Relaxed) {
+            let bytes = self.progress.bytes.load(Ordering::Relaxed);
+            if bytes > 0 {
+                return bytes;
+            }
+        }
         match self.fraction() {
             Some(f) if total > 0 => (f64::from(f) * total as f64) as u64,
             _ => self.progress.bytes.load(Ordering::Relaxed),
@@ -267,8 +274,73 @@ impl Job {
         let subject = self
             .subject
             .as_ref()
-            .map(|(name, count)| (name.as_str(), *count));
+            .map(|(name, count)| (name.as_str(), *count))
+            .or_else(|| {
+                let names = self.progress.transfer_items.get()?;
+                Some((names.first()?.as_str(), names.len()))
+            });
         title_parts(self.verb, subject, &rust_i18n::locale())
+    }
+
+    /// Compact transfer status, shown with the progress bar.
+    pub(crate) fn transfer_detail(&self, queue: Option<(usize, usize)>) -> Option<String> {
+        if !self.running() || !matches!(self.verb, "op.copy" | "op.move" | "op.paste") {
+            return None;
+        }
+        let selected = self.progress.transfer_selected.load(Ordering::Relaxed);
+        let selected = if selected > 0 {
+            selected
+        } else {
+            self.progress
+                .transfer_items
+                .get()
+                .map(|items| items.len())
+                .or_else(|| self.subject.as_ref().map(|(_, total)| *total))
+                .unwrap_or(0) as u64
+        };
+        let exact = self.progress.transfer_total.load(Ordering::Relaxed);
+        let files = if exact > 0 {
+            Some((self.progress.transfer_done.load(Ordering::Relaxed), exact))
+        } else if selected > 1 && self.done_items() <= selected {
+            Some((self.done_items(), selected))
+        } else {
+            None
+        };
+        let mut lines = Vec::new();
+        if let Some((current, total)) = queue {
+            lines.push(format!("{current}/{total}"));
+            if let Some(name) = self
+                .progress
+                .transfer_items
+                .get()
+                .and_then(|names| names.first())
+                && selected == 1
+            {
+                lines.push(name.clone());
+            }
+        }
+        if self.queued()
+            || self.progress.asking.load(Ordering::Relaxed)
+            || self.progress.verifying.load(Ordering::Relaxed)
+        {
+            lines.push(self.detail());
+        } else {
+            let mut metrics = Vec::new();
+            if let Some((done, total)) = files.filter(|&(_, total)| total > 1) {
+                metrics.push(format!("{}/{total}", done.saturating_add(1).min(total)));
+            }
+            if let Some(fraction) = self.fraction() {
+                metrics.push(format!("{}%", (fraction * 100.).floor() as u32));
+            } else if metrics.is_empty() {
+                metrics.push("0%".to_owned());
+            }
+            metrics.extend(self.speed_text());
+            if let Some(left) = self.remaining() {
+                metrics.push(t!("ops.eta", time = duration_text(round_eta(left))).into_owned());
+            }
+            lines.push(metrics.join(&t!("ops.separator")));
+        }
+        Some(lines.join("\n"))
     }
 
     /// Line below the title: progress, speed, time left, or the final result.
@@ -527,6 +599,7 @@ impl OpCenter {
             retry: None,
             admin: None,
             failures: None,
+            names_open: false,
             answers: Vec::new(),
             was_queued: false,
             samples: VecDeque::new(),
@@ -798,6 +871,14 @@ impl OpCenter {
         });
     }
 
+    pub(crate) fn toggle_names(cx: &mut App, id: u64) {
+        cx.update_global::<Self, _>(|center, _| {
+            if let Some(job) = center.jobs.iter_mut().find(|job| job.id == id) {
+                job.names_open = !job.names_open;
+            }
+        });
+    }
+
     /// Paste learns its target only after reading the clipboard.
     pub(crate) fn set_subject(cx: &mut App, id: u64, subject: (String, usize)) {
         if !cx.has_global::<Self>() {
@@ -973,6 +1054,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            names_open: false,
             answers: Vec::new(),
             was_queued: false,
             samples: VecDeque::new(),
@@ -999,6 +1081,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            names_open: false,
             answers: Vec::new(),
             was_queued: false,
             samples: VecDeque::new(),
@@ -1077,6 +1160,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            names_open: false,
             answers: Vec::new(),
             was_queued: false,
             samples: VecDeque::new(),
@@ -1111,6 +1195,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            names_open: false,
             answers: Vec::new(),
             was_queued: false,
             samples: VecDeque::new(),
@@ -1149,6 +1234,7 @@ mod tests {
                 retry: None,
                 admin: None,
                 failures: None,
+                names_open: false,
                 answers: Vec::new(),
                 was_queued: false,
                 samples: VecDeque::new(),

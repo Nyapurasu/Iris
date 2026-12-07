@@ -10,9 +10,10 @@ use iris_core::{Entry, NavKind, SearchHit, Selection};
 
 use super::{
     AppEvent, Escape, Explorer, ExplorerEvent, ExtendFirst, ExtendLast, ExtendNext, ExtendPageDown,
-    ExtendPageUp, ExtendPrev, GoUp, MoveLeft, MoveRight, OpenInNewTab, OpenLocation, OpenSelected,
-    SelectAll, SelectFirst, SelectLast, SelectNext, SelectPageDown, SelectPageUp, SelectPrev,
-    ShowProperties, Step, ToggleCursor, ViewColumns, ViewDetails, ViewMode, preview, spawn_thread,
+    ExtendPageUp, ExtendPrev, GoUp, MoveLeft, MoveRight, OpenInNewTab, OpenInSplit, OpenLocation,
+    OpenSelected, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPageDown, SelectPageUp,
+    SelectPrev, ShowProperties, Step, ToggleCursor, ViewColumns, ViewDetails, ViewMode, preview,
+    spawn_thread,
 };
 use crate::press_guard::is_double_click;
 use crate::settings::Density;
@@ -499,6 +500,19 @@ impl Explorer {
     }
 
     /// Ctrl+Enter: opens the folder under the cursor in a new tab.
+    pub(super) fn open_in_split(
+        &mut self,
+        _: &OpenInSplit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.current_cursor()
+            && let Some((path, true)) = self.path_at(ix)
+        {
+            cx.emit(ExplorerEvent::OpenInSplit { path });
+        }
+    }
+
     pub(super) fn open_in_new_tab(
         &mut self,
         _: &OpenInNewTab,

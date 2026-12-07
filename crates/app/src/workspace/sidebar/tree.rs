@@ -285,7 +285,7 @@ impl Sidebar {
         out: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        let expanded = self.tree.is_open(path, favorite);
+        let expanded = !favorite && self.tree.is_open(path, favorite);
         // Just toggled: animate the chevron and the rows that appear.
         let cue = self
             .tree
@@ -302,8 +302,9 @@ impl Sidebar {
         let children = self.tree.children(path).cloned();
         // No chevron when the node was listed with no children, or a background check found no subfolders,
         // so users do not expand a folder only to find it empty.
-        let leaf =
-            matches!(&children, Some(Some(list)) if list.is_empty()) || self.tree.is_leaf(path);
+        let leaf = favorite
+            || matches!(&children, Some(Some(list)) if list.is_empty())
+            || self.tree.is_leaf(path);
         // An expanded folder can draw hundreds of rows on every frame: the row's handlers share
         // one copy of its path, and copy it again only when they fire.
         let shared: Rc<Path> = Rc::from(path);
@@ -315,6 +316,7 @@ impl Sidebar {
         } else {
             self.place_rename_box(path)
         };
+        let show_path = favorite && renaming.is_none();
         // A drive: what the number on the right is, as File Explorer's navigation pane tells.
         let space_tip = space.as_ref().map(|s| s.bytes);
         let indent = tree_indent() * depth as f32;
@@ -360,15 +362,18 @@ impl Sidebar {
                         .child(glide.mark(row_look()))
                 })
                 .when(!here, |d| d.hover(|s| s.bg(theme::wash())))
-                .child(Self::tree_chevron(
-                    Rc::clone(&shared),
-                    depth,
-                    favorite,
-                    expanded,
-                    leaf,
-                    cue,
-                    cx,
-                ))
+                .when(favorite, |d| d.child(div().size(theme::s_20()).flex_none()))
+                .when(!favorite, |d| {
+                    d.child(Self::tree_chevron(
+                        Rc::clone(&shared),
+                        depth,
+                        favorite,
+                        expanded,
+                        leaf,
+                        cue,
+                        cx,
+                    ))
+                })
                 .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
                     crate::explorer::colored_folder_icon(rgb, theme::icon())
                 } else {
@@ -438,6 +443,9 @@ impl Sidebar {
                         });
                     }),
                 )
+                .when(show_path, |d| {
+                    d.tooltip(crate::workspace::tooltip(path.display().to_string()))
+                })
                 .when_some(space_tip, |d, (free, total)| {
                     d.tooltip(move |_, cx| {
                         let text = t!(
@@ -691,7 +699,6 @@ impl Sidebar {
         {
             self.places_scroll.scroll_to_item(ix);
             // Once it has scrolled: not leaving the tiles cut in half at the top.
-            self.snap_tiles.set(true);
             self.frame_wanted.set(true);
         }
     }

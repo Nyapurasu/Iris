@@ -53,5 +53,7 @@ pub(crate) fn prewarm_shell_host() {
         .spawn(|| {
             std::thread::sleep(Duration::from_secs(1));
             shell_host::prewarm();
+            let _ = crate::platform::windows::packaged::commands_kept();
+            let _ = crate::platform::windows::menu_parts::blocked_extensions();
         });
 }

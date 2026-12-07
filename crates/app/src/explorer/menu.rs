@@ -66,6 +66,7 @@ actions!(
     explorer,
     [
         OpenContextMenu,
+        OpenExtendedContextMenu,
         MenuUp,
         MenuDown,
         MenuHome,
@@ -83,9 +84,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f10", OpenContextMenu, Some("FileList")),
         // The Menu key, which is what most keyboard and screen reader users press (#322).
         KeyBinding::new("menu", OpenContextMenu, Some("FileList")),
-        // Shift+Menu, like a right click with Shift held: the extended menu, as Shift+F10 opens
-        // (`open_context_menu` reads Shift). Without it the key did nothing (#795).
-        KeyBinding::new("shift-menu", OpenContextMenu, Some("FileList")),
+        KeyBinding::new("shift-menu", OpenExtendedContextMenu, Some("FileList")),
         KeyBinding::new("up", MenuUp, menu),
         KeyBinding::new("down", MenuDown, menu),
         KeyBinding::new("home", MenuHome, menu),
@@ -121,6 +120,7 @@ pub(crate) enum MenuCommand {
     DropCancel,
     Open,
     OpenInNewTab,
+    OpenInSplit,
     ExtractToFolder,
     ExtractHere,
     Cut,
@@ -220,8 +220,6 @@ pub(crate) enum MenuCommand {
     AddToShelf,
     /// Split view, from the pane row's "⋯": synchronized browsing on or off.
     ToggleSync,
-    /// Split view, from the pane row's "⋯": compare the two folders, or stop.
-    ToggleCompare,
     /// A registered plugin command in the file context menu.
     #[cfg(feature = "plugins")]
     Plugin(usize),
@@ -261,6 +259,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
     Some(match command {
         C::Open => Icon::Open,
         C::OpenInNewTab => Icon::TabOpen,
+        C::OpenInSplit => Icon::Split,
         C::OpenInNewWindow | C::DropShortcut => Icon::External,
         C::Cut | C::DropMove | C::MoveToPeer => Icon::Cut,
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer => Icon::Copy,
@@ -292,7 +291,6 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::FreeUpSpace => Icon::Cloud,
         C::AddToShelf => Icon::Shelf,
         C::ToggleSync => Icon::Link,
-        C::ToggleCompare => Icon::Compare,
         _ => return None,
     })
 }
@@ -699,6 +697,21 @@ pub(crate) struct ContextMenu {
     left_filling: Vec<u32>,
     /// Top-level row index of the "Show more options" submenu.
     shell_slot: Option<usize>,
+    /// The Windows menu's items are in the main menu instead of under "More options": its rows
+    /// are kept in `source`, and `entries[shell_slot..][..inline_len]` are copies of them
+    /// (`refresh_inline`).
+    expanded: bool,
+    /// While `expanded`: the Windows menu's rows as read (what "More options" would hold).
+    source: Vec<MenuEntry>,
+    /// While `expanded`: how many rows of `entries`, from `shell_slot`, stand for the items.
+    inline_len: usize,
+    /// While `expanded` and still being read: how many empty rows hold their place.
+    loading_rows: usize,
+    /// While `expanded`: the pinned keys last synced, whose rows are drawn at the top instead.
+    pinned_keys: Vec<String>,
+    /// Expanded for the first time: a strip at the top says the items can be pinned, and the
+    /// first pin flashes.
+    pin_tip: bool,
     /// "More options" ends with the one-time line about its pins; set once it has been shown.
     pin_hint: bool,
     pin_hint_shown: std::cell::Cell<bool>,
@@ -708,6 +721,7 @@ pub(crate) struct ContextMenu {
     parts: Vec<(u64, Vec<MenuEntry>)>,
     /// Id those were asked for with (the whole menu's request).
     parts_request: Option<u64>,
+    packaged: Vec<(String, Vec<MenuEntry>)>,
     /// A drop menu: id its folder's drag-and-drop handlers were asked for with
     /// (`explorer/menu/drop_parts.rs`).
     drop_request: Option<u64>,
@@ -764,7 +778,9 @@ impl EarlyMenu {
     /// Whether `event` is for this menu's Windows menu or its sources.
     fn wants(&self, event: &ShellMenuEvent) -> bool {
         match event {
-            ShellMenuEvent::Whole { request, .. } => self.menu.shell_request == Some(*request),
+            ShellMenuEvent::Whole { request, .. } | ShellMenuEvent::Packaged { request, .. } => {
+                self.menu.shell_request == Some(*request)
+            }
             ShellMenuEvent::Coming { request, .. } | ShellMenuEvent::Part { request, .. } => {
                 self.menu.parts_request == Some(*request)
             }
@@ -806,11 +822,18 @@ impl ContextMenu {
             send_to: None,
             left_filling: Vec::new(),
             shell_slot: None,
+            expanded: false,
+            source: Vec::new(),
+            inline_len: 0,
+            loading_rows: 1,
+            pinned_keys: Vec::new(),
+            pin_tip: false,
             pin_hint: false,
             pin_hint_shown: std::cell::Cell::new(false),
             pinned_rows: 0,
             parts: Vec::new(),
             parts_request: None,
+            packaged: Vec::new(),
             drop_request: None,
             drop_rows: Vec::new(),
             whole_request: None,

@@ -9,7 +9,7 @@ use super::rows::{card, choice, group, set, switch, text_button, wrapping_card};
 use super::{Page, SettingsPanel};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::ViewMode;
+use crate::explorer::{IconSize, ViewMode};
 use crate::keynav::KeyStop as _;
 use crate::settings::{FolderOrder, Settings, SortBy};
 use crate::theme;
@@ -126,12 +126,36 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             choice(
                 "default-view",
                 &[
-                    (ViewMode::Details, t!("settings.view_details")),
-                    (ViewMode::Icons, t!("settings.view_icons")),
-                    (ViewMode::Columns, t!("settings.view_columns")),
+                    (
+                        (ViewMode::Details, s.default_icon_size),
+                        t!("settings.view_details"),
+                    ),
+                    (
+                        (ViewMode::Icons, IconSize::EXTRA_LARGE),
+                        t!("menu.view_icons_xl"),
+                    ),
+                    (
+                        (ViewMode::Icons, IconSize::LARGE),
+                        t!("settings.view_icons"),
+                    ),
+                    (
+                        (ViewMode::Icons, IconSize::MEDIUM),
+                        t!("menu.view_icons_medium"),
+                    ),
+                    (
+                        (ViewMode::Icons, IconSize::SMALL),
+                        t!("menu.view_icons_small"),
+                    ),
+                    (
+                        (ViewMode::Columns, s.default_icon_size),
+                        t!("settings.view_columns"),
+                    ),
                 ],
-                s.default_view,
-                |st, v| st.default_view = v,
+                (s.default_view, s.default_icon_size),
+                |st, (view, size)| {
+                    st.default_view = view;
+                    st.default_icon_size = size;
+                },
                 ui,
             ),
         ),

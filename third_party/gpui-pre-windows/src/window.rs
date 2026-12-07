@@ -133,6 +133,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) popup: bool,
     /// Arke: mouse input goes to the window below this popup (see `set_popup_mouse_passthrough`).
     pub(crate) mouse_passthrough: Cell<bool>,
+    popup_frame_frozen: Cell<bool>,
     /// Arke: the part of this popup that takes the mouse, in client pixels; elsewhere it goes to
     /// the window below (see `set_popup_hit_area`). `None`: all of it.
     pub(crate) hit_area: Cell<Option<RECT>>,
@@ -342,6 +343,7 @@ impl WindowsWindowInner {
             parent_hwnd: context.parent_hwnd,
             popup: context.popup,
             mouse_passthrough: Cell::new(false),
+            popup_frame_frozen: Cell::new(false),
             hit_area: Cell::new(None),
         }))
     }
@@ -1263,6 +1265,9 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        if self.0.popup_frame_frozen.get() {
+            return;
+        }
         // zed#63821: the renderer keeps the Windows 10 top border row clear.
         let top_border_height = self.top_border_height();
         self.state
@@ -2068,13 +2073,27 @@ pub fn clear_popup_backdrop(hwnd: isize) {
     set_window_composition_attribute(hwnd, None, 0);
 }
 
-/// Changes the opacity and vertical offset of an already rendered popup scene.
-pub fn set_popup_visual(hwnd: isize, opacity: f32, offset_y: f32) -> bool {
-    let Some(window) = window_from_hwnd(HWND(hwnd as _)).filter(|window| window.popup) else {
+/// Animate one already-presented visual. Each channel is [start, end, linear, quadratic, cubic].
+/// A closing popup retains its last swap-chain image while the compositor finishes the exit.
+pub fn animate_popup(
+    hwnd: isize,
+    duration: Duration,
+    alpha: [f32; 5],
+    offset: [f32; 5],
+    closing: bool,
+) -> bool {
+    let Some(window) = window_from_hwnd(HWND(hwnd as _)).filter(|w| w.popup) else {
         return false;
     };
-    let mut renderer = window.state.renderer.borrow_mut();
-    renderer.set_popup_visual(opacity, offset_y).log_err().unwrap_or(false)
+    let applied = window
+        .state
+        .renderer
+        .borrow()
+        .animate_popup(duration, alpha, offset)
+        .log_err()
+        .unwrap_or(false);
+    window.popup_frame_frozen.set(applied && closing);
+    applied
 }
 
 thread_local! {

@@ -9,7 +9,19 @@ use crate::settings::SettingsStore;
 use crate::text_input::{InputEvent, TextInput};
 
 pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElement> {
-    super::super::menuprefs::menu_section(p.s, &p.panel.app_input, p.window, cx)
+    let mut rows = super::super::menuprefs::menu_section(p.s, &p.panel.app_input, p.window, cx);
+    rows.insert(
+        0,
+        super::rows::card(
+            crate::assets::Icon::Settings,
+            rust_i18n::t!("settings.expand_more_options"),
+            Some(rust_i18n::t!("settings.expand_more_options_desc")),
+            super::rows::switch("expand-more-options", p.s.expand_more_options, |s| {
+                s.expand_more_options = !s.expand_more_options;
+            }),
+        ),
+    );
+    rows
 }
 
 impl SettingsPanel {

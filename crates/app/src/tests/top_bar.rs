@@ -32,7 +32,7 @@ fn keyboard_on(cx: &mut VisualTestContext, id: &str) -> bool {
 /// Presses "⋯" in the pane row where it is drawn, and lets the menu it opens settle.
 fn press_row_more(cx: &mut VisualTestContext) {
     settle(cx);
-    let more = cx.debug_bounds("row-more").expect("⋯ is drawn");
+    let more = cx.debug_bounds("toolbar-more").expect("⋯ is drawn");
     cx.simulate_click(more.center(), Modifiers::none());
     settle(cx);
 }
@@ -89,16 +89,16 @@ fn go(cx: &mut VisualTestContext, view: &Entity<Explorer>, path: &str) {
 /// given width the same in every folder (#528).
 fn row_drawn(cx: &mut VisualTestContext) -> (Vec<&'static str>, Pixels) {
     const PIECES: [&str; 10] = [
+        "new-folder",
+        "sel-copy",
+        "paste",
         "sel-open",
         "sel-rename",
-        "sel-cut",
-        "sel-copy",
         "sel-delete",
-        "sel-more",
+        "toolbar-more",
         "sort-options",
         "view-switcher",
         "view-options",
-        "row-more",
     ];
     let drawn = PIECES
         .into_iter()
@@ -368,48 +368,46 @@ fn each_pane_keeps_its_own_filter(cx: &mut TestAppContext) {
     settle(cx);
     assert!(searching(cx, &left));
 
-    // The right pane becomes active: the search box is its own, empty one.
+    assert_eq!(left.update(cx, |v, _| v.editing_query().to_owned()), "qu");
+    assert!(left.update(cx, |v, _| v.query.is_empty()));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
     settle(cx);
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 1);
     assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
-    assert!(right.update(cx, |v, _| v.query.is_empty()));
     cx.dispatch_action(FocusFilter);
     settle(cx);
-    assert!(searching(cx, &right), "Ctrl+F searches the active pane");
-    cx.simulate_input("x");
-    settle(cx);
-    assert_eq!(right.update(cx, |v, _| v.query.clone()), "x");
-    assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
-
-    // Escape clears only the right pane's filter.
+    assert!(searching(cx, &right));
+    cx.simulate_input("draft");
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(right.update(cx, |v, _| v.query.is_empty()));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(right.update(cx, |v, _| v.query.clone()), "x");
     assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
-
-    // The left pane's tag: activates it and puts its query back in the search box.
-    assert!(
-        cx.debug_bounds("filter-chip").is_none(),
-        "no chip in the pane row"
-    );
-    let tag = bounds(cx, "path-filter-tag").center();
-    press(cx, tag);
+    // The right pane is drawn last. Clear its committed query from its address bar.
+    let clear = bounds(cx, "address-clear").center();
+    press(cx, clear);
+    settle(cx);
+    assert!(right.update(cx, |v, _| v.query.is_empty()));
+    assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
+    // Reopen the left query from its address bar while the right pane is active.
+    let clear = bounds(cx, "address-clear");
+    press(cx, point(clear.left() - px(10.), clear.center().y));
     settle(cx);
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 0);
     assert!(searching(cx, &left));
-    assert!(
-        cx.debug_bounds("path-filter-tag").is_none(),
-        "the active pane's query is the box's"
-    );
-
-    // × on the tag (the left pane inactive again) clears that pane's filter.
-    right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    assert_eq!(left.update(cx, |v, _| v.editing_query().to_owned()), "qu");
+    cx.simulate_keystrokes("enter");
     settle(cx);
-    let clear = bounds(cx, "path-filter-tag-clear").center();
+    let clear = bounds(cx, "address-clear").center();
     press(cx, clear);
+    settle(cx);
     assert!(left.update(cx, |v, _| v.query.is_empty()));
-    assert!(cx.debug_bounds("path-filter-tag").is_none());
 }
 
 #[gpui::test]
@@ -721,9 +719,9 @@ fn select(cx: &mut VisualTestContext, view: &Entity<Explorer>, all: bool) {
     settle(cx);
 }
 
-/// Every button in "⋯": only "⋯" is drawn (Delete is the last to go).
+/// Every file action folded into the toolbar overflow.
 fn folded(cx: &mut VisualTestContext) -> bool {
-    cx.debug_bounds("sel-more").is_some() && cx.debug_bounds("sel-delete").is_none()
+    cx.debug_bounds("toolbar-more").is_some() && cx.debug_bounds("sel-delete").is_none()
 }
 
 /// Selects `view`'s first item alone.
@@ -739,21 +737,17 @@ fn select_one(cx: &mut VisualTestContext, view: &Entity<Explorer>) {
     assert_eq!(view.update(cx, |v, _| v.selection.len()), 1);
 }
 
-/// One item's buttons, in the order they move into "⋯".
-const ONE_ITEM_BUTTONS: [&str; 5] = [
+/// Default layout-editor order; the trailing actions move to More as width decreases.
+const FILE_BUTTONS: [&str; 6] = [
+    "new-folder",
+    "sel-copy",
+    "paste",
     "sel-open",
     "sel-rename",
-    "sel-cut",
-    "sel-copy",
     "sel-delete",
 ];
 
-/// #388, #474, #528: with one item selected (one more button, Rename) and the preview pane open,
-/// the row gives way in steps as the window narrows: the view switcher, then Sort into "⋯", then
-/// the buttons move into "⋯" one at a time (the least used first, Delete last). The width
-/// decides, not the folder: a five-level folder and a shallow one with the same files draw the
-/// same row at every width, the path bar keeping its share while any button is drawn and the deep
-/// path collapsing levels inside it.
+/// Navigation depth must not affect the toolbar's width allocation or overflow order.
 #[gpui::test]
 fn the_buttons_fold_by_the_width_alone(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_pair(cx, 2200.);
@@ -775,8 +769,8 @@ fn the_buttons_fold_by_the_width_alone(cx: &mut TestAppContext) {
         go(cx, &view, ISSUE);
         select_one(cx, &view);
         let deep = row_drawn(cx);
-        let drawn = ONE_ITEM_BUTTONS.map(|id| cx.debug_bounds(id).is_some());
-        let more = cx.debug_bounds("sel-more").is_some();
+        let drawn = FILE_BUTTONS.map(|id| cx.debug_bounds(id).is_some());
+        let more = cx.debug_bounds("toolbar-more").is_some();
         let sort = cx.debug_bounds("sort-options").is_some();
         let switcher = cx.debug_bounds("view-switcher").is_some();
         let shown = super::path_bar::crumbs(cx).len();
@@ -793,30 +787,22 @@ fn the_buttons_fold_by_the_width_alone(cx: &mut TestAppContext) {
             deep.1,
             shallow.1
         );
-        // The least used go first: a button in "⋯" never has a less used one still drawn.
-        assert!(drawn.windows(2).all(|w| !w[0] || w[1]), "{at}");
-        assert!(switcher, "the layout button stays visible: {at}");
-        assert_eq!(
-            more,
-            drawn.contains(&false) || !sort,
-            "⋯ holds what isn't drawn: {at}"
-        );
-        assert!(
-            !drawn.contains(&false) || !sort,
-            "the view tools go before any button: {at}"
-        );
+        assert!(drawn.windows(2).all(|w| w[0] || !w[1]), "{at}");
         if drawn.contains(&true) {
-            assert!(
-                deep.1 >= share - px(0.5),
-                "the path bar keeps its share beside the buttons: {at}"
-            );
+            assert!(deep.1 >= share - px(0.5), "address share: {at}");
         }
+        assert!(switcher, "the status-bar layout button stays visible: {at}");
+        assert_eq!(more, drawn.contains(&false) || !sort, "{at}");
+        assert!(
+            bounds(cx, "path-bar").right() <= bounds(cx, "selection-actions").left(),
+            "{at}"
+        );
         collapsed |= shown < levels;
         if !more {
             seen[0] = true;
-        } else if drawn.contains(&false) && drawn[4] {
+        } else if drawn.contains(&false) && drawn[0] {
             seen[1] = true;
-        } else if !drawn[4] {
+        } else if !drawn[0] {
             seen[2] = true;
         }
     }
@@ -837,7 +823,7 @@ fn a_medium_window_keeps_the_buttons_in_a_deep_folder(cx: &mut TestAppContext) {
     select_one(cx, &view);
     let deep = row_drawn(cx);
     assert!(
-        cx.debug_bounds("sel-delete").is_some() || cx.debug_bounds("sel-more").is_some(),
+        cx.debug_bounds("sel-delete").is_some() || cx.debug_bounds("toolbar-more").is_some(),
         "file actions remain reachable beside the path: {deep:?}"
     );
     let path = bounds(cx, "path-bar");
@@ -859,8 +845,7 @@ fn a_medium_window_keeps_the_buttons_in_a_deep_folder(cx: &mut TestAppContext) {
     assert_eq!(row_drawn(cx).0, deep.0, "the same row in a shallow folder");
 }
 
-/// #474: with nothing selected, the view tools give way as the window narrows, the view switcher
-/// first (to the view options button alone), then Sort into a "⋯" of its own.
+/// The status-bar layout controls stay visible; a folded Sort remains in the toolbar overflow.
 #[gpui::test]
 fn the_view_tools_fold_in_order(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1600.);
@@ -870,7 +855,7 @@ fn the_view_tools_fold_in_order(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("view-cycle").is_some());
         assert!(cx.debug_bounds("view-options").is_some());
         let sort = cx.debug_bounds("sort-options").is_some();
-        let more = cx.debug_bounds("row-more").is_some();
+        let more = cx.debug_bounds("toolbar-more").is_some();
         assert!(sort || more);
     }
 }
@@ -894,11 +879,20 @@ fn the_main_layout_button_cycles_and_the_arrow_opens_options(cx: &mut TestAppCon
 #[gpui::test]
 fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 2000.);
+    // Sort alone must create a More button even when the user hides every file action.
+    use crate::workspace::edit_layout::ToolbarItem;
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|s| s.toolbar_hidden = ToolbarItem::ACTIONS.to_vec(), cx);
+        });
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("toolbar-more").is_none());
     let mut found = None;
     for width in (400..=2000_u16).rev().step_by(20) {
         cx.simulate_resize(size(px(f32::from(width)), px(650.)));
         settle(cx);
-        if cx.debug_bounds("row-more").is_some() {
+        if cx.debug_bounds("sort-options").is_none() && cx.debug_bounds("toolbar-more").is_some() {
             found = Some(width);
             break;
         }
@@ -907,13 +901,13 @@ fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
     view.update_in(cx, Explorer::focus_toolbar);
     settle(cx);
     for _ in 0..20 {
-        if keyboard_on(cx, "row-more") {
+        if keyboard_on(cx, "toolbar-more") {
             break;
         }
         cx.simulate_keystrokes("right");
         settle(cx);
     }
-    assert!(keyboard_on(cx, "row-more"));
+    assert!(keyboard_on(cx, "toolbar-more"));
     // GPUI presses the focused control on the release of Enter.
     cx.simulate_keystrokes("enter");
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
@@ -933,7 +927,18 @@ fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
         })
         .expect("Enter on ⋯ opens the folder's menu");
     let sort_by = format!("{} ›", t!("settings.sort_by"));
-    assert!(labels.contains(&sort_by), "{labels:?}");
+    assert_eq!(labels, [sort_by]);
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|s| s.toolbar_hidden.push(ToolbarItem::Sort), cx);
+        });
+    });
+    settle(cx);
+    assert!(
+        cx.debug_bounds("toolbar-more").is_none(),
+        "user-hidden controls stay hidden"
+    );
 }
 
 /// #474, #528: each pane of a split tab folds its own row, by its own width: the left pane
@@ -956,132 +961,80 @@ fn each_pane_folds_its_own_row(cx: &mut TestAppContext) {
         go(cx, &left, SHALLOW);
         let shallow = rows(cx);
         assert_eq!(deep, shallow, "{width} px: the same rows in either folder");
-        folded |= left.update(cx, |v, _| v.row_fold.sort_in_more());
+        folded |= left.update(cx, |v, _| v.row_fold.sort);
         go(cx, &left, ISSUE);
     }
     assert!(folded, "the left pane folded Sort on the way");
 }
 
-/// Narrows the window until the right pane of a split tab folds synchronized browsing and
-/// compare into "⋯", checking on the way that Sort went first. Returns the width.
-fn fold_the_right_toggles(cx: &mut VisualTestContext, right: &Entity<Explorer>) -> u16 {
-    let state =
-        |cx: &mut VisualTestContext| right.update(cx, |v, _| (v.row_fold, v.row_debug_for_test()));
-    let mut found = None;
-    for width in (600..=1800_u16).rev().step_by(10) {
+/// Locate the actual handoff while resizing. Compare stays alongside the split and preview controls.
+fn fold_sync(cx: &mut VisualTestContext) {
+    assert!(cx.debug_bounds("toggle-sync").is_some());
+    for width in (600..=1800_u16).rev().step_by(20) {
         cx.simulate_resize(size(px(f32::from(width)), px(650.)));
         settle(cx);
-        let (fold, row) = state(cx);
-        let at = format!("{width} px: {fold:?}; {row}");
-        assert!(
-            !fold.toggles_in_more() || fold.sort_in_more(),
-            "Sort goes first: {at}"
-        );
-        if fold.toggles_in_more() {
-            found = Some(width);
-            break;
+        if cx.debug_bounds("toggle-sync").is_none() {
+            assert!(cx.debug_bounds("toolbar-more").is_some());
+            assert!(cx.debug_bounds("toggle-compare").is_some());
+            return;
         }
     }
-    found.expect("a width where the right pane folds its toggles")
+    panic!("sync never moved into the right pane's overflow");
 }
 
-/// #474: the dual pane toggles folded into "⋯" take access keys like every other row: N for
-/// synchronized browsing and M for compare in English, written after the text in Chinese, and
-/// the key toggles them.
 #[gpui::test]
-fn the_folded_toggles_take_access_keys(cx: &mut TestAppContext) {
-    let (ws, left, cx) = open_deep(cx, 1800.);
+fn the_folded_sync_toggle_takes_its_access_key(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1900.);
     let right = split(&ws, &left, cx);
-    let width = fold_the_right_toggles(cx, &right) - 60;
-    // Further in, so the Chinese texts' widths can't bring the toggles back out.
-    cx.simulate_resize(size(px(f32::from(width)), px(650.)));
-    settle(cx);
-    let menu = |cx: &mut VisualTestContext| {
+    fold_sync(cx);
+    for (locale, on) in [("en", true), ("zh-TW", false)] {
+        rust_i18n::set_locale(locale);
         press_row_more(cx);
-        let sync = t!("compare.sync_tip").into_owned();
-        let compare = t!("compare.compare_tip").into_owned();
-        right
-            .update(cx, |v, _| {
-                v.context_menu
-                    .open
-                    .as_ref()
-                    .map(|m| (m.key_of(&sync), m.key_of(&compare)))
-            })
-            .expect("⋯ opens the folder's menu")
-    };
-
+        let label = t!("compare.sync_tip").into_owned();
+        let key = right.update(cx, |v, _| {
+            v.context_menu.open.as_ref().unwrap().key_of(&label)
+        });
+        let text = if locale == "en" {
+            label
+        } else {
+            format!("{label}(N)")
+        };
+        assert_eq!(key, Some(('N', text)));
+        cx.simulate_keystrokes("n");
+        settle(cx);
+        assert!(right.update(cx, |v, _| v.context_menu.open.is_none()));
+        assert_eq!(right.update(cx, |v, _| v.pane.synced), on);
+    }
     rust_i18n::set_locale("en");
-    let (sync, compare) = menu(cx);
-    assert_eq!(
-        sync,
-        Some(('N', t!("compare.sync_tip").into_owned())),
-        "{width} px"
-    );
-    assert_eq!(compare, Some(('M', t!("compare.compare_tip").into_owned())));
-    cx.simulate_keystrokes("n");
-    settle(cx);
-    assert!(
-        right.update(cx, |v, _| v.context_menu.open.is_none()),
-        "N runs it"
-    );
-    assert!(right.update(cx, |v, _| v.pane.synced), "synchronized");
-
-    rust_i18n::set_locale("zh-TW");
-    let (sync, compare) = menu(cx);
-    assert_eq!(sync, Some(('N', "同步瀏覽(N)".to_owned())));
-    assert_eq!(compare, Some(('M', "比較資料夾(M)".to_owned())));
-    cx.simulate_keystrokes("m");
-    settle(cx);
-    rust_i18n::set_locale("en");
-    assert!(
-        right.update(cx, |v, _| v.context_menu.open.is_none()),
-        "M runs it"
-    );
-    assert!(right.update(cx, |v, _| v.pane.comparing), "comparing");
 }
 
-/// #474: in a split tab, the right pane folds Sort, then synchronized browsing and compare into
-/// "⋯". The menu shows them checked while on, and they toggle as the
-/// buttons do.
 #[gpui::test]
-fn the_dual_pane_toggles_fold_into_the_menu(cx: &mut TestAppContext) {
-    let (ws, left, cx) = open_deep(cx, 1800.);
+fn the_split_overflow_lists_only_folded_toggles(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1900.);
     let right = split(&ws, &left, cx);
-    let width = fold_the_right_toggles(cx, &right);
-    assert!(
-        cx.debug_bounds("row-more").is_some(),
-        "{width} px: ⋯ holds them"
-    );
+    fold_sync(cx);
     let sync = t!("compare.sync_tip").into_owned();
     let compare = t!("compare.compare_tip").into_owned();
-    let menu = |cx: &mut VisualTestContext| {
+    for on in [false, true] {
         press_row_more(cx);
-        right
-            .update(cx, |v, _| {
-                v.context_menu
-                    .open
-                    .as_ref()
-                    .map(|m| (m.labels(), m.checked_labels()))
-            })
-            .expect("⋯ opens the folder's menu")
-    };
-    let (labels, checked) = menu(cx);
-    assert!(
-        labels.contains(&sync) && labels.contains(&compare),
-        "{labels:?}"
-    );
-    assert!(!checked.contains(&sync), "off: {checked:?}");
-    // Enter on synchronized browsing turns it on, as its button does, and closes the menu.
-    super::popup_menus::highlight_row(cx, &sync);
-    cx.simulate_keystrokes("enter");
-    settle(cx);
-    assert!(
-        right.update(cx, |v, _| v.context_menu.open.is_none()),
-        "the menu closes"
-    );
-    assert!(right.update(cx, |v, _| v.pane.synced), "synchronized");
-    let (_, checked) = menu(cx);
-    assert!(checked.contains(&sync), "on: {checked:?}");
+        let (labels, checked) = right.update(cx, |v, _| {
+            let menu = v.context_menu.open.as_ref().unwrap();
+            (menu.labels(), menu.checked_labels())
+        });
+        assert!(labels.contains(&sync));
+        assert!(
+            !labels.contains(&compare),
+            "Compare has its own visible button"
+        );
+        assert_eq!(checked.contains(&sync), on);
+        super::popup_menus::highlight_row(cx, &sync);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(right.update(cx, |v, _| v.pane.synced), !on);
+    }
+    let compare = bounds(cx, "toggle-compare").center();
+    press(cx, compare);
+    assert!(right.update(cx, |v, _| v.pane.comparing));
 }
 
 /// #538: while the window narrows a frame at a time (as a resize does, or the preview pane sliding
@@ -1128,9 +1081,9 @@ fn resize_like_the_platform(cx: &mut VisualTestContext, width: f32) {
 
 /// What the pane row drew last: which of one item's buttons, "⋯", and whether the path bar
 /// collapsed levels into "…".
-fn row_state(cx: &mut VisualTestContext) -> ([bool; 5], bool, bool) {
-    let drawn = ONE_ITEM_BUTTONS.map(|id| cx.debug_bounds(id).is_some());
-    let more = cx.debug_bounds("sel-more").is_some();
+fn row_state(cx: &mut VisualTestContext) -> ([bool; 6], bool, bool) {
+    let drawn = FILE_BUTTONS.map(|id| cx.debug_bounds(id).is_some());
+    let more = cx.debug_bounds("toolbar-more").is_some();
     let elided = cx.debug_bounds("crumb-more").is_some();
     (drawn, more, elided)
 }
@@ -1164,27 +1117,26 @@ fn the_pane_row_keeps_up_with_a_resize(cx: &mut TestAppContext) {
     }
 }
 
-/// #388, #528: the selection's buttons moved into "⋯" are still in reach from the keyboard: F6 to
-/// the pane row, the arrows to "⋯", Enter opens the menu with Cut, Copy, Rename and Delete.
+/// F6 and the arrows reach the split pane's overflow. Its rename command reflects the selection.
 #[gpui::test]
 fn the_folded_selection_opens_from_the_keyboard(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1000.);
     let view = split(&ws, &left, cx);
     select(cx, &view, true);
     assert!(
-        cx.debug_bounds("sel-more").is_some(),
+        cx.debug_bounds("toolbar-more").is_some(),
         "buttons in ⋯ at this width"
     );
     view.update_in(cx, Explorer::focus_toolbar);
     settle(cx);
     for _ in 0..20 {
-        if keyboard_on(cx, "sel-more") {
+        if keyboard_on(cx, "toolbar-more") {
             break;
         }
         cx.simulate_keystrokes("right");
         settle(cx);
     }
-    assert!(keyboard_on(cx, "sel-more"));
+    assert!(keyboard_on(cx, "toolbar-more"));
     // GPUI presses the focused control on the release of Enter.
     cx.simulate_keystrokes("enter");
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
@@ -1203,14 +1155,12 @@ fn the_folded_selection_opens_from_the_keyboard(cx: &mut TestAppContext) {
                 .map(crate::explorer::ContextMenuForTest::labels)
         })
         .expect("Enter on ⋯ opens the selection's menu");
-    let row = format!(
-        "[{} {} {} {}]",
-        t!("menu.cut"),
-        t!("menu.copy"),
-        t!("menu.rename"),
-        t!("menu.delete")
-    );
-    assert!(labels.contains(&row), "{labels:?}");
+    for label in [t!("sel.copy"), t!("menu.batch_rename"), t!("sel.delete")] {
+        assert!(
+            labels.iter().any(|item| item == label.as_ref()),
+            "{labels:?}"
+        );
+    }
 }
 
 /// A split pane in a small window has no room for any of the selection's buttons: they all fold
@@ -1224,7 +1174,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
     cx.simulate_keystrokes("ctrl-a");
     settle(cx);
     assert!(
-        cx.debug_bounds("sel-more").is_none(),
+        cx.debug_bounds("toolbar-more").is_none(),
         "a wide pane keeps its buttons"
     );
 
@@ -1264,7 +1214,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
             .count()
     };
     assert_eq!(menus(cx), 0);
-    let more = bounds(cx, "sel-more").center();
+    let more = bounds(cx, "toolbar-more").center();
     press(cx, more);
     assert_eq!(menus(cx), 1, "⋯ opens the selection's menu");
 }
@@ -2044,7 +1994,15 @@ fn quick_look_drawer_scrolls_all_items_and_pauses_while_browsing(cx: &mut TestAp
     cx.simulate_keystrokes("space");
     settle(cx);
 
+    let card = bounds(cx, "quick-look");
+    let stage = bounds(cx, "ql-stage");
+    let position = bounds(cx, "ql-position");
     let drawer = bounds(cx, "ql-neighbors");
+    assert_eq!(stage.bottom(), card.bottom());
+    assert_eq!(card.right() - position.right(), theme::s_8());
+    assert_eq!(card.bottom() - position.bottom(), theme::s_4());
+    assert_eq!(drawer.bottom(), position.top());
+    assert!(stage.bottom() - drawer.bottom() < theme::h_ctx());
     assert!(cx.debug_bounds("ql-neighbor-99").is_none());
     cx.simulate_mouse_move(drawer.center(), None, Modifiers::none());
     cx.simulate_event(gpui::ScrollEvent {
@@ -2436,6 +2394,357 @@ fn native_caption_fallback_respects_top_bar_controls(cx: &mut TestAppContext) {
             vertical.then_some(Drag)
         );
     }
+}
+
+#[gpui::test]
+fn new_tabs_apply_the_configured_default_icon_size(cx: &mut TestAppContext) {
+    let (ws, _, cx) = open_deep(cx, 1100.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| {
+                    s.default_view = crate::explorer::ViewMode::Icons;
+                    s.default_icon_size = crate::explorer::IconSize::EXTRA_LARGE;
+                },
+                cx,
+            );
+        });
+    });
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx)
+    });
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(OTHER));
+    view.update(cx, |view, _| {
+        assert_eq!(view.view_mode, crate::explorer::ViewMode::Icons);
+        assert_eq!(view.icons.size, crate::explorer::IconSize::EXTRA_LARGE);
+    });
+}
+
+#[gpui::test]
+fn layout_editor_clicks_hide_and_restore_without_a_drop_target(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_deep(cx, 1100.);
+    let click = |cx: &mut VisualTestContext, id| {
+        let target = bounds(cx, id).center();
+        press(cx, target);
+        settle(cx);
+    };
+    let controls = [
+        ("sort-options", "layout-toolbar-item-0"),
+        ("toggle-preview", "layout-toolbar-item-1"),
+        ("refresh", "layout-navigation-item-1"),
+        ("new-folder", "layout-action-item-0"),
+        ("this-pc-header", "layout-sidebar-item-1"),
+    ];
+    let address = bounds(cx, "path-bar");
+    let normal = controls.map(|(id, _)| bounds(cx, id).size);
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    assert_eq!(
+        bounds(cx, "path-bar"),
+        address,
+        "the actual address bar keeps its position and its width"
+    );
+    for ((id, edit), size) in controls.into_iter().zip(normal) {
+        assert_eq!(
+            bounds(cx, id).size,
+            size,
+            "original face {id} must retain its size"
+        );
+        assert_eq!(bounds(cx, edit).size, size, "hit target must fit {id}");
+    }
+    assert!(cx.debug_bounds("tab-strip").is_some());
+    let section_y = bounds(cx, "layout-sidebar-item-1").center().y;
+    click(cx, "layout-sidebar-item-1");
+    assert!(bounds(cx, "layout-sidebar-item-1").center().y > section_y);
+    click(cx, "layout-sidebar-item-1");
+    assert_eq!(bounds(cx, "layout-sidebar-item-1").center().y, section_y);
+    click(cx, "layout-tabs-side");
+    assert!(cx.debug_bounds("fusion-tab-list").is_some());
+    assert!(cx.debug_bounds("tab-strip").is_none());
+    assert_eq!(
+        settings(cx).tab_layout,
+        crate::settings::TabLayout::Horizontal
+    );
+    click(cx, "layout-tabs-top");
+    assert!(cx.debug_bounds("tab-strip").is_some());
+    let toolbar_y = bounds(cx, "layout-toolbar-item-1").center().y;
+    click(cx, "layout-toolbar-item-1");
+    assert!(
+        bounds(cx, "layout-toolbar-item-1").center().y > toolbar_y,
+        "hidden button moved to the restore row"
+    );
+    assert!(
+        settings(cx).toolbar_hidden.is_empty(),
+        "the change is still a draft"
+    );
+    click(cx, "layout-apply");
+    assert!(cx.debug_bounds("toggle-preview").is_none());
+
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    click(cx, "layout-toolbar-item-1");
+    click(cx, "layout-close");
+    assert!(cx.debug_bounds("toggle-preview").is_none());
+
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    click(cx, "layout-toolbar-item-1");
+    click(cx, "layout-apply");
+    assert!(cx.debug_bounds("toggle-preview").is_some());
+
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    let from = bounds(cx, "layout-toolbar-item-0").center();
+    let to = bounds(cx, "layout-toolbar-item-2").center();
+    cx.set_drag_threshold(size(px(4.), px(4.)));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        from + point(px(8.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    assert!(
+        bounds(cx, "toggle-preview").center().x < bounds(cx, "sort-options").center().x,
+        "the neighbouring button has already moved before release"
+    );
+    assert!(cx.debug_bounds("tooltip-card").is_none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    click(cx, "layout-apply");
+    use crate::workspace::edit_layout::ToolbarItem;
+    assert_eq!(
+        &settings(cx).toolbar_order[..3],
+        &[ToolbarItem::Preview, ToolbarItem::Split, ToolbarItem::Sort]
+    );
+    assert!(settings(cx).toolbar_hidden.is_empty(), "drag only reorders");
+}
+
+#[gpui::test]
+fn layout_editor_slides_neighbours_and_rolls_back_an_outside_drop(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_deep(cx, 1100.);
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    crate::motion::force_for_test(true);
+    let from = bounds(cx, "sort-options").center();
+    let to = bounds(cx, "layout-toolbar-item-2").center();
+    let preview_x = |cx: &mut VisualTestContext| bounds(cx, "toggle-preview").center().x;
+    let before = preview_x(cx);
+    cx.set_drag_threshold(size(px(4.), px(4.)));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        from + point(px(8.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    let icon = bounds(cx, "layout-drag-icon");
+    assert_eq!(icon.size, size(theme::icon(), theme::icon()));
+    assert_eq!(preview_x(cx), before);
+    cx.executor().advance_clock(Duration::from_millis(90));
+    settle(cx);
+    let middle = preview_x(cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    settle(cx);
+    let end = preview_x(cx);
+    assert!(end < middle && middle < before);
+    let outside = bounds(cx, "path-bar").center();
+    cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(190));
+    settle(cx);
+    assert_eq!(preview_x(cx), before);
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn layout_editor_eases_the_address_bar_when_hiding_and_restoring(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_deep(cx, 1100.);
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    crate::motion::force_for_test(true);
+    let width = |cx: &mut VisualTestContext| bounds(cx, "path-bar").size.width;
+    let before = width(cx);
+    let hide = bounds(cx, "layout-navigation-item-1").center();
+    press(cx, hide);
+    settle(cx);
+    assert_eq!(width(cx), before);
+    cx.executor().advance_clock(Duration::from_millis(90));
+    settle(cx);
+    let middle = width(cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    settle(cx);
+    let end = width(cx);
+    assert!(
+        end > before && middle < end && middle > before + (end - before) / 2.,
+        "the address bar decelerates: {before:?}, {middle:?}, {end:?}"
+    );
+    let restore = bounds(cx, "layout-navigation-item-1").center();
+    press(cx, restore);
+    settle(cx);
+    assert_eq!(width(cx), end);
+    cx.executor().advance_clock(Duration::from_millis(190));
+    settle(cx);
+    assert_eq!(width(cx), before);
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn layout_editor_explains_visible_and_hidden_controls(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_deep(cx, 1100.);
+    screen::connect(cx);
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    let preview = t!("ctx.preview");
+    let describes_preview = |cx: &mut VisualTestContext, description: &str| {
+        screen::Screen::read(cx)
+            .with_role("Button")
+            .any(|button| button.label() == preview && button.description() == description)
+    };
+    assert!(describes_preview(cx, &t!("settings.layout_hide_reorder")));
+    let at = bounds(cx, "layout-toolbar-item-1").center();
+    hover_for_tooltip(cx, at);
+    assert!(cx.debug_bounds("tooltip-card").is_some());
+    press(cx, at);
+    settle(cx);
+    assert!(describes_preview(cx, &t!("settings.layout_restore_hidden")));
+    let at = bounds(cx, "layout-toolbar-item-1").center();
+    press(cx, at);
+    settle(cx);
+    assert!(describes_preview(cx, &t!("settings.layout_hide_reorder")));
+}
+
+#[gpui::test]
+fn layout_editor_keeps_folded_actions_in_the_overflow(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_deep(cx, 620.);
+    let more = bounds(cx, "toolbar-more").size;
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    assert_eq!(bounds(cx, "toolbar-more").size, more);
+    assert!(cx.debug_bounds("layout-action-item-5").is_none());
+    let at = bounds(cx, "toolbar-more").center();
+    press(cx, at);
+    settle(cx);
+    assert!(cx.debug_bounds("layout-action-item-5").is_some());
+    press(cx, at);
+    settle(cx);
+    assert!(cx.debug_bounds("layout-action-item-5").is_none());
+    press(cx, at);
+    settle(cx);
+    let action = bounds(cx, "layout-action-item-5");
+    assert_eq!(action.size, more);
+    press(cx, action.center());
+    settle(cx);
+    assert!(settings(cx).toolbar_hidden.is_empty());
+    let apply = bounds(cx, "layout-apply").center();
+    press(cx, apply);
+    settle(cx);
+    assert!(
+        settings(cx)
+            .toolbar_hidden
+            .contains(&crate::workspace::edit_layout::ToolbarItem::Delete)
+    );
+}
+
+#[gpui::test]
+fn layout_editor_returns_to_settings_after_previewing_actual_folder(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+    let (ws, folder, cx) = open_deep(cx, 1100.);
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    settle(cx);
+    let settings_tab = ws.update(cx, |ws, _| ws.active_view().entity_id());
+    assert_ne!(settings_tab, folder.entity_id());
+    for save in [false, true] {
+        cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+        settle(cx);
+        assert_eq!(
+            ws.update(cx, |ws, _| ws.active_view().entity_id()),
+            folder.entity_id()
+        );
+        let side = bounds(cx, "layout-tabs-side").center();
+        press(cx, side);
+        settle(cx);
+        assert!(cx.debug_bounds("fusion-tab-list").is_some());
+        assert!(cx.debug_bounds("editing-pane-row").is_some());
+        if save {
+            let apply = bounds(cx, "layout-apply").center();
+            press(cx, apply);
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        settle(cx);
+        assert_eq!(
+            ws.update(cx, |ws, _| ws.active_view().entity_id()),
+            settings_tab
+        );
+        assert_eq!(
+            settings(cx).tab_layout,
+            if save {
+                TabLayout::Vertical
+            } else {
+                TabLayout::Horizontal
+            }
+        );
+    }
+}
+
+#[gpui::test]
+fn layout_editor_shows_vertical_tabs_on_a_narrow_window(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_deep(cx, 580.);
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    let side = bounds(cx, "layout-tabs-side").center();
+    press(cx, side);
+    settle(cx);
+    assert!(cx.debug_bounds("narrow-sidebar").is_some());
+    assert!(bounds(cx, "fusion-tab-list").size.height > px(0.));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("narrow-sidebar").is_none());
+    assert!(cx.debug_bounds("tab-strip").is_some());
+}
+
+#[gpui::test]
+fn vertical_caption_opens_completed_file_operation_history(cx: &mut TestAppContext) {
+    use crate::{op_center::OpCenter, shell::OpOutcome};
+    use gpui::WindowControlArea::{Client, Drag};
+
+    let (_ws, view, cx) = open_deep(cx, 1100.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    settle(cx);
+    assert!(cx.debug_bounds("op-center").is_none());
+    let blank = bounds(cx, "caption-lead").center();
+    assert_eq!(
+        cx.update(|window, _| window.window_control_at_for_test(blank)),
+        Some(Drag)
+    );
+
+    cx.update(|window, cx| {
+        let (job, _) = OpCenter::begin(cx, "op.copy", None);
+        OpCenter::finish::<String>(cx, job, "op.copy", &Ok(OpOutcome::Done));
+        window.refresh();
+    });
+    settle(cx);
+    cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
+    settle(cx);
+    assert!(cx.debug_bounds("op-center").is_none());
+    assert!(cx.debug_bounds("layout-toolbar-item-3").is_none());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    let button = bounds(cx, "op-center").center();
+    assert_eq!(
+        cx.update(|window, _| window.window_control_at_for_test(button)),
+        Some(Client)
+    );
+    press(cx, button);
+    settle(cx);
+    assert!(view.update(cx, |view, _| view.ops_list.is_open()));
 }
 
 #[gpui::test]

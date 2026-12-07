@@ -1,4 +1,4 @@
-//! Video thumbnails and audio files' cover art come from Windows (`IShellItemImageFactory`, the
+//! File and folder thumbnails come from Windows (`IShellItemImageFactory`, the
 //! thumbnails File Explorer shows) and are asked for in a separate process, `iris.exe
 //! --thumb-host`, as are their details (frame size, length, bitrate) from the property system.
 //!
@@ -51,7 +51,7 @@ const MAX_REPLY_BYTES: u64 = 32 * 1024 * 1024;
 /// What a request asks the host to make.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 enum Kind {
-    /// Windows' thumbnail of a video (or an audio file's cover art).
+    /// The Windows Shell thumbnail of a file or folder.
     #[default]
     Video,
     /// First page of a PDF, from the Windows PDF renderer.
@@ -133,7 +133,7 @@ pub(crate) fn run() {
 #[cfg(not(test))]
 fn make(kind: Kind, path: &Path, max_side: u32) -> Option<Thumbnail> {
     match kind {
-        Kind::Video => crate::platform::sys::make_video_thumbnail(path, max_side),
+        Kind::Video => crate::platform::sys::make_shell_thumbnail(path, max_side),
         Kind::Pdf => crate::platform::sys::render_pdf_page(path, 0, (max_side, max_side))
             .ok()
             .map(|r| r.image),
@@ -279,7 +279,7 @@ static PDF_NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 
 /// Windows' thumbnail for a video, fitted within `max_side`, from the host process. `Ok(None)`
 /// when the file has none (unsupported format, no codec, or decoding it hung or crashed twice).
-pub(crate) fn video_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumbnail>, HostError> {
+pub(crate) fn shell_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumbnail>, HostError> {
     // One request at a time: the lock is held until the answer is in.
     ask(
         &mut STATE.get_or_init(Mutex::default).lock(),
@@ -532,7 +532,7 @@ pub(crate) mod tests {
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn ask_for(name: &str) -> Result<Option<Thumbnail>, HostError> {
-        video_thumbnail(&PathBuf::from(format!(r"C:\clips\{name}")), 16)
+        shell_thumbnail(&PathBuf::from(format!(r"C:\clips\{name}")), 16)
     }
 
     fn host_pid() -> Option<u32> {

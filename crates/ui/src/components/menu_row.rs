@@ -223,9 +223,8 @@ impl MenuRow {
             .when(danger && enabled, |d| d.text_color(theme::danger()))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .when(highlighted, |d| d.bg(theme::wash_strong()))
-                    .hover(|s| s.bg(theme::wash()))
-                    .active(|s| s.bg(theme::wash_strong()))
+                    .relative().child(crate::motion::selection_mark(highlighted, div().rounded(theme::r_8()).bg(theme::wash_strong())))
+                    .interaction_ink(super::button_ink(theme::wash(), theme::wash_strong(), None))
                     .when_some(on_click, |d, handler| {
                         d.on_click(move |event, window, cx| handler(event, window, cx))
                     })

@@ -207,7 +207,8 @@ fn rename_balloon(problem: NameError) -> impl IntoElement {
                         .text_size(theme::fs_12())
                         .text_color(theme::text())
                         .whitespace_normal()
-                        .child(problem.to_string()),
+                        .child(problem.to_string())
+                        .map(|d| crate::motion::appear_in_place(d, "rename-error-enter")),
                 ),
         )
         .with_priority(1),
@@ -272,7 +273,7 @@ pub(super) fn video_badge(
     let frame_size = frame.size(0);
     let (w, h) = (frame_size.width.0 as f32, frame_size.height.0 as f32);
     // Small and medium icons have no room for it beside the picture's own content.
-    if is_system_icon_image(frame_size.width.0, icon, scale)
+    if is_system_icon_image(frame_size.width.max(frame_size.height).0, icon, scale)
         || h <= 0.
         || side < theme::scaled_px(72.)
     {
@@ -334,11 +335,13 @@ fn plain_visual(
         // System icons are squares asked for at the size they are drawn at (the icon size on a
         // display scaled by `scale`) and keep icon size; thumbnails are decoded bigger and fill
         // the image area.
-        let size = if is_system_icon_image(image.size(0).width.0, icon_size, scale) {
-            icon_size
-        } else {
-            image_size
-        };
+        let frame_size = image.size(0);
+        let size =
+            if is_system_icon_image(frame_size.width.max(frame_size.height).0, icon_size, scale) {
+                icon_size
+            } else {
+                image_size
+            };
         return img(image)
             .size(size)
             .flex_none()

@@ -65,6 +65,11 @@ impl Render for Workspace {
         }
         self.after_drag(window, cx);
         self.tab_drag.frame();
+        if !cx.has_active_drag()
+            && let Some(editor) = &mut self.layout_editor
+        {
+            editor.cancel_drag();
+        }
         self.sidebar.update(cx, |s, cx| {
             s.favorite_drag.frame();
             s.pin_target.update(window, cx);
@@ -75,7 +80,8 @@ impl Render for Workspace {
             || self.menu.is_some()
             || self.dialogs.net().is_some()
             || self.dialogs.archive_password().is_some()
-            || self.palette.open.is_some();
+            || self.palette.open.is_some()
+            || self.layout_editor.is_some();
         self.sync_panes(gesture_overlay, window, cx);
         self.settings_follow_navigation(cx);
         self.recycle_follow_navigation(cx);
@@ -86,7 +92,7 @@ impl Render for Workspace {
         Self::whats_new_on_startup(window, cx);
         self.save_session_if_changed(window, cx);
         self.refresh_compare(cx);
-        let horizontal = Self::horizontal_tabs(cx);
+        let horizontal = self.tabs_horizontal(cx);
         let narrow = !horizontal && self.narrow_fused_sidebar();
         if !narrow {
             self.narrow_sidebar_open = false;
@@ -142,13 +148,21 @@ impl Render for Workspace {
             .flex_col()
             .children((!narrow).then(|| self.sidebar.clone()));
         // A page replaces the panes; the sidebar stays.
-        let virtual_page = self
-            .render_settings_page(window, cx)
-            .or_else(|| self.render_recycle_page(window, cx))
-            .or_else(|| self.render_home_page(window, cx))
-            .or_else(|| self.render_whats_new_page(window, cx));
+        let virtual_page = if self.layout_editor.is_some() {
+            None
+        } else {
+            self.render_settings_page(window, cx)
+                .or_else(|| self.render_recycle_page(window, cx))
+                .or_else(|| self.render_home_page(window, cx))
+                .or_else(|| self.render_whats_new_page(window, cx))
+        };
         #[cfg(feature = "plugins")]
-        let virtual_page = virtual_page.or_else(|| self.render_plugin_tab(window, cx));
+        let virtual_page = virtual_page.or_else(|| {
+            self.layout_editor
+                .is_none()
+                .then(|| self.render_plugin_tab(window, cx))
+                .flatten()
+        });
         let virtual_page = virtual_page.map(|(toolbar, page)| {
             let look = self
                 .active_view()
@@ -316,6 +330,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_command_palette))
+            .on_action(cx.listener(|this, _: &super::edit_layout::EditLayout, window, cx| {
+                this.open_layout_editor(window, cx);
+            }))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::reopen_closed_tab))
@@ -349,7 +366,20 @@ impl Render for Workspace {
             .capture_action(cx.listener(|this, _: &crate::recycle_bin::RecycleClose, _, cx| {
                 this.virtual_look_action("escape", cx);
             }))
-            .capture_key_down(cx.listener(Self::virtual_look_key))
+            .capture_key_down(cx.listener(|this,event: &gpui::KeyDownEvent,window,cx| {
+                if let Some(editor) = &mut this.layout_editor && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    if cx.has_active_drag() {
+                        cx.stop_active_drag(window);
+                        editor.cancel_drag();
+                        cx.notify();
+                    } else {
+                        this.finish_layout(false, window, cx);
+                    }
+                } else {
+                    Self::virtual_look_key(this, event, window, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, a: &crate::explorer::FocusComputerSearch, window, cx| {
                 if !this.focus_settings_toolbar(window, cx) && !this.focus_virtual_search(window, cx) {
@@ -474,6 +504,7 @@ impl Render for Workspace {
             .children(plugin_notice)
             .children(plugin_dialog)
             .children(self.saved.panel())
+            .children(self.render_layout_editor(window, cx))
             .children(self.palette.open.as_ref().map(|(palette, _)| {
                 // Ctrl+T: clicking the backdrop closes it.
                 let veil = div()
@@ -559,11 +590,11 @@ impl Workspace {
     }
 
     pub(super) fn resting_sidebar_width(&self, cx: &App) -> gpui::Pixels {
-        if !Self::horizontal_tabs(cx) && self.narrow_fused_sidebar() {
+        if !self.tabs_horizontal(cx) && self.narrow_fused_sidebar() {
             px(0.)
-        } else if Self::sidebar_collapsed(cx) {
+        } else if self.layout_editor.is_none() && Self::sidebar_collapsed(cx) {
             theme::rail_w()
-        } else if Self::horizontal_tabs(cx) {
+        } else if self.tabs_horizontal(cx) {
             theme::sidebar_full_width()
         } else {
             self.fusion_sidebar_width()
@@ -604,7 +635,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let horizontal = Self::horizontal_tabs(cx);
+        let horizontal = self.tabs_horizontal(cx);
         div()
             .id("virtual-toolbar")
             .when(!horizontal, |d| {
@@ -644,7 +675,7 @@ impl Workspace {
     }
 
     fn narrow_sidebar_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (!Self::horizontal_tabs(cx) && self.narrow_fused_sidebar() && !self.narrow_sidebar_open)
+        (!self.tabs_horizontal(cx) && self.narrow_fused_sidebar() && !self.narrow_sidebar_open)
             .then(|| {
                 crate::explorer::ghost_button(
                     "sidebar-drawer-toggle",
@@ -729,7 +760,7 @@ impl Workspace {
     }
 
     pub(super) fn page_toolbar_width(&self, window: &Window, cx: &App) -> gpui::Pixels {
-        if Self::horizontal_tabs(cx) {
+        if self.tabs_horizontal(cx) {
             window.viewport_size().width - self.visible_sidebar_width(cx) - theme::paper_gap()
         } else {
             self.caption_tools_width(window, cx)
@@ -742,7 +773,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let path = if Self::horizontal_tabs(cx) {
+        let path = if self.tabs_horizontal(cx) {
             div().mr(theme::paper_gap()).child(path).into_any_element()
         } else {
             path
@@ -756,7 +787,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !horizontal && self.page_shown() {
+        if !horizontal && self.page_shown() && self.layout_editor.is_none() {
             return None;
         }
         let mut caption = div()

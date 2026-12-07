@@ -92,7 +92,7 @@ pub(crate) mod alloc_peak {
     }
 }
 // File formats live in iris-formats; they keep their paths here (`iris_core::office`, ...).
-pub use iris_formats::{design, exif, highlight, markdown, office, text, text_lines};
+pub use iris_formats::{design, epub, exif, highlight, markdown, office, text, text_lines};
 
 pub mod archive;
 pub mod collate;

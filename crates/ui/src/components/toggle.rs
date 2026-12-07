@@ -112,7 +112,11 @@ impl Toggle {
             .items_center()
             .justify_center()
             .rounded(theme::R_FULL)
-            .when(on, |d| d.bg(theme::wash_strong()))
+            .relative()
+            .child(crate::motion::selection_mark(
+                on,
+                div().rounded(theme::R_FULL).bg(theme::wash_strong()),
+            ))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .window_control_area(gpui::WindowControlArea::Client)

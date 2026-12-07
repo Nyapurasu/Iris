@@ -348,6 +348,8 @@ struct Launcher {
     files: Vec<(Priority, Arc<Row>)>,
     rows: Vec<Arc<Row>>,
     selected: usize,
+    /// The last screen position, including when the popup opens or the query changes.
+    pointer: Option<gpui::Point<gpui::Pixels>>,
     job: Option<Task<()>>,
     confirm: Option<confirm::PowerConfirmation>,
     input_mode: Option<input_mode::EnglishMode>,
@@ -386,6 +388,7 @@ impl Launcher {
     fn activate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         w.activate_window();
         crate::app_windows::bring_to_front(w, None);
+        self.pointer = platform::cursor_on_screen(w, w.mouse_position());
         if self.prefs.english_input {
             // The first painted text handler associates the IME context.
             let launcher = cx.weak_entity();
@@ -422,7 +425,10 @@ impl Launcher {
                 &input,
                 window,
                 |this: &mut Self, _, event, w, cx| match event {
-                    InputEvent::Changed => this.query(cx),
+                    InputEvent::Changed => {
+                        this.pointer = platform::cursor_on_screen(w, w.mouse_position());
+                        this.query(cx);
+                    }
                     InputEvent::Cancel if this.menu.is_some() => this.dismiss_menu(cx),
                     InputEvent::Cancel if this.confirm.is_none() => this.close(w),
                     InputEvent::Cancel => {}
@@ -497,6 +503,7 @@ impl Launcher {
             files: vec![],
             rows: vec![],
             selected: 0,
+            pointer: platform::cursor_on_screen(window, window.mouse_position()),
             job: None,
             confirm: None,
             input_mode: None,
@@ -861,6 +868,13 @@ impl Launcher {
             self.load_files(query, cx);
         }
     }
+    fn record_pointer(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window) -> bool {
+        let Some(at) = platform::cursor_on_screen(window, position) else {
+            return false;
+        };
+        self.pointer.replace(at).is_some_and(|before| before != at)
+    }
+
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.fetch_near_end(index.saturating_add(1), cx);
         self.navigated = true;

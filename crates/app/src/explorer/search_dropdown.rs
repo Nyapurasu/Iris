@@ -12,6 +12,15 @@ use super::search_draft::DraftHit;
 use super::search_parts::Partition;
 use crate::{a11y::A11yExt as _, assets::Icon, media::MediaKey, theme};
 
+pub(super) struct SearchPreview {
+    hits: std::sync::Arc<Vec<DraftHit>>,
+    pending: [bool; 3],
+    virtual_page: bool,
+    selected: Option<usize>,
+    icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>>,
+    scroll: gpui::ScrollHandle,
+}
+
 #[derive(Default)]
 pub(super) struct SearchDropdown {
     selected: Option<PathBuf>,
@@ -193,21 +202,35 @@ impl Explorer {
         }
         cx.notify();
     }
-    pub(super) fn render_dropdown(
+    pub(super) fn search_preview(
         &self,
-        width: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<SearchPreview> {
         let draft = self
             .top_row
             .draft
             .as_ref()
-            .filter(|draft| !draft.query.trim().is_empty())?;
+            .filter(|d| !d.query.trim().is_empty())?;
+        Some(SearchPreview {
+            icons: self.dropdown_icons(&draft.hits, window, cx),
+            hits: draft.hits.clone(),
+            pending: draft.pending,
+            virtual_page: draft.virtual_page,
+            selected: self.dropdown_index(),
+            scroll: self.top_row.dropdown.scroll.clone(),
+        })
+    }
+
+    pub(super) fn render_dropdown(
+        &self,
+        draft: &SearchPreview,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let len = draft.hits.len();
-        let selected = self.dropdown_index();
         let width = width.min(window.viewport_size().width - theme::s_16());
-        let icons = self.dropdown_icons(&draft.hits, window, cx);
         let parts = if draft.virtual_page {
             &Partition::ALL[2..]
         } else {
@@ -244,52 +267,51 @@ impl Explorer {
             rows.extend(
                 (0..len)
                     .filter(|&ix| draft.hits[ix].section == section)
-                    .filter_map(|ix| {
-                        self.dropdown_row(
+                    .map(|ix| {
+                        Self::dropdown_row(
+                            &draft.hits[ix],
                             ix,
-                            selected == Some(ix),
-                            icons.get(ix).cloned().flatten(),
+                            draft.selected == Some(ix),
+                            draft.icons.get(ix).cloned().flatten(),
                             cx,
                         )
                     }),
             );
         }
-        Some(
-            div()
-                .id("search-matches")
-                .debug_selector(|| "search-matches".to_owned())
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    if this.top_row.dropdown.selected.is_some() {
-                        this.clear_dropdown();
-                        cx.notify();
-                    }
-                }))
-                .a11y(gpui::Role::List, rust_i18n::t!("address.search"))
-                .w(width)
-                .h(
-                    (theme::scaled_px(42.) * f32::from(u16::try_from(len).unwrap_or_default())
-                        + theme::h_ctl_sm()
-                            * f32::from(u16::try_from(parts.len()).unwrap_or_default())
-                        + theme::s_8())
-                    .min(theme::scaled_px(315.))
-                    .min(window.viewport_size().height * 0.62),
-                )
-                .flex()
-                .rounded(theme::r_12())
-                .occlude()
-                .child(
-                    div()
-                        .id("search-match-rows")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .p(theme::s_4())
-                        .overflow_y_scroll()
-                        .track_scroll(&self.top_row.dropdown.scroll)
-                        .children(rows),
-                )
-                .into_any_element(),
-        )
+        div()
+            .id("search-matches")
+            .debug_selector(|| "search-matches".to_owned())
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if this.top_row.dropdown.selected.is_some() {
+                    this.clear_dropdown();
+                    cx.notify();
+                }
+            }))
+            .a11y(gpui::Role::List, rust_i18n::t!("address.search"))
+            .w(width)
+            .h(
+                (theme::scaled_px(42.) * f32::from(u16::try_from(len).unwrap_or_default())
+                    + theme::h_ctl_sm()
+                        * f32::from(u16::try_from(parts.len()).unwrap_or_default())
+                    + theme::s_8())
+                .min(theme::scaled_px(315.))
+                .min(window.viewport_size().height * 0.62),
+            )
+            .flex()
+            .rounded(theme::r_12())
+            .occlude()
+            .child(
+                div()
+                    .id("search-match-rows")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .p(theme::s_4())
+                    .overflow_y_scroll()
+                    .track_scroll(&draft.scroll)
+                    .children(rows),
+            )
+            .into_any_element()
     }
 
     fn dropdown_icons(
@@ -310,13 +332,12 @@ impl Explorer {
     }
 
     fn dropdown_row(
-        &self,
+        hit: &DraftHit,
         ix: usize,
         picked: bool,
         image: Option<std::sync::Arc<gpui::RenderImage>>,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let hit = self.draft_hit(ix)?;
+    ) -> AnyElement {
         let path = &hit.path;
         let folder = hit.entry.is_dir_like();
         let title = path.file_name().map_or_else(
@@ -324,66 +345,68 @@ impl Explorer {
             |name| name.to_string_lossy().into_owned(),
         );
         let subtitle = path.display().to_string();
-        Some(
-            div()
-                .id(("search-match", ix))
-                .debug_selector(move || format!("search-match-{ix}"))
-                .a11y(gpui::Role::ListItem, title.clone())
-                .aria_selected(picked)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(theme::s_8())
-                .px(theme::s_8())
-                .h(theme::scaled_px(42.))
-                .rounded(theme::r_8())
-                .cursor_pointer()
-                .when(picked, |d| d.bg(theme::signal_wash()))
-                .hover(|d| d.bg(theme::wash()))
-                .child(image.map_or_else(
-                    || {
-                        crate::assets::tinted(
-                            if folder { Icon::Folder } else { Icon::FileExt },
-                            theme::icon(),
-                            theme::text_muted(),
-                        )
-                    },
-                    |image| crate::media::icon_element(image, theme::icon()),
-                ))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(div().truncate().child(title))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(theme::fs_11())
-                                .text_color(theme::text_subtle())
-                                .child(subtitle),
-                        ),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.pick_dropdown(ix, cx);
-                    if event.click_count() > 1 {
-                        this.confirm_dropdown(window, cx);
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        if let Some(hit) = this.draft_hit(ix).cloned() {
-                            this.cancel_search_draft(cx);
-                            if this.path_bar.editing {
-                                this.stop_edit_path(window, cx);
-                            }
-                            this.open_draft_context_menu(hit, event.position, window, cx);
+        div()
+            .id(("search-match", ix))
+            .debug_selector(move || format!("search-match-{ix}"))
+            .a11y(gpui::Role::ListItem, title.clone())
+            .aria_selected(picked)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_8())
+            .px(theme::s_8())
+            .h(theme::scaled_px(42.))
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            .relative()
+            .child(crate::motion::selection_mark(
+                picked,
+                div().rounded(theme::r_4()).bg(theme::signal_wash()),
+            ))
+            .hover(|d| d.bg(theme::wash()))
+            .child(image.map_or_else(
+                || {
+                    crate::assets::tinted(
+                        if folder { Icon::Folder } else { Icon::FileExt },
+                        theme::icon(),
+                        theme::text_muted(),
+                    )
+                },
+                |image| crate::media::icon_element(image, theme::icon()),
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().truncate().child(title))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::fs_11())
+                            .text_color(theme::text_subtle())
+                            .child(subtitle),
+                    ),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.pick_dropdown(ix, cx);
+                if event.click_count() > 1 {
+                    this.confirm_dropdown(window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if let Some(hit) = this.draft_hit(ix).cloned() {
+                        this.cancel_search_draft(cx);
+                        if this.path_bar.editing {
+                            this.stop_edit_path(window, cx);
                         }
-                        cx.stop_propagation();
-                    }),
-                )
-                .into_any_element(),
-        )
+                        this.open_draft_context_menu(hit, event.position, window, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .into_any_element()
     }
 }

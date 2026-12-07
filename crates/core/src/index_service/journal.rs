@@ -195,6 +195,7 @@ impl Shared {
                     changes
                         .into_iter()
                         .map(|Change { path, moved_in }| (path, moved_in)),
+                    caught_up.load(Ordering::Relaxed),
                 );
                 // Queue first, then record the position, so a checkpoint sees pending work and
                 // never skips it.

@@ -157,7 +157,6 @@ struct DirectComposition {
     // zed#63821: the scene and the top border visual hang off a root visual.
     root_visual: IDCompositionVisual,
     comp_visual: IDCompositionVisual,
-    popup_opacity: Option<IDCompositionEffectGroup>,
     /// zed#63821: carries the window's top border while the window is inactive.
     /// `None` anywhere DWM draws that border itself, which is everywhere but
     /// Windows 10.
@@ -495,11 +494,43 @@ impl DirectXRenderer {
         composition.set_border_visible(visible)
     }
 
-    pub(crate) fn set_popup_visual(&mut self, opacity: f32, offset_y: f32) -> Result<bool> {
-        let Some(composition) = self.direct_composition.as_mut() else {
+    pub(crate) fn animate_popup(
+        &self,
+        duration: std::time::Duration,
+        alpha: [f32; 5],
+        offset: [f32; 5],
+    ) -> Result<bool> {
+        let Some(composition) = &self.direct_composition else {
             return Ok(false);
         };
-        composition.set_popup_visual(opacity, offset_y)?;
+        let seconds = duration.as_secs_f32();
+        if seconds <= 0. {
+            return Ok(false);
+        }
+        let curve = |[from, to, a, b, c]: [f32; 5]| -> Result<IDCompositionAnimation> {
+            let d = to - from;
+            unsafe {
+                let animation = composition.comp_device.CreateAnimation()?;
+                animation.AddCubic(
+                    0.,
+                    from,
+                    a * d / seconds,
+                    b * d / seconds.powi(2),
+                    c * d / seconds.powi(3),
+                )?;
+                animation.End(duration.as_secs_f64(), to)?;
+                Ok(animation)
+            }
+        };
+        unsafe {
+            let alpha = curve(alpha)?;
+            let offset = curve(offset)?;
+            let effect = composition.comp_device.CreateEffectGroup()?;
+            effect.SetOpacity(&alpha)?;
+            composition.root_visual.SetEffect(&effect)?;
+            composition.root_visual.SetOffsetY(&offset)?;
+            composition.comp_device.Commit()?;
+        }
         Ok(true)
     }
 
@@ -1929,23 +1960,8 @@ impl DirectComposition {
             comp_target,
             root_visual,
             comp_visual,
-            popup_opacity: None,
             border,
         })
-    }
-
-    fn set_popup_visual(&mut self, opacity: f32, offset_y: f32) -> Result<()> {
-        if let Some(effect) = self.popup_opacity.as_ref() {
-            unsafe { effect.SetOpacity2(opacity) }?;
-        } else {
-            let effect = unsafe { self.comp_device.CreateEffectGroup() }?;
-            unsafe { effect.SetOpacity2(opacity) }?;
-            unsafe { self.comp_visual.SetEffect(&effect) }?;
-            self.popup_opacity = Some(effect);
-        }
-        unsafe { self.comp_visual.SetOffsetY2(offset_y) }?;
-        unsafe { self.comp_device.Commit() }?;
-        Ok(())
     }
 
     pub fn set_swap_chain(&self, swap_chain: &IDXGISwapChain1, width: u32) -> Result<()> {

@@ -1,15 +1,13 @@
 //! Settings › About: the version, the settings file, updates, What's New, the setup guide,
-//! reporting a problem, backing up the settings, and removing Iris. The page's own state is the
-//! update route's box, the report's scrolling, the backup's box and note, and the removal's
-//! confirmation.
+//! reporting a problem, and removing Iris.
 
 use std::borrow::Cow;
 
 use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable as _, Window, div, prelude::*};
 use rust_i18n::t;
 
-use super::rows::{card, expander, group, nested, nested_row, set, switch, text_button};
-use super::{Page, SettingsEvent, SettingsPanel, backup};
+use super::rows::{card, group, nested, nested_row, set, switch, text_button};
+use super::{Page, SettingsEvent, SettingsPanel};
 use crate::assets::Icon;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -37,8 +35,6 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         ui,
         cx,
     );
-    let backup_open = page.expanded.contains("backup");
-    let backup = backup::backup_body(page.backup.as_ref(), &page.import_input, window, cx);
     #[cfg_attr(
         not(windows),
         expect(unused_mut, reason = "only Windows adds a card below")
@@ -97,17 +93,6 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             ),
         ),
         report,
-        expander(
-            "backup",
-            Icon::Restore,
-            t!("backup.title"),
-            t!("backup.desc"),
-            backup::backup_summary(),
-            backup_open,
-            backup,
-            ui,
-            cx,
-        ),
     ];
     // A portable copy has nothing to uninstall: deleting its folder removes it (#345).
     if !portable {

@@ -53,9 +53,7 @@ impl TileLook {
     }
 }
 
-/// Accent and tint tiles: preview area width and height.
-pub(super) const LOOK_TILE: (f32, f32) = (118., 62.);
-/// Theme tiles are a little larger, since the whole window changes.
+/// Theme tiles' preview width and height.
 pub(super) const THEME_TILE: (f32, f32) = (120., 80.);
 
 /// A mini window (frame, sidebar, paper with a selected row, text lines and an on switch),
@@ -123,28 +121,6 @@ pub(super) fn mini_window(look: TileLook, width: f32) -> gpui::Div {
                     ),
                 ),
         )
-}
-
-/// Accent or tint option: a mini window in the current theme plus a label. `surfaces` are the
-/// frame and paper colors, `accent` the accent; the selected tile gets an accent border.
-pub(super) fn look_tile(
-    id: (&'static str, usize),
-    label: String,
-    selected: bool,
-    surfaces: (gpui::Rgba, gpui::Rgba),
-    accent: gpui::Rgba,
-    pick: &Pick,
-) -> AnyElement {
-    let (width, height) = LOOK_TILE;
-    let look = TileLook::current(surfaces, accent);
-    tile(
-        id,
-        label,
-        selected,
-        (width, height),
-        mini_window(look, width).into_any_element(),
-        pick,
-    )
 }
 
 /// What picking a tile sets, shared by its click and the arrow keys of its group; whether it is
@@ -272,10 +248,10 @@ pub(in crate::workspace) fn tile_with(
         .border_2()
         .overflow_hidden()
         .cursor_pointer()
-        .when(selected, |d| d.border_color(theme::signal()))
+        .relative()
+        .border_color(theme::line())
         .when(!selected, |d| {
-            d.border_color(theme::line())
-                .hover(|s| s.border_color(theme::line_strong()))
+            d.hover(|s| s.border_color(theme::line_strong()))
         })
         .child(div().h(px(height)).flex().overflow_hidden().child(preview))
         .child(
@@ -296,6 +272,13 @@ pub(in crate::workspace) fn tile_with(
                         .child(label),
                 ),
         )
+        .child(crate::motion::selection_mark(
+            selected,
+            div()
+                .rounded(theme::r_8())
+                .border_2()
+                .border_color(theme::signal()),
+        ))
         .on_click(move |_, _, cx| on_pick(cx));
     // The keyboard ring: outside the tile, whose preview covers its inside, and in the text color,
     // as the accent already marks the picked tile. The frame is always there (clear when not
@@ -311,13 +294,16 @@ pub(in crate::workspace) fn tile_with(
         .into_any_element()
 }
 
-/// The theme tiles at `size` (preview width and height), which the setup guide draws smaller.
+/// The theme tiles at `size` (preview width and height), which the setup guide draws smaller:
+/// Light, Dark, Dark gray and System.
 pub(in crate::workspace) fn theme_tiles(
     s: &Settings,
     focus: &FocusHandle,
     held: Held,
-    (width, height): (f32, f32),
+    size: (f32, f32),
 ) -> AnyElement {
+    let (width, height) = size;
+    let gray = s.dark_shade == DarkShade::Gray;
     let window = |dark: bool, gray: bool| mini_window(TileLook::mode(dark, gray), width);
     // The dark half shows the right side of the same window, so the two halves line up.
     let half = width / 2.;
@@ -342,32 +328,30 @@ pub(in crate::workspace) fn theme_tiles(
                         .top_0()
                         .bottom_0()
                         .left(px(-half))
-                        .child(window(true, s.dark_shade == DarkShade::Gray)),
+                        .child(window(true, gray)),
                 ),
         )
         .into_any_element();
     // Dark gray is the dark theme with Iris 0.4's gray; System uses whichever dark was picked last.
-    let options = [
-        (
-            ThemeMode::Light,
-            None,
-            t!("settings.theme_light"),
-            window(false, false).into_any_element(),
-        ),
-        (
-            ThemeMode::Dark,
-            Some(DarkShade::Black),
-            t!("settings.theme_dark"),
-            window(true, false).into_any_element(),
-        ),
-        (
-            ThemeMode::Dark,
-            Some(DarkShade::Gray),
-            t!("settings.theme_gray"),
-            window(true, true).into_any_element(),
-        ),
-        (ThemeMode::System, None, t!("settings.theme_system"), system),
-    ];
+    let mut options = vec![(
+        ThemeMode::Light,
+        None,
+        t!("settings.theme_light"),
+        window(false, false).into_any_element(),
+    )];
+    options.push((
+        ThemeMode::Dark,
+        Some(DarkShade::Gray),
+        t!("settings.theme_gray"),
+        window(true, true).into_any_element(),
+    ));
+    options.push((
+        ThemeMode::Dark,
+        Some(DarkShade::Black),
+        t!("settings.theme_black"),
+        window(true, false).into_any_element(),
+    ));
+    options.push((ThemeMode::System, None, t!("settings.theme_system"), system));
     let mut picks = Vec::new();
     let mut at = None;
     let tiles = options
@@ -400,4 +384,67 @@ pub(in crate::workspace) fn theme_tiles(
         })
         .collect();
     radio_group("theme-tiles", t!("settings.theme"), focus, picks, at, tiles).into_any_element()
+}
+
+/// A swatch's width and height.
+pub(super) fn swatch_size() -> gpui::Pixels {
+    theme::scaled_px(26.)
+}
+
+/// A compact accent swatch with its selection stroke on the color edge.
+pub(super) fn swatch(
+    id: (&'static str, usize),
+    label: String,
+    selected: bool,
+    face: AnyElement,
+    (apply, claim, ring): &Pick,
+) -> AnyElement {
+    let apply = Rc::clone(apply);
+    div()
+        .id(id)
+        .debug_selector(move || format!("{}-{}", id.0, id.1))
+        .a11y_lazy(gpui::Role::RadioButton, || label.clone())
+        .aria_toggled(crate::a11y::toggled(selected))
+        .when(
+            *claim,
+            gpui::StatefulInteractiveElement::aria_active_descendant,
+        )
+        .size(swatch_size())
+        .flex_none()
+        .rounded(theme::r_4())
+        .relative()
+        .overflow_hidden()
+        .child(face)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(theme::r_4())
+                .border_1()
+                .border_color(theme::line_strong()),
+        )
+        .child(crate::motion::selection_mark(
+            selected,
+            div()
+                .rounded(theme::r_4())
+                .border_2()
+                .border_color(theme::text()),
+        ))
+        .when(*ring, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(theme::r_4())
+                    .border_2()
+                    .border_color(theme::text()),
+            )
+        })
+        .cursor_pointer()
+        .tooltip(crate::workspace::tooltip(label))
+        .on_click(move |_, _, cx| {
+            let apply = Rc::clone(&apply);
+            set(cx, move |s| apply(s));
+        })
+        .into_any_element()
 }

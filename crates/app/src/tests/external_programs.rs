@@ -189,6 +189,31 @@ fn wait_pipe_writes(cx: &mut VisualTestContext, shell: &FakeShell, n: usize) {
 
 const PIPE_LINE: &str = r"pipe:\\.\pipe\arke-test-tool Toggle|{file}";
 
+#[gpui::test]
+fn external_preview_pipe_follows_the_selected_file(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\q", vec![file("a.txt", 10), file("b.txt", 20)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    set_programs(cx, "", PIPE_LINE);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |settings| settings.external_preview_switch = "Switch|{file}".to_owned(),
+                cx,
+            );
+        });
+    });
+    cx.simulate_keystrokes("down space");
+    wait_pipe_writes(cx, &shell, 1);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    wait_pipe_writes(cx, &shell, 2);
+    assert_eq!(shell.pipe_writes.lock()[1].1, "Switch|C:\\q\\b.txt\r\n");
+}
+
 /// The pipe form of the preview setting writes one line to the pipe, as the item's path, and
 /// starts nothing; Space again writes again (the program toggles).
 #[gpui::test]

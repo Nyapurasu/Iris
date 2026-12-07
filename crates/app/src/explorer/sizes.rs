@@ -650,6 +650,8 @@ impl Explorer {
     pub(super) fn folder_contents_changed(&self, cx: &mut App) {
         if let Some(path) = self.model.as_ref().map(|m| m.path.as_path()) {
             shared(cx).outdate_with_ancestors(path);
+            self.media
+                .update(cx, |media, cx| media.folder_preview_changed(path, cx));
         }
     }
 

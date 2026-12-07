@@ -28,6 +28,7 @@ use crate::theme::{self, UiFont as _};
 
 mod dialogs;
 mod drag_watch;
+pub(crate) mod edit_layout;
 mod events;
 mod follow_rename;
 mod home_page;
@@ -341,6 +342,7 @@ const MENU_KEYS: &[&str] = &[
 ];
 
 pub(crate) struct Workspace {
+    layout_editor: Option<edit_layout::Editor>,
     services: Services,
     tabs: Vec<Tab>,
     pub(crate) active: usize,
@@ -565,6 +567,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             sidebar,
+            layout_editor: None,
             menu: None,
             menu_return: None,
             split_cue: (None, crate::motion::Cue::default()),

@@ -138,7 +138,7 @@ impl Workspace {
             self.tab_drag.tabs_origin = None;
             menuprefs::forget_reorder();
             self.close_tab_ghost(cx);
-            self.sidebar.update(cx, |s, _| s.favorite_drag.end_tile());
+            self.sidebar.update(cx, |s, _| s.favorite_drag.end());
             pindrop::clear(cx);
         }
     }

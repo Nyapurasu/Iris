@@ -226,6 +226,7 @@ fn search_page(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElement>
         needs(on, index),
         phonetics,
         index_updates(p, cx),
+        frequent_folders(s, cx),
         excluded_folders(s),
     ];
     out.extend([ranking, scope, needs(on, network)]);
@@ -423,28 +424,13 @@ impl SettingsPanel {
 
 fn index_updates(p: &Page<'_>, cx: &App) -> AnyElement {
     let options = p.s.search_index_updates;
-    let monitor = nested(
-        card(
-            Icon::Bolt,
-            t!("settings.index_monitor"),
-            Some(t!("settings.index_monitor_desc")),
-            switch("index-monitor", options.realtime, |s| {
-                s.search_index_updates.realtime = !s.search_index_updates.realtime;
-            }),
-        ),
-        if options.realtime {
-            vec![nested_row(
-                Icon::EyeOff,
-                t!("settings.index_auto_exclude"),
-                Some(t!("settings.index_auto_exclude_desc")),
-                switch("index-auto-exclude", p.s.search_auto_exclude, |s| {
-                    s.search_auto_exclude = !s.search_auto_exclude;
-                }),
-            )]
-        } else {
-            super::search::forget(&t!("settings.index_auto_exclude"));
-            Vec::new()
-        },
+    let monitor = card(
+        Icon::Bolt,
+        t!("settings.index_monitor"),
+        Some(t!("settings.index_monitor_desc")),
+        switch("index-monitor", options.realtime, |s| {
+            s.search_index_updates.realtime = !s.search_index_updates.realtime
+        }),
     );
     let mut schedule_children = schedule_details(p, cx);
     if options.schedule == IndexScheduleMode::Never {
@@ -535,8 +521,52 @@ fn index_state_row(options: IndexUpdates, cx: &App) -> AnyElement {
     )
 }
 
+fn frequent_folders(s: &Settings, cx: &App) -> AnyElement {
+    let folders = crate::global_search::GlobalSearch::global(cx)
+        .map_or_else(Vec::new, |g| g.read(cx).frequent_folders());
+    let rows = folders
+        .into_iter()
+        .filter(|(path, _)| {
+            !s.search_excluded
+                .iter()
+                .chain(&s.search_skipped_drives)
+                .any(|scope| iris_core::path::is_within(path, scope))
+        })
+        .map(|(path, count)| {
+            let target = path.clone();
+            let button = crate::components::Button::new(
+                "exclude-frequent-folder",
+                t!("settings.exclude_folder_action").into_owned(),
+            )
+            .selector(format!("exclude-frequent-{}", path.display()))
+            .in_row()
+            .key_stop()
+            .on_click(move |_, _, cx| set(cx, |st| st.exclude_index_folder(target.clone())))
+            .into_any_element();
+            super::rows::indexed_folder(
+                &path,
+                t!("settings.folder_change_count", count = count),
+                button,
+            )
+        })
+        .collect::<Vec<_>>();
+    let description = if rows.is_empty() {
+        t!("settings.frequent_folders_empty")
+    } else {
+        t!("settings.frequent_folders_desc")
+    };
+    let header = super::rows::wrapping_card(
+        "frequent-index-folders",
+        Icon::History,
+        t!("settings.frequent_folders"),
+        Some(description),
+        div().into_any_element(),
+    );
+    group(None, vec![nested(header, rows)])
+}
+
 fn excluded_folders(s: &Settings) -> AnyElement {
-    let empty = s.search_excluded.is_empty() && s.search_auto_excluded.is_empty();
+    let empty = s.search_excluded.is_empty();
     let add = text_button(
         "index-exclude-add",
         t!("settings.index_add_folder"),
@@ -602,13 +632,7 @@ fn excluded_folders(s: &Settings) -> AnyElement {
             .into_any_element(),
     );
     let mut folders = Vec::new();
-    for (index, (path, automatic)) in s
-        .search_excluded
-        .iter()
-        .map(|p| (p, false))
-        .chain(s.search_auto_excluded.iter().map(|p| (p, true)))
-        .enumerate()
-    {
+    for (index, path) in s.search_excluded.iter().enumerate() {
         let target = path.clone();
         let restore = crate::components::Button::new(
             ("index-exclude-remove", index),
@@ -621,11 +645,7 @@ fn excluded_folders(s: &Settings) -> AnyElement {
         .into_any_element();
         folders.push(super::rows::indexed_folder(
             path,
-            if automatic {
-                t!("settings.index_excluded_auto")
-            } else {
-                t!("settings.index_excluded_manual")
-            },
+            t!("settings.index_excluded_manual"),
             restore,
         ));
     }

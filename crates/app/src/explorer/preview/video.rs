@@ -129,6 +129,7 @@ struct Playback {
     drawn_position: f64,
     duration: Option<f64>,
     has_audio: bool,
+    audio_only: bool,
     state: PlayState,
     /// The last frame or move of the position (executor time).
     progress_at: Instant,
@@ -174,11 +175,11 @@ impl Default for Sound {
     }
 }
 
-/// Whether Quick Look plays this item: a local video with content (an online-only file isn't
+/// Whether Quick Look plays this item: a local video or audio file (an online-only file isn't
 /// downloaded by looking at it, and servers' files aren't Windows').
 fn plays(path: &Path, entry: &Entry) -> bool {
     // A `.ts` recording once its preview has read it (D703).
-    known_kind(path, entry) == FileKind::Video
+    matches!(known_kind(path, entry), FileKind::Video | FileKind::Audio)
         && !entry.is_dir_like()
         && !entry.is_cloud_placeholder()
         && entry.size > 0
@@ -361,14 +362,16 @@ impl PreviewPane {
                     if let Some(session) = &view.session {
                         session.keep_handles(&handles);
                     }
+                    let audio_only = width == 0 && height == 0 && has_audio;
                     *status = Status::Ready(Playback {
                         texture: ring(handles, width, height),
                         next_ring: None,
-                        shown: false,
+                        shown: audio_only,
                         position: 0.,
                         drawn_position: 0.,
                         duration,
                         has_audio,
+                        audio_only,
                         // Asked to play as it opened.
                         state: PlayState::Playing,
                         progress_at: now,
@@ -572,6 +575,10 @@ impl PreviewPane {
             || view.volume.dragging.get()
             || view.sound_hover;
         let quiet = now.saturating_duration_since(view.controls.active_at);
+        if matches!(&view.status, Status::Ready(play) if play.audio_only) {
+            view.controls.hide_pending = false;
+            return None;
+        }
         if !view.controls.shown {
             view.controls.hide_pending = false;
             return None;
@@ -667,7 +674,12 @@ impl PreviewPane {
     /// F, the fullscreen button and a double click on the picture: in or out of fullscreen.
     /// Returns whether there was a video to do it to.
     pub(in crate::explorer) fn video_toggle_fullscreen(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.props.look_open || !self.video_ready() {
+        if !self.props.look_open
+            || !self.video_ready()
+            || self
+                .playing_video()
+                .is_some_and(|(_, play)| play.audio_only)
+        {
             return false;
         }
         let full = &mut self.previewer.full;
@@ -734,9 +746,8 @@ impl PreviewPane {
         }
     }
 
-    /// Whether Quick Look shows the player for `preview` (its keys in the bottom bar, its black
-    /// stage, its time instead of the details' length).
-    pub(super) fn video_keys_shown(&self, preview: &Preview) -> bool {
+    /// Whether Quick Look has a player ready for `preview` (with its own stage, controls and time).
+    pub(super) fn look_player_ready(&self, preview: &Preview) -> bool {
         self.ready_video(preview).is_some()
     }
 
@@ -752,11 +763,23 @@ impl PreviewPane {
         if !play.shown {
             return None;
         }
-        let picture = gpui::surface(play.texture.clone())
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full();
+        let picture = if play.audio_only {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.look_file_icon(preview, theme::icon_hero(), cx))
+                .into_any_element()
+        } else {
+            gpui::surface(play.texture.clone())
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .into_any_element()
+        };
         let controls = (view.controls.shown || view.controls.fading)
             .then(|| self.video_controls(view, play, cx))
             .map(|bar| {
@@ -840,14 +863,16 @@ impl PreviewPane {
             )
             .child(div().flex_1())
             .children(play.has_audio.then(|| self.video_sound(view, this, cx)))
-            .child(player_button(
-                "ql-video-fullscreen",
-                full_icon,
-                format!("{full_tip} (F)"),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.video_toggle_fullscreen(cx);
-                }),
-            ));
+            .children((!play.audio_only).then(|| {
+                player_button(
+                    "ql-video-fullscreen",
+                    full_icon,
+                    format!("{full_tip} (F)"),
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.video_toggle_fullscreen(cx);
+                    }),
+                )
+            }));
         div()
             .id("ql-video-controls")
             .debug_selector(|| "ql-video-controls".into())

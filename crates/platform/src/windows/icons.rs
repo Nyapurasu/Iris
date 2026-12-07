@@ -172,10 +172,39 @@ pub fn resource_icon(path: &Path, index: i32, px: u32) -> Option<Thumbnail> {
     icon_pixels(*color, *mask)
 }
 
-/// Windows' thumbnail of a file (for videos: a frame), fitted within `size`. `None` if Windows
-/// has none (no thumbnail provider or codec for it). Loads thumbnail providers, which Windows runs
-/// in its own surrogate process; Iris calls this only in its thumbnail host (`thumb_host.rs`).
-pub fn video_thumbnail(path: &Path, size: u32) -> Option<Thumbnail> {
+/// Whether Windows associates this extension with a modern or legacy thumbnail handler.
+pub fn has_thumbnail_handler(extension: &str) -> bool {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_SHELLEXTENSION, AssocQueryStringW};
+    use windows::core::{HSTRING, PWSTR, w};
+
+    let extension = HSTRING::from(format!(".{extension}"));
+    [
+        w!("{E357FCCD-A995-4576-B01F-234630154E96}"), // IThumbnailProvider
+        w!("{BB2E617C-0920-11D1-9A0B-00C04FC2D6C1}"), // IExtractImage
+    ]
+    .into_iter()
+    .any(|iid| {
+        let mut clsid = [0_u16; 64];
+        let mut len = clsid.len() as u32;
+        // SAFETY: both input strings are NUL-terminated, and clsid holds len writable units.
+        unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                ASSOCSTR_SHELLEXTENSION,
+                &extension,
+                iid,
+                Some(PWSTR(clsid.as_mut_ptr())),
+                &raw mut len,
+            )
+        }
+        .is_ok()
+            && clsid[0] != 0
+    })
+}
+
+/// Windows' thumbnail of a file or folder. Iris calls this in its thumbnail host so that
+/// slow or faulty thumbnail handlers do not block the file view.
+pub fn shell_thumbnail(path: &Path, size: u32) -> Option<Thumbnail> {
     let _com = Com::init().ok()?;
     let w = wide(path.as_os_str());
     // SAFETY: COM is initialized on this thread; w is NUL-terminated and outlives the call.

@@ -1,7 +1,7 @@
 //! The Ctrl+T palette (Ctrl+Shift+P for commands) over the window: what it lists from this
 //! window, and what a choice does.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, Context, Entity, Window, prelude::*};
@@ -158,6 +158,24 @@ impl Workspace {
         self.close_palette(window, cx);
     }
 
+    pub(super) fn open_in_split(
+        &mut self,
+        tab_ix: usize,
+        from_pane: usize,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs[tab_ix].is_split() {
+            let other = 1 - from_pane.min(1);
+            let view = self.tabs[tab_ix].panes[other].view.clone();
+            view.update(cx, |e, cx| e.navigate(path, NavKind::New, cx));
+            self.activate_pane(tab_ix, other, window, cx);
+        } else {
+            self.split(tab_ix, path, window, cx);
+        }
+    }
+
     fn on_palette_event(
         &mut self,
         _: &Entity<LocationPalette>,
@@ -195,16 +213,8 @@ impl Workspace {
         };
 
         if *split {
-            // Already split: open on the other side.
             let tab_ix = self.active;
-            if self.tabs[tab_ix].is_split() {
-                let other = 1 - self.tabs[tab_ix].active_pane.min(1);
-                let view = self.tabs[tab_ix].panes[other].view.clone();
-                view.update(cx, |e, cx| e.navigate(path, NavKind::New, cx));
-                self.activate_pane(tab_ix, other, window, cx);
-            } else {
-                self.split(tab_ix, path, window, cx);
-            }
+            self.open_in_split(tab_ix, self.tabs[tab_ix].active_pane, path, window, cx);
         } else {
             let at = self.tabs.len();
             if crate::explorer::same_folder(&path, &self.current_dir(cx)) {

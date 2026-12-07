@@ -1,36 +1,20 @@
-//! Adding folders to the sidebar by drag: a tab, folders from a list or a pane, or folders from
-//! Explorer dropped on the favorite tiles or the Pinned list go in where the insertion mark shows.
-//!
-//! - What a file drag does over the favorites is the drop policy's to say (`drop_policy.rs`): a
-//!   tile or a pinned row takes files into its folder, and only thin bands at its edges, the gaps
-//!   between the tiles, the Favorites heading and the "Add to favorites" slot add the dragged
-//!   folders there. The places are the sidebar's (`Workspace::favorite_drop_place` and the
-//!   others); this module turns the policy's answer into the insertion mark ([`PinTarget`]),
-//!   finds out which of the paths another program drags are folders ([`check_folders`]), and
-//!   adds them.
-//! - A tab has nothing to drop into a folder, so all of a tile or row inserts it (either half).
-//! - Over the tiles a drag that can add gets a wash and a dashed "Add to favorites" slot after the
-//!   last one: what the drop does, and the end of the row to drop on.
-//! - Where a tab would go in is reported on each mouse move ([`report`]) and holds for a few
-//!   pixels, across the gaps between tiles and rows ([`current`]).
+//! Adding dragged folders or tabs to the sidebar's favorite rows.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, ExternalPaths, Global, IntoElement, Pixels, Point,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, Context, DragMoveEvent, Global, IntoElement, Pixels, Point, SharedString,
+    Styled, Window, div, prelude::*, px,
 };
 use rust_i18n::t;
 
 use super::{DraggedTab, Workspace};
 use crate::explorer::drop_policy::{Folders, Highlight, Insert, Op, Source, Target, Zone};
-use crate::explorer::{DraggedFiles, FileDrag};
 use crate::settings::{PinSlot, SettingsStore};
 use crate::theme;
 
 /// The favorites' lists, as their drop places name them (`DropPlace::item`).
-pub(crate) const TILES: u32 = 0;
 pub(crate) const LIST: u32 = 1;
 
 /// How far the cursor may move from where an insertion point was reported and still drop there:
@@ -42,8 +26,6 @@ const REACH: f32 = 6.;
 struct PinDrop {
     slot: Option<PinSlot>,
     at: Point<Pixels>,
-    /// A drag that can add a favorite is over the tiles: they show the "Add to favorites" slot.
-    over_tiles: bool,
     /// The item the cursor is over and which side of it gets the insertion mark.
     mark: Option<Mark>,
     /// Which of the paths dragged in from Explorer are folders, checked in the background.
@@ -96,7 +78,6 @@ impl PinTarget {
 /// Where the insertion mark goes: item `ix` of `area`, at its start (`before`) or end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Mark {
-    pub(super) area: PinArea,
     pub(super) ix: usize,
     pub(super) before: bool,
 }
@@ -105,27 +86,11 @@ pub(super) struct Mark {
 // move; the background answer about folders ([`check_folders`]) refreshes the windows itself.
 impl Global for PinDrop {}
 
-/// The two areas folders can be added to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PinArea {
-    Tiles,
-    List,
-}
-
-impl PinArea {
-    const fn slot(self, ix: usize) -> PinSlot {
-        match self {
-            Self::Tiles => PinSlot::Tile(ix),
-            Self::List => PinSlot::List(ix),
-        }
-    }
-}
-
-/// Where folders the drop policy adds `at` item `ix` of `area` go in.
-pub(super) const fn slot_at(area: PinArea, ix: usize, at: Insert) -> PinSlot {
+/// Where folders the drop policy adds relative to a favorite row go in.
+pub(super) const fn slot_at(ix: usize, at: Insert) -> PinSlot {
     match at {
-        Insert::Before | Insert::Here => area.slot(ix),
-        Insert::After => area.slot(ix + 1),
+        Insert::Before | Insert::Here => PinSlot::Row(ix),
+        Insert::After => PinSlot::Row(ix + 1),
     }
 }
 
@@ -136,26 +101,13 @@ fn file_insert(window: &Window, cx: &App) -> Option<(PinSlot, Option<Mark>)> {
     let Highlight::Insert(at) = place.decision.highlight else {
         return None;
     };
-    let (list, ix) = place.item?;
-    let area = if list == TILES {
-        PinArea::Tiles
-    } else {
-        PinArea::List
-    };
+    let (_, ix) = place.item?;
     let mark = match at {
-        Insert::Before => Some(Mark {
-            area,
-            ix,
-            before: true,
-        }),
-        Insert::After => Some(Mark {
-            area,
-            ix,
-            before: false,
-        }),
+        Insert::Before => Some(Mark { ix, before: true }),
+        Insert::After => Some(Mark { ix, before: false }),
         Insert::Here => None,
     };
-    Some((slot_at(area, ix, at), mark))
+    Some((slot_at(ix, at), mark))
 }
 
 /// The insertion point over an item at `start` (`len` long, along the area's axis) for a tab at
@@ -202,10 +154,6 @@ pub(super) fn clear(cx: &mut App) {
     }
 }
 
-pub(super) fn over_tiles(cx: &App) -> bool {
-    cx.try_global::<PinDrop>().is_some_and(|s| s.over_tiles)
-}
-
 /// The dragged tab's card line over the favorites (the tiles or the list): the drop policy's line
 /// for adding it.
 pub(crate) fn action_label() -> SharedString {
@@ -217,12 +165,6 @@ pub(crate) fn action_label() -> SharedString {
 /// tab showing one, a favorite.
 pub(super) trait PinDrag: 'static {
     fn adds(&self, ws: &Workspace, cx: &App) -> bool;
-
-    /// The paths whose kinds [`Self::edges`] waits to learn, if any: checked in the background,
-    /// once per drag ([`Workspace::check_hover`]).
-    fn to_check(&self) -> Option<&[PathBuf]> {
-        None
-    }
 }
 
 impl PinDrag for DraggedTab {
@@ -232,34 +174,6 @@ impl PinDrag for DraggedTab {
         };
         crate::explorer::decide_other(source, Target::FavoritesGap, Zone::Middle).op
             == Op::AddFavorite
-    }
-}
-
-impl PinDrag for DraggedFiles {
-    fn adds(&self, _: &Workspace, cx: &App) -> bool {
-        FileDrag::files(self, cx).is_some_and(|drag| drag.adds_favorites())
-    }
-}
-
-/// A favorite moved within the sidebar (a tile taken out of the grid, or a list entry): over the
-/// list it goes in above or below the row, like a tab.
-impl PinDrag for super::sidebar::DraggedPin {
-    fn adds(&self, _: &Workspace, _: &App) -> bool {
-        true
-    }
-}
-
-impl PinDrag for ExternalPaths {
-    fn adds(&self, _: &Workspace, cx: &App) -> bool {
-        FileDrag::external(self, cx).adds_favorites()
-    }
-
-    fn to_check(&self) -> Option<&[PathBuf]> {
-        let paths = self.paths();
-        (paths.len() <= CHECK_CAP
-            && !crate::platform::sys::is_virtual_drop(paths)
-            && !crate::platform::sys::is_shell_drop(paths))
-        .then_some(paths)
     }
 }
 
@@ -341,19 +255,9 @@ impl Workspace {
         view.read(cx).display_path().map(Path::to_path_buf)
     }
 
-    /// A drag moved over the favorites: starts the check of what it carries, unless it is under
-    /// way or done for this drag ([`check_folders`]).
-    fn check_hover<T: PinDrag>(&self, e: &DragMoveEvent<T>, cx: &mut Context<Self>) {
-        let Some(paths) = e.drag(cx).to_check().map(<[PathBuf]>::to_vec) else {
-            return;
-        };
-        check_folders(paths, Arc::clone(&self.services.fs), cx);
-    }
-
     /// A tab moved over item `ix` of `area` (drawn at `bounds`): reports where it would go in.
     pub(super) fn pin_hover<T: PinDrag>(
         &mut self,
-        area: PinArea,
         ix: usize,
         e: &DragMoveEvent<T>,
         cx: &mut Context<Self>,
@@ -363,20 +267,15 @@ impl Workspace {
             return;
         }
         let slot = if e.drag(cx).adds(self, cx) {
-            let (start, len, at) = match area {
-                PinArea::Tiles => (b.left(), b.size.width, pos.x),
-                PinArea::List => (b.top(), b.size.height, pos.y),
-            };
-            zone(start.into(), len.into(), at.into(), ix)
+            zone(b.top().into(), b.size.height.into(), pos.y.into(), ix)
         } else {
             None
         };
         let mark = slot.map(|i| Mark {
-            area,
             ix,
             before: i == ix,
         });
-        if report(slot.map(|i| area.slot(i)), mark, pos, cx) {
+        if report(slot.map(PinSlot::Row), mark, pos, cx) {
             cx.notify();
         }
     }
@@ -398,22 +297,7 @@ impl Workspace {
         }
     }
 
-    /// A drag moved over the tile grid or away from it: the grid shows the "Add to favorites" slot
-    /// while something that can be added is over it.
-    pub(super) fn tiles_hover<T: PinDrag>(&mut self, e: &DragMoveEvent<T>, cx: &mut Context<Self>) {
-        let inside = e.bounds.contains(&e.event.position);
-        if inside {
-            self.check_hover(e, cx);
-        }
-        let over = inside && e.drag(cx).adds(self, cx);
-        let state = cx.default_global::<PinDrop>();
-        if state.over_tiles != over {
-            state.over_tiles = over;
-            cx.notify();
-        }
-    }
-
-    /// Adds `paths` at `slot`, in order.
+    /// Adds folders in order at the drop position.
     pub(super) fn pin_paths(&mut self, paths: &[PathBuf], slot: PinSlot, cx: &mut Context<Self>) {
         clear(cx);
         if paths.is_empty() {
@@ -428,6 +312,7 @@ impl Workspace {
                         at = match st.insert_pin(path, at, &places) {
                             PinSlot::Tile(ix) => PinSlot::Tile(ix + 1),
                             PinSlot::List(ix) => PinSlot::List(ix + 1),
+                            PinSlot::Row(ix) => PinSlot::Row(ix + 1),
                         };
                     }
                 },
@@ -493,7 +378,7 @@ impl PinDrops for gpui::Stateful<gpui::Div> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Insert, PinArea, PinSlot, slot_at, zone};
+    use super::{Insert, PinSlot, slot_at, zone};
 
     #[test]
     fn tabs_insert_on_either_half() {
@@ -505,8 +390,8 @@ mod tests {
 
     #[test]
     fn folders_go_in_where_the_mark_is() {
-        assert_eq!(slot_at(PinArea::Tiles, 3, Insert::Before), PinSlot::Tile(3));
-        assert_eq!(slot_at(PinArea::List, 3, Insert::After), PinSlot::List(4));
-        assert_eq!(slot_at(PinArea::List, 0, Insert::Here), PinSlot::List(0));
+        assert_eq!(slot_at(3, Insert::Before), PinSlot::Row(3));
+        assert_eq!(slot_at(3, Insert::After), PinSlot::Row(4));
+        assert_eq!(slot_at(0, Insert::Here), PinSlot::Row(0));
     }
 }
