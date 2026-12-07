@@ -2,8 +2,9 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>Der Windows-Datei-Explorer, der nicht einfriert.</b><br>
-GPU-gerendert in Rust, mit nativem globalem Starter, isolierten Sandbox-Plugins und schnellen lokalen APIs — in einer einzigen kompakten ausführbaren Datei.</p>
+<p align="center"><b>Ein schneller, effizienter und eleganter Windows-Dateiexplorer.</b><br>
+Entwickelt in Rust &amp; GPUI – vereint einen nativen globalen Starter, anpassbare Gesten, intelligente Stapelumbenennung und ein isoliertes Plugin-System in einer kompakten ausführbaren Datei.<br>
+<sub>Inspiriert von <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> und <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
   <a href="https://github.com/Nyapurasu/Iris/releases"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="Aktuelle Version"></a>
@@ -14,21 +15,19 @@ GPU-gerendert in Rust, mit nativem globalem Starter, isolierten Sandbox-Plugins 
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <b>Deutsch</b> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.fr.md">Français</a> · <a href="README.ru.md">Русский</a></p>
 
-<p align="center"><img src=".github/assets/preview.png" alt="Iris zeigt einen Ordner mit geöffnetem Vorschaubereich"></p>
+<p align="center"><img src=".github/assets/icons-light.png" alt="Iris Explorer im hellen Design mit Mica-Seitenleiste, gestochen scharfem Miniaturbildraster und rechtem Vorschaubereich"></p>
 
 ## Warum Iris
 
-**Friert niemals ein.** Das Auflisten, Sortieren, Erzeugen von Miniaturansichten, Berechnen von Ordnergrößen, Suchen sowie sämtliche Dateioperationen laufen außerhalb des UI-Threads. Weder eine nicht erreichbare Netzwerkfreigabe noch ein Ordner mit 100.000 Dateien hält Sie vom Scrollen, Tippen oder Tab-Wechseln ab.
+**Ein nahtloser Desktop-Workflow.** Dateibrowsing, ein nativer globaler `Alt+Leertaste`-Starter, zweigeteilte Vergleichsansicht und ein API-v1-Plugin-Host laufen in einer einzigen nativen Anwendung – kein Jonglieren mit separaten Hintergrundtools oder uneinheitlichen Fensterstilen.
 
-**Findet alles sofort.** Iris führt einen Dateinamenindex Ihrer Laufwerke mit Unterstützung für chinesisches Pinyin und Shuangpin. Mit dem optionalen Hintergrund-Suchdienst liest Iris direkt die NTFS Master File Table – und indiziert Millionen von Dateien in wenigen Sekunden – und verfolgt das Änderungsjournal, sodass der Index schon beim Start aktuell ist.
+**Sofortsuche für Power-User und mehrsprachige Arbeitsabläufe.** Iris führt einen NTFS-Dateinamenindex (optional mit Hintergrund-Updates über MFT + USN Change Journal), kombiniert mit chinesischem Pinyin- und Shuangpin-Abgleich, Abfragesyntax mit `+` / `-` / `"exakte Phrase"` / Regex-ähnlichen Ausdrücken sowie einem Live-Vorschaubereich direkt im Starter.
 
-**Nativer integrierter globaler Starter (`Alt+Leertaste`).** Direkt in Iris integriert, ganz ohne externes Tool oder Plugin. Rufen Sie ihn überall auf – auch wenn Iris im Hintergrund im Infobereich bleibt –, um Apps, indizierte Dateien und Windows-Tools zu durchsuchen.
+**Mühelose Navigation und Gestensteuerung.** Navigieren Sie mit Rechtsklick-Mausgesten (inklusive visuellem Pfad-HUD und anpassbaren Ordnersprüngen), Zwei-Finger-Wischgesten auf Präzisions-Touchpads (mit umkehrbarer Richtung), Explorer-kompatibler Rahmenauswahl ab nicht ausgewählten Elementen, vertikalen angehefteten Tabs und geteilten Ansichten mit Benachrichtigungen zum Ordnervergleich unten rechts.
 
-**Dateioperationen lassen Sie nicht warten.** Das Verschieben eines Ordners mit 20.000 Dateien in den Papierkorb dauert 0,2 Sekunden statt 47 Sekunden im Windows-Explorer, wobei die Wiederherstellung weiterhin identisch funktioniert. Kopier- und Verschiebevorgänge zeigen den Fortschritt an, werden pro Laufwerk in Warteschlangen eingereiht und lassen sich pausieren sowie rückgängig machen.
+**Schnelleres tägliches Arbeiten und klarere Struktur.** Benennen Sie Dateien sauber im Stapel per Suchen/Ersetzen, reiner fortlaufender Nummerierung unabhängig vom Originalnamen, ISO-8601-Datums-/Zeit-Tokens und Foto-EXIF-Metadaten um. Organisieren Sie häufig genutzte Orte in Favoritengruppen im Chrome-Stil mit individuellen Gruppen-Ordnerfarben.
 
-**Komfortabel bei vielen Ordnern.** Tabs befinden sich in einer vertikalen Seitenleiste, können angeheftet und in Arbeitsbereichen gespeichert werden. Teilen Sie jeden Tab nebeneinander auf – der Vorschaubereich bleibt weiterhin verfügbar – und vergleichen Sie Ordner übersichtlich über Benachrichtigungen unten rechts.
-
-**Lässt Ihr System in Ruhe.** Keine Telemetrie. Abgesehen vom optionalen Suchdienst greift Iris nur dann auf die Registrierung zu, wenn Sie „Ordner in Iris öffnen“ aktivieren (beschränkt auf `HKEY_CURRENT_USER\Software\Classes` und beim Deaktivieren automatisch zurückgesetzt). Kontextmenü-Shell-Erweiterungen von Drittanbietern laufen in einem separaten Prozess, sodass fehlerhafte Erweiterungen Iris nicht zum Absturz bringen können.
+**Elegant, nativ und respektvoll.** Hardwarebeschleunigtes GPUI-Rendering trifft auf die Designs Hell/Dunkel/Gedimmt, transluzente Mica-/Acrylic-Materialien, beim Start zwischengespeicherte Windows-Einträge im Kontextmenü „Neu“, 9 Oberflächensprachen, optionalen portablen Modus (`portable.txt`), null Telemetrie und durch Minisign verifizierte automatische Updates.
 
 Wenn Ihnen Iris weiterhilft, hilft ein ⭐ auf GitHub anderen dabei, das Projekt zu finden.
 
@@ -36,134 +35,107 @@ Wenn Ihnen Iris weiterhilft, hilft ein ⭐ auf GitHub anderen dabei, das Projekt
 
 <table>
   <tr>
-    <td width="50%"><img src=".github/assets/split-view.png" alt="Ein in zwei Bereiche geteilter Tab, links Details und rechts Symbole"></td>
-    <td width="50%"><img src=".github/assets/context-menu.png" alt="Das Kontextmenü von Iris"></td>
+    <td width="50%"><img src=".github/assets/launcher-application.png" alt="Nativer globaler Starter von Iris bei der Anwendungssuche mit Schnelltasten Alt+1 bis Alt+8"></td>
+    <td width="50%"><img src=".github/assets/launcher-file.png" alt="Nativer globaler Starter von Iris bei der Suche in indizierten Dateien mit Live-Medienvorschau und Metadaten"></td>
   </tr>
   <tr>
-    <td>Teilen Sie jeden Tab nebeneinander, um zwei Speicherorte gleichzeitig zu durchsuchen – mit voller Unterstützung des Vorschaubereichs und Benachrichtigungen für Ordnervergleiche unten rechts.</td>
-    <td>Das schnelle native Kontextmenü von Iris mit beim Start zwischengespeicherten Windows-Einträgen im Untermenü „Neu“; das vollständige Windows-Shell-Menü ist stets nur einen Klick entfernt.</td>
+    <td><b>Nativer globaler Starter — Anwendungen (`Alt+Leertaste`):</b> Startet installierte Apps sofort mit `Alt+1`–`Alt+8`-Schnelltasten, Tastaturnavigation und großer Symbolvorschau – komplett integriert ohne Plugins.</td>
+    <td><b>Nativer globaler Starter — Sofortige Datei- &amp; Medienvorschau:</b> Durchsuchen Sie indizierte Dateien auf allen Laufwerken und prüfen Sie umfangreiche Video-, Bild- und Dokumentvorschauen inklusive Zeitstempeln und Dateigröße direkt inline.</td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/assets/quick-look.png" alt="Schnellansicht einer Markdown-Datei"></td>
-    <td width="50%"><img src=".github/assets/properties.png" alt="Das Ordner-Eigenschaftenfenster von Iris"></td>
+    <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Dialog zur Stapelumbenennung in Iris mit Suchen &amp; Ersetzen, fortlaufendem Modus, Datums-/Zeitformaten, EXIF-Tokens und Live-Vorher/Nachher-Vorschau"></td>
+    <td width="50%"><img src=".github/assets/%E6%94%B6%E8%97%8F%E5%88%86%E7%BB%84.png" alt="Startseite von Iris mit farblich angepassten Favoritengruppen und Laufwerkskarten"></td>
   </tr>
   <tr>
-    <td>Die Schnellansicht (Leertaste) rendert Markdown im GitHub-Stil, Bilder, PDFs, Office-Dateien und Code mit Syntaxhervorhebung.</td>
-    <td>Eigenes Eigenschaftenfenster (Alt+Eingabe) mit Aufschlüsselung der Ordnergröße, SHA-256-Prüfsummen und Aufhebung der Zonensperre.</td>
+    <td><b>Erweiterte Stapelumbenennung (`F2`):</b> Wechseln Sie nahtlos zwischen Suchen &amp; Ersetzen und fortlaufender Nummerierung; fügen Sie ISO-8601-Daten oder Foto-EXIF-Tokens für Kamera/Objektiv/Auflösung mit Echtzeitvorschau ein.</td>
+    <td><b>Farbige benutzerdefinierte Favoritengruppen:</b> Organisieren Sie Ordner auf der Startseite und in der Seitenleiste in Lesezeichengruppen im Chrome-Stil, inklusive eigener Ordnerfarben pro Gruppe und JSON-Import/-Export.</td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/assets/icons-light.png" alt="Symbolansicht im hellen Design"></td>
-    <td width="50%"><img src=".github/assets/themes.png" alt="Design- und Akzenteinstellungen"></td>
+    <td width="50%"><img src=".github/assets/context-menu.png" alt="Detailansicht im dunklen Design von Iris mit Mehrfachauswahl-Statistik und scharfem Kontextmenü"></td>
+    <td width="50%"><img src=".github/assets/icons-light.png" alt="Symbolansicht im hellen Design von Iris mit mattierter Mica-Seitenleiste und rechtem Vorschaubereich"></td>
   </tr>
   <tr>
-    <td>Ansichten „Details“, „Symbole“ und „Spalten“ – die meisten Dateitypen werden direkt im anpassbaren Vorschaubereich angezeigt.</td>
-    <td>Designs „Hell“, „Dunkel“ und „Gedimmt“ mit anpassbaren Akzentfarben, transluzenten Hintergrundmaterialien, Hintergrundtönung oder Hintergrundbildern.</td>
+    <td><b>Schnelles Kontextmenü &amp; Dunkles Design:</b> Schnellaktionsleiste für Ausschneiden/Kopieren/Stapelumbenennung/Löschen, beim Start zwischengespeicherte Windows-Einträge im Untermenü „Neu“ und eine Typ-/Größenzusammenfassung für Mehrfachauswahlen.</td>
+    <td><b>Mattiertes helles Design &amp; Vorschaubereich:</b> Gestochen scharfe High-DPI-Miniaturansichten kombiniert mit einem anpassbaren Vorschaubereich (auch im geteilten Modus sichtbar), der vollständige Bildabmessungen und Zeitstempel anzeigt.</td>
   </tr>
 </table>
 
-**Navigation & Gesten**
-- Drei Ansichten: Details (mit Inline-Ordnererweiterung, mehrspaltiger Sortierung, umsortierbaren Spalten, Verknüpfungszielen und einklappbarer Gruppierung), Symbole (mit `Strg+Mausrad` bis 256 px skalierbar) und Spalten (mit anpassbarer Breite). Jeder Ordner merkt sich sein eigenes Layout und seine eigene Sortierung.
-- Explorer-kompatible Rahmenauswahl: Ziehen mit der linken Maustaste auf einem nicht ausgewählten Element startet sauber ein Auswahlrechteck, ohne versehentlich einen Datei-Drag zu beginnen; Ziehen mit der rechten Maustaste unterstützt bei aktivierter Option visuelle Mausgesten oder andernfalls die Rahmenauswahl.
-- Einheitliche Seite **Einstellungen → Gesten** zur Konfiguration sowohl von **Mausgesten mit der rechten Maustaste** (mit Live-Gesten-HUD und anpassbaren Aktionen einschließlich direktem Sprung zu bestimmten Ordnern) als auch von **Zwei-Finger-Wischgesten auf Präzisions-Touchpads** (mit optionaler Umkehrung der Wischrichtung).
-- Vertikale angeheftete Tabs, gespeicherte Arbeitsbereiche, geteilte Ansicht (inklusive Vorschaubereich und Toast-Benachrichtigungen für Vergleiche) sowie Drag-and-drop auf Tabs, Favoriten oder Pfadleisten-Segmente.
-- Einklappbare Seitenleiste (`Strg+B`) mit optionalem Aufklappen beim Darüberfahren, anpassbarem UI-Zoom (`80%`–`150%`) und einer Befehlspalette (`Strg+Umschalt+P`) mit anpassbaren Tastenkombinationen.
+### Interaktive Such- & Gestendemos
+
+<p align="center"><b>Sofortige Datei- &amp; Indexsuche</b></p>
+<p align="center"><img src=".github/assets/Search.gif" alt="Demo zu Sofortsuche, Filterung und Ergebnisnavigation in Iris"></p>
+
+<p align="center"><b>Rechtsklick-Mausgesten &amp; visuelles HUD</b></p>
+<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Demo zu Rechtsklick-Mausgestenpfad und visuellem HUD-Aktionsindikator in Iris"></p>
+
+**Browsing, Rahmenauswahl & Gesten**
+- Drei Ansichten: Details (Inline-Ordnererweiterung, mehrspaltige Sortierung, umsortierbare Spalten, Verknüpfungsziele und einklappbare Gruppierung), Symbole (mit `Strg+Mausrad` bis 256 px skalierbar) und Spalten (anpassbare Breite). Jeder Ordner merkt sich sein eigenes Layout und seine Sortierreihenfolge.
+- Explorer-kompatible Rahmenauswahl: Ziehen mit der linken Maustaste ab einem nicht ausgewählten Element startet sauber ein Auswahlrechteck, statt versehentlich das Element zu ziehen; Ziehen mit der rechten Maustaste führt bei aktivierter Option Mausgesten aus oder öffnet bei deaktivierten Mausgesten eine Rechtsklick-Rahmenauswahl.
+- Einheitliche Seite **Einstellungen → Gesten**: Konfigurieren Sie **Mausgesten mit der rechten Maustaste** (mit visuellem HUD-Feedback und anpassbaren Aktionen wie Zurück, Vorwärts, Aufwärts, Aktualisieren oder dem direkten Sprung zu einem Favoritenordner) zusammen mit **Zwei-Finger-Wischgesten auf Präzisions-Touchpads** (mit Umschalter zur Richtungsumkehr).
+- Vertikale angeheftete Tabs, gespeicherte Arbeitsbereiche, geteilte Seitenansicht (mit voller Unterstützung des Vorschaubereichs und Benachrichtigungen zum Ordnervergleich unten rechts), einklappbare Seitenleiste (`Strg+B`), `80%`–`150%` UI-Zoom und Befehlspalette (`Strg+Umschalt+P`).
 
 **Nativer globaler Starter (`Alt+Leertaste`)**
-- Direkt in Iris integriert (kein Plugin erforderlich) und im animierten Einrichtungsassistenten beim ersten Start vorgestellt.
-- Durchsucht installierte Anwendungen, indizierte Dateien/Ordner und Windows-Systemtools. Konfigurieren Sie das globale Tastenkürzel, die Ergebnisquellen und das Anzeigeverhalten unter **Einstellungen → Starter**.
+- Direkt in Iris integriert und im animierten Einrichtungsassistenten vorgestellt. Jederzeit erreichbar, während Iris im Hintergrund im Infobereich läuft, mit konfigurierbaren Tastenkürzeln, Ergebnisquellen und Suchbereich unter **Einstellungen → Starter**.
 
-**Vorschau & Schnellansicht**
-- Größenveränderbarer Vorschaubereich (bleibt auch in der geteilten Ansicht erhalten) und Schnellansicht (`Leertaste`) für Bilder (einschließlich SVG), PDFs, Word-/Excel-/PowerPoint-Dokumente, Text & Code mit Syntaxhervorhebung, Markdown, Archive, `.gz`-Dateien und Ordner. Unterstützt optionale externe Vorschauprogramme wie QuickLook.
-
-**Suche & Pinyin / Shuangpin**
-- Sofortsuche beim Tippen für den aktuellen Ordner, Unterordner oder Dieser PC, mit Unterstützung für unscharfe Suche (Fuzzy Matching), Inhaltssuche (einschließlich Text in PDF- und Office-Dokumenten) sowie Abfragesyntax mit `+` / `-` / `"exakte Phrase"` / Regex-ähnlichen Ausdrücken.
+**Suche, Pinyin & Shuangpin**
+- Sofortsuche beim Tippen für den aktuellen Ordner, Unterordner oder Dieser PC, mit Unterstützung für unscharfe Suche (Fuzzy Matching), Inhaltssuche in PDF-/Office-Dateien sowie Filterung über `+` / `-` / `"exakte Phrase"` / Regex-ähnliche Abfragesyntax.
 - Vollständige Dateinamen-Indizierung für chinesisches Pinyin und Initialen direkt ab Werk sowie wählbare Shuangpin-Layouts unter **Einstellungen → Suche → Pinyin-Eingabe**.
 
-**Stapelumbenennung & Dateioperationen**
-- Die integrierte **Stapelumbenennung** unterstützt Suchen/Ersetzen von Text, reine fortlaufende Nummerierung unabhängig von den ursprünglichen Dateinamen sowie wählbare Datums-/Zeit- und EXIF-Foto-Metadaten-Tokens.
-- Pro Laufwerk eingereihte Datei-Engine mit Fortschrittsanzeige, Pause/Fortsetzen, Rückgängig/Wiederherstellen, Kopierüberprüfung, optionaler Übergabe an externe Kopierprogramme (z. B. TeraCopy), „In neuen Ordner verschieben“ und Rechtsklick-Ziehmenüs für Verschieben/Kopieren/Verknüpfung erstellen.
-- Integrierte Eigenschaften (`Alt+Eingabe`) berechnen Größen ganzer Laufwerke in Sekunden aus dem Index oder der NTFS MFT, ermitteln SHA-256-Prüfsummen und heben die Blockierung heruntergeladener Dateien auf.
+**Datei-Engine, Eigenschaften & Favoriten**
+- Asynchrone Dateiwarteschlange pro Laufwerk mit Fortschrittskarten, Pause/Fortsetzen, Rückgängig/Wiederherstellen, Kopierüberprüfung, „In neuen Ordner verschieben“ und eigenen Eigenschaften (`Alt+Eingabe`) mit schneller Ordnergrößen-Aufschlüsselung und SHA-256-Prüfung.
+- **Einstellungen → Favoriten**-Manager im Chrome-Stil zum Durchsuchen, Neuanordnen, Umbenennen, Zuweisen eigener Farben pro benutzererstellter Gruppe sowie Importieren/Exportieren von JSON-Sicherungen.
 
-**Favoritenverwaltung im Chrome-Stil**
-- **Einstellungen → Favoriten** bietet ein Lesezeichenmanager-Layout, mit dem Sie alle Favoriten durchsuchen, Elemente zwischen Kacheln, angehefteter Liste und benutzerdefinierten Gruppen verschieben, Elemente neu anordnen/umbenennen, benutzerdefinierten Gruppen eigene Ordnerfarben zuweisen und JSON-Sicherungen importieren/exportieren können.
-
-**Speicherorte, Archive & Windows-Integration**
-- Netzwerkfreigaben (zwischengespeicherte Offline-Ansicht bei Nichterreichbarkeit, Auflistung von `\\server`-Freigaben), experimentelles SFTP & WebDAV mit benutzerdefinierten Aliasen, OneDrive-/Cloud-Synchronisierungsabzeichen ohne erzwungenes Herunterladen von Platzhaltern sowie USB-MTP-Geräte unter Dieser PC.
-- Archivvorschau und -entpacken für `.zip`, `.7z` (einschließlich verschlüsselter Archive), `.tar` (`.gz`, `.xz`, `.bz2`, `.zst`) und `.rar` sowie Erstellung von `.zip`-Archiven.
-- Beim Start zwischengespeicherte Windows-Explorer-Kontextmenüeinträge unter **„Neu“**, erweitertes ISO-8601- sowie regionale kurze/lange Windows-Datums- und Zeitformate, optional **Größen immer in KB anzeigen**, isolierte Shell-Erweiterungen von Drittanbietern, vollständige UI-Automation-Screenreader-Unterstützung (Sprachausgabe/NVDA) und **9 Oberflächensprachen** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
-
-## Leistung
-
-<p align="center"><img src=".github/assets/responsive.gif" alt="Iris öffnet einen Ordner mit 100.000 Dateien und scrollt, sortiert und filtert sofort"></p>
-
-<p align="center"><img src=".github/assets/search-compare.gif" alt="Suche auf C:\ im Windows-Explorer, in Files und in Iris bei 3-facher Geschwindigkeit"></p>
-
-<p align="center"><img src=".github/assets/delete-compare.gif" alt="20.000 Dateien (2,48 GB) in 0,2 s in Iris in den Papierkorb verschieben vs. 47,3 s im Windows-Explorer"></p>
-
-| | Iris (Arke-Engine) | Vergleichswert |
-| --- | --- | --- |
-| Vollständigen Laufwerksindex (~4 Mio. Dateien) von Grund auf erstellen | ~10 s, ~130 MB RAM im Ruhezustand | Everything 1.4.1: 21 s, ~400 MB |
-| Beliebige Datei auf `C:\` finden | Ergebnisse erscheinen bereits beim Tippen | Files 4.3: ~26 s · Windows-Explorer: kein Ergebnis nach 30 s\* |
-| Ordner mit 100.000 Dateien öffnen | ~0,7 s, 128 MB | File Pilot 0.8.5: 1,0–1,4 s, 563 MB · Windows-Explorer: 2–3 s |
-| 20.000 Dateien (2,48 GB) in den Papierkorb verschieben | 0,2 s | Windows-Explorer: 47,3 s |
-
-\* Die Zieldatei lag außerhalb der von der Windows-Suche indizierten Ordner; innerhalb indizierter Pfade ist der Explorer schneller.
-
-<details>
-<summary>Messmethodik (Upstream-Benchmark der Arke-Engine)</summary>
-
-Getestet auf Intel i9-13900, 64 GB RAM, Samsung 990 PRO NVMe, Windows 11 (Build 26200) mit aktivem Echtzeit-Virenschutz und aufgewärmtem Dateisystem-Cache. Führen Sie `iris.exe --bench index` auf Ihrem eigenen System aus, um die Indexgeschwindigkeit lokal zu messen. Die Zeitmessungen werden in `%LOCALAPPDATA%\Iris\iris.log` gespeichert.
-
-</details>
+**Native Windows-Integration**
+- Beim Start zwischengespeicherte Windows-Explorer-Kontextmenüeinträge unter **„Neu“**, erweiterte ISO-8601- sowie regionale kurze/lange Windows-Datums- und Zeitformate, optional **Größen immer in KB anzeigen**, isolierte Shell-Erweiterungen von Drittanbietern, vollständige Unterstützung für Sprachausgabe/NVDA über UI Automation und **9 Oberflächensprachen** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
 
 ## Installation & Portabler Modus
 
-Laden Sie Iris unter [Releases](https://github.com/Nyapurasu/Iris/releases) herunter. Sowohl die portable Version als auch das Installationsprogramm enthalten dieselbe Iris-Binärdatei und speichern Einstellungen in `%APPDATA%\Iris` (Caches/Indizes/Plugins in `%LOCALAPPDATA%\Iris`):
+Laden Sie Iris unter [Releases](https://github.com/Nyapurasu/Iris/releases) herunter. Portable Builds und Installationsbuilds teilen exakt dieselben Funktionen und speichern die Konfiguration in `%APPDATA%\Iris` (Caches/Indizes/Plugins in `%LOCALAPPDATA%\Iris`):
 
-- **Portable Einzeldatei** `iris-<version>.exe` (`iris-<version>-arm64.exe` für ARM64): überall ohne Installation ausführbar. Wenn Sie eine leere Datei `portable.txt` neben `iris.exe` anlegen, wechselt Iris in den strikten portablen Modus und speichert alle Daten im benachbarten Ordner `data\`.
-- **Installationsprogramm** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` für ARM64): standardmäßig pro Benutzer installiert (ohne Admin-Abfrage) oder für alle Benutzer in `Program Files`, inklusive Startmenü-Verknüpfungen und Deinstallation über Windows-Einstellungen › Apps.
-- **Updates direkt in der App**: Release-Builds prüfen [Nyapurasu/Iris](https://github.com/Nyapurasu/Iris/releases) und verifizieren jede heruntergeladene ausführbare Datei sowie jedes Changelog anhand des in Iris integrierten öffentlichen Minisign-Schlüssels (`update_sig.rs`).
+- **Portable Einzeldatei** `iris-<version>.exe` (`iris-<version>-arm64.exe` für ARM64): überall ohne Installation ausführbar. Legen Sie eine leere `portable.txt` neben `iris.exe` ab, um alle Einstellungen, Indizes und Plugins in einem benachbarten `data\`-Ordner zu speichern.
+- **Installationsprogramm** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` für ARM64): standardmäßig Installation pro Benutzer (keine UAC-Abfrage erforderlich) oder für alle Benutzer in `Program Files` mit Integration in Startmenü und Windows-Einstellungen › Apps.
+- **In-App-Updates**: Release-Builds prüfen [Nyapurasu/Iris](https://github.com/Nyapurasu/Iris/releases) und verifizieren jede heruntergeladene Binärdatei sowie jedes Changelog anhand des in Iris integrierten öffentlichen Minisign-Schlüssels (`update_sig.rs`).
 
 <details>
 <summary><b>Optionaler Hintergrund-Suchdienst</b></summary>
 
-Unter **Einstellungen → Suche → Live-Updates** können Sie einen schlanken Windows-Dienst installieren (erfordert UAC-Zustimmung), der ausschließlich die NTFS Master File Table und das USN Change Journal liest – niemals Dateiinhalte – und über denselben Schalter sauber wieder entfernt werden kann.
+Unter **Einstellungen → Suche → Live-Updates** können Sie einen schlanken Windows-Dienst installieren (erfordert Administratorbestätigung), der ausschließlich die NTFS Master File Table und das USN Change Journal liest – niemals Dateiinhalte – und über denselben Schalter wieder deaktiviert und entfernt werden kann.
 
 </details>
 
 ## Suchsyntax
 
-Drücken Sie `Strg+F` (`Strg+Umschalt+F` für Unterordner, `Strg+K` für Dieser PC). Zusätzlich zu `+`, `-`, `"exakte Phrase"`, Regex-ähnlichen Regeln und chinesischem Pinyin/Shuangpin lassen sich Filter direkt in der Suchanfrage kombinieren:
+Drücken Sie `Strg+F` (`Strg+Umschalt+F` für Unterordner, `Strg+K` für Dieser PC). Kombinieren Sie `+`, `-`, `"exakte Phrase"`, Regex-ähnliche Ausdrücke und Pinyin/Shuangpin direkt in der Suchanfrage mit Filtern:
 
 | Filter | Beispiele | Bedeutung |
 | --- | --- | --- |
 | `type:` | `type:image;video`, `type:folder` | Kategorie: folder, document, image, audio, video, archive, code, executable |
 | `ext:` oder `*.` | `ext:pdf;docx`, `*.png` | Dateierweiterung |
 | `size:` | `size:>10mb`, `size:1mb..10mb`, `size:large` | Größe (`empty`, `tiny`, `small`, `medium`, `large`, `huge`, `gigantic`) |
-| `dm:` | `dm:today`, `dm:7d`, `dm:2026-12` | Schlüsselwort für Änderungsdatum, relativer Zeitraum oder ISO-Datum |
+| `dm:` | `dm:today`, `dm:7d`, `dm:2026-12` | Schlüsselwort für Änderungsdatum, relativer Bereich oder ISO-Datum |
 | `file:` / `folder:` | `folder: photos` | Nur Dateien oder nur Ordner abgleichen |
 | `folder\name` | `docs\report` | Namen innerhalb eines Ordners finden, der auf `docs` passt |
 | `content:` | `content:"deadline"` | Textsuche in Dateien einschließlich PDF- und Office-Dateien (aktueller Ordner & Unterordner) |
 
 ## Integrations-API (JSON v1)
 
-Starter, Dialog-Sprunghelfer und Automatisierungsskripte (ALTRun, Listary, AutoHotkey, PowerShell usw.) können geöffnete Bereiche/Auswahlen auslesen, zu Ordnern navigieren oder UI-Befehle über eine **rein lokale, nicht-destruktive** JSON-v1-Schnittstelle auslösen (dateiverändernde Befehle wie `delete`, `paste`, `move_to_peer`, `undo` sind nicht zulässig). Vollständige Spezifikation: [docs/integration.md](docs/integration.md).
+Starter, Dialog-Sprunghelfer und Automatisierungsskripte (ALTRun, Listary, AutoHotkey, PowerShell usw.) können geöffnete Bereiche/Auswahlen auslesen, zu Ordnern navigieren oder UI-Befehle über eine **rein lokale, nicht-destruktive** JSON-v1-Schnittstelle auslösen (dateiverändernde Befehle wie `delete`, `paste`, `copy_to_peer`, `undo` sind nicht zulässig). Vollständige Spezifikation: [docs/integration.md](docs/integration.md).
 
 ### Zwei Kanäle
 
 1. **Befehlszeile (`iris.exe --api`)**:
    ```powershell
    [Console]::OutputEncoding = [Text.Encoding]::UTF8
-   # Fenster, Tabs, Bereiche und Auswahl auslesen ("selection":false für schnelle Abfrage nur des Speicherorts)
+   # Fenster, Tabs, Bereiche und Auswahl auslesen ("selection":false für schnelles Abfragen nur des Speicherorts)
    $state = .\iris.exe --api '{"v":1,"cmd":"state"}' | ConvertFrom-Json
    $state.windows.tabs.panes.location | Where-Object kind -eq 'folder' | Select-Object -ExpandProperty path
 
    # JSON-Anfrage über "--api -" von stdin lesen
    '{"v":1,"cmd":"open","path":"D:\\Work","new_tab":true,"select":["report.docx"]}' | .\iris.exe --api -
    ```
-   Direkte Hilfsaufrufe: `iris.exe "D:\Folder"` und `iris.exe --search "keyword"`.
+   Direkte CLI-Hilfsaufrufe: `iris.exe "D:\Folder"` und `iris.exe --search "keyword"`.
 
-2. **`WM_COPYDATA` (Schnelle IPC für Tastenkürzel & Dialoghelfer)**:
+2. **`WM_COPYDATA` (IPC mit geringer Latenz für Tastenkürzel & Dialoghelfer)**:
    - Zielfensterklasse: `ArkeWindow` (das vorderste Fenster in der Z-Reihenfolge ist das zuletzt verwendete; Popups verwenden `ArkeWindow.Popup`).
    - Senden Sie `WM_COPYDATA` (`0x004A`, empfohlen über `SendMessageTimeoutW` + `SMTO_ABORTIFHUNG`) mit `wParam = caller_hwnd`, `dwData = 0x454B5241` (`"ARKE"`) und UTF-8-JSON-Bytes. Iris sendet synchron eine `WM_COPYDATA`-Antwort mit `dwData = 0x454B5241` zurück.
    ```ahk
@@ -181,9 +153,9 @@ Starter, Dialog-Sprunghelfer und Automatisierungsskripte (ALTRun, Listary, AutoH
 
 | `cmd` | Parameter | Verhalten |
 | --- | --- | --- |
-| `state` | `selection` (bool, Standard `true`) | Gibt nach Z-Reihenfolge sortierte Fenster, Tabs, Bereiche, `location` (`folder`/`remote`/`search`/`home`/`recycle_bin`/`other`) und `selection` zurück. |
+| `state` | `selection` (bool, Standard `true`) | Gibt Z-sortierte Fenster, Tabs, Bereiche, `location` (`folder`/`remote`/`search`/`home`/`recycle_bin`/`other`) und `selection` zurück. |
 | `open` | `path` (erforderlich), `new_tab` (bool), `select` (Namen) | Öffnet `path` (oder wählt die Datei im übergeordneten Ordner aus) und fokussiert das Fenster. |
-| `run` | `id` (ID aus der Befehlspalette) | Führt einen zulässigen Befehl im aktiven Bereich aus und antwortet mit `{"v":1,"ok":true}`. |
+| `run` | `id` (ID der Befehlspalette) | Führt einen zulässigen Befehl im aktiven Bereich aus und antwortet mit `{"v":1,"ok":true}`. |
 | `commands` | *(keine)* | Listet lokalisierte `{ "id", "name" }`-Paare auf, die von `run` akzeptiert werden. |
 
 ## Plugin-System (API v1)
@@ -192,9 +164,8 @@ Iris aktiviert seinen isolierten **API v1**-Plugin-Host standardmäßig (**Einst
 
 - **Zwei Sandbox-Laufzeiten**:
   - **Nativ (`runtime: "native"`)**: Statische `.exe` (`x86_64`/`aarch64`), eingeschlossen in einem Windows-**AppContainer** mit Job-Limits (128 MiB zugesicherter RAM, 20 % CPU, 5 s Ereignis-Zeitlimit). Kommuniziert über `iris_plugin_api::process` (`u32` Little-Endian längenpräfixierte stdin/stdout-Frames).
-  - **WebAssembly (`runtime: "wasm"`)**: `wasm32-unknown-unknown`-`.wasm`-Modul (max. 1 MiB Binärgröße, 8 MiB linearer Speicher, Fuel-überwachtes Wasmi). Exportiert `memory`, `arke_plugin_alloc_v1`, `arke_plugin_event_v1`, `arke_plugin_free_v1` und importiert `arke.request`.
-- **Paketierung & Sicherheit**: Packen Sie `plugin.json` + Einstiegsdatei in das Stammverzeichnis einer unverschlüsselten `.zip`-Datei und installieren Sie diese über **Einstellungen → Plugins → Installieren** (wird nach `%LOCALAPPDATA%\Iris\plugins\<id>` kopiert). Berechtigungen (`selection`, `workspace_state`, `search`, `file_media`, `file_rename`/`copy`/`move`, `file_read`/`export`-Transformationen, `open_view`, `open_popup`, `global_shortcut`, `show_confirmation`, `prompt_text`, `show_notification`, `get_state`/`set_state`) werden per SHA-256-Revisions-Hash freigegeben, mit Unterstützung für Updates und Rollbacks.
-- **Entwicklerbeispiele (`examples/`)**: [examples/batch-rename](examples/batch-rename/README.md) (Wasm-Formular mit Live-Vorschau) und [examples/launcher](examples/launcher/README.md) (natives AppContainer-Starter-SDK-Beispiel – für den Alltag enthält Iris bereits einen integrierten nativen Starter und die Stapelumbenennung).
+  - **WebAssembly (`runtime: "wasm"`)**: `wasm32-unknown-unknown`-`.wasm`-Modul (1 MiB Binärlimit, 8 MiB linearer Speicher, Fuel-überwachtes Wasmi). Exportiert `memory`, `arke_plugin_alloc_v1`, `arke_plugin_event_v1`, `arke_plugin_free_v1` und importiert `arke.request`.
+- **Paketierung & Sicherheit**: Legen Sie `plugin.json` und die Einstiegsdatei im Stammverzeichnis eines unverschlüsselten `.zip`-Archivs ab und installieren Sie es über **Einstellungen → Plugins → Installieren** (bereitgestellt unter `%LOCALAPPDATA%\Iris\plugins\<id>`). Angeforderte Berechtigungen (`selection`, `workspace_state`, `search`, `file_media`, `file_rename`/`copy`/`move`, `file_read`/`export`-Transformationen, `open_view`, `open_popup`, `global_shortcut`, `show_confirmation`, `prompt_text`, `show_notification`, `get_state`/`set_state`) werden einmalig geprüft und über den SHA-256-Revisions-Hash verankert, inklusive Update- und Rollback-Unterstützung.
 
 ## Tastenkombinationen
 
@@ -203,16 +174,16 @@ Iris aktiviert seinen isolierten **API v1**-Plugin-Host standardmäßig (**Einst
 
 | Taste | Aktion |
 | --- | --- |
-| `Alt+Leertaste` | Integrierten nativen globalen Starter öffnen |
+| `Alt+Leertaste` | Nativen globalen Starter öffnen |
 | `Strg+T` | Zu Ordner wechseln (Omnibox: letzte Orte, offene Tabs, Pfade) |
 | `Strg+Umschalt+P` | Befehlspalette (jeden Befehl nach Namen ausführen) |
 | `Strg+N` / `Strg+W` / `Strg+Umschalt+T` | Neues Fenster / Tab oder Bereich schließen / Geschlossenen Tab erneut öffnen |
-| `Strg+Umschalt+S` / `Strg+Umschalt+D` | Geteilte Ansicht: Synchrones Durchsuchen / Ordner vergleichen |
+| `Strg+Umschalt+S` / `Strg+Umschalt+D` | Geteilte Ansicht: synchrones Durchsuchen / Ordner vergleichen |
 | `Tab` / `Alt+C` / `Alt+M` | Geteilten Bereich wechseln / Auswahl in anderen Bereich kopieren / verschieben |
 | `Strg+F` / `Strg+Umschalt+F` / `Strg+K` | Aktuellen Ordner / Unterordner / Dieser PC durchsuchen |
 | `Leertaste` | Schnellansicht |
 | `F2` | Umbenennen / Stapelumbenennung (bei Auswahl mehrerer Elemente) |
-| `Alt+Eingabe` | Eigenschaften (mit Größenaufschlüsselung & SHA-256) |
+| `Alt+Eingabe` | Eigenschaften (mit Ordnergrößen-Aufschlüsselung & SHA-256) |
 | `Strg+Umschalt+N` | Neuer Ordner |
 | `Strg+Z` / `Strg+Y` | Dateioperationen rückgängig machen / wiederherstellen |
 | `Strg+H` / `Strg+,` | Versteckte Elemente ein-/ausblenden / Einstellungen öffnen |
@@ -226,41 +197,41 @@ Die vollständige Liste finden Sie unter [docs/keyboard.md](docs/keyboard.md).
 <details>
 <summary><b>Betrifft AGPL-3.0 die private oder betriebliche Nutzung?</b></summary>
 
-Nein. Verpflichtungen entstehen nur, wenn Sie modifizierte Builds von Iris weiterverbreiten oder als Netzwerkdienst bereitstellen; die normale private oder interne betriebliche Nutzung ist mit keinerlei Weitergabepflichten verbunden.
+Nein. Verpflichtungen gelten nur, wenn Sie modifizierte Builds von Iris weiterverbreiten oder als Netzwerkdienst bereitstellen; die normale private oder interne betriebliche Nutzung ist mit keinerlei Weitergabeverpflichtungen verbunden.
 
 </details>
 
 <details>
 <summary><b>Wie deinstalliere ich Iris vollständig?</b></summary>
 
-Öffnen Sie **Einstellungen → Info → Iris von diesem PC entfernen** (oder führen Sie `iris.exe --uninstall` optional mit `--keep-settings` oder `--quiet` aus). Installierte Versionen lassen sich auch über Windows-Einstellungen › Apps deinstallieren.
+Öffnen Sie **Einstellungen → Info → Iris von diesem PC entfernen** (oder führen Sie `iris.exe --uninstall` optional mit `--keep-settings` oder `--quiet` aus). Installierte Kopien können auch über Windows-Einstellungen › Apps entfernt werden.
 
 </details>
 
 <details>
 <summary><b>Warum warnt Windows SmartScreen möglicherweise beim ersten Start?</b></summary>
 
-Release-Binärdateien werden derzeit von der Community ohne kostenpflichtiges Authenticode-Zertifikat erstellt, sodass neue Versionen SmartScreen auslösen können, bis sich genügend Reputation aufgebaut hat. Jedes Release-Asset enthält eine `.sha256`-Prüfsumme und eine `.minisig`-Signatur, die bei In-App-Updates überprüft wird; außerdem können Sie direkt aus dem Quellcode kompilieren.
+Release-Binärdateien tragen noch kein kostenpflichtiges Authenticode-Zertifikat, sodass neu veröffentlichte ausführbare Dateien SmartScreen auslösen können, bis genügend Reputation aufgebaut ist. Jedes Asset enthält eine `.sha256`-Prüfsumme und eine `.minisig`-Signatur, die bei In-App-Updates überprüft wird, und Sie können direkt aus dem Quellcode kompilieren.
 
 </details>
 
 <details>
 <summary><b>Wird es eine Linux- oder macOS-Version geben?</b></summary>
 
-Noch nicht. Zwar ist `crates/core` weitgehend plattformunabhängig, aber der schnelle NTFS-Index, der MFT-Dienst, die Shell-Integration und die AppContainer-Plugin-Sandbox stützen sich stark auf Windows-APIs.
+Noch nicht. Zwar ist `crates/core` weitgehend plattformunabhängig, aber der NTFS-Index, die Shell-Integration und die AppContainer-Plugin-Sandbox stützen sich auf Windows-APIs.
 
 </details>
 
 ## Aus dem Quellcode kompilieren
 
-Erfordert Windows 10 oder 11, Visual Studio (**Desktopentwicklung mit C++** + Windows SDK; setzen Sie bei Bedarf `GPUI_FXC_PATH` auf `fxc.exe`) sowie die in [rust-toolchain.toml](rust-toolchain.toml) festgelegte Rust-Version (`1.100.0`).
+Erfordert Windows 10 oder 11, Visual Studio (**Desktopentwicklung mit C++** + Windows SDK; setzen Sie bei Bedarf `GPUI_FXC_PATH` auf `fxc.exe`) und die in [rust-toolchain.toml](rust-toolchain.toml) festgelegte Rust-Version (`1.100.0`).
 
 ```powershell
 cargo build --locked --profile release-fast -p iris-app
 .\target\release-fast\iris.exe
 ```
 
-- Distributions-Binärdatei mit voller LTO: `cargo build --locked --profile release -p iris-app --bin iris`
+- Release-Binärdatei mit voller LTO: `cargo build --locked --profile release -p iris-app --bin iris`
 - Ohne Plugin-Host (nur Explorer + nativer Starter): `--no-default-features` anhängen
 - Tests ausführen: `cargo nextest run --locked --workspace` (oder `cargo test --locked --workspace`)
 
@@ -268,7 +239,7 @@ cargo build --locked --profile release-fast -p iris-app
 | --- | --- |
 | `crates/core` | Plattformunabhängiges Auflisten, Sortieren, Filtern, Suchen, Pinyin, NTFS-Index-Engine |
 | `crates/formats` | Parser für Office, Markdown, EXIF, PDF, Zeichenkodierung und Syntaxhervorhebung |
-| `crates/app` | GPUI-Oberfläche, integrierter globaler Starter, Plugin-Host-Laufzeit, Einstellungen, Windows-Ansichten |
+| `crates/app` | GPUI-Oberfläche, nativer globaler Starter, Plugin-Host-Laufzeit, Einstellungen, Windows-Ansichten |
 | `crates/platform` | Betriebssystemschicht: Dateioperationen, Windows-Shell-Kontextmenüs, Laufwerke, schneller Papierkorb |
 | `crates/ui` | Designsystem & GPUI-Komponenten (Designs, Symbole, Animationen, Eingabefelder, Popups) |
 | `crates/indexd` | Optionaler Windows-Hintergrunddienst zum Lesen der NTFS MFT & des USN Change Journals |
@@ -279,8 +250,8 @@ cargo build --locked --profile release-fast -p iris-app
 
 ## Datenschutz, Danksagungen & Lizenz
 
-Iris sendet **keine Telemetrie**. Netzwerkverbindungen entstehen ausschließlich beim Öffnen Ihrer konfigurierten Netzwerk-/SFTP-/WebDAV-Speicherorte oder beim Prüfen auf GitHub-Releases (stündlich, sofern aktiviert, oder über Ihren optionalen benutzerdefinierten Mirror/Proxy unter **Einstellungen → Info → Updates**, streng abgesichert durch Minisign-Signaturprüfung).
+Iris sendet **keine Telemetrie**. Netzwerkverbindungen entstehen ausschließlich beim Öffnen Ihrer konfigurierten Netzwerk-/SFTP-/WebDAV-Speicherorte oder beim Prüfen auf GitHub-Releases (stündlich, sofern aktiviert, oder über Ihre optionale benutzerdefinierte Mirror-/Proxy-Route unter **Einstellungen → Info → Updates**, streng abgesichert durch Minisign-Signaturprüfung).
 
-**Danksagungen**: Basiert auf [Koimsurai/Arke](https://github.com/Koimsurai/Arke), [Nyapurasu/Arke-Plugin-Host](https://github.com/Nyapurasu/Arke-Plugin-Host/tree/source/upstream-main) sowie dem [Arke-Launcher-Branch](https://github.com/Nyapurasu/Arke/tree/b452b238141b8e242d93280a5df9a1b45b246a71) und wird von Zeds [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) angetrieben.
+**Danksagungen**: Basiert auf und bedankt sich bei [Arke](https://github.com/Koimsurai/Arke).
 
-**Lizenz**: **[AGPL-3.0](LICENSE)**. Zuordnungen und Crate-Lizenzen finden Sie in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) und [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+**Lizenz**: **[AGPL-3.0](LICENSE)**. Hinweise von Drittanbietern und Crate-Lizenzen finden Sie in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) und [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

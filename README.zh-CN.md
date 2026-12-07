@@ -2,8 +2,9 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>永远不卡的 Windows 文件管理器。</b><br>
-基于 Rust 与 GPUI 硬件加速渲染，原生内置全局启动台、沙箱化插件宿主与本地自动化接口，单个可执行文件即可运行。</p>
+<p align="center"><b>快速、高效、优雅的 Windows 文件管理器。</b><br>
+基于 Rust 与 GPUI 构建，集原生全局启动台、可自定义手势、增强批量重命名与沙箱化插件宿主于一体，单个可执行文件即可运行。<br>
+<sub>本项目受到 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 与 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> 的启发。</sub></p>
 
 <p align="center">
   <a href="https://github.com/Nyapurasu/Iris/releases"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="最新版本"></a>
@@ -14,21 +15,19 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.fr.md">Français</a> · <a href="README.ru.md">Русский</a></p>
 
-<p align="center"><img src=".github/assets/preview.png" alt="Iris 打开预览窗格浏览文件夹"></p>
+<p align="center"><img src=".github/assets/icons-light.png" alt="Iris 浅色主题图标视图与磨砂透明侧边栏及右侧预览窗格"></p>
 
 ## 为什么选择 Iris
 
-**绝不卡顿。** 列目录、排序、缩略图解码、文件夹大小统计、搜索与文件操作全部在后台线程异步执行。即使打开十万级文件的目录或无响应的网络共享，也不会卡住滚动、输入或标签切换。
+**一体化桌面效率体验。** 将高频文件浏览、原生 `Alt+Space` 全局启动台、双栏对比与沙箱化 API v1 插件宿主无缝融合在同一款轻量化原生应用中，无需东拼西凑多个后台工具，界面与快捷键浑然一体。
 
-**全盘毫秒搜索，懂中文拼音。** 本地维护轻量文件名索引，内置中文全拼、首字母与多种双拼方案匹配；安装可选后台搜索服务后可直接读取 NTFS 主檔案表（MFT），数秒完成数百万文件建库并随 USN 变更记录实时保持最新。
+**专为高效搜索与中文工作流打造。** 依托本地 NTFS 索引（可选后台读取 MFT 与 USN 变更日志），原生提供中文全拼/首字母及双拼方案搜索，支持 `+`、`-`、`""` 等常见正则/精确规则，并在启动台右侧直接提供视频、图片与文档实时预览。
 
-**原生内置全局启动台（`Alt+Space`）。** 无需任何外部工具或插件，随时随地一键呼出——关闭主窗口常驻后台托盘时同样可用——快速搜索应用、已索引文件及 Windows 系统工具。
+**顺手的手势、框选与多标签交互。** 同一设置页统一管理按住鼠标右键滑动手势（支持轨迹指示 HUD 与跳转到指定文件夹等动作）和精确触控板双指滑动；左键点击未选中文件直接拉出框选框，搭配竖向固定标签与双栏分栏（支持预览窗格与右下角对比结果通知）。
 
-**文件操作不必干等。** 两万个文件的文件夹移入回收站只需 0.2 秒（资源管理器约 47 秒），且还原逻辑完全不变。复制与移动按磁盘队列调度，支持进度展示、暂停、撤销与重做。
+**更强的批量改名与书签整理。** 增强型批量重命名同时支持查找替换与忽略原文件名的纯序号按序重命名，提供丰富的 ISO 8601 日期时间格式与照片 EXIF 元数据占位符；Chrome 风格收藏夹管理页与主页支持为用户自定义分组设置专属文件夹颜色。
 
-**多目录分栏与手势一样顺手。** 竖向侧边栏标签支持固定与工作区保存；任意标签可左右分栏并保留预览窗格，文件夹对比结果通过右下角通知轻量提示；统一提供鼠标右键手势与精确触控板双指手势，以及 Chrome 风格的分组收藏夹管理。
-
-**干净克制，零遥测。** 不收集任何个人或文件数据。除可选的搜索服务外，仅当您主动启用「在 Iris 中打开文件夹」时才会修改当前用户的 `HKEY_CURRENT_USER\Software\Classes` 注册表项，关闭设置即自动还原。第三方右键菜单扩展在独立进程中运行，崩溃绝不影响 Iris 主窗口。
+**优雅原生，干净克制。** 借助 Rust 与 GPUI 硬件加速实现流畅动效，提供浅色/深色/深灰主题与 Mica 透明材质，启动时缓存 Windows 系统「新建」菜单项，支持 9 国界面语言、零遥测、`portable.txt` 便携模式与 Minisign 签名验证的自动更新。
 
 如果 Iris 对你有帮助，欢迎到 GitHub 点个 ⭐，让更多人看到它。
 
@@ -36,103 +35,74 @@
 
 <table>
   <tr>
-    <td width="50%"><img src=".github/assets/split-view.png" alt="左右分栏浏览，左侧详细信息、右侧图标视图"></td>
-    <td width="50%"><img src=".github/assets/context-menu.png" alt="Iris 右键菜单"></td>
+    <td width="50%"><img src=".github/assets/launcher-application.png" alt="Iris 原生全局启动台搜索应用程序并支持 Alt+1 到 Alt+8 快捷启动"></td>
+    <td width="50%"><img src=".github/assets/launcher-file.png" alt="Iris 原生全局启动台搜索磁盘文件并即时预览视频媒体与详情"></td>
   </tr>
   <tr>
-    <td>任意标签页可拆分为左右双栏同步浏览，分栏时完整保留预览窗格，文件夹对比以右下角通知呈现。</td>
-    <td>响应迅捷的原生右键菜单，启动时自动缓存 Windows「新建」子菜单条目；完整系统扩展菜单一键直达。</td>
+    <td><b>原生内置全局启动台 · 应用直达（`Alt+Space`）：</b> 无需安装任何插件，随时搜索已安装应用，支持 `Alt+1`–`Alt+8` 快捷键秒开、方向键切换与大图标预览。</td>
+    <td><b>原生内置全局启动台 · 文件与媒体实时预览：</b> 毫秒级检索本地磁盘已索引文件，选中即可直接在右侧预览视频、图片或文档并展示体积与时间戳。</td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/assets/quick-look.png" alt="空格键快速预览 Markdown 文件"></td>
-    <td width="50%"><img src=".github/assets/properties.png" alt="Iris 文件夹属性窗口"></td>
+    <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Iris 批量重命名窗口：查找替换/纯序号模式、日期时间、EXIF 元数据与前后对比预览"></td>
+    <td width="50%"><img src=".github/assets/%E6%94%B6%E8%97%8F%E5%88%86%E7%BB%84.png" alt="Iris 主页展示自定义彩色收藏夹分组与磁盘信息卡片"></td>
   </tr>
   <tr>
-    <td>空格键快速预览（Quick Look）支持 GitHub 风格 Markdown、图片、PDF、Office 文档与代码高亮。</td>
-    <td>增强型属性窗口（Alt+Enter）可查看子文件夹空间占用、计算 SHA-256 校验值与一键解除下载锁定。</td>
+    <td><b>增强型批量重命名（`F2`）：</b> 兼顾查找替换与忽略原名纯序号重命名，一键插入 ISO 8601 日期时间、相机/镜头/分辨率等照片 EXIF 元数据，实时预览重命名结果。</td>
+    <td><b>Chrome 风格收藏夹与自定义分组配色：</b> 主页与侧边栏同步展示自定义收藏分组，每个用户分组可指定专属文件夹颜色，并支持在设置页自由排序、重命名与 JSON 导入导出。</td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/assets/icons-light.png" alt="浅色主题下的图标视图"></td>
-    <td width="50%"><img src=".github/assets/themes.png" alt="主题、材质与强调色设置"></td>
+    <td width="50%"><img src=".github/assets/context-menu.png" alt="Iris 深色主题详细信息视图、多选汇总窗格与快捷右键菜单"></td>
+    <td width="50%"><img src=".github/assets/icons-light.png" alt="Iris 浅色主题图标视图、磨砂侧边栏与右侧预览窗格"></td>
   </tr>
   <tr>
-    <td>支持详细信息、图标与分栏视图，绝大多数常见文件可在右侧预览窗格直接查看。</td>
-    <td>内置浅色、深色、深灰主题，支持自定义强调色、Mica/Acrylic 窗口材质与背景图片。</td>
+    <td><b>快捷右键菜单与多选统计 · 深色主题：</b> 顶部集成剪切/复制/批量重命名/删除快捷栏，启动时自动整合 Windows「新建」菜单项，右侧窗格汇总选中文件夹大小与文件类型。</td>
+    <td><b>通透浅色主题与侧边预览窗格：</b> 磨砂透明侧边栏搭配高清图标缩略图网格，右侧预览窗格（分栏时同样保留）清晰展示图像尺寸、创建时间与所在位置。</td>
   </tr>
 </table>
 
-**浏览、框选与手势**
-- 提供详细信息（支持就地展开、多列排序、调整列序、显示链接目标与分组折叠）、图标（`Ctrl+滚轮` 自由缩放至 256 px）与分栏三种视图，每个文件夹独立记忆布局与排序方式。
-- **贴合 Windows 资源管理器的框选逻辑**：左键点击**未选中**文件并拖动可直接拉出框选框，点击**已选中**文件再拖动则触发文件拖拽；关闭鼠标手势时支持在空白处按右键拖动框选，开启鼠标手势时右键滑动仅触发手势。
-- **鼠标与触控板手势统一设置（设置 → 手势）**：同时管理按住右键滑动的鼠标手势（带屏幕手势指示 HUD，支持前进/后退/刷新/跳转到自定义文件夹等操作）与精确式触控板双指滑动手势及方向反转。
-- 竖向固定标签与工作区管理，支持拖拽文件到标签页、收藏项或路径栏任意层级；可收折侧边栏（`Ctrl+B`）与可选悬停浮层展开；支持 `80%`–`150%` 界面缩放与命令面板（`Ctrl+Shift+P`）。
+### 动态交互演示
 
-**原生内置全局启动台（`Alt+Space`）**
-- 直接内置于主程序，**无需安装任何插件**；在带切换动画的首次启动引导中会详细介绍启用方式与快捷操作。
-- 随时呼出并搜索已安装应用、已索引文件及 Windows 系统工具，可在 **设置 → 启动台** 自定义快捷键、显示位置与搜索范围。
+<p align="center"><b>即时检索与实时预览</b></p>
+<p align="center"><img src=".github/assets/Search.gif" alt="Iris 即时搜索、过滤与结果预览动态演示"></p>
 
-**预览与快速预览**
-- 可调节宽度的预览窗格（分栏模式下照常显示）与 `Space` 快速预览：支持主流图片与 SVG、PDF、Word/Excel/PowerPoint、语法高亮代码、Markdown、常见压缩包、`.gz` 与文件夹，亦可接入外部预览工具（如 QuickLook）。
+<p align="center"><b>鼠标右键手势与可视化指示 HUD</b></p>
+<p align="center"><img src=".github/assets/%E9%BC%A0%E6%A0%87%E6%89%8B%E5%8A%BF.gif" alt="Iris 按住鼠标右键滑动触发手势与轨迹指示 HUD 动态演示"></p>
 
-**搜索与中文拼音 / 双拼**
-- 输入即搜，可在当前目录、子目录或全盘之间即时切换；支持内容全文检索（含 PDF 与 Office 文本）及 `+`、`-`、`""` 等正则/精确过滤规则。
-- 内置中文全拼与首字母索引，并在 **设置 → 搜索 → 拼音方案** 提供多种常用双拼布局切换。
+**浏览、框选与手势交互**
+- 提供详细信息（支持就地展开目录、多列排序、调整列序、显示链接目标与分组折叠）、图标（`Ctrl+滚轮` 自由缩放至 256 px）与分栏三种视图，每个文件夹独立记住自己的布局和排序。
+- **贴合 Windows 资源管理器的框选体验**：左键按下**未选中**项直接拖动即可拉出选择框，按下**已选中**项再拖动触发文件拖拽；关闭鼠标手势时支持按住右键拖动框选，开启手势时右键滑动专注于触发手势动作。
+- **设置 → 手势 统一管理**：在同一设置页自定义**按住右键滑动的鼠标手势**（带屏幕视觉标记 HUD，支持后退、前进、上层、刷新以及跳转到指定文件夹等自定义操作）与**触控板双指滑动手势**（支持反转滑动方向）。
+- 竖向固定标签页与工作区保存，支持分栏浏览（保留预览窗格，文件夹对比结果通过右下角通知展示）、折叠侧边栏（`Ctrl+B`）、`80%`–`150%` 界面缩放与命令面板（`Ctrl+Shift+P`）。
 
-**增强型批量重命名与文件引擎**
-- 内置**批量重命名**支持文本查找替换、忽略原文件名的纯序号按序重命名，以及添加日期时间与照片 EXIF 元数据并选择多种格式。
-- 自研异步文件队列，支持进度卡片、暂停/继续、撤销与重做、复制后校验、外部复制器对接（如 TeraCopy）、移至新文件夹以及右键拖放菜单。
-- 自带属性窗口（`Alt+Enter`）依托索引或 MFT 秒算目录与整盘空间占用，支持 SHA-256 校验与解除文件封锁。
+**原生全局启动台（`Alt+Space`）**
+- 原生集成于 Iris 主程序内（无需额外插件），关闭文件窗口常驻后台托盘时依然可呼出，在带动画的新手引导中亦会引导配置使用方式；可在 **设置 → 启动台** 自定义快捷键、显示位置与检索范围。
 
-**Chrome 风格收藏夹管理**
-- **设置 → 收藏** 参考浏览器书签管理器设计：支持全局筛选收藏项、在平铺/固定/自定义分组间自由移动、排序与重命名、按**用户自定义分组**设置文件夹颜色（默认收藏夹保持系统风格），以及 JSON 一键导入与导出。
+**搜索、拼音与双拼索引**
+- 即打即搜当前文件夹、子目录或整台电脑，支持模糊匹配、PDF/Office 文件文本搜索，以及 `+`、`-`、`""` 等正则/精确匹配规则。
+- 内置中文全拼与首字母索引，可在 **设置 → 搜索 → 拼音方案** 切换常用双拼布局。
 
-**网络位置、压缩包与原生 Windows 集成**
-- 支持网络共享（断网保留上次缓存视图、`\\服务器` 自动列共享）、SFTP 与 WebDAV（支持别名）、OneDrive 同步角标与零下载预检、MTP 手机设备只读浏览。
-- 支持 `.zip`、加密 `.7z`、`.tar`（`.gz`/`.xz`/`.bz2`/`.zst`）及 `.rar` 预览解压，以及 `.zip` 创建。
-- **更多贴心细节**：启动时自动缓存 Windows 资源管理器右键「新建」菜单项；根据系统区域与 ISO 8601 扩展短/长日期时间显示；可选始终以 KB 显示文件大小；完整支持 Narrator/NVDA 屏幕阅读器；提供 **9 种界面语言**（简体中文、繁體中文、English、日本語、Deutsch、Español、Português (Brasil)、Français、Русский）。
-
-## 性能对比
-
-<p align="center"><img src=".github/assets/responsive.gif" alt="Iris 打开十万级文件夹并流畅滚动排序"></p>
-
-<p align="center"><img src=".github/assets/search-compare.gif" alt="在资源管理器、Files 与 Iris 中全盘搜索对比（3 倍速）"></p>
-
-<p align="center"><img src=".github/assets/delete-compare.gif" alt="两万个文件（2.48 GB）移入回收站耗时对比：Iris 0.2 秒 vs 资源管理器 47.3 秒"></p>
-
-| 测试项 | Iris（Arke 引擎） | 对照基准 |
-| --- | --- | --- |
-| 从零建立全盘索引（约 400 万文件） | 约 10 秒，常驻约 130 MB 内存 | Everything 1.4.1：21 秒，约 400 MB |
-| 全盘 `C:\` 搜索单个文件 | 边输边出结果 | Files 4.3：约 26 秒 · 资源管理器：30 秒无结果\* |
-| 打开 10 万文件目录 | 约 0.7 秒，128 MB | File Pilot 0.8.5：1.0–1.4 秒，563 MB · 资源管理器：2–3 秒 |
-| 将 2 万文件（2.48 GB）移入回收站 | 0.2 秒 | Windows 资源管理器：47.3 秒 |
-
-\* 测试文件位于 Windows Search 未建立索引的路径；若位于已索引目录内，资源管理器会快很多。
-
-<details>
-<summary>测试环境说明（来自上游 Arke 引擎实测基准）</summary>
-
-测试平台：Intel i9-13900、64 GB 内存、Samsung 990 PRO NVMe、Windows 11（build 26200），开启实时杀毒且处于热缓存状态。可在本地运行 `iris.exe --bench index` 实测索引性能，计时日志写入 `%LOCALAPPDATA%\Iris\iris.log`。
-
-</details>
+**高效文件引擎、属性与 Windows 集成**
+- 异步磁盘操作队列支持进度卡片、暂停/继续、撤销/重做、复制后校验与「移至新文件夹」；自带属性窗口（`Alt+Enter`）支持目录空间分布统计与 SHA-256 校验。
+- 启动时缓存 Windows 资源管理器右键「新建」子菜单项；根据系统区域设置自动适配短/长日期与扩展 ISO 8601 格式；支持可选始终以 KB 显示文件大小；第三方右键菜单扩展隔离于独立进程运行，完整支持 Narrator / NVDA 读屏，提供 **9 种界面语言**（简体中文、繁體中文、English、日本語、Deutsch、Español、Português (Brasil)、Français、Русский）。
 
 ## 安装与便携模式
 
-前往 [Releases](https://github.com/Nyapurasu/Iris/releases) 下载（便携版与安装版主程序完全一致；标准模式配置位于 `%APPDATA%\Iris`，缓存与插件位于 `%LOCALAPPDATA%\Iris`）：
+前往 [Releases](https://github.com/Nyapurasu/Iris/releases) 下载（便携版与安装版功能完全一致；标准模式配置保存在 `%APPDATA%\Iris`，缓存、索引与插件保存在 `%LOCALAPPDATA%\Iris`）：
 
-- **便携单文件版** `iris-<版本>.exe`（ARM64 请下载 `iris-<版本>-arm64.exe`）：开箱即用。在 `iris.exe` 同目录放置一个空的 `portable.txt`，即可启用严格便携模式并将所有数据写入同目录 `data\` 文件夹。
-- **安装版** `iris-<版本>-setup.exe`（ARM64 为 `iris-<版本>-arm64-setup.exe`）：默认仅安装给当前用户（无需管理员权限），也支持安装到所有用户的 `Program Files` 并注册开始菜单与系统卸载入口。
+- **便携单文件版** `iris-<版本>.exe`（ARM64 请选 `iris-<版本>-arm64.exe`）：无需安装，随处可运行。在 `iris.exe` 同级目录放置空的 `portable.txt` 即可启用严格便携模式，所有数据保存在同目录 `data\` 文件夹中。
+- **安装版** `iris-<版本>-setup.exe`（ARM64 为 `iris-<版本>-arm64-setup.exe`）：默认安装至当前用户（无需管理员权限），也支持安装到所有用户的 `Program Files` 并注册开始菜单与系统卸载入口。
 - **应用内自动更新**：Release 构建默认从 [Nyapurasu/Iris](https://github.com/Nyapurasu/Iris/releases) 检查新版，并严格使用内置 Minisign 公钥（`update_sig.rs`）验签安装包与更新日志。
 
 <details>
 <summary><b>可选后台搜索服务</b></summary>
 
-在 **设置 → 搜索 → 实时更新（后台服务）** 中可按需安装轻量 Windows 服务（需 UAC 授权）。该服务仅读取 NTFS 主文件表（MFT）与 USN 变更日志，绝不读取文件内容，可随时在同一开关关闭并卸载。
+在 **设置 → 搜索 → 实时更新（后台服务）** 中可按需安装轻量 Windows 服务（需管理员授权）。该服务仅读取 NTFS 主文件表（MFT）与 USN 变更日志，绝不读取文件内容，可随时在同一开关关闭并卸载。
 
 </details>
 
 ## 搜索语法
 
-按下 `Ctrl+F`（当前目录）、`Ctrl+Shift+F`（含子目录）或 `Ctrl+K`（整台电脑）打开搜索，支持 `+`、`-`、`""` 等正则/精确语法、中文全拼/双拼以及下列筛选前缀：
+按下 `Ctrl+F`（当前目录）、`Ctrl+Shift+F`（含子目录）或 `Ctrl+K`（整台电脑）开始搜索，支持 `+`、`-`、`""` 等正则/精确匹配语法、中文全拼/双拼及以下前缀过滤：
 
 | 筛选前缀 | 示例 | 说明 |
 | --- | --- | --- |
@@ -146,7 +116,7 @@
 
 ## 外部集成接口（Integration API v1）
 
-ALTRun、Listary、AutoHotkey 与 PowerShell 等外部工具可通过统一的 **本机只读安全** JSON v1 接口读取 Iris 当前视图并触发导航或界面命令（修改/删除文件的操作如 `delete`、`paste`、`copy_to_peer`、`undo` 一律禁止并返回 `not_allowed`）。完整规范见 [docs/integration.md](docs/integration.md)。
+ALTRun、Listary、AutoHotkey 与 PowerShell 等外部工具可通过统一的 **本机只读安全** JSON v1 接口读取 Iris 当前视图并触发导航或界面命令（修改或删除文件的命令如 `delete`、`paste`、`copy_to_peer`、`undo` 一律禁止并返回 `not_allowed`）。完整规范详见 [docs/integration.md](docs/integration.md)。
 
 ### 两条调用通道
 
@@ -162,9 +132,9 @@ ALTRun、Listary、AutoHotkey 与 PowerShell 等外部工具可通过统一的 *
    ```
    常规命令行亦支持 `iris.exe "D:\Folder"` 与 `iris.exe --search "关键词"`。
 
-2. **`WM_COPYDATA` 窗口消息（毫秒级低延迟响应）**：
-   - 目标窗口类名为 `ArkeWindow`（兼容现有 Arke 生态；弹窗使用 `ArkeWindow.Popup`），按 Windows Z-order 排列，最前方的即最近使用窗口。
-   - 使用 `SendMessageTimeoutW`（建议搭配 `SMTO_ABORTIFHUNG`）发送 `WM_COPYDATA`（`0x004A`），其中 `wParam = 调用方窗口句柄`、`dwData = 0x454B5241`（`"ARKE"`）、数据为 UTF-8 JSON；Iris 处理时会同步向 `wParam` 回传 `WM_COPYDATA` 回复。
+2. **`WM_COPYDATA` 窗口消息（低延迟进程间通信）**：
+   - 目标窗口类名为 `ArkeWindow`（最前方的窗口即最近使用窗口；弹窗使用 `ArkeWindow.Popup`）。
+   - 使用 `SendMessageTimeoutW`（建议搭配 `SMTO_ABORTIFHUNG`）发送 `WM_COPYDATA`（`0x004A`），`wParam = 调用方窗口句柄`、`dwData = 0x454B5241`（`"ARKE"`）、内容为 UTF-8 JSON；Iris 会同步向 `wParam` 回传 `WM_COPYDATA` 响应。
    ```ahk
    ArkeAsk(hwnd, req) {
        global Reply := ""
@@ -187,12 +157,12 @@ ALTRun、Listary、AutoHotkey 与 PowerShell 等外部工具可通过统一的 *
 
 ## 插件系统（API v1）
 
-Iris 默认启用沙箱化 **API v1 插件宿主**（**设置 → 插件**），支持原生可执行文件与 WebAssembly 两种运行时，提供基于 SHA-256 修订绑定的一次性权限审阅、版本升级、一键回滚与卸载。协议详情见 [docs/plugins.md](docs/plugins.md) 与 SDK [crates/plugin-api](crates/plugin-api)。
+Iris 默认启用沙箱化 **API v1 插件宿主**（**设置 → 插件**），支持原生可执行文件与 WebAssembly 两种隔离运行时，提供基于 SHA-256 修订绑定的一次性权限审核、升级与回滚。完整协议与开发者 SDK 见 [docs/plugins.md](docs/plugins.md) 与 [crates/plugin-api](crates/plugin-api)。
 
 - **双沙箱运行时**：
-  - **原生插件（`runtime: "native"`）**：静态链接 `.exe`（`x86_64` / `aarch64`），强制运行于受限 Windows **AppContainer** 与作业配额内（128 MiB 内存、20% CPU、单事件 5 秒超时），使用 `iris_plugin_api::process` 通过 `stdin`/`stdout` 小端 `u32` 长度帧通信。
+  - **原生插件（`runtime: "native"`）**：静态 `.exe`（`x86_64` / `aarch64`），强制运行于受限 Windows **AppContainer** 与作业限额内（128 MiB 提交内存、20% CPU、单事件 5 秒超时），通过 `iris_plugin_api::process` 使用 `stdin`/`stdout` 小端 `u32` 长度帧通信。
   - **WebAssembly（`runtime: "wasm"`）**：`wasm32-unknown-unknown` `.wasm` 模块（上限 1 MiB，8 MiB 线性内存，Wasmi 指令计量），导出 `memory`、`arke_plugin_alloc_v1`、`arke_plugin_event_v1`、`arke_plugin_free_v1` 并导入 `arke.request`。
-- **打包安装与开发者示例**：将 `plugin.json` 与入口文件放入无密码 `.zip` 根目录即可通过 **设置 → 插件 → 安装** 部署到 `%LOCALAPPDATA%\Iris\plugins\<id>`。仓库内的 [examples/batch-rename](examples/batch-rename/README.md)（Wasm 实时预览表单）与 [examples/launcher](examples/launcher/README.md)（原生启动器 SDK 示例）可供插件开发者参考（**日常使用无需安装——Iris 主程序已原生内置批量重命名与全局启动台**）。
+- **打包安装与权限控制**：将 `plugin.json` 与入口文件置于无密码 `.zip` 根目录后可在 **设置 → 插件 → 安装** 部署至 `%LOCALAPPDATA%\Iris\plugins\<id>`。所有权限（`selection`、`workspace_state`、`search`、`file_media`、`file_rename`/`copy`/`move`、`file_read`/`export`、`open_view`、`open_popup`、`global_shortcut`、`show_confirmation`、`prompt_text`、`show_notification`、`get_state`/`set_state`）均经用户一次性授权并与版本哈希绑定。
 
 ## 常用快捷键
 
@@ -266,7 +236,7 @@ cargo build --locked --profile release-fast -p iris-app
 | --- | --- |
 | `crates/core` | 与平台无关的列目录、排序、筛选、搜索、拼音与索引核心引擎 |
 | `crates/formats` | Office、Markdown、EXIF、PDF、编码识别与语法高亮解析 |
-| `crates/app` | GPUI 界面、内置全局启动台、插件宿主运行时与设置中心 |
+| `crates/app` | GPUI 界面、原生全局启动台、插件宿主运行时与设置中心 |
 | `crates/platform` | 系统适配层：文件队列、Windows Shell 菜单、磁盘管理与极速回收站 |
 | `crates/ui` | 主题系统与 GPUI 基础 UI 组件库 |
 | `crates/indexd` | 可选后台索引服务（直读 NTFS MFT 与 USN 变更日志） |
@@ -279,6 +249,6 @@ cargo build --locked --profile release-fast -p iris-app
 
 Iris **绝不收集或上传遥测数据**。程序仅在打开用户主动访问的网络共享/SFTP/WebDAV，或向 GitHub Releases 检查更新（可在 **设置 → 关于 → 更新** 关闭或配置自定义镜像/代理线路，且强制经过 Minisign 公钥验签）时发生网络通信。
 
-**致谢**：本项目基于 [Koimsurai/Arke](https://github.com/Koimsurai/Arke)、[Nyapurasu/Arke-Plugin-Host](https://github.com/Nyapurasu/Arke-Plugin-Host/tree/source/upstream-main) 与 [Arke 启动台分支](https://github.com/Nyapurasu/Arke/tree/b452b238141b8e242d93280a5df9a1b45b246a71) 开发与整合，图形底座采用 Zed 的 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)。
+**致谢**：本项目基于并感谢开源项目 [Arke](https://github.com/Koimsurai/Arke)。
 
 **开源协议**：**[AGPL-3.0](LICENSE)**。第三方声明与依赖许可详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
