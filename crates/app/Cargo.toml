@@ -29,7 +29,7 @@ iris-plugin-api = { path = "../plugin-api", optional = true }
 wasmi = { version = "1.0.9", default-features = false, features = ["std"], optional = true }
 tempfile = { workspace = true, optional = true }
 # The plugin importer uses ZIP's streaming central-directory reader.
-zip = { version = "=9.6.1", default-features = false, features = ["deflate"], optional = true }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"], optional = true }
 iris-notes.workspace = true
 iris-platform.workspace = true
 iris-remote.workspace = true
