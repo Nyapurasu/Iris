@@ -1,0 +1,177 @@
+//! Settings › Startup: the Start menu, starting with Windows, the tray, where Iris starts, and
+//! opening folders in place of File Explorer.
+
+use gpui::{AnyElement, App, Context, div, prelude::*};
+use rust_i18n::t;
+
+use super::rows::{card, choice, group, nested, nested_row, switch};
+use super::{Page, SettingsPanel, search};
+use crate::assets::Icon;
+use crate::settings::StartLocation;
+use crate::theme;
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the page's cards, in the order shown"
+)]
+pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElement> {
+    let Page { s, ui, .. } = *p;
+    let [
+        start_menu,
+        autostart,
+        tray,
+        location,
+        resident,
+        takeover,
+        single_window,
+    ] = [
+        card(
+            Icon::WindowStart,
+            t!("settings.start_menu"),
+            Some(t!("settings.start_menu_desc")),
+            switch("start-menu", s.start_menu, |st| {
+                st.start_menu = !st.start_menu;
+                st.start_menu_offered = true;
+            }),
+        ),
+        card(
+            Icon::Bolt,
+            t!("settings.autostart"),
+            Some(t!("settings.autostart_desc")),
+            switch("autostart", s.autostart, |st| {
+                st.autostart = !st.autostart;
+            }),
+        ),
+        card(
+            Icon::Tray,
+            t!("settings.tray"),
+            None,
+            switch("tray-icon", s.tray_icon, |st| {
+                st.tray_icon = !st.tray_icon;
+            }),
+        ),
+        card(
+            Icon::KfHome,
+            t!("settings.start"),
+            None,
+            choice(
+                "start",
+                &[
+                    (StartLocation::HomePage, t!("home.title")),
+                    (StartLocation::Home, t!("settings.start_home")),
+                    (StartLocation::LastFolder, t!("settings.start_last")),
+                    (StartLocation::LastSession, t!("settings.start_session")),
+                ],
+                s.start_location,
+                |st, v| st.start_location = v,
+                ui,
+            ),
+        ),
+        card(
+            Icon::Power,
+            t!("settings.keep_running"),
+            Some(t!("settings.keep_running_desc")),
+            switch("keep-running", s.keep_running, |st| {
+                st.keep_running = !st.keep_running;
+                // Taking over Explorer only works while Iris stays in the background.
+                if !st.keep_running {
+                    st.open_folders_in_iris = false;
+                }
+            }),
+        ),
+        takeover_card(s.open_folders_in_iris, s.win_e_opens_iris, cx),
+        card(
+            Icon::Window,
+            t!("settings.single_window"),
+            Some(t!("settings.single_window_desc")),
+            switch("single-window", s.single_window, |st| {
+                st.single_window = !st.single_window;
+            }),
+        ),
+    ];
+    let mut behavior = vec![location, resident];
+    let mut integration = Vec::new();
+    if crate::paths::is_portable() {
+        for title in [
+            t!("settings.start_menu"),
+            t!("settings.autostart"),
+            t!("settings.takeover"),
+            t!("settings.win_e"),
+        ] {
+            search::forget(&title);
+        }
+        integration.push(
+            div()
+                .px(theme::s_16())
+                .py(theme::s_8())
+                .text_size(theme::fs_12())
+                .text_color(theme::text_subtle())
+                .child(t!("settings.portable").into_owned())
+                .into_any_element(),
+        );
+    } else {
+        behavior.push(takeover);
+        if crate::update::installed_by_setup() {
+            search::forget(&t!("settings.start_menu"));
+        } else {
+            integration.push(start_menu);
+        }
+        integration.push(autostart);
+    }
+    behavior.push(single_window);
+    integration.push(tray);
+    vec![
+        group(Some(t!("settings.group_behavior")), behavior),
+        group(Some(t!("settings.group_system_integration")), integration),
+    ]
+}
+
+/// "Open folders in Iris", with Win+E nested underneath (and, when administrator programs still
+/// open File Explorer, the UAC "Fix" line, #451, #629).
+fn takeover_card(on: bool, win_e: bool, cx: &App) -> AnyElement {
+    let row = card(
+        Icon::Explorer,
+        t!("settings.takeover"),
+        Some(t!("settings.takeover_desc")),
+        switch("takeover", on, |st| {
+            st.open_folders_in_iris = !st.open_folders_in_iris;
+            if st.open_folders_in_iris {
+                st.keep_running = true;
+            }
+        }),
+    );
+    let mut children = Vec::new();
+    let status = crate::platform::takeover::admin_programs_status(cx);
+    if status.shows_line(on) {
+        let fix = crate::components::Button::new(
+            "takeover-admin-fix",
+            t!("settings.takeover_admin_fix").to_string(),
+        )
+        .uac_shield()
+        .in_row()
+        .key_stop()
+        .disabled(status.busy)
+        .on_click(|_, _, cx| crate::platform::takeover::fix_admin_programs(cx))
+        .into_any_element();
+        children.push(nested_row(
+            Icon::Lock,
+            t!("settings.takeover_admin"),
+            None,
+            fix,
+        ));
+    }
+    children.push(nested_row(
+        Icon::Keyboard,
+        t!("settings.win_e"),
+        Some(t!("settings.win_e_desc")),
+        switch("win-e", win_e, |st| {
+            st.win_e_opens_iris = !st.win_e_opens_iris;
+            // Only means something while Iris opens folders.
+            if st.win_e_opens_iris {
+                st.open_folders_in_iris = true;
+                st.keep_running = true;
+            }
+        }),
+    ));
+    nested(row, children)
+}

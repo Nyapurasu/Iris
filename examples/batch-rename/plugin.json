@@ -1,0 +1,543 @@
+{
+  "id": "org.arke.batch-rename",
+  "name": {
+    "en": "Batch Rename",
+    "zh-CN": "批量重命名"
+  },
+  "version": "0.4.0",
+  "architecture": "wasm32",
+  "runtime": "wasm",
+  "api_version": 1,
+  "library": "iris_batch_rename.wasm",
+  "permissions": [
+    "selection",
+    "file_rename"
+  ],
+  "commands": [
+    {
+      "id": "rename",
+      "label": {
+        "en": "Batch Rename",
+        "zh-CN": "批量重命名"
+      },
+      "context_menu": true,
+      "toolbar": true,
+      "file_operation": "rename",
+      "batch": true
+    }
+  ],
+  "settings": [
+    {
+      "id": "mode",
+      "label": {
+        "en": "Rule mode",
+        "zh-CN": "规则模式"
+      },
+      "icon": "sort",
+      "type": "choice",
+      "default": "template",
+      "choices": [
+        {
+          "value": "template",
+          "label": {
+            "en": "Template",
+            "zh-CN": "模板"
+          }
+        },
+        {
+          "value": "number",
+          "label": {
+            "en": "Numbering",
+            "zh-CN": "序号"
+          }
+        },
+        {
+          "value": "affix",
+          "label": {
+            "en": "Prefix and suffix",
+            "zh-CN": "前缀和后缀"
+          }
+        },
+        {
+          "value": "replace",
+          "label": {
+            "en": "Find and replace",
+            "zh-CN": "查找替换"
+          }
+        },
+        {
+          "value": "delete",
+          "label": {
+            "en": "Delete text",
+            "zh-CN": "删除"
+          }
+        },
+        {
+          "value": "case",
+          "label": {
+            "en": "Letter case",
+            "zh-CN": "大小写"
+          }
+        },
+        {
+          "value": "whitespace",
+          "label": {
+            "en": "Normalize whitespace",
+            "zh-CN": "去除多余空白"
+          }
+        }
+      ]
+    },
+    {
+      "id": "template",
+      "label": {
+        "en": "Name template",
+        "zh-CN": "名称模板"
+      },
+      "description": {
+        "en": "Click a variable to insert it. For example, {n:3}_{name} changes photo.jpg to 001_photo.jpg. The extension is kept by default",
+        "zh-CN": "点击下方变量插入。例如 {n:3}_{name} 会把 照片.jpg 改为 001_照片.jpg，扩展名默认保留"
+      },
+      "icon": "font",
+      "type": "text",
+      "default": "{n:3}_{name}",
+      "visible_when": {
+        "mode": "template"
+      },
+      "placeholder": {
+        "en": "e.g. {n:3}_{name}",
+        "zh-CN": "例如 {n:3}_{name}"
+      },
+      "insertions": [
+        {
+          "label": {"en": "Original name", "zh-CN": "原文件名"},
+          "text": "{name}"
+        },
+        {
+          "label": {"en": "Number", "zh-CN": "序号"},
+          "text": "{n}"
+        },
+        {
+          "label": {"en": "3-digit number", "zh-CN": "三位序号"},
+          "text": "{n:3}"
+        },
+        {
+          "label": {"en": "Parent folder", "zh-CN": "上级文件夹"},
+          "text": "{parent}"
+        },
+        {
+          "label": {"en": "Extension with dot", "zh-CN": "扩展名（含点）"},
+          "text": "{ext}"
+        }
+      ]
+    },
+    {
+      "id": "start_template",
+      "label": {
+        "en": "Start number",
+        "zh-CN": "起始值"
+      },
+      "icon": "sort",
+      "type": "integer",
+      "default": 1,
+      "min": 0,
+      "max": 999999999,
+      "visible_when": {
+        "mode": "template"
+      }
+    },
+    {
+      "id": "step_template",
+      "label": {
+        "en": "Number step",
+        "zh-CN": "步长"
+      },
+      "icon": "sort",
+      "type": "integer",
+      "default": 1,
+      "min": -999999,
+      "max": 999999,
+      "visible_when": {
+        "mode": "template"
+      }
+    },
+    {
+      "id": "start",
+      "label": {
+        "en": "Start number",
+        "zh-CN": "起始值"
+      },
+      "icon": "sort",
+      "type": "integer",
+      "default": 1,
+      "min": 0,
+      "max": 999999999,
+      "visible_when": {
+        "mode": "number"
+      }
+    },
+    {
+      "id": "step",
+      "label": {
+        "en": "Number step",
+        "zh-CN": "步长"
+      },
+      "icon": "sort",
+      "type": "integer",
+      "default": 1,
+      "min": -999999,
+      "max": 999999,
+      "visible_when": {
+        "mode": "number"
+      }
+    },
+    {
+      "id": "padding",
+      "label": {
+        "en": "Minimum digits",
+        "zh-CN": "补零位数"
+      },
+      "icon": "sort",
+      "type": "integer",
+      "default": 3,
+      "min": 1,
+      "max": 12,
+      "visible_when": {
+        "mode": "number"
+      }
+    },
+    {
+      "id": "number_position",
+      "label": {
+        "en": "Number position",
+        "zh-CN": "序号位置"
+      },
+      "icon": "sort",
+      "type": "choice",
+      "default": "prefix",
+      "choices": [
+        {
+          "value": "prefix",
+          "label": {
+            "en": "Before the name",
+            "zh-CN": "主名前"
+          }
+        },
+        {
+          "value": "suffix",
+          "label": {
+            "en": "After the name",
+            "zh-CN": "主名后"
+          }
+        },
+        {
+          "value": "replace",
+          "label": {
+            "en": "Replace the name",
+            "zh-CN": "替换整个主名"
+          }
+        }
+      ],
+      "visible_when": {
+        "mode": "number"
+      }
+    },
+    {
+      "id": "prefix",
+      "label": {
+        "en": "Prefix",
+        "zh-CN": "前缀"
+      },
+      "icon": "font",
+      "type": "text",
+      "default": "",
+      "visible_when": {
+        "mode": "affix"
+      },
+      "placeholder": {
+        "en": "e.g. Archive_",
+        "zh-CN": "例如 存档_"
+      }
+    },
+    {
+      "id": "suffix",
+      "label": {
+        "en": "Suffix",
+        "zh-CN": "后缀"
+      },
+      "icon": "font",
+      "type": "text",
+      "default": "",
+      "visible_when": {
+        "mode": "affix"
+      },
+      "placeholder": {
+        "en": "e.g. _2026",
+        "zh-CN": "例如 _2026"
+      }
+    },
+    {
+      "id": "find",
+      "label": {
+        "en": "Find text",
+        "zh-CN": "查找文本"
+      },
+      "icon": "search",
+      "type": "text",
+      "default": "",
+      "visible_when": {
+        "mode": "replace"
+      },
+      "placeholder": {
+        "en": "Text to find",
+        "zh-CN": "输入要查找的文本"
+      }
+    },
+    {
+      "id": "replace",
+      "label": {
+        "en": "Replacement",
+        "zh-CN": "替换为"
+      },
+      "description": {
+        "en": "Leave empty to remove the matched text",
+        "zh-CN": "留空可删除匹配的文本"
+      },
+      "icon": "font",
+      "type": "text",
+      "default": "",
+      "visible_when": {
+        "mode": "replace"
+      },
+      "placeholder": {
+        "en": "Leave empty to remove",
+        "zh-CN": "留空则删除匹配文本"
+      }
+    },
+    {
+      "id": "match_case",
+      "label": {
+        "en": "Match case",
+        "zh-CN": "区分大小写"
+      },
+      "description": {
+        "en": "Case-insensitive matching folds ASCII letters",
+        "zh-CN": "关闭后忽略英文字母的大小写"
+      },
+      "icon": "font",
+      "type": "toggle",
+      "default": true,
+      "visible_when": {
+        "mode": "replace"
+      }
+    },
+    {
+      "id": "replace_all",
+      "label": {
+        "en": "Replace all matches",
+        "zh-CN": "替换全部匹配"
+      },
+      "description": {
+        "en": "Turn off to replace the first match only",
+        "zh-CN": "关闭后只替换第一处"
+      },
+      "icon": "search",
+      "type": "toggle",
+      "default": true,
+      "visible_when": {
+        "mode": "replace"
+      }
+    },
+    {
+      "id": "delete_method",
+      "label": {
+        "en": "Text to delete",
+        "zh-CN": "删除方式"
+      },
+      "icon": "font",
+      "type": "choice",
+      "default": "first",
+      "choices": [
+        {
+          "value": "first",
+          "label": {
+            "en": "First N characters",
+            "zh-CN": "前 N 个字符"
+          }
+        },
+        {
+          "value": "last",
+          "label": {
+            "en": "Last N characters",
+            "zh-CN": "后 N 个字符"
+          }
+        },
+        {
+          "value": "text",
+          "label": {
+            "en": "All occurrences of a substring",
+            "zh-CN": "指定子串的所有匹配"
+          }
+        }
+      ],
+      "visible_when": {
+        "mode": "delete"
+      }
+    },
+    {
+      "id": "delete_count_first",
+      "label": {
+        "en": "Character count",
+        "zh-CN": "字符数"
+      },
+      "icon": "font",
+      "type": "integer",
+      "default": 1,
+      "min": 1,
+      "max": 255,
+      "visible_when": {
+        "mode": "delete",
+        "delete_method": "first"
+      }
+    },
+    {
+      "id": "delete_count_last",
+      "label": {
+        "en": "Character count",
+        "zh-CN": "字符数"
+      },
+      "icon": "font",
+      "type": "integer",
+      "default": 1,
+      "min": 1,
+      "max": 255,
+      "visible_when": {
+        "mode": "delete",
+        "delete_method": "last"
+      }
+    },
+    {
+      "id": "delete_text",
+      "label": {
+        "en": "Substring to delete",
+        "zh-CN": "要删除的子串"
+      },
+      "icon": "search",
+      "type": "text",
+      "default": "",
+      "visible_when": {
+        "mode": "delete",
+        "delete_method": "text"
+      },
+      "placeholder": {
+        "en": "Text to remove",
+        "zh-CN": "输入要删除的文本"
+      }
+    },
+    {
+      "id": "letter_case",
+      "label": {
+        "en": "Letter case",
+        "zh-CN": "字母大小写"
+      },
+      "description": {
+        "en": "Applies to ASCII letters in the stem",
+        "zh-CN": "应用于主名中的英文字母"
+      },
+      "icon": "font",
+      "type": "choice",
+      "default": "upper",
+      "choices": [
+        {
+          "value": "upper",
+          "label": {
+            "en": "Uppercase",
+            "zh-CN": "全大写"
+          }
+        },
+        {
+          "value": "lower",
+          "label": {
+            "en": "Lowercase",
+            "zh-CN": "全小写"
+          }
+        },
+        {
+          "value": "capitalize",
+          "label": {
+            "en": "Capitalize the first character",
+            "zh-CN": "首字母大写"
+          }
+        }
+      ],
+      "visible_when": {
+        "mode": "case"
+      }
+    },
+    {
+      "id": "lower_extension",
+      "label": {
+        "en": "Lowercase extension",
+        "zh-CN": "扩展名转为小写"
+      },
+      "description": {
+        "en": "Keep the original extension when off",
+        "zh-CN": "关闭时保留原扩展名"
+      },
+      "icon": "file",
+      "type": "toggle",
+      "default": false
+    }
+  ],
+  "settings_groups": [
+    {
+      "id": "rule",
+      "title": {
+        "en": "Rename rule",
+        "zh-CN": "重命名规则"
+      },
+      "rows": [
+        "mode",
+        "template",
+        "start_template",
+        "step_template",
+        "start",
+        "step",
+        "padding",
+        "number_position",
+        "prefix",
+        "suffix",
+        "find",
+        "replace",
+        "match_case",
+        "replace_all",
+        "delete_method",
+        "delete_count_first",
+        "delete_count_last",
+        "delete_text",
+        "letter_case"
+      ]
+    },
+    {
+      "id": "apply",
+      "title": {
+        "en": "Extension",
+        "zh-CN": "扩展名"
+      },
+      "rows": [
+        "lower_extension"
+      ]
+    }
+  ],
+  "command_form": {
+    "command": "rename",
+    "title": {
+      "en": "Batch Rename",
+      "zh-CN": "批量重命名"
+    },
+    "submit": {
+      "en": "Rename",
+      "zh-CN": "重命名"
+    }
+  }
+}

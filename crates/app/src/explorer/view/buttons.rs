@@ -1,0 +1,171 @@
+//! Buttons drawn with the pane's look that other views use too: the ghost icon buttons, the
+//! window's caption buttons and the bars' vertical divider.
+
+use rust_i18n::t;
+
+use gpui::{App, ClickEvent, SharedString, Window, WindowControlArea, div, prelude::*, px, svg};
+
+use super::super::toolbar::ToolbarStop as _;
+use crate::a11y::A11yExt as _;
+use crate::assets::Icon;
+use crate::theme;
+use crate::workspace::TooltipBelowExt as _;
+
+pub(in crate::explorer) fn vertical_divider() -> impl IntoElement {
+    div()
+        .w(px(1.))
+        .h(theme::s_16())
+        .mx(theme::s_4())
+        .flex_none()
+        .bg(theme::line())
+}
+
+/// Top bar icon button: no background until hover.
+pub(crate) fn ghost_button(
+    id: &'static str,
+    icon: Icon,
+    enabled: bool,
+    tip: impl std::fmt::Display,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    ghost_button_turned(id, icon, 0., enabled, tip, on_click)
+}
+
+/// [`ghost_button`] that tells the key doing the same (`keys`, as UI Automation's
+/// AcceleratorKey), for a button Quick Look's keys also reach (#795).
+pub(crate) fn ghost_button_keyed(
+    id: &'static str,
+    icon: Icon,
+    enabled: bool,
+    tip: impl std::fmt::Display,
+    keys: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let tip = SharedString::from(tip.to_string());
+    crate::components::IconButton::new(id, icon, tip.clone())
+        .disabled(!enabled)
+        .caption_passthrough(!enabled)
+        .into_div()
+        .aria_keyshortcuts(keys)
+        .when(enabled, |d| d.toolbar_button(id, on_click))
+        .tooltip_below(tip)
+}
+
+/// [`ghost_button`] with its icon rotated by `turn` radians (a chevron pointing up or down).
+pub(crate) fn ghost_button_turned(
+    id: &'static str,
+    icon: Icon,
+    turn: f32,
+    enabled: bool,
+    tip: impl std::fmt::Display,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    ghost_button_inked(id, icon, turn, None, enabled, tip, on_click)
+}
+
+/// [`ghost_button`] with its icon in the accent color while `signal` (the refresh button just
+fn ghost_button_inked(
+    id: &'static str,
+    icon: Icon,
+    turn: f32,
+    ink: Option<gpui::Rgba>,
+    enabled: bool,
+    tip: impl std::fmt::Display,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let tip = SharedString::from(tip.to_string());
+    crate::components::IconButton::new(id, icon, tip.clone())
+        .disabled(!enabled)
+        .caption_passthrough(!enabled)
+        .turn(turn)
+        .when_some(ink, crate::components::IconButton::icon_color)
+        .into_div()
+        .when(enabled, |d| d.toolbar_button(id, on_click))
+        .tooltip_below(tip)
+}
+
+/// Neutral hover and press for icon-sized custom controls.
+pub(crate) fn icon_ink() -> gpui::InteractionInk {
+    crate::components::button_ink(theme::wash_strong(), theme::icon_button_pressed(), None)
+}
+
+/// Full-height controls keep their native hit targets, including Windows Snap Layouts.
+pub(crate) fn caption_buttons(window: &Window) -> gpui::Div {
+    caption_buttons_with_inset(window, gpui::px(0.))
+}
+
+pub(crate) fn caption_buttons_with_inset(window: &Window, top: gpui::Pixels) -> gpui::Div {
+    let maximized = window.is_maximized();
+    let button = |id: &'static str, icon: Icon, area: WindowControlArea, close: bool| {
+        let rest = theme::text_muted();
+        let ink = if close {
+            crate::components::button_ink(
+                theme::caption_close_hover(),
+                theme::caption_close_pressed(),
+                Some((rest, theme::on_caption_close())),
+            )
+        } else {
+            crate::components::button_ink(theme::wash_strong(), theme::icon_button_pressed(), None)
+        };
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .a11y_button(match area {
+                WindowControlArea::Min => t!("window.minimize"),
+                WindowControlArea::Max if maximized => t!("window.restore"),
+                WindowControlArea::Max => t!("window.maximize"),
+                _ => t!("window.close"),
+            })
+            // The system handles the mouse here; a screen reader's Enter comes this way (#322).
+            .a11y_on_click(move |window, _| match area {
+                WindowControlArea::Min => window.minimize_window(),
+                WindowControlArea::Max if maximized => {
+                    if let Some(hwnd) = super::super::Explorer::owner_from(window) {
+                        crate::platform::sys::restore_window(hwnd);
+                    }
+                }
+                WindowControlArea::Max => window.zoom_window(),
+                _ => window.remove_window(),
+            })
+            .w(theme::h_ctl())
+            .h_full()
+            .pt(top)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(theme::R_SQUARE)
+            .window_control_area(area)
+            .text_color(rest)
+            .interaction_ink(ink)
+            .child(div().size(theme::icon()).debug_selector(move || format!("{id}-icon"))
+                .child(svg().path(icon.path()).size_full().inherit_text_color()))
+    };
+    div()
+        .h_full()
+        .flex()
+        .flex_none()
+        .items_center()
+        .child(button(
+            "win-min",
+            Icon::WinMin,
+            WindowControlArea::Min,
+            false,
+        ))
+        .child(button(
+            "win-max",
+            if maximized {
+                Icon::WinRestore
+            } else {
+                Icon::WinMax
+            },
+            WindowControlArea::Max,
+            false,
+        ))
+        .child(button(
+            "win-close",
+            Icon::WinClose,
+            WindowControlArea::Close,
+            true,
+        ))
+}

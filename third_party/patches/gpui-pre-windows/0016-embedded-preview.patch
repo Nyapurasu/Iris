@@ -1,0 +1,130 @@
+diff --git a/src/window.rs b/src/window.rs
+index 7b74dc7..8890201 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -515,6 +515,25 @@ impl WindowsWindow {
+             }
+             _ => None,
+         };
++        let child = match params.kind {
++            WindowKind::Embedded { parent } => {
++                let parent = HWND(parent.get() as _);
++                // SAFETY: this reads the calling thread ID and takes no arguments.
++                let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
++                // SAFETY: this checks the HWND and returns 0 if it no longer exists.
++                let parent_thread = unsafe { GetWindowThreadProcessId(parent, None) };
++                anyhow::ensure!(
++                    parent_thread == thread,
++                    "embedded parent must belong to the current UI thread"
++                );
++                let mut rect = RECT::default();
++                // SAFETY: rect is writable and parent belongs to this thread.
++                unsafe { GetClientRect(parent, &mut rect)? };
++                Some((parent, rect))
++            }
++            _ => None,
++        };
++        let auxiliary = popup.is_some() || child.is_some();
+ 
+         let WindowCreationInfo {
+             icon,
+@@ -560,7 +579,9 @@ impl WindowsWindow {
+                 .unwrap_or(""),
+         );
+ 
+-        let (mut dwexstyle, dwstyle) = if popup.is_some() {
++        let (mut dwexstyle, dwstyle) = if child.is_some() {
++            (WS_EX_NOACTIVATE, WS_CHILD | WS_CLIPSIBLINGS)
++        } else if popup.is_some() {
+             // Owned by its parent, so it stays above it without being topmost over other
+             // programs; no taskbar button or Alt+Tab entry; never activated.
+             (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP)
+@@ -590,6 +611,11 @@ impl WindowsWindow {
+         }
+ 
+         let hinstance = get_module_handle();
++        let child_display = child.map(|(parent, _)| {
++            // SAFETY: parent is a live HWND on this thread.
++            let monitor = unsafe { MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) };
++            WindowsDisplay::display_id_for_monitor(monitor)
++        });
+         let popup_display = popup.map(|(_, rect)| {
+             let corner = POINT {
+                 x: rect.left,
+@@ -598,7 +624,7 @@ impl WindowsWindow {
+             let monitor = unsafe { MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST) };
+             WindowsDisplay::display_id_for_monitor(monitor)
+         });
+-        let display = if let Some(display_id) = popup_display.or(params.display_id) {
++        let display = if let Some(display_id) = child_display.or(popup_display).or(params.display_id) {
+             WindowsDisplay::new(display_id)
+         } else {
+             None
+@@ -611,9 +637,9 @@ impl WindowsWindow {
+             handle,
+             hide_title_bar,
+             display,
+-            is_movable: params.is_movable && popup.is_none(),
+-            is_resizable: params.is_resizable && popup.is_none(),
+-            is_minimizable: params.is_minimizable && popup.is_none(),
++            is_movable: params.is_movable && !auxiliary,
++            is_resizable: params.is_resizable && !auxiliary,
++            is_minimizable: params.is_minimizable && !auxiliary,
+             min_size: params.window_min_size,
+             executor,
+             current_cursor,
+@@ -629,11 +655,12 @@ impl WindowsWindow {
+             draw_coordinator,
+             vsync_wake,
+             parent_hwnd,
+-            popup: popup.is_some(),
++            popup: auxiliary,
+         };
+         // A popup is made at its place, so it gets that monitor's DPI from the start.
+-        let (x, y, width, height) = match popup {
+-            Some((_, rect)) => (
++        let (x, y, width, height) = match (child, popup) {
++            (Some((_, rect)), _) => (0, 0, rect.right.max(1), rect.bottom.max(1)),
++            (_, Some((_, rect))) => (
+                 rect.left,
+                 rect.top,
+                 rect.right - rect.left,
+@@ -643,7 +670,7 @@ impl WindowsWindow {
+             // DPI. Made at `CW_USEDEFAULT` it would start on the primary monitor and, moved by
+             // `SetWindowPlacement` to one with another scale, take `WM_DPICHANGED`'s suggested
+             // rectangle on top of the size already converted for that monitor: scaled twice.
+-            None => {
++            (None, None) => {
+                 let bounds = if display.check_given_bounds(params.bounds) {
+                     params.bounds
+                 } else {
+@@ -658,7 +685,7 @@ impl WindowsWindow {
+                 )
+             }
+         };
+-        let owner = popup.map(|(owner, _)| owner).or(parent_hwnd);
++        let owner = child.or(popup).map(|(owner, _)| owner).or(parent_hwnd);
+         let class_name = window_class_for(&params.kind);
+         let creation_result = unsafe {
+             CreateWindowExW(
+@@ -683,12 +710,14 @@ impl WindowsWindow {
+         let hwnd = creation_result?;
+         let this = this.unwrap();
+ 
+-        if popup.is_some() {
+-            set_non_rude_hwnd(hwnd, true);
+-            // zed#63821: always false for a popup, see `needs_win10_top_border`.
+-            configure_dwm_dark_mode(hwnd, appearance, this.needs_win10_top_border());
+-            this.state.border_offset.update(hwnd)?;
+-            if params.show {
++        if auxiliary {
++            if popup.is_some() {
++                set_non_rude_hwnd(hwnd, true);
++                // zed#63821: always false for a popup, see `needs_win10_top_border`.
++                configure_dwm_dark_mode(hwnd, appearance, this.needs_win10_top_border());
++                this.state.border_offset.update(hwnd)?;
++            }
++            if params.show && child.is_none_or(|(_, rect)| rect.right > 0 && rect.bottom > 0) {
+                 // Returns whether it was visible before, not an error.
+                 let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+             }

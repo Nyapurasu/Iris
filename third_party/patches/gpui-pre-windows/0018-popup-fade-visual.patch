@@ -1,0 +1,83 @@
+Animate popup opacity and position in DirectComposition
+
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -157,6 +157,7 @@
+     // zed#63821: the scene and the top border visual hang off a root visual.
+     root_visual: IDCompositionVisual,
+     comp_visual: IDCompositionVisual,
++    popup_opacity: Option<IDCompositionEffectGroup>,
+     /// zed#63821: carries the window's top border while the window is inactive.
+     /// `None` anywhere DWM draws that border itself, which is everywhere but
+     /// Windows 10.
+@@ -492,6 +493,14 @@
+             return Ok(());
+         };
+         composition.set_border_visible(visible)
++    }
++
++    pub(crate) fn set_popup_visual(&mut self, opacity: f32, offset_y: f32) -> Result<bool> {
++        let Some(composition) = self.direct_composition.as_mut() else {
++            return Ok(false);
++        };
++        composition.set_popup_visual(opacity, offset_y)?;
++        Ok(true)
+     }
+ 
+     /// Paint the window's top border over the top `height` physical pixels of
+@@ -1920,8 +1929,23 @@
+             comp_target,
+             root_visual,
+             comp_visual,
++            popup_opacity: None,
+             border,
+         })
++    }
++
++    fn set_popup_visual(&mut self, opacity: f32, offset_y: f32) -> Result<()> {
++        if let Some(effect) = self.popup_opacity.as_ref() {
++            unsafe { effect.SetOpacity2(opacity) }?;
++        } else {
++            let effect = unsafe { self.comp_device.CreateEffectGroup() }?;
++            unsafe { effect.SetOpacity2(opacity) }?;
++            unsafe { self.comp_visual.SetEffect(&effect) }?;
++            self.popup_opacity = Some(effect);
++        }
++        unsafe { self.comp_visual.SetOffsetY2(offset_y) }?;
++        unsafe { self.comp_device.Commit() }?;
++        Ok(())
+     }
+ 
+     pub fn set_swap_chain(&self, swap_chain: &IDXGISwapChain1, width: u32) -> Result<()> {
+diff --git a/src/gpui_windows.rs b/src/gpui_windows.rs
+--- a/src/gpui_windows.rs
++++ b/src/gpui_windows.rs
+@@ -57,7 +57,7 @@
+ // Arke: menus in popup windows (see `WindowKind::AnchoredPopup` in `window.rs`).
+ pub use window::{
+     clear_popup_backdrop, configure_acrylic_popup, set_popup_hit_area,
+-    set_popup_mouse_passthrough,
++    set_popup_mouse_passthrough, set_popup_visual,
+ };
+ // Arke: Windows' modal drag loop runs inside event dispatch (see `begin_modal_drag`).
+ pub use window::{ModalDragGuard, begin_modal_drag};
+diff --git a/src/window.rs b/src/window.rs
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -2051,6 +2051,15 @@
+     set_window_composition_attribute(hwnd, None, 0);
+ }
+ 
++/// Changes the opacity and vertical offset of an already rendered popup scene.
++pub fn set_popup_visual(hwnd: isize, opacity: f32, offset_y: f32) -> bool {
++    let Some(window) = window_from_hwnd(HWND(hwnd as _)).filter(|window| window.popup) else {
++        return false;
++    };
++    let mut renderer = window.state.renderer.borrow_mut();
++    renderer.set_popup_visual(opacity, offset_y).log_err().unwrap_or(false)
++}
++
+ thread_local! {
+     /// Arke: an OLE drag started from inside GPUI's event dispatch is running on this thread.
+     static IN_MODAL_DRAG: Cell<bool> = const { Cell::new(false) };

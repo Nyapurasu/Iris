@@ -1,0 +1,2491 @@
+//! Window caption and the pane toolbar, including address and search navigation.
+
+use std::sync::Arc;
+
+use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, Point, point, px, size};
+
+use super::*;
+use crate::theme;
+
+const DEEP: &str = r"C:\top1\projects\clients\acme\reports";
+const OTHER: &str = r"C:\other";
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+/// Whether a screen reader reads the pane row's button `id` as focused: the one the keyboard is
+/// on. The two "⋯" buttons have one name, so the element tells them apart.
+fn keyboard_on(cx: &mut VisualTestContext, id: &str) -> bool {
+    screen::connect(cx);
+    let element = format!("\"{id}\"");
+    screen::Screen::read(cx).focused().is_some_and(|n| {
+        n.json()["element_id"]
+            .as_str()
+            .is_some_and(|e| e.contains(&element))
+    })
+}
+
+/// Presses "⋯" in the pane row where it is drawn, and lets the menu it opens settle.
+fn press_row_more(cx: &mut VisualTestContext) {
+    settle(cx);
+    let more = cx.debug_bounds("row-more").expect("⋯ is drawn");
+    cx.simulate_click(more.center(), Modifiers::none());
+    settle(cx);
+}
+
+fn open_deep(
+    cx: &mut TestAppContext,
+    width: f32,
+) -> (Entity<Workspace>, Entity<Explorer>, &mut VisualTestContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(DEEP, 3);
+    fs.insert_many(OTHER, 2);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), DEEP);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(DEEP));
+    set_tabs(cx, crate::settings::TabLayout::Horizontal);
+    cx.simulate_resize(size(px(width), px(650.)));
+    settle(cx);
+    (ws, view, cx)
+}
+
+/// The folder of #528's report (`D:\Transfer\Programs\Word\Macros`), five levels deep.
+const ISSUE: &str = r"C:\Transfer\Programs\Word\Macros";
+/// A shallow folder holding the same files as [`ISSUE`], so the pane row has the same to show.
+const SHALLOW: &str = r"C:\shallow";
+
+/// Like [`open_deep`], on [`ISSUE`], with [`SHALLOW`] and [`OTHER`] beside it.
+fn open_pair(
+    cx: &mut TestAppContext,
+    width: f32,
+) -> (Entity<Workspace>, Entity<Explorer>, &mut VisualTestContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(ISSUE, 3);
+    fs.insert_many(SHALLOW, 3);
+    fs.insert_many(OTHER, 2);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), ISSUE);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(ISSUE));
+    set_tabs(cx, crate::settings::TabLayout::Horizontal);
+    cx.simulate_resize(size(px(width), px(650.)));
+    settle(cx);
+    (ws, view, cx)
+}
+
+/// Shows `path` in `view`, loaded and drawn.
+fn go(cx: &mut VisualTestContext, view: &Entity<Explorer>, path: &str) {
+    view.update(cx, |e, cx| {
+        e.navigate(PathBuf::from(path), NavKind::New, cx);
+    });
+    wait_until(cx, view, path, loaded(path));
+    settle(cx);
+}
+
+/// What the pane row draws besides the path, by debug selector, and the path bar's width: at a
+/// given width the same in every folder (#528).
+fn row_drawn(cx: &mut VisualTestContext) -> (Vec<&'static str>, Pixels) {
+    const PIECES: [&str; 10] = [
+        "sel-open",
+        "sel-rename",
+        "sel-cut",
+        "sel-copy",
+        "sel-delete",
+        "sel-more",
+        "sort-options",
+        "view-switcher",
+        "view-options",
+        "row-more",
+    ];
+    let drawn = PIECES
+        .into_iter()
+        .filter(|id| cx.debug_bounds(id).is_some())
+        .collect();
+    (drawn, bounds(cx, "path-bar").size.width)
+}
+
+/// Splits the tab; the right pane shows [`OTHER`].
+fn split(
+    ws: &Entity<Workspace>,
+    left: &Entity<Explorer>,
+    cx: &mut VisualTestContext,
+) -> Entity<Explorer> {
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    cx.run_until_parked();
+    let right = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    right.update(cx, |e, cx| {
+        e.navigate(PathBuf::from(OTHER), NavKind::New, cx);
+    });
+    wait_until(cx, &right, "right pane", loaded(OTHER));
+    settle(cx);
+    right
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} drawn"))
+}
+
+fn near(a: Pixels, b: Pixels, within: f32) -> bool {
+    (a - b).abs() <= px(within)
+}
+
+/// Whether `view`'s search box has keyboard focus.
+fn searching(cx: &mut VisualTestContext, view: &Entity<Explorer>) -> bool {
+    cx.update(|window, cx| {
+        view.read(cx)
+            .path_input_for_test()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    })
+}
+
+fn press(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    settle(cx);
+}
+
+const LONG_QUERY: &str = "quarterly budget review summary for the acme corporation account \
+     with every attachment, draft and note from this year, and then some more words";
+
+#[gpui::test]
+fn the_address_bar_is_the_only_input_in_the_toolbar(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1600.);
+    let title = bounds(cx, "title-row");
+    let row = bounds(cx, "pane-row");
+    let paper = bounds(cx, "paper");
+    let path = bounds(cx, "path-bar");
+    assert!(cx.debug_bounds("filter-box").is_none());
+    assert!(row.top() >= title.bottom());
+    assert!(path.top() >= row.top() && path.bottom() <= row.bottom());
+    assert!(row.bottom() <= paper.top());
+    assert_eq!(bounds(cx, "tab-strip-tabs").left(), paper.left());
+    assert_eq!(
+        bounds(cx, "sidebar-toggle").center().x,
+        theme::rail_w() / 2.
+    );
+}
+
+#[gpui::test]
+fn long_search_text_keeps_its_toolbar_width(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1000.);
+    super::search::use_current_folder_by_default(cx);
+    let original = bounds(cx, "path-bar");
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input(&LONG_QUERY.repeat(2));
+    settle(cx);
+    assert!(view.update(cx, |v, _| v.editing_query().len()) > 200);
+    assert_eq!(bounds(cx, "path-bar"), original);
+}
+
+#[gpui::test]
+fn splitting_the_tab_does_not_move_the_title_row(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    let title = bounds(cx, "title-row");
+    let original = bounds(cx, "path-bar");
+    split(&ws, &left, cx);
+    assert_eq!(bounds(cx, "title-row"), title);
+    assert!(bounds(cx, "path-bar").size.width < original.size.width);
+}
+
+#[gpui::test]
+fn split_toolbars_align_and_keep_the_three_controls_on_the_right(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    let _right = split(&ws, &left, cx);
+    let mut reference = None;
+    for layout in [
+        crate::settings::TabLayout::Horizontal,
+        crate::settings::TabLayout::Vertical,
+    ] {
+        set_tabs(cx, layout);
+        let left = bounds(cx, "left-pane-toolbar");
+        let right = bounds(cx, "right-pane-toolbar");
+        assert_eq!(left.top(), right.top());
+        assert!(left.top() >= bounds(cx, "title-row").bottom());
+        if let Some(height) = reference {
+            assert_eq!(height, right.size.height);
+        }
+        reference = Some(right.size.height);
+        for button in ["toggle-preview", "toggle-split-off", "toggle-compare"] {
+            let x = bounds(cx, button).center().x;
+            assert!(x > right.left() && x < right.right(), "{layout:?} {button}");
+        }
+    }
+}
+
+#[gpui::test]
+fn entering_split_never_draws_an_exit_preview_on_the_left(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1750.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.preview_pane = true, cx));
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("preview-pane").is_some());
+    crate::motion::force_for_test(true);
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    settle(cx);
+    assert!(cx.debug_bounds("preview-pane").is_none());
+    let preview = bounds(cx, "shared-preview");
+    assert!(preview.left() > bounds(cx, "right-pane-toolbar").left());
+    cx.executor().advance_clock(Duration::from_millis(85));
+    settle(cx);
+    assert!(cx.debug_bounds("preview-pane").is_none());
+    assert!(cx.debug_bounds("shared-preview").is_some());
+    crate::motion::force_for_test(false);
+    assert_eq!(ws.update(cx, |ws, _| ws.pane_views().len()), 2);
+}
+
+#[gpui::test]
+fn narrow_split_keeps_preview_and_right_toolbar_navigation(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 920.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    let _right = split(&ws, &left, cx);
+    let toolbar = bounds(cx, "right-pane-toolbar");
+    let at = bounds(cx, "toggle-preview").center();
+    if settings(cx).preview_pane {
+        press(cx, at);
+        settle(cx);
+    }
+    let at = bounds(cx, "toggle-preview").center();
+    press(cx, at);
+    settle(cx);
+    let preview = bounds(cx, "shared-preview");
+    assert!(preview.size.width > px(0.));
+    assert!(preview.left() > toolbar.left());
+    assert!(preview.top() >= toolbar.bottom());
+    screen::connect(cx);
+    let screen = screen::Screen::read(cx);
+    let ids = |needle: &str| {
+        screen
+            .with_role("Button")
+            .filter(|node| {
+                node.json()["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains(needle))
+            })
+            .count()
+    };
+    assert_eq!(ids("\"back\""), 2);
+    assert_eq!(ids("\"refresh\""), 2);
+}
+
+#[gpui::test]
+fn vertical_split_title_width_changes_in_both_directions(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    let title = "vertical-tab-0-pane-0";
+    let single = bounds(cx, title).size.width;
+    crate::motion::force_for_test(true);
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    settle(cx);
+    let step = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        settle(cx);
+        bounds(cx, title).size.width
+    };
+    let midway = step(cx, 65);
+    let half = step(cx, 150);
+    assert!(
+        half < midway && midway < single,
+        "{half:?} {midway:?} {single:?}"
+    );
+    let right = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    settle(cx);
+    // Closing the left side contracts its ghost and expands the surviving right title.
+    assert!(step(cx, 65) < half);
+    assert_eq!(step(cx, 150), single);
+    assert!(cx.debug_bounds("vertical-tab-0-pane-1").is_none());
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn omnibox_commits_keywords_and_keeps_path_navigation(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+
+    settle(cx);
+    assert!(cx.debug_bounds("filter-box").is_none());
+
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("example");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(view.update(cx, |view, _| view.query.clone()), "example");
+
+    cx.dispatch_action(FocusPathBar);
+    cx.simulate_input(OTHER);
+    cx.executor().advance_clock(Duration::from_millis(160));
+    wait_until_app(cx, &view, "location validation", |view, cx| {
+        view.address_is_valid(cx)
+    });
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "location reached", loaded(OTHER));
+}
+
+#[gpui::test]
+fn search_shortcut_uses_the_recycle_bin_address(cx: &mut TestAppContext) {
+    let (ws, view, cx) = open_deep(cx, 1200.);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.show_taken_over(
+            iris_core::takeover::Target::RecycleBin,
+            Vec::new(),
+            window,
+            cx,
+        );
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("home-path-row").is_some());
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("monthly");
+    settle(cx);
+    assert_eq!(
+        view.update(cx, |view, _| view.editing_query().to_owned()),
+        "monthly"
+    );
+    assert!(cx.debug_bounds("home-path-row").is_some());
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(view.update(cx, |view, _| view.query.clone()), "monthly");
+    assert!(cx.debug_bounds("home-path-row").is_none());
+}
+
+#[gpui::test]
+fn each_pane_keeps_its_own_filter(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    super::search::use_current_folder_by_default(cx);
+    let right = split(&ws, &left, cx);
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    settle(cx);
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("qu");
+    settle(cx);
+    assert!(searching(cx, &left));
+
+    // The right pane becomes active: the search box is its own, empty one.
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 1);
+    assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
+    assert!(right.update(cx, |v, _| v.query.is_empty()));
+    cx.dispatch_action(FocusFilter);
+    settle(cx);
+    assert!(searching(cx, &right), "Ctrl+F searches the active pane");
+    cx.simulate_input("x");
+    settle(cx);
+    assert_eq!(right.update(cx, |v, _| v.query.clone()), "x");
+    assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
+
+    // Escape clears only the right pane's filter.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(right.update(cx, |v, _| v.query.is_empty()));
+    assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
+
+    // The left pane's tag: activates it and puts its query back in the search box.
+    assert!(
+        cx.debug_bounds("filter-chip").is_none(),
+        "no chip in the pane row"
+    );
+    let tag = bounds(cx, "path-filter-tag").center();
+    press(cx, tag);
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 0);
+    assert!(searching(cx, &left));
+    assert!(
+        cx.debug_bounds("path-filter-tag").is_none(),
+        "the active pane's query is the box's"
+    );
+
+    // × on the tag (the left pane inactive again) clears that pane's filter.
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    settle(cx);
+    let clear = bounds(cx, "path-filter-tag-clear").center();
+    press(cx, clear);
+    assert!(left.update(cx, |v, _| v.query.is_empty()));
+    assert!(cx.debug_bounds("path-filter-tag").is_none());
+}
+
+#[gpui::test]
+fn the_searched_pane_is_outlined_while_typing(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1600.);
+    assert!(cx.debug_bounds("search-target").is_none());
+    cx.dispatch_action(FocusFilter);
+    settle(cx);
+    let outline = bounds(cx, "search-target");
+    assert!(outline.top() >= bounds(cx, "title-row").bottom());
+    view.update_in(cx, Explorer::cancel_path_edit);
+    settle(cx);
+    assert!(cx.debug_bounds("search-target").is_none());
+}
+
+/// A click in the preview pane leaves the search box, as one in the list does.
+#[gpui::test]
+fn a_click_in_the_preview_pane_leaves_the_search_box(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1600.);
+    view.update(cx, |v, cx| {
+        v.display.preview_pane = true;
+        cx.notify();
+    });
+    settle(cx);
+    cx.dispatch_action(FocusFilter);
+    settle(cx);
+    assert!(searching(cx, &view));
+    let preview = bounds(cx, "preview-pane").center();
+    press(cx, preview);
+    assert!(!searching(cx, &view));
+}
+
+/// A press anywhere outside the path input ends editing, also on parts that don't take focus:
+/// the column headers, the title row, the search box.
+#[gpui::test]
+fn a_press_outside_the_path_input_ends_editing(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    let editing = super::path_bar::editing_path;
+    for target in ["headers", "title", "search"] {
+        cx.dispatch_action(FocusPathBar);
+        settle(cx);
+        assert!(editing(cx), "editing before pressing the {target}");
+        let path = bounds(cx, "path-bar");
+        let at = match target {
+            "headers" => point(path.left() + px(40.), path.bottom() + px(25.)),
+            "title" => bounds(cx, "title-row").origin + point(px(4.), px(24.)),
+            _ => bounds(cx, "back").center(),
+        };
+        press(cx, at);
+        assert!(!editing(cx), "a press on the {target} ends editing");
+    }
+    // A press inside the input keeps editing.
+    cx.dispatch_action(FocusPathBar);
+    settle(cx);
+    let input = bounds(cx, "path-bar").center();
+    press(cx, input);
+    assert!(editing(cx));
+}
+
+/// The search box says what the pane is filtered by: the pane row carries no chip or other
+/// description of the query, so the path bar keeps its room.
+#[gpui::test]
+fn the_pane_row_has_no_query_description(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1000.);
+    super::search::use_current_folder_by_default(cx);
+    let before = bounds(cx, "path-bar").size.width;
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("file");
+    settle(cx);
+    let parts = view.update(cx, |v, cx| v.info_parts(cx));
+    assert!(
+        parts.iter().all(|p| !p.contains("file")),
+        "no description of the query: {parts:?}"
+    );
+    view.update_in(cx, Explorer::cancel_path_edit);
+    settle(cx);
+    assert!(cx.debug_bounds("filter-chip").is_none());
+    assert!(
+        cx.debug_bounds("path-filter-tag").is_none(),
+        "unsplit: the box says it"
+    );
+    let after = bounds(cx, "path-bar").size.width;
+    assert!(
+        near(after, before, 1.),
+        "the path bar keeps its room: {before:?} -> {after:?}"
+    );
+}
+
+#[gpui::test]
+fn omnibox_keeps_search_conditions_editable(cx: &mut TestAppContext) {
+    use iris_core::index_query::Facet;
+    let (_ws, view, cx) = open_deep(cx, 960.);
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("quarterly");
+    view.update_in(cx, |v, window, cx| {
+        v.set_facet(Facet::Type, Some("type:image"), window, cx);
+    });
+    settle(cx);
+    let input = view.update(cx, |v, _| v.path_input_for_test());
+    assert_eq!(
+        input.read_with(cx, |i, _| i.text().to_owned()),
+        "quarterly type:image"
+    );
+    assert!(cx.debug_bounds("address-submit-search").is_some());
+    assert!(view.update(cx, |v, _| v.query.is_empty()));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        view.update(cx, |v, _| v.query.clone()),
+        "quarterly type:image"
+    );
+}
+
+/// Split view: only the active pane has the accent edge, as a thin outline over the paper (never
+/// a shadow, which tints the translucent paper through).
+#[gpui::test]
+fn the_active_pane_has_a_thin_outline_not_a_tint(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    assert!(cx.debug_bounds("active-pane-outline").is_none(), "unsplit");
+    split(&ws, &left, cx);
+    let outline = bounds(cx, "active-pane-outline");
+    assert!(outline.size.width < px(1600.) / 2.);
+    assert!(outline.top() >= bounds(cx, "title-row").bottom());
+    // Unsplit again: the one pane left is no longer marked.
+    let right = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    cx.run_until_parked();
+    settle(cx);
+    assert!(cx.debug_bounds("active-pane-outline").is_none());
+}
+
+/// #646: the path bar is a field at rest in each pane of a split tab, with the search box's
+/// resting fill and no line. Editing it gives the search box's focused fill and line at the same
+/// place and height, and leaves the other pane's at rest.
+#[gpui::test]
+fn the_path_bar_is_a_field_in_each_pane(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    let right = split(&ws, &left, cx);
+    let resting = crate::components::search_field(false, false);
+    assert!(resting.0.a > 0., "the resting field has a fill");
+    let field = |cx: &mut VisualTestContext, view: &Entity<Explorer>| {
+        view.update(cx, |v, _| {
+            (v.path_bar_bounds_for_test(), v.path_field_for_test())
+        })
+    };
+    let (left_bar, left_field) = field(cx, &left);
+    let (right_bar, right_field) = field(cx, &right);
+    assert!(
+        left_bar.size.width > px(0.) && right_bar.size.width > px(0.),
+        "each pane draws its bar: {left_bar:?}, {right_bar:?}"
+    );
+    assert!(
+        left_bar.right() <= right_bar.left(),
+        "two bars, side by side: {left_bar:?}, {right_bar:?}"
+    );
+    assert_eq!(left_field, resting, "left pane at rest");
+    assert_eq!(right_field, resting, "right pane at rest");
+
+    right.update_in(cx, |v, window, cx| {
+        v.focus_path_bar(&crate::explorer::FocusPathBar, window, cx);
+    });
+    settle(cx);
+    // A bar is edited; the right pane's, as its field drawn below says.
+    assert!(super::path_bar::editing_path(cx));
+    let (editing_bar, editing_field) = field(cx, &right);
+    assert_eq!(
+        editing_field,
+        crate::components::search_field(true, false),
+        "editing: the search box's focused look"
+    );
+    assert_ne!(editing_field, resting, "editing reads apart from rest");
+    assert_eq!(
+        (editing_bar.origin, editing_bar.size.height),
+        (right_bar.origin, right_bar.size.height),
+        "the bar doesn't move or change height while edited"
+    );
+    assert_eq!(field(cx, &left).1, resting, "the other pane stays at rest");
+}
+
+/// A click in the split tab's shared preview leaves the search box too.
+#[gpui::test]
+fn a_click_in_the_shared_preview_leaves_the_search_box(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1700.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.preview_pane = true, cx));
+    });
+    let right = split(&ws, &left, cx);
+    settle(cx);
+    assert!(
+        ws.update(cx, |ws, _| ws.shared_preview_for_test())
+            .is_some()
+    );
+    cx.dispatch_action(FocusFilter);
+    settle(cx);
+    let active = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert_eq!(active, right);
+    assert!(searching(cx, &active));
+    let preview = bounds(cx, "shared-preview").center();
+    press(cx, preview);
+    assert!(!searching(cx, &active));
+}
+
+#[gpui::test]
+fn a_narrow_window_keeps_everything_in_reach(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 800.);
+    let title = bounds(cx, "title-row");
+    let search = bounds(cx, "path-bar");
+    let caption = bounds(cx, "caption-lead");
+    assert!(search.size.width >= px(112.), "{search:?}");
+    assert!(search.top() >= title.bottom());
+    assert!(caption.right() + theme::h_ctl() * 3. <= px(800.));
+    assert!(bounds(cx, "path-bar").size.width >= px(150.));
+}
+
+/// With items selected the pane row shows their actions; the path bar keeps its room. The item
+/// count isn't in the row but in the status row under the list (#528).
+#[gpui::test]
+fn the_selection_actions_share_the_pane_row(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1600.);
+    let status = bounds(cx, "status-row");
+    assert!(
+        status.top() >= bounds(cx, "pane-row").bottom(),
+        "the item count is under the list, not in the row: {status:?}"
+    );
+    // Narrow enough for the selection to give way.
+    cx.simulate_resize(size(px(1000.), px(650.)));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    settle(cx);
+    assert_eq!(view.update(cx, |v, _| v.selection.len()), 3);
+    let row = bounds(cx, "pane-row");
+    let actions = bounds(cx, "selection-actions");
+    assert!(actions.top() >= row.top() && actions.bottom() <= row.bottom());
+    // At this width the buttons used to squeeze the path bar down to its 160 px minimum (#388).
+    assert!(bounds(cx, "path-bar").size.width >= path_keep() - px(0.5));
+    assert!(bounds(cx, "path-bar").right() <= actions.left());
+}
+
+/// Narrowest the selection's buttons let the path bar get before they fold into "⋯": the width
+/// below which it keeps only the current folder (`explorer/top_bar.rs` `path_compact_below`).
+fn path_keep() -> Pixels {
+    theme::scaled_px(200.)
+}
+
+/// #388: the selection's buttons fold into "⋯" before they squeeze the path bar, at whatever
+/// width: with any of them in the row the path bar keeps [`path_keep`] and the current folder,
+/// and the full fold leaves the path bar as wide as with nothing selected, give or take the "⋯".
+#[gpui::test]
+fn the_selection_never_squeezes_the_path_bar(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    // `crumb`: the current folder's breadcrumb.
+    let check =
+        |cx: &mut VisualTestContext, view: &Entity<Explorer>, crumb: &'static str, at: String| {
+            select(cx, view, false);
+            let before = bounds(cx, "path-bar").size.width;
+            select(cx, view, true);
+            let path = bounds(cx, "path-bar");
+            let actions = bounds(cx, "selection-actions");
+            let folded = folded(cx);
+            let at = format!("{at}, folded {folded}: {path:?} {actions:?}");
+            assert!(path.right() <= actions.left() + px(0.5), "{at}");
+            if folded {
+                assert!(
+                    path.size.width + actions.size.width + theme::s_4() >= before - px(0.5),
+                    "the fold takes only its own room: {at}, before {before:?}"
+                );
+            } else {
+                assert!(path.size.width >= path_keep() - px(0.5), "{at}");
+            }
+            let current = bounds(cx, crumb);
+            assert!(
+                current.size.width > px(0.) && current.right() <= path.right() + px(0.5),
+                "the current folder is drawn: {at}"
+            );
+        };
+    for width in [1600., 1300., 1150., 1000., 900.] {
+        cx.simulate_resize(size(px(width), px(650.)));
+        settle(cx);
+        // C: › top1 › projects › clients › acme › reports
+        check(cx, &left, "crumb-5", format!("{width} px"));
+    }
+    // Split view: the right pane (on OTHER, drawn last) gets Copy to/Move to the other side.
+    cx.simulate_resize(size(px(1600.), px(650.)));
+    settle(cx);
+    // Only the right pane holds a selection, so the buttons found are its own.
+    select(cx, &left, false);
+    let right = split(&ws, &left, cx);
+    for width in [2400., 2000., 1800., 1600., 1400.] {
+        cx.simulate_resize(size(px(width), px(650.)));
+        settle(cx);
+        assert!(
+            bounds(cx, "path-bar").left() > px(width / 2.),
+            "the right pane's path bar is the one measured"
+        );
+        // C: › other
+        check(cx, &right, "crumb-1", format!("{width} px, split"));
+    }
+}
+
+/// Selects all of `view`'s items, or none.
+fn select(cx: &mut VisualTestContext, view: &Entity<Explorer>, all: bool) {
+    view.update(cx, |v, cx| {
+        v.selection.clear();
+        if all && let Some(entries) = v.view() {
+            v.selection.select_all(&entries);
+        }
+        cx.notify();
+    });
+    settle(cx);
+}
+
+/// Every button in "⋯": only "⋯" is drawn (Delete is the last to go).
+fn folded(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("sel-more").is_some() && cx.debug_bounds("sel-delete").is_none()
+}
+
+/// Selects `view`'s first item alone.
+fn select_one(cx: &mut VisualTestContext, view: &Entity<Explorer>) {
+    view.update(cx, |v, cx| {
+        v.selection.clear();
+        if let Some(entry) = v.view().and_then(|entries| entries.first().cloned()) {
+            v.selection.select_name(entry.name);
+        }
+        cx.notify();
+    });
+    settle(cx);
+    assert_eq!(view.update(cx, |v, _| v.selection.len()), 1);
+}
+
+/// One item's buttons, in the order they move into "⋯".
+const ONE_ITEM_BUTTONS: [&str; 5] = [
+    "sel-open",
+    "sel-rename",
+    "sel-cut",
+    "sel-copy",
+    "sel-delete",
+];
+
+/// #388, #474, #528: with one item selected (one more button, Rename) and the preview pane open,
+/// the row gives way in steps as the window narrows: the view switcher, then Sort into "⋯", then
+/// the buttons move into "⋯" one at a time (the least used first, Delete last). The width
+/// decides, not the folder: a five-level folder and a shallow one with the same files draw the
+/// same row at every width, the path bar keeping its share while any button is drawn and the deep
+/// path collapsing levels inside it.
+#[gpui::test]
+fn the_buttons_fold_by_the_width_alone(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_pair(cx, 2200.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.preview_pane = true, cx));
+    });
+    let levels = iris_core::path::breadcrumbs(std::path::Path::new(ISSUE)).len();
+    // Everything drawn; some buttons in "⋯"; only "⋯".
+    let mut seen = [false; 3];
+    let mut collapsed = false;
+    // Steps smaller than the room any stage spans.
+    for width in (500..=2200_u16).rev().step_by(20) {
+        cx.simulate_resize(size(px(f32::from(width)), px(650.)));
+        settle(cx);
+        go(cx, &view, SHALLOW);
+        select_one(cx, &view);
+        let shallow = row_drawn(cx);
+        go(cx, &view, ISSUE);
+        select_one(cx, &view);
+        let deep = row_drawn(cx);
+        let drawn = ONE_ITEM_BUTTONS.map(|id| cx.debug_bounds(id).is_some());
+        let more = cx.debug_bounds("sel-more").is_some();
+        let sort = cx.debug_bounds("sort-options").is_some();
+        let switcher = cx.debug_bounds("view-switcher").is_some();
+        let shown = super::path_bar::crumbs(cx).len();
+        let share = view.update(cx, |v, _| v.path_bar_share_for_test());
+        let row = view.update(cx, |v, _| v.row_debug_for_test());
+        let at = format!(
+            "{width} px: {drawn:?}, ⋯ {more}, sort {sort}, switcher {switcher}, \
+             {shown} of {levels}, share {share:?}; {row}"
+        );
+        assert_eq!(deep.0, shallow.0, "the same row in either folder: {at}");
+        assert!(
+            near(deep.1, shallow.1, 0.5),
+            "the same path bar in either folder, {:?} and {:?}: {at}",
+            deep.1,
+            shallow.1
+        );
+        // The least used go first: a button in "⋯" never has a less used one still drawn.
+        assert!(drawn.windows(2).all(|w| !w[0] || w[1]), "{at}");
+        assert!(switcher, "the layout button stays visible: {at}");
+        assert_eq!(
+            more,
+            drawn.contains(&false) || !sort,
+            "⋯ holds what isn't drawn: {at}"
+        );
+        assert!(
+            !drawn.contains(&false) || !sort,
+            "the view tools go before any button: {at}"
+        );
+        if drawn.contains(&true) {
+            assert!(
+                deep.1 >= share - px(0.5),
+                "the path bar keeps its share beside the buttons: {at}"
+            );
+        }
+        collapsed |= shown < levels;
+        if !more {
+            seen[0] = true;
+        } else if drawn.contains(&false) && drawn[4] {
+            seen[1] = true;
+        } else if !drawn[4] {
+            seen[2] = true;
+        }
+    }
+    assert_eq!(seen, [true; 3], "every stage at some width");
+    assert!(
+        collapsed,
+        "the deep path collapsed levels in its box on the way"
+    );
+}
+
+/// #528, as reported: in a window about 960 px wide, one file selected in a five-level folder
+/// (`D:\Transfer\Programs\Word\Macros`) left only "● 1 ⋯" beside the whole path, every button in
+/// "⋯", and with nothing selected the path collapsed anyway. Now the path bar keeps its share of
+/// the pane and the buttons there is room for beside it show, as in a shallow folder.
+#[gpui::test]
+fn a_medium_window_keeps_the_buttons_in_a_deep_folder(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_pair(cx, 1080.);
+    select_one(cx, &view);
+    let deep = row_drawn(cx);
+    assert!(
+        cx.debug_bounds("sel-delete").is_some() || cx.debug_bounds("sel-more").is_some(),
+        "file actions remain reachable beside the path: {deep:?}"
+    );
+    let path = bounds(cx, "path-bar");
+    let actions = bounds(cx, "selection-actions");
+    assert!(
+        path.right() <= actions.left() + px(0.5),
+        "{path:?} {actions:?}"
+    );
+    assert!(path.size.width >= px(160.), "{path:?}");
+    // Drawn whole, not cut off by the row.
+    if let Some(delete) = cx.debug_bounds("sel-delete") {
+        assert!(
+            delete.right() <= actions.right() + px(0.5),
+            "{delete:?} {actions:?}"
+        );
+    }
+    go(cx, &view, SHALLOW);
+    select_one(cx, &view);
+    assert_eq!(row_drawn(cx).0, deep.0, "the same row in a shallow folder");
+}
+
+/// #474: with nothing selected, the view tools give way as the window narrows, the view switcher
+/// first (to the view options button alone), then Sort into a "⋯" of its own.
+#[gpui::test]
+fn the_view_tools_fold_in_order(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1600.);
+    for width in [1600., 900., 660.] {
+        cx.simulate_resize(size(px(width), px(650.)));
+        settle(cx);
+        assert!(cx.debug_bounds("view-cycle").is_some());
+        assert!(cx.debug_bounds("view-options").is_some());
+        let sort = cx.debug_bounds("sort-options").is_some();
+        let more = cx.debug_bounds("row-more").is_some();
+        assert!(sort || more);
+    }
+}
+
+#[gpui::test]
+fn the_main_layout_button_cycles_and_the_arrow_opens_options(cx: &mut TestAppContext) {
+    use crate::explorer::ViewMode;
+    let (_ws, view, cx) = open_deep(cx, 1400.);
+    for mode in [ViewMode::Icons, ViewMode::Columns, ViewMode::Details] {
+        let at = bounds(cx, "view-cycle").center();
+        press(cx, at);
+        assert_eq!(view.update(cx, |view, _| view.view_mode), mode);
+    }
+    let arrow = bounds(cx, "view-options").center();
+    press(cx, arrow);
+    assert!(cx.debug_bounds("vo-details").is_some());
+}
+
+/// #474: Sort folded into "⋯" is in its menu, with the current column and direction checked,
+/// and in reach from the keyboard: F6 to the pane row, the arrows to "⋯", Enter.
+#[gpui::test]
+fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 2000.);
+    let mut found = None;
+    for width in (400..=2000_u16).rev().step_by(20) {
+        cx.simulate_resize(size(px(f32::from(width)), px(650.)));
+        settle(cx);
+        if cx.debug_bounds("row-more").is_some() {
+            found = Some(width);
+            break;
+        }
+    }
+    found.expect("a width with Sort in ⋯");
+    view.update_in(cx, Explorer::focus_toolbar);
+    settle(cx);
+    for _ in 0..20 {
+        if keyboard_on(cx, "row-more") {
+            break;
+        }
+        cx.simulate_keystrokes("right");
+        settle(cx);
+    }
+    assert!(keyboard_on(cx, "row-more"));
+    // GPUI presses the focused control on the release of Enter.
+    cx.simulate_keystrokes("enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+            cx,
+        );
+    });
+    settle(cx);
+    let labels = view
+        .update(cx, |v, _| {
+            v.context_menu
+                .open
+                .as_ref()
+                .map(crate::explorer::ContextMenuForTest::labels)
+        })
+        .expect("Enter on ⋯ opens the folder's menu");
+    let sort_by = format!("{} ›", t!("settings.sort_by"));
+    assert!(labels.contains(&sort_by), "{labels:?}");
+}
+
+/// #474, #528: each pane of a split tab folds its own row, by its own width: the left pane
+/// going from a five-level folder to a shallow one with the same files changes neither pane's
+/// row, at any width.
+#[gpui::test]
+fn each_pane_folds_its_own_row(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_pair(cx, 2400.);
+    let right = split(&ws, &left, cx);
+    let rows = |cx: &mut VisualTestContext| {
+        let left = left.update(cx, |v, _| format!("{:?}", v.row_fold));
+        let right = right.update(cx, |v, _| format!("{:?}", v.row_fold));
+        (left, right)
+    };
+    let mut folded = false;
+    for width in (800..=2400_u16).rev().step_by(40) {
+        cx.simulate_resize(size(px(f32::from(width)), px(650.)));
+        settle(cx);
+        let deep = rows(cx);
+        go(cx, &left, SHALLOW);
+        let shallow = rows(cx);
+        assert_eq!(deep, shallow, "{width} px: the same rows in either folder");
+        folded |= left.update(cx, |v, _| v.row_fold.sort_in_more());
+        go(cx, &left, ISSUE);
+    }
+    assert!(folded, "the left pane folded Sort on the way");
+}
+
+/// Narrows the window until the right pane of a split tab folds synchronized browsing and
+/// compare into "⋯", checking on the way that Sort went first. Returns the width.
+fn fold_the_right_toggles(cx: &mut VisualTestContext, right: &Entity<Explorer>) -> u16 {
+    let state =
+        |cx: &mut VisualTestContext| right.update(cx, |v, _| (v.row_fold, v.row_debug_for_test()));
+    let mut found = None;
+    for width in (600..=1800_u16).rev().step_by(10) {
+        cx.simulate_resize(size(px(f32::from(width)), px(650.)));
+        settle(cx);
+        let (fold, row) = state(cx);
+        let at = format!("{width} px: {fold:?}; {row}");
+        assert!(
+            !fold.toggles_in_more() || fold.sort_in_more(),
+            "Sort goes first: {at}"
+        );
+        if fold.toggles_in_more() {
+            found = Some(width);
+            break;
+        }
+    }
+    found.expect("a width where the right pane folds its toggles")
+}
+
+/// #474: the dual pane toggles folded into "⋯" take access keys like every other row: N for
+/// synchronized browsing and M for compare in English, written after the text in Chinese, and
+/// the key toggles them.
+#[gpui::test]
+fn the_folded_toggles_take_access_keys(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1800.);
+    let right = split(&ws, &left, cx);
+    let width = fold_the_right_toggles(cx, &right) - 60;
+    // Further in, so the Chinese texts' widths can't bring the toggles back out.
+    cx.simulate_resize(size(px(f32::from(width)), px(650.)));
+    settle(cx);
+    let menu = |cx: &mut VisualTestContext| {
+        press_row_more(cx);
+        let sync = t!("compare.sync_tip").into_owned();
+        let compare = t!("compare.compare_tip").into_owned();
+        right
+            .update(cx, |v, _| {
+                v.context_menu
+                    .open
+                    .as_ref()
+                    .map(|m| (m.key_of(&sync), m.key_of(&compare)))
+            })
+            .expect("⋯ opens the folder's menu")
+    };
+
+    rust_i18n::set_locale("en");
+    let (sync, compare) = menu(cx);
+    assert_eq!(
+        sync,
+        Some(('N', t!("compare.sync_tip").into_owned())),
+        "{width} px"
+    );
+    assert_eq!(compare, Some(('M', t!("compare.compare_tip").into_owned())));
+    cx.simulate_keystrokes("n");
+    settle(cx);
+    assert!(
+        right.update(cx, |v, _| v.context_menu.open.is_none()),
+        "N runs it"
+    );
+    assert!(right.update(cx, |v, _| v.pane.synced), "synchronized");
+
+    rust_i18n::set_locale("zh-TW");
+    let (sync, compare) = menu(cx);
+    assert_eq!(sync, Some(('N', "同步瀏覽(N)".to_owned())));
+    assert_eq!(compare, Some(('M', "比較資料夾(M)".to_owned())));
+    cx.simulate_keystrokes("m");
+    settle(cx);
+    rust_i18n::set_locale("en");
+    assert!(
+        right.update(cx, |v, _| v.context_menu.open.is_none()),
+        "M runs it"
+    );
+    assert!(right.update(cx, |v, _| v.pane.comparing), "comparing");
+}
+
+/// #474: in a split tab, the right pane folds Sort, then synchronized browsing and compare into
+/// "⋯". The menu shows them checked while on, and they toggle as the
+/// buttons do.
+#[gpui::test]
+fn the_dual_pane_toggles_fold_into_the_menu(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1800.);
+    let right = split(&ws, &left, cx);
+    let width = fold_the_right_toggles(cx, &right);
+    assert!(
+        cx.debug_bounds("row-more").is_some(),
+        "{width} px: ⋯ holds them"
+    );
+    let sync = t!("compare.sync_tip").into_owned();
+    let compare = t!("compare.compare_tip").into_owned();
+    let menu = |cx: &mut VisualTestContext| {
+        press_row_more(cx);
+        right
+            .update(cx, |v, _| {
+                v.context_menu
+                    .open
+                    .as_ref()
+                    .map(|m| (m.labels(), m.checked_labels()))
+            })
+            .expect("⋯ opens the folder's menu")
+    };
+    let (labels, checked) = menu(cx);
+    assert!(
+        labels.contains(&sync) && labels.contains(&compare),
+        "{labels:?}"
+    );
+    assert!(!checked.contains(&sync), "off: {checked:?}");
+    // Enter on synchronized browsing turns it on, as its button does, and closes the menu.
+    super::popup_menus::highlight_row(cx, &sync);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(
+        right.update(cx, |v, _| v.context_menu.open.is_none()),
+        "the menu closes"
+    );
+    assert!(right.update(cx, |v, _| v.pane.synced), "synchronized");
+    let (_, checked) = menu(cx);
+    assert!(checked.contains(&sync), "on: {checked:?}");
+}
+
+/// #538: while the window narrows a frame at a time (as a resize does, or the preview pane sliding
+/// in), the path bar's levels fold into "…" and the drive stays whole in every frame. The levels
+/// are decided from the bar's width on the frame before, so they come out a little over; the
+/// middle levels and the current folder take that, never the drive's short name.
+#[gpui::test]
+fn the_drive_stays_whole_while_the_path_folds(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1600.);
+    let drive = bounds(cx, "crumb-0").size.width;
+    let mut folded = false;
+    for width in (600..=1600_u16).rev().step_by(23) {
+        cx.simulate_resize(size(px(f32::from(width)), px(650.)));
+        // One frame per size, as an animation draws: no settling in between.
+        cx.run_until_parked();
+        if bounds(cx, "path-bar").size.width < px(260.) {
+            break;
+        }
+        let crumb = cx
+            .debug_bounds("crumb-0")
+            .unwrap_or_else(|| panic!("{width} px: the drive is drawn"));
+        assert!(
+            near(crumb.size.width, drive, 0.5),
+            "{width} px: the drive is {crumb:?}, whole {drive:?}"
+        );
+        folded |= cx.debug_bounds("crumb-more").is_some();
+    }
+    assert!(folded, "the path folded on the way");
+}
+
+/// Resizes the window and draws the way the platform does: a frame at the new size, then one
+/// for each next-frame request, and no other. [`settle`] refreshes on its own, which hid a row
+/// that asked for its second frame while drawing, where the request is dropped (#528).
+fn resize_like_the_platform(cx: &mut VisualTestContext, width: f32) {
+    cx.simulate_resize(size(px(width), px(650.)));
+    cx.run_until_parked();
+    for _ in 0..8 {
+        if cx.update(gpui::Window::simulate_next_frame) == 0 {
+            break;
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// What the pane row drew last: which of one item's buttons, "⋯", and whether the path bar
+/// collapsed levels into "…".
+fn row_state(cx: &mut VisualTestContext) -> ([bool; 5], bool, bool) {
+    let drawn = ONE_ITEM_BUTTONS.map(|id| cx.debug_bounds(id).is_some());
+    let more = cx.debug_bounds("sel-more").is_some();
+    let elided = cx.debug_bounds("crumb-more").is_some();
+    (drawn, more, elided)
+}
+
+/// #528: as the window narrows step by step, each step's row is laid out for its own width at
+/// once, not the width before: the path bar keeps its share while any selection button is
+/// drawn, and drawing more frames changes nothing. Before, the path bar and the selection were
+/// laid out a resize step behind.
+#[gpui::test]
+fn the_pane_row_keeps_up_with_a_resize(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1600.);
+    select_one(cx, &view);
+    for width in (600..=1600_u16).rev().step_by(25) {
+        resize_like_the_platform(cx, f32::from(width));
+        let now = row_state(cx);
+        let (drawn, ..) = now;
+        if drawn.contains(&true) {
+            let path = bounds(cx, "path-bar").size.width;
+            let share = view.update(cx, |v, _| v.path_bar_share_for_test());
+            assert!(
+                path >= share - px(0.5),
+                "{width} px: buttons {drawn:?} beside a path bar {path:?} short of {share:?}"
+            );
+        }
+        settle(cx);
+        assert_eq!(
+            row_state(cx),
+            now,
+            "{width} px: settled on the first frames"
+        );
+    }
+}
+
+/// #388, #528: the selection's buttons moved into "⋯" are still in reach from the keyboard: F6 to
+/// the pane row, the arrows to "⋯", Enter opens the menu with Cut, Copy, Rename and Delete.
+#[gpui::test]
+fn the_folded_selection_opens_from_the_keyboard(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1000.);
+    let view = split(&ws, &left, cx);
+    select(cx, &view, true);
+    assert!(
+        cx.debug_bounds("sel-more").is_some(),
+        "buttons in ⋯ at this width"
+    );
+    view.update_in(cx, Explorer::focus_toolbar);
+    settle(cx);
+    for _ in 0..20 {
+        if keyboard_on(cx, "sel-more") {
+            break;
+        }
+        cx.simulate_keystrokes("right");
+        settle(cx);
+    }
+    assert!(keyboard_on(cx, "sel-more"));
+    // GPUI presses the focused control on the release of Enter.
+    cx.simulate_keystrokes("enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+            cx,
+        );
+    });
+    settle(cx);
+    let labels = view
+        .update(cx, |v, _| {
+            v.context_menu
+                .open
+                .as_ref()
+                .map(crate::explorer::ContextMenuForTest::labels)
+        })
+        .expect("Enter on ⋯ opens the selection's menu");
+    let row = format!(
+        "[{} {} {} {}]",
+        t!("menu.cut"),
+        t!("menu.copy"),
+        t!("menu.rename"),
+        t!("menu.delete")
+    );
+    assert!(labels.contains(&row), "{labels:?}");
+}
+
+/// A split pane in a small window has no room for any of the selection's buttons: they all fold
+/// into "⋯", which opens the selection's menu, and the status row still says how many are
+/// selected. A wide pane keeps the buttons.
+#[gpui::test]
+fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext) {
+    // Wide enough for the deep path to show every level with the buttons and the view tools
+    // out.
+    let (ws, left, cx) = open_deep(cx, 2000.);
+    cx.simulate_keystrokes("ctrl-a");
+    settle(cx);
+    assert!(
+        cx.debug_bounds("sel-more").is_none(),
+        "a wide pane keeps its buttons"
+    );
+
+    cx.simulate_resize(size(px(1000.), px(650.)));
+    settle(cx);
+    let right = split(&ws, &left, cx);
+    cx.simulate_keystrokes("ctrl-a");
+    settle(cx);
+    assert!(
+        [&left, &right]
+            .into_iter()
+            .any(|v| v.update(cx, |v, _| !v.selection.is_empty())),
+        "a pane with a selection"
+    );
+    assert!(folded(cx), "folded");
+    let actions = bounds(cx, "selection-actions");
+    assert!(actions.size.width < px(100.), "only ⋯: {actions:?}");
+    // The status rows a screen reader finds, the left pane's first.
+    let rows = super::status_chip::status_rows(cx);
+    assert_eq!(rows.len(), 2, "a row per pane: {rows:?}");
+    for (view, text) in [&left, &right].into_iter().zip(&rows) {
+        let count = view.update(cx, |v, _| v.selection.len());
+        if count > 0 {
+            let selected =
+                t!("sel.count", count = iris_core::format::format_count(count)).into_owned();
+            assert!(
+                text.contains(&selected),
+                "the chip says {selected:?}: {text:?}"
+            );
+        }
+    }
+    // Both panes may hold a selection: whichever "⋯" is pressed opens its own pane's menu.
+    let menus = |cx: &mut VisualTestContext| {
+        [&left, &right]
+            .into_iter()
+            .filter(|v| v.update(cx, |v, _| v.context_menu.open.is_some()))
+            .count()
+    };
+    assert_eq!(menus(cx), 0);
+    let more = bounds(cx, "sel-more").center();
+    press(cx, more);
+    assert_eq!(menus(cx), 1, "⋯ opens the selection's menu");
+}
+
+/// #179: the Sort button sits in the pane row before the view switcher, and stays in split panes
+/// (where the switcher folds into the view options button), opening its own pane's flyout.
+#[gpui::test]
+fn the_sort_button_sits_before_the_view_switcher(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1860.);
+    let row = bounds(cx, "pane-row");
+    let sort = bounds(cx, "sort-options");
+    let options = bounds(cx, "view-options");
+    assert!(sort.top() >= row.top() && sort.bottom() <= row.bottom());
+    assert!(
+        sort.right() <= options.left(),
+        "{sort:?} before {options:?}"
+    );
+
+    let right = split(&ws, &left, cx);
+    let sort = bounds(cx, "sort-options");
+    press(cx, sort.center());
+    let open: Vec<bool> = [&left, &right]
+        .into_iter()
+        .map(|v| v.update(cx, |v, _| v.sort_options.is_open()))
+        .collect();
+    assert_eq!(
+        open.iter().filter(|o| **o).count(),
+        1,
+        "one pane's flyout: {open:?}"
+    );
+}
+
+/// Tabs on top, as in VS Code: the title row (search, window buttons) stays on top, as with tabs
+/// in the sidebar; the tab strip goes under it, over the panes.
+fn set_tabs(cx: &mut VisualTestContext, layout: crate::settings::TabLayout) {
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.tab_layout = layout, cx);
+        });
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn file_action_slots_do_not_shift_when_selection_changes(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1500.);
+    let before = bounds(cx, "path-bar").size.width;
+    for selected in [false, true] {
+        if selected {
+            view.update(cx, |view, cx| view.select_index(0, cx));
+            settle(cx);
+        }
+        for id in [
+            "new-folder",
+            "sel-copy",
+            "paste",
+            "sel-open",
+            "sel-rename",
+            "sel-delete",
+        ] {
+            assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+        }
+        assert_eq!(bounds(cx, "path-bar").size.width, before);
+    }
+}
+
+#[gpui::test]
+fn split_view_folds_file_action_buttons_into_more_menu(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1860.);
+    let right = split(&ws, &left, cx);
+    settle(cx);
+    for id in [
+        "new-folder",
+        "sel-copy",
+        "paste",
+        "sel-open",
+        "sel-rename",
+        "sel-delete",
+    ] {
+        assert!(
+            cx.debug_bounds(id).is_none(),
+            "split view should hide inline {id} button"
+        );
+    }
+    let more = bounds(cx, "toolbar-more").center();
+    press(cx, more);
+    let open = [&left, &right]
+        .into_iter()
+        .filter(|v| v.update(cx, |v, _| v.context_menu.open.is_some()))
+        .count();
+    assert_eq!(open, 1, "toolbar-more should open the folded actions menu");
+}
+
+fn wait_for_search_matches(cx: &mut VisualTestContext) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while cx.debug_bounds("search-match-0").is_none() {
+        settle(cx);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "draft results never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn live_search_preserves_the_folder_until_enter(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+    let first = view.update(cx, |view, _| {
+        Arc::clone(&view.model.as_ref().unwrap().entries[0].name)
+    });
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input(&first);
+    wait_for_search_matches(cx);
+    view.update(cx, |view, _| {
+        assert!(view.query.is_empty());
+        assert!(!view.search.mode);
+        assert!(view.search.results.is_none());
+    });
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(cx.debug_bounds("search-matches").is_none());
+    assert_eq!(
+        view.update(cx, |view, _| view.query.clone()),
+        first.as_ref()
+    );
+}
+
+#[gpui::test]
+fn search_dropdown_uses_quick_look_only_for_a_selected_file(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+    let file = view.update(cx, |view, _| {
+        Arc::clone(&view.model.as_ref().unwrap().entries[0].name)
+    });
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input(&file);
+    wait_for_search_matches(cx);
+    cx.simulate_keystrokes("space");
+    assert!(!view.update(cx, |view, _| view.quick_look.open));
+    cx.simulate_input("more");
+    assert_eq!(
+        view.update(cx, |view, _| view.editing_query().to_owned()),
+        format!("{file} more")
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(&file);
+    wait_for_search_matches(cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert!(!view.update(cx, |view, _| view.quick_look.open));
+    cx.simulate_keystrokes("space");
+    assert!(view.update(cx, |view, _| view.quick_look.open));
+    assert_eq!(
+        view.update(cx, |view, _| view.editing_query().to_owned()),
+        file.as_ref()
+    );
+    cx.simulate_keystrokes("space");
+    assert!(!view.update(cx, |view, _| view.quick_look.open));
+    cx.simulate_keystrokes("space escape");
+    assert!(!view.update(cx, |view, _| view.quick_look.open));
+    cx.simulate_keystrokes("backspace space");
+    assert!(!view.update(cx, |view, _| view.quick_look.open));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(view.update(cx, |view, _| view.query.is_empty()));
+}
+
+#[gpui::test]
+fn settings_and_folders_share_the_path_and_refresh_geometry(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1200.);
+    for direction in [
+        crate::settings::TabLayout::Horizontal,
+        crate::settings::TabLayout::Vertical,
+    ] {
+        set_tabs(cx, direction);
+        settle(cx);
+        let before = [
+            bounds(cx, "path-bar"),
+            bounds(cx, "refresh"),
+            bounds(cx, "back"),
+        ];
+        cx.dispatch_action(crate::workspace::OpenSettings);
+        settle(cx);
+        assert_eq!(
+            before,
+            [
+                bounds(cx, "settings-search"),
+                bounds(cx, "refresh"),
+                bounds(cx, "back")
+            ]
+        );
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn address_submit_pill_and_quick_look_follow_the_draft_selection(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-f");
+    assert!(cx.debug_bounds("address-submit").is_none());
+    cx.simulate_input("file_");
+    wait_for_search_matches(cx);
+    assert!(cx.debug_bounds("address-submit").is_some());
+    cx.simulate_keystrokes("down space");
+    settle(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.preview
+                .read(cx)
+                .shown()
+                .map(|preview| Arc::clone(&preview.entry.name))
+                .unwrap()
+        })
+    };
+    let first = shown(cx);
+    assert!(cx.debug_bounds("ql-neighbors").is_some());
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let second = shown(cx);
+    assert_ne!(first, second);
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert_eq!(shown(cx), first);
+    cx.executor().advance_clock(Duration::from_millis(1900));
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbors").is_none());
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(shown(cx), second);
+    assert!(cx.debug_bounds("ql-neighbors").is_some());
+    cx.simulate_keystrokes("space");
+    assert!(!view.update(cx, |view, _| view.quick_look.open));
+}
+
+#[gpui::test]
+fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContext) {
+    use iris_core::takeover::Target;
+    let fs = FakeFs::new();
+    fs.insert_many(DEEP, 1);
+    fs.insert_dir(
+        r"C:\docs",
+        vec![file("first.txt", 5), file("second.txt", 10)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    let now = SystemTime::now();
+    *shell.recent.lock() = ["first.txt", "second.txt"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| crate::home::RecentFile {
+            path: Path::new(r"C:\docs").join(name),
+            used: now - Duration::from_secs(i as u64),
+        })
+        .collect();
+    *shell.recycled.lock() = ["first.txt", "second.txt"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| crate::shell::RecycledItem {
+            now: Path::new(r"C:\docs")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+            from: PathBuf::from(r"C:\docs"),
+            deleted: Some(now - Duration::from_secs(i as u64)),
+            name: name.to_owned(),
+            size: 5,
+            is_dir: false,
+        })
+        .collect();
+    let (ws, cx) = setup_workspace_with(cx, fs, shell, DEEP);
+    cx.simulate_resize(size(px(1200.), px(950.)));
+    screen::connect(cx);
+    for (target, selector, first_key) in [
+        (Target::Home, "home-recent", "end"),
+        (Target::RecycleBin, "recycle-row", "up"),
+    ] {
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_external(target.clone(), Vec::new(), window, cx);
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !screen::Screen::read(cx)
+            .nodes()
+            .any(|node| node.element().contains(selector) && node.label().contains("first.txt"))
+        {
+            settle(cx);
+            assert!(
+                Instant::now() < deadline,
+                "page items never arrived: {selector}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let view = ws.update(cx, |ws, _| ws.active_view().clone());
+        cx.simulate_keystrokes(first_key);
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        let shown = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.preview
+                    .read(cx)
+                    .shown()
+                    .map(|preview| Arc::clone(&preview.entry.name))
+                    .unwrap()
+            })
+        };
+        let first = shown(cx);
+        assert!(cx.debug_bounds("ql-neighbors").is_some());
+        cx.simulate_keystrokes(if first_key == "end" { "up" } else { "down" });
+        settle(cx);
+        assert_ne!(shown(cx), first, "{selector}");
+        cx.simulate_keystrokes("escape");
+        assert!(!view.update(cx, |view, _| view.quick_look.open));
+    }
+}
+
+#[gpui::test]
+fn omnibox_pill_follows_search_and_location_intent(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("ext:txt quarterly");
+    settle(cx);
+    assert!(cx.debug_bounds("address-submit-search").is_some());
+    let search = bounds(cx, "address-submit");
+    assert!(search.size.width < theme::scaled_px(88.));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(OTHER);
+    wait_until_app(cx, &view, "location validation", |view, cx| {
+        view.address_is_valid(cx)
+    });
+    assert!(cx.debug_bounds("address-submit-go").is_some());
+    let go = bounds(cx, "address-submit");
+    assert_eq!(
+        go.right(),
+        search.right(),
+        "the actions share the trailing edge"
+    );
+    assert!(
+        go.size.width < search.size.width,
+        "the hint follows the label"
+    );
+    cx.simulate_click(go.center(), Modifiers::none());
+    wait_until(cx, &view, "path navigation", loaded(OTHER));
+}
+
+#[gpui::test]
+fn the_vertical_toolbar_and_narrow_drawer_keep_the_folder(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 950.);
+    let generation = view.update(cx, |view, _| view.model.as_ref().unwrap().generation);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    let pane = bounds(cx, "pane-row");
+    let title = bounds(cx, "title-row");
+    assert_eq!(title.top(), px(0.));
+    assert!(pane.top() < title.bottom());
+    assert!(cx.debug_bounds("fusion-sidebar").is_some());
+    assert!(bounds(cx, "caption-lead").size.width >= px(40.));
+    cx.simulate_resize(size(px(620.), px(650.)));
+    settle(cx);
+    assert!(cx.debug_bounds("fusion-sidebar").is_none());
+    let toggle = bounds(cx, "sidebar-drawer-toggle").center();
+    press(cx, toggle);
+    assert!(cx.debug_bounds("narrow-sidebar").is_some());
+    assert_eq!(
+        view.update(cx, |view, _| view.model.as_ref().unwrap().generation),
+        generation
+    );
+}
+
+#[gpui::test]
+fn back_history_contains_both_directions_with_the_current_location_checked(
+    cx: &mut TestAppContext,
+) {
+    let (ws, view, cx) = open_deep(cx, 1200.);
+    go(cx, &view, OTHER);
+    cx.simulate_keystrokes("alt-left");
+    wait_until(cx, &view, "back to reports", loaded(DEEP));
+    let button = bounds(cx, "back").center();
+    cx.simulate_mouse_down(button, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(button, MouseButton::Right, Modifiers::none());
+    settle(cx);
+    let (labels, checks) = ws.update(cx, |ws, _| {
+        (ws.menu_labels().unwrap(), ws.menu_checks().unwrap())
+    });
+    assert_eq!(labels, ["reports", "other"]);
+    assert_eq!(checks, [true, false]);
+}
+
+#[gpui::test]
+fn caption_context_menu_marks_the_current_tab_direction(cx: &mut TestAppContext) {
+    let (ws, view, cx) = open_deep(cx, 1200.);
+    let generation = view.update(cx, |view, _| view.model.as_ref().unwrap().generation);
+    for (layout, expected) in [
+        (crate::settings::TabLayout::Horizontal, [true, false]),
+        (crate::settings::TabLayout::Vertical, [false, true]),
+    ] {
+        set_tabs(cx, layout);
+        let drag = bounds(cx, "caption-lead").center();
+        cx.simulate_mouse_down(drag, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(drag, MouseButton::Right, Modifiers::none());
+        settle(cx);
+        let (labels, checks) = ws.update(cx, |ws, _| {
+            (ws.menu_labels().unwrap(), ws.menu_checks().unwrap())
+        });
+        assert_eq!(&labels[..2], ["Horizontal tabs", "Vertical tabs"]);
+        assert_eq!(&checks[..2], expected);
+        cx.simulate_keystrokes("escape");
+    }
+    assert_eq!(
+        view.update(cx, |view, _| view.model.as_ref().unwrap().generation),
+        generation
+    );
+}
+
+#[gpui::test]
+fn vertical_sidebar_has_one_toggle_and_reuses_the_full_tab_list(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    screen::connect(cx);
+    let toggle_count = |cx: &mut VisualTestContext| {
+        screen::Screen::read(cx)
+            .nodes()
+            .filter(|node| {
+                node.json()["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("\"sidebar-toggle\""))
+            })
+            .count()
+    };
+    assert_eq!(toggle_count(cx), 1);
+    let pinned = bounds(cx, "fusion-sidebar");
+    assert_eq!(
+        bounds(cx, "sidebar-column").top(),
+        bounds(cx, "title-row").top()
+    );
+    cx.simulate_keystrokes("ctrl-b");
+    cx.executor().advance_clock(Duration::from_millis(350));
+    settle(cx);
+    assert_eq!(toggle_count(cx), 1);
+    assert!(cx.debug_bounds("fusion-sidebar").is_none());
+    let rail = bounds(cx, "sidebar-rail");
+    cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(120));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(150));
+    settle(cx);
+    assert_eq!(toggle_count(cx), 1);
+    assert_eq!(bounds(cx, "fusion-sidebar").size, pinned.size);
+    assert!(cx.debug_bounds("sidebar-rail").is_none());
+}
+
+#[gpui::test]
+fn collapsed_sidebar_buttons_share_the_icon_column_center(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+
+    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    for (layout, selectors) in [
+        (TabLayout::Horizontal, &["rail Home"][..]),
+        (
+            TabLayout::Vertical,
+            &["rail-tab-0", "rail-new-tab", "open-workspaces"][..],
+        ),
+    ] {
+        set_tabs(cx, layout);
+        cx.simulate_keystrokes("ctrl-b");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        settle(cx);
+        for dpi in [1., 1.25, 1.5] {
+            cx.simulate_scale_factor_change(dpi);
+            settle(cx);
+            let middle = bounds(cx, "sidebar-rail").center().x;
+            let toggle = bounds(cx, "sidebar-toggle").center().x;
+            // GPUI snaps fractional positions to a physical pixel.
+            assert!((toggle - middle).abs() <= px(0.5 / dpi + 0.01));
+            for &selector in selectors {
+                assert_eq!(
+                    bounds(cx, selector).center().x,
+                    toggle,
+                    "{selector} at {dpi}"
+                );
+            }
+        }
+        cx.simulate_keystrokes("ctrl-b");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn vertical_tab_top_follows_each_page_card_and_workspaces_does_not_scroll(cx: &mut TestAppContext) {
+    let (ws, _view, cx) = open_deep(cx, 1000.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "paper").top());
+    click_drawn(cx, "more-locations");
+    open_home(cx, false);
+    settle(cx);
+    assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "home-paper").top());
+    click_drawn(cx, "open-settings");
+    assert_eq!(
+        bounds(cx, "tab-0").top(),
+        bounds(cx, "settings-paper").top()
+    );
+
+    let workspace = bounds(cx, "open-workspaces");
+    let viewport = bounds(cx, "fusion-tab-list");
+    for i in 0..24 {
+        ws.update_in(cx, |ws, window, cx| {
+            let at = ws.tab_views().count();
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\tab{i}")),
+                at,
+                false,
+                window,
+                cx,
+            );
+        });
+    }
+    settle(cx);
+    assert_eq!(bounds(cx, "open-workspaces"), workspace);
+    assert_eq!(bounds(cx, "tab-0").top(), viewport.top());
+    assert!(cx.debug_bounds("tab-24").is_none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: viewport.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), -viewport.size.height * 3.)),
+        ..gpui::ScrollEvent::default()
+    });
+    settle(cx);
+    let plus = bounds(cx, "vertical-new-tab");
+    assert!(plus.top() >= bounds(cx, "tab-24").bottom());
+    assert!(
+        plus.bottom() <= workspace.top(),
+        "plus {plus:?}, workspace {workspace:?}"
+    );
+    assert_eq!(bounds(cx, "open-workspaces"), workspace);
+    press(cx, workspace.center());
+    assert!(cx.debug_bounds("workspaces-save").is_some());
+}
+
+#[gpui::test]
+fn tab_motion_moves_the_plus_and_closes_logically_before_the_exit(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+
+    for (layout, slot, plus, ghost) in [
+        (
+            TabLayout::Horizontal,
+            "horizontal-tab-slot-1",
+            "strip-new-tab",
+            "horizontal-tab-exit",
+        ),
+        (
+            TabLayout::Vertical,
+            "vertical-tab-slot-1",
+            "vertical-new-tab",
+            "vertical-tab-exit",
+        ),
+    ] {
+        // Different windows keep the tab stack and frame clock independent.
+        let (ws, _, view) = open_deep(cx, 1600.);
+        set_tabs(view, layout);
+        crate::motion::force_for_test(true);
+        let axis = |b: Bounds<Pixels>| match layout {
+            TabLayout::Horizontal => (b.left(), b.size.width),
+            TabLayout::Vertical => (b.top(), b.size.height),
+        };
+        let step = |cx: &mut VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            settle(cx);
+        };
+        let before = axis(bounds(view, plus)).0;
+        ws.update_in(view, |ws, window, cx| {
+            ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx);
+        });
+        settle(view);
+        let start = axis(bounds(view, slot)).1;
+        step(view, 95);
+        let middle = axis(bounds(view, slot)).1;
+        let plus_middle = axis(bounds(view, plus)).0;
+        step(view, 130);
+        let full = axis(bounds(view, slot)).1;
+        let plus_full = axis(bounds(view, plus)).0;
+        assert!(
+            start < middle && middle < full,
+            "{layout:?}: {start:?}, {middle:?}, {full:?}"
+        );
+        assert!(
+            before < plus_middle && plus_middle < plus_full,
+            "{layout:?}"
+        );
+        ws.update_in(view, |ws, window, cx| {
+            ws.close_tab(1, window, cx);
+            assert_eq!(ws.tab_views().count(), 1);
+        });
+        settle(view);
+        assert!(view.debug_bounds(ghost).is_some());
+        step(view, 85);
+        let shrinking = axis(bounds(view, ghost)).1;
+        assert!(shrinking > px(0.) && shrinking < full);
+        step(view, 120);
+        assert!(view.debug_bounds(ghost).is_none());
+        assert_eq!(axis(bounds(view, plus)).0, before);
+        crate::motion::force_for_test(false);
+        ws.update_in(view, |ws, window, cx| {
+            ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx);
+        });
+        settle(view);
+        assert_eq!(axis(bounds(view, slot)).1, full);
+        ws.update_in(view, |ws, window, cx| ws.close_tab(1, window, cx));
+        settle(view);
+        assert!(view.debug_bounds(ghost).is_none());
+    }
+}
+
+#[gpui::test]
+fn consecutive_tab_closes_keep_working_after_indices_shift(cx: &mut TestAppContext) {
+    let (ws, _, cx) = open_deep(cx, 1600.);
+    crate::motion::force_for_test(true);
+    ws.update_in(cx, |ws, window, cx| {
+        for at in 1..=4 {
+            ws.open_tab(PathBuf::from(OTHER), at, true, window, cx);
+        }
+    });
+    cx.executor().advance_clock(Duration::from_millis(220));
+    settle(cx);
+    for (ix, selector) in [(4, "tab-close-4"), (3, "tab-close-3"), (2, "tab-close-2")] {
+        // The active tab changes immediately; its own close button remains clickable while
+        // an adjacent slot is still collapsing.
+        let at = bounds(cx, selector).center();
+        press(cx, at);
+        assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), ix);
+        assert!(cx.debug_bounds("horizontal-tab-exit").is_some());
+        cx.executor().advance_clock(Duration::from_millis(18));
+        settle(cx);
+    }
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx);
+    assert!(cx.debug_bounds("horizontal-tab-exit").is_none());
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 2);
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn caption_controls_fill_the_caption_edge_to_edge(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+
+    let (_, _, cx) = open_deep(cx, 1000.);
+    for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
+        set_tabs(cx, layout);
+        let title = bounds(cx, "title-row");
+        let min = bounds(cx, "win-min");
+        let max = bounds(cx, "win-max");
+        let close = bounds(cx, "win-close");
+        assert_eq!(min.right(), max.left());
+        assert_eq!(max.right(), close.left());
+        assert_eq!(close.right(), title.right());
+        cx.update(|window, _| {
+            for (button, role) in [
+                (min, gpui::WindowControlArea::Min),
+                (max, gpui::WindowControlArea::Max),
+                (close, gpui::WindowControlArea::Close),
+            ] {
+                let at = point(button.right() - px(1.), px(1.));
+                assert_eq!(window.window_control_at_for_test(at), Some(role));
+            }
+        });
+        for button in [min, max, close] {
+            assert_eq!(button.top(), title.top());
+            assert_eq!(button.bottom(), title.bottom());
+        }
+    }
+}
+
+#[gpui::test]
+fn horizontal_sidebar_peek_covers_the_full_height_once(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    let pinned = bounds(cx, "sidebar-column");
+    cx.simulate_keystrokes("ctrl-b");
+    cx.executor().advance_clock(Duration::from_millis(350));
+    settle(cx);
+    let rail = bounds(cx, "sidebar-rail");
+    assert!(rail.size.width < pinned.size.width);
+    assert_eq!(rail.top(), pinned.top());
+    assert_eq!(rail.right(), bounds(cx, "title-row").left());
+    assert_eq!(
+        bounds(cx, "rail Home").center().y,
+        bounds(cx, "path-bar").center().y
+    );
+    cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(45));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(150));
+    settle(cx);
+    let peek = bounds(cx, "sidebar-peek");
+    assert_eq!(peek.top(), pinned.top());
+    assert_eq!(peek.bottom(), pinned.bottom());
+    assert_eq!(peek.size.width, pinned.size.width);
+    assert!(cx.debug_bounds("sidebar-rail").is_none());
+}
+
+#[gpui::test]
+fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    crate::motion::force_for_test(true);
+    let frame = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        settle(cx);
+    };
+    let width = |cx: &mut VisualTestContext| {
+        let sidebar = bounds(cx, "sidebar-column");
+        assert_eq!(bounds(cx, "tab-strip").left(), bounds(cx, "paper").left());
+        assert_eq!(sidebar.right(), bounds(cx, "paper").left());
+        sidebar.size.width
+    };
+    let click_toggle = |cx: &mut VisualTestContext| {
+        let button = bounds(cx, "sidebar-toggle").center();
+        cx.simulate_click(button, Modifiers::none());
+        settle(cx);
+    };
+    let full = width(cx);
+    click_toggle(cx);
+    frame(cx, 40);
+    assert!(width(cx) < full && width(cx) > theme::rail_w());
+    frame(cx, 160);
+    let rail = width(cx);
+    let button = bounds(cx, "sidebar-toggle").center();
+    cx.simulate_mouse_move(button, None, Modifiers::none());
+    frame(cx, 100);
+    assert!(cx.debug_bounds("sidebar-peek").is_none());
+    click_toggle(cx);
+    frame(cx, 40);
+    assert!(width(cx) > rail && width(cx) < full);
+    frame(cx, 160);
+    assert_eq!(width(cx), full);
+
+    for (ms, completed) in [(40, false), (175, true)] {
+        click_toggle(cx);
+        frame(cx, 175);
+        let middle = bounds(cx, "sidebar-rail").center();
+        cx.simulate_mouse_move(middle, None, Modifiers::none());
+        frame(cx, 45);
+        frame(cx, ms);
+        let visible = bounds(cx, "sidebar-peek").size.width;
+        if completed {
+            assert_eq!(visible, full);
+        } else {
+            assert!(visible > rail && visible < full);
+        }
+        let pin = bounds(cx, "sidebar-toggle").center();
+        click_toggle(cx);
+        assert!((width(cx) - rail).abs() <= px(1.));
+        assert!((bounds(cx, "sidebar-docking").size.width - visible).abs() <= px(1.));
+        assert!((bounds(cx, "sidebar-toggle").center().x - pin.x).abs() <= px(1.));
+        frame(cx, 50);
+        assert!(width(cx) > rail && width(cx) < full);
+        frame(cx, 150);
+        assert_eq!(width(cx), full);
+        assert!(cx.debug_bounds("sidebar-peek").is_none());
+    }
+
+    crate::motion::force_for_test(false);
+    click_toggle(cx);
+    assert_eq!(width(cx), rail);
+    click_toggle(cx);
+    assert_eq!(width(cx), full);
+}
+
+#[gpui::test]
+fn quick_look_drawer_scrolls_all_items_and_pauses_while_browsing(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(DEEP, 100);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), DEEP);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(DEEP));
+    cx.simulate_resize(size(px(1200.), px(650.)));
+    view.update(cx, |view, cx| view.select_index(0, cx));
+    settle(cx);
+    cx.simulate_keystrokes("space");
+    settle(cx);
+
+    let drawer = bounds(cx, "ql-neighbors");
+    assert!(cx.debug_bounds("ql-neighbor-99").is_none());
+    cx.simulate_mouse_move(drawer.center(), None, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: drawer.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbor-99").is_some());
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbors").is_some());
+
+    let last = bounds(cx, "ql-neighbor-99").center();
+    cx.simulate_click(last, Modifiers::none());
+    settle(cx);
+    let picked = view.update(cx, |view, cx| {
+        view.preview
+            .read(cx)
+            .shown()
+            .map(|p| p.entry.name.to_string())
+    });
+    assert_eq!(picked.as_deref(), Some("file_000099.txt"));
+
+    let thumb = point(drawer.right() - px(4.), drawer.bottom() - px(10.));
+    let outside = point(drawer.left() - px(20.), drawer.top() + px(45.));
+    cx.simulate_mouse_move(thumb, None, Modifiers::none());
+    cx.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbor-99").is_none());
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbors").is_some());
+
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbors").is_none());
+    let edge = bounds(cx, "ql-neighbor-edge").center();
+    cx.simulate_mouse_move(edge, None, Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbors").is_some());
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert!(cx.debug_bounds("ql-neighbor-98").is_some());
+}
+
+#[gpui::test]
+fn horizontal_tabs_share_the_window_caption(cx: &mut TestAppContext) {
+    let (ws, _view, cx) = open_deep(cx, 1000.);
+    let title = bounds(cx, "title-row");
+    let strip = bounds(cx, "tab-strip");
+    let search = bounds(cx, "path-bar");
+    assert_eq!(title.top(), px(0.));
+    assert_eq!(title.top(), strip.top());
+    assert_eq!(title.left(), strip.left());
+    let sidebar = bounds(cx, "sidebar-column");
+    assert_eq!(sidebar.top(), title.top());
+    assert_eq!(sidebar.right(), title.left());
+    assert_eq!(sidebar.bottom(), px(650.));
+    let header = bounds(cx, "sidebar-header");
+    assert_eq!(title.size.height, theme::h_tab_bar());
+    assert_eq!(title.size.height, strip.size.height);
+    assert_eq!(title.size.height, header.size.height);
+    assert_eq!(header.center().y, title.center().y);
+    let tab = bounds(cx, "tab-0");
+    assert_eq!(tab.top() - title.top(), search.top() - tab.bottom());
+    let tab_center = tab.center().y;
+    for id in [
+        "sidebar-toggle",
+        "strip-new-tab",
+        "win-min-icon",
+        "win-max-icon",
+        "win-close-icon",
+    ] {
+        assert!(
+            (bounds(cx, id).center().y - tab_center).abs() <= px(1.),
+            "{id} follows the strip inset"
+        );
+    }
+    for id in ["win-min", "win-max", "win-close"] {
+        assert!(
+            (bounds(cx, id).center().y - title.center().y).abs() <= px(1.),
+            "{id} is centered"
+        );
+    }
+    assert_eq!(bounds(cx, "open-home").center().y, search.center().y);
+    assert!(search.top() >= title.bottom());
+    assert!(bounds(cx, "caption-lead").size.width >= px(40.));
+
+    // More tabs than fit: the strip scrolls, and the active tab is scrolled into view.
+    let paths: Vec<String> = (0..14).map(|i| format!(r"C:\tabs\tab{i}")).collect();
+    for path in &paths {
+        ws.update_in(cx, |ws, window, cx| {
+            let at = ws.tab_views().count();
+            ws.open_tab(PathBuf::from(path), at, true, window, cx);
+        });
+    }
+    settle(cx);
+    let strip = bounds(cx, "tab-strip-tabs");
+    let last = ws.update(cx, |ws, _| ws.tab_views().count() - 1);
+    let tab = cx
+        .debug_bounds(Box::leak(format!("tab-{last}").into_boxed_str()))
+        .expect("the active tab is drawn");
+    assert!(
+        tab.left() >= strip.left() - px(1.) && tab.right() <= strip.right() + px(1.),
+        "the active (last) tab is in view: {tab:?} in {strip:?}"
+    );
+}
+
+/// Rests the mouse at `at` long enough for gpui to show the tooltip there.
+fn hover_for_tooltip(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    settle(cx);
+}
+
+/// #246: a tooltip at the mouse starts below the pointer's arrow, not at its tip, so the arrow
+/// doesn't cover it; the sidebar button's sits under the button like Back and Forward beside it.
+#[gpui::test]
+fn tooltips_clear_the_pointer(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1200.);
+    // The path bar's blank part: a tooltip at the mouse.
+    let blank = bounds(cx, "path-blank");
+    let at = point(blank.center().x, blank.top() + px(4.));
+    hover_for_tooltip(cx, at);
+    let card = bounds(cx, "tooltip-card");
+    assert!(
+        card.top() >= at.y + px(18.),
+        "below the arrow: mouse {:?}, tooltip {:?}",
+        at.y,
+        card.top()
+    );
+    cx.simulate_mouse_move(point(px(600.), px(500.)), None, Modifiers::none());
+    settle(cx);
+
+    // The sidebar button: under the button wherever the mouse is on it.
+    let button = bounds(cx, "sidebar-toggle");
+    for at in [
+        point(button.center().x, button.top() + px(2.)),
+        point(button.right() - px(2.), button.bottom() - px(2.)),
+    ] {
+        hover_for_tooltip(cx, at);
+        let card = bounds(cx, "tooltip-card");
+        assert!(
+            near(card.top(), button.bottom() + theme::s_8(), 1.),
+            "under the button: button {:?}, tooltip {:?}",
+            button.bottom(),
+            card.top()
+        );
+        cx.simulate_mouse_move(point(px(600.), px(500.)), None, Modifiers::none());
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn the_omnibox_placeholder_is_shared_across_scopes(cx: &mut TestAppContext) {
+    use crate::explorer::scope::Scope;
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+    cx.dispatch_action(FocusFilter);
+    for scope in [Scope::Here, Scope::Subfolders, Scope::Computer, Scope::All] {
+        view.update(cx, |v, cx| v.set_scope(scope, cx));
+        settle(cx);
+        assert_eq!(
+            super::search::search_box_name(cx),
+            t!("address.placeholder").into_owned()
+        );
+    }
+}
+
+#[gpui::test]
+fn dragging_in_the_search_box_while_typing_selects_text(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1600.);
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("quarterly budget");
+    settle(cx);
+    let input = view.update(cx, |v, _| v.path_input_for_test());
+    // From past the text's end back over it.
+    let search = bounds(cx, "path-bar");
+    let from = point(search.left() + theme::scaled_px(132.), search.center().y);
+    let to = point(search.left() + theme::scaled_px(36.), search.center().y);
+    cx.set_drag_threshold(size(px(4.), px(4.)));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    assert_eq!(cx.window_moves(), 0);
+    assert!(searching(cx, &view));
+    assert!(!input.read_with(cx, |i, _| i.selection().is_empty()));
+}
+
+/// The single right-edge preview stays visible as the active split pane changes its view.
+#[gpui::test]
+fn the_column_view_side_of_a_split_keeps_the_shared_preview(cx: &mut TestAppContext) {
+    use crate::explorer::ViewMode;
+    let (ws, left, cx) = open_deep(cx, 1700.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.preview_pane = true, cx));
+    });
+    let right = split(&ws, &left, cx);
+    settle(cx);
+    assert!(
+        ws.update(cx, |ws, _| ws.shared_preview_for_test())
+            .is_some(),
+        "the details view gets the shared preview"
+    );
+    right.update(cx, |v, cx| v.pick_view_mode(ViewMode::Columns, cx));
+    settle(cx);
+    assert!(
+        ws.update(cx, |ws, _| ws.shared_preview_for_test())
+            .is_some()
+    );
+    assert!(cx.debug_bounds("shared-preview").is_some());
+    assert!(cx.debug_bounds("preview-pane").is_none());
+
+    right.update(cx, |v, cx| v.pick_view_mode(ViewMode::Details, cx));
+    settle(cx);
+    assert!(
+        ws.update(cx, |ws, _| ws.shared_preview_for_test())
+            .is_some(),
+        "the preview remains shared after returning to Details"
+    );
+}
+
+#[gpui::test]
+fn home_and_settings_keep_the_omnibox_aligned(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1100.);
+    open_home(cx, false);
+    for direction in [
+        crate::settings::TabLayout::Horizontal,
+        crate::settings::TabLayout::Vertical,
+    ] {
+        set_tabs(cx, direction);
+        settle(cx);
+        let home_address = bounds(cx, "path-bar");
+        let refresh = bounds(cx, "refresh");
+        cx.dispatch_action(crate::workspace::OpenSettings);
+        settle(cx);
+        assert_eq!(bounds(cx, "settings-search"), home_address);
+        assert_eq!(bounds(cx, "refresh"), refresh);
+        assert!(cx.debug_bounds("filter-box").is_none());
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn omnibox_favorite_tracks_the_shared_settings_and_hides_on_virtual_pages(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1100.);
+    assert!(cx.debug_bounds("address-favorite").is_some());
+    let click = bounds(cx, "address-favorite").center();
+    cx.simulate_click(click, Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("address-favorite-pinned").is_some());
+    assert!(cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .is_pinned(Path::new(DEEP), &[])
+    }));
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.unpin(Path::new(DEEP), &[]), cx);
+        });
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("address-favorite").is_some());
+    cx.simulate_keystrokes("ctrl-l");
+    settle(cx);
+    assert!(cx.debug_bounds("address-favorite").is_none());
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    settle(cx);
+    assert!(cx.debug_bounds("address-favorite").is_none());
+    assert!(cx.debug_bounds("address-favorite-pinned").is_none());
+}
+
+#[gpui::test]
+fn bookmark_popover_renames_assigns_group_and_removes(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1100.);
+    let star = bounds(cx, "address-favorite").center();
+    cx.simulate_click(star, Modifiers::none());
+    settle(cx);
+    assert!(
+        cx.debug_bounds("bookmark-popover").is_some(),
+        "clicking the star opens the Chrome-style bookmark popover"
+    );
+    // Type a custom name into the focused name field.
+    cx.simulate_input("My Deep");
+    settle(cx);
+    // Open the group selector and create a new group.
+    let select = bounds(cx, "bookmark-group-select").center();
+    cx.simulate_click(select, Modifiers::none());
+    settle(cx);
+    let new_group = bounds(cx, "bookmark-new-group-trigger").center();
+    cx.simulate_click(new_group, Modifiers::none());
+    settle(cx);
+    cx.simulate_input("Work");
+    settle(cx);
+    // Save via Done.
+    let done = bounds(cx, "bookmark-done").center();
+    cx.simulate_click(done, Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("bookmark-popover").is_none());
+    cx.update(|_, cx| {
+        let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+        assert!(settings.is_pinned(Path::new(DEEP), &[]));
+        assert_eq!(settings.favorite_name(Path::new(DEEP)), Some("My Deep"));
+        assert_eq!(settings.favorite_group_of(Path::new(DEEP)), Some("Work"));
+    });
+    // Re-open the popover from the filled star and remove the bookmark.
+    let pinned_star = bounds(cx, "address-favorite-pinned").center();
+    cx.simulate_click(pinned_star, Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("bookmark-popover").is_some());
+    let remove = bounds(cx, "bookmark-remove").center();
+    cx.simulate_click(remove, Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("bookmark-popover").is_none());
+    assert!(cx.debug_bounds("address-favorite").is_some());
+    assert!(cx.update(|_, cx| {
+        !crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .is_pinned(Path::new(DEEP), &[])
+    }));
+}
+
+#[gpui::test]
+fn disabled_caption_buttons_inherit_the_vertical_drag_area(cx: &mut TestAppContext) {
+    use gpui::WindowControlArea::{Client, Drag};
+    let (_ws, _view, cx) = open_deep(cx, 1250.);
+    let control = |cx: &mut VisualTestContext, selector| {
+        let at = bounds(cx, selector).center();
+        cx.update(|window, _| window.window_control_at_for_test(at))
+    };
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    settle(cx);
+    assert_eq!(control(cx, "sel-copy"), Some(Drag));
+    assert_eq!(control(cx, "refresh"), Some(Client));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    settle(cx);
+    assert_eq!(control(cx, "refresh"), Some(Drag));
+    set_tabs(cx, crate::settings::TabLayout::Horizontal);
+    settle(cx);
+    assert_ne!(control(cx, "refresh"), Some(Drag));
+}
+
+#[gpui::test]
+fn native_caption_fallback_respects_top_bar_controls(cx: &mut TestAppContext) {
+    use gpui::WindowControlArea::{Client, Drag, Max};
+    let (_ws, _view, cx) = open_deep(cx, 1100.);
+    let check = |cx: &mut VisualTestContext, selector, expected| {
+        let at = bounds(cx, selector).center();
+        assert_eq!(
+            cx.update(|window, _| window.window_control_at_for_test(at)),
+            expected,
+            "{selector}"
+        );
+    };
+    for direction in [
+        crate::settings::TabLayout::Horizontal,
+        crate::settings::TabLayout::Vertical,
+    ] {
+        set_tabs(cx, direction);
+        settle(cx);
+        let vertical = direction == crate::settings::TabLayout::Vertical;
+        check(cx, "caption-lead", Some(Drag));
+        check(cx, "win-max", Some(Max));
+        check(cx, "sidebar-toggle", Some(Client));
+        if vertical {
+            check(cx, "path-bar", Some(Client));
+            check(cx, "toggle-preview", Some(Client));
+            check(cx, "toggle-split", Some(Client));
+        } else {
+            check(cx, "tab-0", Some(Client));
+            let at = bounds(cx, "path-bar").center();
+            let area = cx.update(|window, _| window.window_control_at_for_test(at));
+            assert!(matches!(area, Some(Client) | None));
+        }
+        let path = bounds(cx, "path-bar");
+        let at = point(path.center().x, path.top() - px(1.));
+        assert_eq!(
+            cx.update(|window, _| window.window_control_at_for_test(at)),
+            vertical.then_some(Drag)
+        );
+    }
+}
+
+#[gpui::test]
+fn vertical_caption_preview_and_split_buttons_toggle(cx: &mut TestAppContext) {
+    let (ws, _, cx) = open_deep(cx, 1100.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    let preview = settings(cx).preview_pane;
+    let at = bounds(cx, "toggle-preview").center();
+    press(cx, at);
+    settle(cx);
+    assert_ne!(settings(cx).preview_pane, preview);
+
+    let at = bounds(cx, "toggle-split").center();
+    press(cx, at);
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.pane_views().len()), 2);
+
+    let at = bounds(cx, "toggle-split-off").center();
+    press(cx, at);
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.pane_views().len()), 1);
+}
+
+#[gpui::test]
+fn collapsed_vertical_tabs_animate_their_icon_slots(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (ws, _, cx) = open_deep(cx, 1100.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    cx.simulate_keystrokes("ctrl-b");
+    settle(cx);
+    let initial = bounds(cx, "rail-new-tab").top();
+    crate::motion::force_for_test(true);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(60));
+    settle(cx);
+    let in_flight = bounds(cx, "rail-new-tab").top();
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    let expanded = bounds(cx, "rail-new-tab").top();
+    assert!(initial < in_flight && in_flight < expanded);
+
+    ws.update_in(cx, |ws, window, cx| ws.close_tab(1, window, cx));
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 1);
+    assert!(cx.debug_bounds("rail-tab-exit").is_some());
+    crate::motion::force_for_test(false);
+    settle(cx);
+    assert!(cx.debug_bounds("rail-tab-exit").is_none());
+    assert_eq!(bounds(cx, "rail-new-tab").top(), initial);
+}

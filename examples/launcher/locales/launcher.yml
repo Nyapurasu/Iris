@@ -1,0 +1,738 @@
+_version: 2
+
+launcher.screen:
+  en: Display
+  zh-CN: 显示器
+  zh-TW: 顯示器
+  de: Bildschirm
+  es: Pantalla
+  pt-BR: Tela
+  ja: ディスプレイ
+launcher.offline:
+  en: Selected display (offline)
+  zh-CN: 指定的显示器（已断开）
+  zh-TW: 指定的顯示器（已中斷）
+  de: Gewählter Bildschirm (getrennt)
+  es: Pantalla seleccionada (desconectada)
+  pt-BR: Tela selecionada (desconectada)
+  ja: 選択した画面（未接続）
+launcher.position:
+  en: Search box position
+  zh-CN: 搜索框位置
+  zh-TW: 搜尋框位置
+  de: Suchfeldposition
+  es: Posición del buscador
+  pt-BR: Posição da busca
+  ja: 検索欄の位置
+launcher.raised:
+  en: Above center
+  zh-CN: 中央稍上
+  zh-TW: 中央偏上
+  de: Oberhalb der Mitte
+  es: Sobre el centro
+  pt-BR: Acima do centro
+  ja: 中央よりやや上
+launcher.top:
+  en: Top center
+  zh-CN: 顶部居中
+  zh-TW: 頂端置中
+  de: Oben mittig
+  es: Arriba al centro
+  pt-BR: Superior central
+  ja: 上中央
+launcher.left:
+  en: Top left
+  zh-CN: 左上角
+  zh-TW: 左上角
+  de: Oben links
+  es: Arriba a la izquierda
+  pt-BR: Superior esquerdo
+  ja: 左上
+launcher.right:
+  en: Top right
+  zh-CN: 右上角
+  zh-TW: 右上角
+  de: Oben rechts
+  es: Arriba a la derecha
+  pt-BR: Superior direito
+  ja: 右上
+launcher.clock:
+  en: Clock format
+  zh-CN: 时钟格式
+  zh-TW: 時鐘格式
+  de: Uhrzeitformat
+  es: Formato del reloj
+  pt-BR: Formato do relógio
+  ja: 時計の形式
+launcher.preview:
+  en: Show result preview
+  zh-CN: 显示结果预览
+  zh-TW: 顯示結果預覽
+  de: Vorschau anzeigen
+  es: Mostrar vista previa
+  pt-BR: Mostrar prévia
+  ja: プレビューを表示
+launcher.hide_system:
+  en: Hide system files
+  zh-CN: 隐藏系统文件
+  zh-TW: 隱藏系統檔案
+  de: Systemdateien ausblenden
+  es: Ocultar archivos del sistema
+  pt-BR: Ocultar arquivos do sistema
+  ja: システムファイルを隠す
+launcher.hide_system_hint:
+  en: Windows directory and files with the System attribute
+  zh-CN: 隐藏 Windows 目录中的项目及具有系统属性的文件
+  zh-TW: 隱藏 Windows 目錄內的項目及具系統屬性的檔案
+  de: Windows-Ordner und Dateien mit Systemattribut
+  es: Carpeta de Windows y archivos con atributo de sistema
+  pt-BR: Pasta Windows e arquivos com atributo de sistema
+  ja: Windows フォルダーとシステム属性のファイル
+launcher.exclusions:
+  en: Excluded results
+  zh-CN: 排除的搜索结果
+  zh-TW: 排除的搜尋結果
+  de: Ausgeschlossene Ergebnisse
+  es: Resultados excluidos
+  pt-BR: Resultados excluídos
+  ja: 除外した検索結果
+launcher.exclude:
+  en: Exclude from results
+  zh-CN: 从搜索结果中排除
+  zh-TW: 從搜尋結果排除
+  de: Aus Ergebnissen ausschließen
+  es: Excluir de los resultados
+  pt-BR: Excluir dos resultados
+  ja: 検索結果から除外
+launcher.add_rule:
+  en: Add exclusion
+  zh-CN: 添加排除项
+  zh-TW: 新增排除項目
+  de: Ausschluss hinzufügen
+  es: Añadir exclusión
+  pt-BR: Adicionar exclusão
+  ja: 除外対象を追加
+launcher.exclude_hint:
+  en: Excluding a folder also excludes its contents
+  zh-CN: 排除文件夹时，一并排除其中的文件和子文件夹
+  zh-TW: 排除資料夾時也會排除其內容
+  de: Ein Ordner schließt seinen Inhalt mit aus
+  es: Excluir una carpeta también excluye su contenido
+  pt-BR: Excluir uma pasta também exclui seu conteúdo
+  ja: フォルダーの中身も除外されます
+launcher.restore:
+  en: Restore
+  zh-CN: 恢复展示
+  zh-TW: 恢復顯示
+  de: Wiederherstellen
+  es: Restaurar
+  pt-BR: Restaurar
+  ja: 再表示
+launcher.pick_app:
+  en: Search for an application or system feature to exclude
+  zh-CN: 搜索要排除的应用或系统功能
+  zh-TW: 搜尋要排除的應用程式或系統功能
+  de: App oder Funktion zum Ausschließen suchen
+  es: Buscar una aplicación o función que excluir
+  pt-BR: Buscar um aplicativo ou função para excluir
+  ja: 除外するアプリや機能を検索
+launcher.on:
+  en: Enable launcher
+  zh-CN: 启用启动台
+  zh-TW: 啟用啟動台
+  de: Starter aktivieren
+  es: Activar lanzador
+  pt-BR: Ativar inicializador
+  ja: ランチャーを有効にする
+launcher.key_hint:
+  en: Click to record a shortcut, or press Esc to cancel
+  zh-CN: 点击后按下组合键，Esc 取消
+  zh-TW: 按一下後輸入快速鍵，Esc 取消
+  de: Zum Aufzeichnen klicken. Esc bricht ab
+  es: Haz clic y pulsa el atajo. Esc cancela
+  pt-BR: Clique e pressione o atalho. Esc cancela
+  ja: クリックしてキーを入力。Esc でキャンセル
+launcher.sources:
+  en: Search results
+  zh-CN: 搜索结果
+  zh-TW: 搜尋結果
+  de: Suchergebnisse
+  es: Resultados
+  pt-BR: Resultados
+  ja: 検索結果
+launcher.file_hint:
+  en: Indexed local drives and network shares
+  zh-CN: 已加入索引的本地磁盘和网络共享
+  zh-TW: 已建立索引的本機磁碟和網路共用
+  de: Indizierte Laufwerke und Netzwerkfreigaben
+  es: Unidades y recursos de red indexados
+  pt-BR: Unidades e compartilhamentos indexados
+  ja: インデックス済みのローカルドライブとネットワーク共有
+launcher.tools_hint:
+  en: Windows settings pages and system tools
+  zh-CN: Windows 设置页面、控制面板和任务管理器
+  zh-TW: Windows 設定頁面、控制台和工作管理員
+  de: Windows-Einstellungen und Systemtools
+  es: Configuración y herramientas de Windows
+  pt-BR: Configurações e ferramentas do Windows
+  ja: Windows の設定とシステムツール
+launcher.actions:
+  en: Power and session actions
+  zh-CN: 电源和会话操作
+  zh-TW: 電源與工作階段操作
+  de: Energie- und Sitzungsaktionen
+  es: Energía y sesión
+  pt-BR: Energia e sessão
+  ja: 電源とセッションの操作
+launcher.action_hint:
+  en: Lock, restart or shut down the computer
+  zh-CN: 锁定、重启或关闭电脑
+  zh-TW: 鎖定、重新啟動或關閉電腦
+  de: Sperren, neu starten oder herunterfahren
+  es: Bloquear, reiniciar o apagar el equipo
+  pt-BR: Bloquear, reiniciar ou desligar o computador
+  ja: ロック、再起動、シャットダウン
+launcher.scale:
+  en: Launcher size
+  zh-CN: 启动台大小
+  zh-TW: 啟動台大小
+  de: Startergröße
+  es: Tamaño del lanzador
+  pt-BR: Tamanho do inicializador
+  ja: ランチャーのサイズ
+launcher.large:
+  en: Large
+  zh-CN: 大
+  zh-TW: 大
+  de: Groß
+  es: Grande
+  pt-BR: Grande
+  ja: 大
+launcher.larger:
+  en: Extra large
+  zh-CN: 更大
+  zh-TW: 更大
+  de: Sehr groß
+  es: Muy grande
+  pt-BR: Muito grande
+  ja: 特大
+launcher.monitor:
+  en: Display
+  zh-CN: 显示位置
+  zh-TW: 顯示位置
+  de: Bildschirm
+  es: Pantalla
+  pt-BR: Tela
+  ja: 表示先
+launcher.current:
+  en: Current display (pointer or active window)
+  zh-CN: 当前显示器（鼠标或活动窗口所在）
+  zh-TW: 目前顯示器（滑鼠或作用中視窗所在）
+  de: Aktueller Bildschirm
+  es: Pantalla actual
+  pt-BR: Tela atual
+  ja: 現在の画面（ポインターまたはアクティブウィンドウ）
+launcher.primary:
+  en: Primary display
+  zh-CN: 主显示器
+  zh-TW: 主顯示器
+  de: Hauptbildschirm
+  es: Pantalla principal
+  pt-BR: Tela principal
+  ja: メイン画面
+launcher.shutdown:
+  en: Shut down
+  zh-CN: 关机
+  zh-TW: 關機
+  de: Herunterfahren
+  es: Apagar
+  pt-BR: Desligar
+  ja: シャットダウン
+launcher.run_as_admin:
+  en: Run as administrator
+  zh-CN: 以管理员身份运行
+  zh-TW: 以系統管理員身分執行
+  de: Als Administrator ausführen
+  es: Ejecutar como administrador
+  pt-BR: Executar como administrador
+  ja: 管理者として実行
+launcher.file:
+  en: File
+  zh-CN: 文件
+  zh-TW: 檔案
+  de: Datei
+  es: Archivo
+  pt-BR: Arquivo
+  ja: ファイル
+launcher.count:
+  en: Visible rows
+  zh-CN: 可见行数
+  zh-TW: 可見列數
+  de: Sichtbare Zeilen
+  es: Filas visibles
+  pt-BR: Linhas visíveis
+  ja: 表示行数
+launcher.frequent:
+  en: Prioritize frequently selected results
+  zh-CN: 常用结果优先
+  zh-TW: 常用結果優先
+  de: Häufig gewählte Ergebnisse bevorzugen
+  es: Priorizar resultados frecuentes
+  pt-BR: Priorizar resultados frequentes
+  ja: よく使う結果を優先
+launcher.rank_hint:
+  en: Uses your selection frequency and recency for similarly matching results
+  zh-CN: 匹配程度相近时，优先显示近期经常选择的结果
+  zh-TW: 符合程度相近時，優先顯示近期常選的結果
+  de: Bei ähnlichen Treffern zählen Häufigkeit und Aktualität
+  es: En coincidencias similares se priorizan el uso frecuente y reciente
+  pt-BR: Em correspondências semelhantes, prioriza o uso frequente e recente
+  ja: 一致度が同じ場合、最近よく選んだ結果を優先します
+launcher.clear:
+  en: Clear launcher history
+  zh-CN: 清除启动台使用记录
+  zh-TW: 清除啟動台使用記錄
+  de: Starterverlauf löschen
+  es: Borrar historial del lanzador
+  pt-BR: Limpar histórico do inicializador
+  ja: ランチャーの履歴を消去
+launcher.empty:
+  en: Choose result categories in Launcher settings.
+  zh-CN: 请在启动台设置中选择要显示的结果类别。
+  zh-TW: 請在啟動台設定中選擇結果類別。
+  de: Ergebniskategorien in den Starter-Einstellungen auswählen.
+  es: Selecciona categorías en la configuración del lanzador.
+  pt-BR: Selecione categorias nas configurações do inicializador.
+  ja: ランチャー設定で表示する種類を選んでください。
+launcher.title:
+  de: Starter
+  es: Lanzador
+  pt-BR: Inicializador
+  ja: ランチャー
+  en: Launcher
+  zh-CN: 启动台
+  zh-TW: 啟動台
+launcher.conflict:
+  de: Tastenkürzel nicht verfügbar. Wählen Sie ein anderes Kürzel
+  es: Atajo no disponible. Elige otro
+  pt-BR: Atalho indisponível. Escolha outro
+  ja: ショートカットを登録できません。別の組み合わせを選んでください
+  en: Shortcut unavailable. Choose another shortcut
+  zh-CN: 无法注册快捷键，可选择其他组合或从托盘打开
+  zh-TW: 快速鍵無法使用，請選擇其他組合
+launcher.shortcut:
+  de: Globales Tastenkürzel
+  es: Atajo global del lanzador
+  pt-BR: Atalho global do inicializador
+  ja: グローバルショートカット
+  en: Global launcher shortcut
+  zh-CN: 全局启动台快捷键
+  zh-TW: 全域啟動台快速鍵
+launcher.disable_shortcut:
+  en: Disable shortcut
+  zh-CN: 禁用快捷键
+  zh-TW: 停用快速鍵
+  de: Tastenkürzel deaktivieren
+  es: Desactivar atajo
+  pt-BR: Desativar atalho
+  ja: ショートカットを無効にする
+launcher.hide_clock:
+  en: Hide clock
+  zh-CN: 不显示时间
+  zh-TW: 不顯示時間
+  de: Uhr ausblenden
+  es: Ocultar reloj
+  pt-BR: Ocultar relógio
+  ja: 時計を表示しない
+launcher.prompt:
+  de: Apps, Dateien und Windows-Funktionen suchen
+  es: Buscar aplicaciones, archivos y funciones de Windows
+  pt-BR: Pesquisar aplicativos, arquivos e recursos do Windows
+  ja: アプリ、ファイル、Windows の機能を検索
+  en: Search apps, files and Windows features
+  zh-CN: 搜索应用、文件和 Windows 功能
+  zh-TW: 搜尋應用程式、檔案和 Windows 功能
+launcher.app:
+  de: Anwendung
+  es: Aplicación
+  pt-BR: Aplicativo
+  ja: アプリ
+  en: Application
+  zh-CN: 应用
+  zh-TW: 應用程式
+launcher.system:
+  de: Windows-Funktion
+  es: Función de Windows
+  pt-BR: Recurso do Windows
+  ja: Windows の機能
+  en: Windows feature
+  zh-CN: 系统功能
+  zh-TW: 系統功能
+launcher.settings:
+  de: Windows-Einstellungen
+  es: Configuración de Windows
+  pt-BR: Configurações do Windows
+  ja: Windows の設定
+  en: Windows Settings
+  zh-CN: Windows 设置
+  zh-TW: Windows 設定
+launcher.display:
+  de: Anzeigeeinstellungen
+  es: Configuración de pantalla
+  pt-BR: Configurações de tela
+  ja: ディスプレイ設定
+  en: Display settings
+  zh-CN: 显示设置
+  zh-TW: 顯示設定
+launcher.network:
+  de: Netzwerkeinstellungen
+  es: Configuración de red
+  pt-BR: Configurações de rede
+  ja: ネットワーク設定
+  en: Network settings
+  zh-CN: 网络设置
+  zh-TW: 網路設定
+launcher.sound:
+  de: Soundeinstellungen
+  es: Configuración de sonido
+  pt-BR: Configurações de som
+  ja: サウンド設定
+  en: Sound settings
+  zh-CN: 声音设置
+  zh-TW: 音效設定
+launcher.taskmgr:
+  de: Task-Manager
+  es: Administrador de tareas
+  pt-BR: Gerenciador de Tarefas
+  ja: タスク マネージャー
+  en: Task Manager
+  zh-CN: 任务管理器
+  zh-TW: 工作管理員
+launcher.control:
+  de: Systemsteuerung
+  es: Panel de control
+  pt-BR: Painel de Controle
+  ja: コントロール パネル
+  en: Control Panel
+  zh-CN: 控制面板
+  zh-TW: 控制台
+launcher.lock:
+  de: Computer sperren
+  es: Bloquear el equipo
+  pt-BR: Bloquear o computador
+  ja: コンピューターをロック
+  en: Lock computer
+  zh-CN: 锁定电脑
+  zh-TW: 鎖定電腦
+launcher.restart:
+  de: Computer neu starten
+  es: Reiniciar el equipo
+  pt-BR: Reiniciar o computador
+  ja: コンピューターを再起動
+  en: Restart computer
+  zh-CN: 重启电脑
+  zh-TW: 重新啟動電腦
+launcher.confirm_action:
+  en: Execute “%{action}”?
+  zh-CN: 确定要%{action}吗？
+  zh-TW: 確定要%{action}嗎？
+  de: „%{action}“ ausführen?
+  es: ¿Ejecutar «%{action}»?
+  pt-BR: Executar “%{action}”?
+  ja: 「%{action}」を実行しますか？
+launcher.english_input:
+  en: Start typing in English
+  zh-CN: 呼出时使用英文输入
+  zh-TW: 開啟時使用英文輸入
+  de: Mit englischer Eingabe starten
+  es: Iniciar con entrada en inglés
+  pt-BR: Iniciar com entrada em inglês
+  ja: 英数入力で開始
+launcher.english_input_hint:
+  en: Restore the previous input mode when the launcher closes
+  zh-CN: 关闭启动台后恢复原来的输入模式
+  zh-TW: 關閉啟動台後恢復原來的輸入模式
+  de: Beim Schließen den vorherigen Eingabemodus wiederherstellen
+  es: Restaurar el modo de entrada al cerrar
+  pt-BR: Restaurar o modo de entrada ao fechar
+  ja: 閉じると元の入力モードに戻します
+launcher.phonetic:
+  en: Enable pinyin search
+  zh-CN: 启用拼音搜索
+  zh-TW: 啟用拼音搜尋
+  de: Pinyin-Suche aktivieren
+  es: Activar búsqueda por pinyin
+  pt-BR: Ativar pesquisa por pinyin
+  ja: ピンイン検索を有効にする
+launcher.phonetic_hint:
+  en: Search apps and system commands by full pinyin or initials
+  zh-CN: 使用全拼或首字母搜索应用和系统项
+  zh-TW: 使用全拼或首字母搜尋應用程式和系統項目
+  de: Apps und Systembefehle mit Pinyin oder Initialen suchen
+  es: Buscar aplicaciones y comandos por pinyin o iniciales
+  pt-BR: Pesquisar aplicativos e comandos por pinyin ou iniciais
+  ja: アプリとシステム項目を全拼または頭文字で検索します
+launcher.double_pinyin:
+  en: Use double pinyin
+  zh-CN: 使用双拼
+  zh-TW: 使用雙拼
+  de: Doppel-Pinyin verwenden
+  es: Usar pinyin doble
+  pt-BR: Usar pinyin duplo
+  ja: 双拼を使用
+launcher.double_layout:
+  en: Double pinyin layout
+  zh-CN: 双拼方案
+  zh-TW: 雙拼方案
+  de: Doppel-Pinyin-Layout
+  es: Esquema de pinyin doble
+  pt-BR: Layout de pinyin duplo
+  ja: 双拼配列
+launcher.full_pinyin:
+  en: Full pinyin and initials
+  zh-CN: 全拼和首字母
+  zh-TW: 全拼和首字母
+  de: Pinyin und Initialen
+  es: Pinyin e iniciales
+  pt-BR: Pinyin e iniciais
+  ja: 全拼と頭文字
+launcher.flypy:
+  en: Xiaohe
+  zh-CN: 小鹤双拼
+  zh-TW: 小鶴雙拼
+  de: Xiaohe
+  es: Xiaohe
+  pt-BR: Xiaohe
+  ja: Xiaohe
+launcher.natural:
+  en: Ziranma
+  zh-CN: 自然码双拼
+  zh-TW: 自然碼雙拼
+  de: Ziranma
+  es: Ziranma
+  pt-BR: Ziranma
+  ja: Ziranma
+launcher.microsoft:
+  en: Microsoft Shuangpin
+  zh-CN: 微软双拼
+  zh-TW: 微軟雙拼
+  de: Microsoft Shuangpin
+  es: Microsoft Shuangpin
+  pt-BR: Microsoft Shuangpin
+  ja: Microsoft Shuangpin
+launcher.abc:
+  en: Intelligent ABC
+  zh-CN: 智能 ABC 双拼
+  zh-TW: 智能 ABC 雙拼
+  de: Intelligent ABC
+  es: Intelligent ABC
+  pt-BR: Intelligent ABC
+  ja: Intelligent ABC
+launcher.pyjj:
+  en: Pinyin Jiajia
+  zh-CN: 拼音加加
+  zh-TW: 拼音加加
+  de: Pinyin Jiajia
+  es: Pinyin Jiajia
+  pt-BR: Pinyin Jiajia
+  ja: Pinyin Jiajia
+launcher.enable:
+  de: Indizierte Dateisuche aktivieren
+  es: Activar la búsqueda de archivos indexados
+  pt-BR: Ativar pesquisa de arquivos indexados
+  ja: インデックスによるファイル検索を有効にする
+  en: Enable indexed file search
+  zh-CN: 启用文件索引搜索
+  zh-TW: 啟用檔案索引搜尋
+launcher.building:
+  de: Dateiindex wird vorbereitet…
+  es: Preparando el índice de archivos…
+  pt-BR: Preparando o índice de arquivos…
+  ja: ファイルインデックスを準備中…
+  en: Preparing file index…
+  zh-CN: 正在准备文件索引…
+  zh-TW: 正在準備檔案索引…
+launcher.failed:
+  de: Ergebnis konnte nicht geöffnet werden
+  es: No se pudo abrir el resultado
+  pt-BR: Não foi possível abrir o resultado
+  ja: 検索結果を開けませんでした
+  en: Could not open this result
+  zh-CN: 无法打开此结果
+  zh-TW: 無法開啟此結果
+launcher.sleep:
+  en: Sleep
+  zh-CN: 睡眠
+  zh-TW: 睡眠
+  de: Energie sparen
+  es: Suspender
+  pt-BR: Suspender
+  ja: スリープ
+launcher.hibernate:
+  en: Hibernate
+  zh-CN: 休眠
+  zh-TW: 休眠
+  de: Ruhezustand
+  es: Hibernar
+  pt-BR: Hibernar
+  ja: 休止状態
+launcher.signout:
+  en: Sign out
+  zh-CN: 注销
+  zh-TW: 登出
+  de: Abmelden
+  es: Cerrar sesión
+  pt-BR: Sair
+  ja: サインアウト
+launcher.bluetooth:
+  en: Bluetooth & devices
+  zh-CN: 蓝牙和设备
+  zh-TW: 藍牙與裝置
+  de: Bluetooth & Geräte
+  es: Bluetooth y dispositivos
+  pt-BR: Bluetooth e dispositivos
+  ja: Bluetooth とデバイス
+launcher.apps_features:
+  en: Installed apps
+  zh-CN: 应用和功能
+  zh-TW: 應用程式與功能
+  de: Installierte Apps
+  es: Aplicaciones instaladas
+  pt-BR: Aplicativos instalados
+  ja: インストールされているアプリ
+launcher.windows_update:
+  en: Windows Update
+  zh-CN: Windows 更新
+  zh-TW: Windows 更新
+  de: Windows Update
+  es: Windows Update
+  pt-BR: Windows Update
+  ja: Windows Update
+launcher.personalization:
+  en: Personalization
+  zh-CN: 个性化
+  zh-TW: 個人化
+  de: Personalisierung
+  es: Personalización
+  pt-BR: Personalização
+  ja: 個人用設定
+launcher.privacy:
+  en: Privacy & security
+  zh-CN: 隐私和安全性
+  zh-TW: 隱私權與安全性
+  de: Datenschutz & Sicherheit
+  es: Privacidad y seguridad
+  pt-BR: Privacidade e segurança
+  ja: プライバシーとセキュリティ
+launcher.storage:
+  en: Storage settings
+  zh-CN: 存储设置
+  zh-TW: 儲存空間設定
+  de: Speichereinstellungen
+  es: Configuración de almacenamiento
+  pt-BR: Configurações de armazenamento
+  ja: ストレージ設定
+launcher.time_language:
+  en: Time & language
+  zh-CN: 时间和语言
+  zh-TW: 時間與語言
+  de: Zeit & Sprache
+  es: Hora e idioma
+  pt-BR: Hora e idioma
+  ja: 時刻と言語
+launcher.power_settings:
+  en: Power & battery
+  zh-CN: 电源和电池
+  zh-TW: 電源與電池
+  de: Stromversorgung & Akku
+  es: Energía y batería
+  pt-BR: Energia e bateria
+  ja: 電源とバッテリー
+launcher.cmd:
+  en: Command Prompt
+  zh-CN: 命令提示符
+  zh-TW: 命令提示字元
+  de: Eingabeaufforderung
+  es: Símbolo del sistema
+  pt-BR: Prompt de Comando
+  ja: コマンド プロンプト
+launcher.powershell:
+  en: Windows PowerShell
+  zh-CN: Windows PowerShell
+  zh-TW: Windows PowerShell
+  de: Windows PowerShell
+  es: Windows PowerShell
+  pt-BR: Windows PowerShell
+  ja: Windows PowerShell
+launcher.devmgmt:
+  en: Device Manager
+  zh-CN: 设备管理器
+  zh-TW: 裝置管理員
+  de: Geräte-Manager
+  es: Administrador de dispositivos
+  pt-BR: Gerenciador de Dispositivos
+  ja: デバイス マネージャー
+launcher.services:
+  en: Services
+  zh-CN: 服务
+  zh-TW: 服務
+  de: Dienste
+  es: Servicios
+  pt-BR: Serviços
+  ja: サービス
+launcher.regedit:
+  en: Registry Editor
+  zh-CN: 注册表编辑器
+  zh-TW: 登錄編輯程式
+  de: Registrierungs-Editor
+  es: Editor del Registro
+  pt-BR: Editor do Registro
+  ja: レジストリ エディター
+launcher.max_results:
+  en: Maximum results
+  zh-CN: 结果数量上限
+  zh-TW: 結果數量上限
+  de: Maximale Ergebnisse
+  es: Máximo de resultados
+  pt-BR: Máximo de resultados
+  ja: 最大結果数
+launcher.unlimited:
+  en: Unlimited (all matches)
+  zh-CN: 不限制（显示全部）
+  zh-TW: 不限制（顯示全部）
+  de: Unbegrenzt
+  es: Sin límite
+  pt-BR: Ilimitado
+  ja: 無制限（すべて表示）
+launcher.index_scope:
+  en: File index scope
+  zh-CN: 搜索索引范围
+  zh-TW: 搜尋索引範圍
+  de: Suchindex-Bereich
+  es: Alcance del índice
+  pt-BR: Escopo do índice
+  ja: 検索インデックスの範囲
+launcher.index_scope_hint:
+  en: Local drives, folders and network shares searched by the launcher
+  zh-CN: 配置启动台搜索的本地磁盘、文件夹和网络共享位置
+  zh-TW: 設定啟動台搜尋的本機磁碟、資料夾與網路共用位置
+  de: Lokale Laufwerke, Ordner und Netzwerkfreigaben für den Starter
+  es: Unidades, carpetas y recursos de red buscados por el lanzador
+  pt-BR: Unidades, pastas e compartilhamentos pesquisados pelo inicializador
+  ja: ランチャーが検索するローカルドライブやネットワーク共有を設定します
+launcher.open_index_settings:
+  en: Configure in Search
+  zh-CN: 前往搜索设置
+  zh-TW: 前往搜尋設定
+  de: In Suche konfigurieren
+  es: Configurar en Búsqueda
+  pt-BR: Configurar em Pesquisa
+  ja: 検索設定を開く
+recycle.title:
+  en: "Recycle Bin"
+  zh-TW: "資源回收筒"
+  zh-CN: "回收站"
+  de: Papierkorb
+  es: Papelera de reciclaje
+  pt-BR: Lixeira
+  ja: ごみ箱

@@ -1,0 +1,543 @@
+//! The tab list's rows (the strip on top draws them too): a tab, its halves and buttons,
+//! the buttons of the Tabs heading, and a tab dropped past the last.
+
+use gpui::{
+    AnimationExt, AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, Window, div, prelude::*, px, svg,
+};
+use iris_core::filetype::FileKind;
+use rust_i18n::t;
+
+use super::{Sidebar, here_layer, here_look};
+use crate::a11y::A11yExt as _;
+use crate::assets::Icon;
+use crate::components::{IconButton, IconButtonSize};
+use crate::explorer::{TakesDrops as _, kind_icon};
+use crate::keynav::KeyStop as _;
+use crate::theme;
+use crate::workspace::{DraggedTab, TooltipBelowExt as _, Workspace};
+
+impl Sidebar {
+    pub(super) fn vertical_tab_height(tab: &super::TabRow) -> Pixels {
+        let row = theme::h_row_side();
+        let single = if tab.pinned {
+            theme::h_row_tight().min(row)
+        } else {
+            row
+        };
+        single + (row + theme::s_8() - single) * tab.split_progress
+    }
+
+    /// The active tab is scrolled into view in the vertical tab list each time it changes (opened,
+    /// switched to with keys), and again when the list changes height. Only as far as needed: a
+    /// tab already in view stays where it is. Uses last frame's layout, like the tab strip on top.
+    pub(super) fn reveal_tab(&self, active: usize) {
+        let scroll = &self.tabs_scroll;
+        let reveal = (active, scroll.bounds().size.height);
+        if self.tabs_revealed.get() == Some(reveal) || reveal.1 <= px(0.) {
+            return;
+        }
+        if scroll.bounds_for_item(active).is_some() {
+            self.tabs_revealed.set(Some(reveal));
+            scroll.scroll_to_item(active);
+        } else {
+            // Just opened, so not laid out yet: once more next frame (the list is drawn, so it
+            // will be, and this doesn't repeat).
+            self.frame_wanted.set(true);
+        }
+    }
+}
+
+impl Workspace {
+    /// Height the vertical tab list keeps when the sidebar runs out of room: up to three tabs.
+    pub(super) fn tab_list_min_height(tabs: usize) -> Pixels {
+        let shown = tabs.min(3) as f32;
+        (theme::h_row_side() + theme::s_2()) * shown
+    }
+
+    /// Drops a tab onto empty space in the tab strip or list: moves it to the end.
+    pub(in crate::workspace) fn drop_tab_at_end(
+        &mut self,
+        dragged: &DraggedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The tab may already have moved during the drag; use its current index.
+        let from = self.tab_drag.tab.take().unwrap_or(dragged.ix);
+        let last = self.tabs.len().saturating_sub(1);
+        // The tabs after it slide over, and it glides from under the pointer to the end.
+        self.tab_drag.tabs.moving();
+        if let Some(tab) = self.tabs.get(from) {
+            self.tab_drag
+                .tabs
+                .settle(tab.id, window.mouse_position(), 1.);
+        }
+        self.move_tab(from, last, cx);
+    }
+}
+
+impl Sidebar {
+    /// Full-width rounded Chrome-style New Tab button for the vertical tab list (icon-only, smooth ink).
+    pub(super) fn vertical_new_tab_button(&self) -> Stateful<Div> {
+        let label = t!("sidebar.new_tab").into_owned();
+        let tip = format!("{label} (Ctrl+T)");
+        let rest = theme::text_muted();
+        let ink = crate::components::button_ink(
+            theme::wash_strong(),
+            theme::icon_button_pressed(),
+            Some((rest, theme::text())),
+        );
+        div()
+            .id("new-tab")
+            .debug_selector(|| "vertical-new-tab".to_owned())
+            .a11y_button(label)
+            .aria_keyshortcuts("Ctrl+T")
+            .key_stop()
+            .w_full()
+            .h(theme::h_row_side())
+            .rounded(theme::r_8())
+            .bg(theme::wash())
+            .border_1()
+            .border_color(theme::line())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(rest)
+            .focus_visible(|s| s.shadow(theme::focus_ring()))
+            .interaction_ink(ink)
+            .child(
+                svg()
+                    .path(Icon::Plus.path())
+                    .size(theme::icon())
+                    .flex_none()
+                    .inherit_text_color(),
+            )
+            .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+                this.open_palette(&super::super::OpenPalette, window, cx);
+            }))
+            .tooltip_below(tip)
+    }
+
+    /// The final row of the vertical list opens the same picker as Ctrl+T.
+    pub(super) fn new_tab_button(&self) -> Stateful<Div> {
+        let label = t!("sidebar.new_tab").into_owned();
+        let tip = format!("{label} (Ctrl+T)");
+        IconButton::new("new-tab", Icon::Plus, label)
+            .size(IconButtonSize::Compact)
+            .accent_ink()
+            .into_div()
+            .aria_keyshortcuts("Ctrl+T")
+            .key_stop()
+            .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+                this.open_palette(&super::super::OpenPalette, window, cx);
+            }))
+            .tooltip_below(tip)
+    }
+
+    /// Dual-pane tab: one row split in half, the active half tinted; clicking a half focuses that pane.
+    fn horizontal_tab_halves(
+        &self,
+        ix: usize,
+        active_pane: Option<usize>,
+        titles: Vec<SharedString>,
+        folder_icon: Option<std::sync::Arc<gpui::RenderImage>>,
+    ) -> Vec<AnyElement> {
+        titles
+            .into_iter()
+            .enumerate()
+            .map(|(pane, title)| {
+                div()
+                    .id(("tab-half", ix * 2 + pane))
+                    .flex_1()
+                    .min_w_0()
+                    .h(theme::h_ctl_sm())
+                    .px(theme::s_6())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .rounded(theme::r_4())
+                    .when(active_pane == Some(pane), |d| d.bg(theme::signal_wash()))
+                    .child(folder_icon.clone().map_or_else(
+                        || kind_icon(FileKind::Folder, theme::icon()),
+                        |image| crate::media::icon_element(image, theme::icon()),
+                    ))
+                    .child(div().min_w_0().truncate().child(title))
+                    .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.activate_pane(ix, pane, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn vertical_tab_titles(
+        &self,
+        ix: usize,
+        tab: &super::TabRow,
+        active: bool,
+        request_icon: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let first = tab.titles.first().cloned().unwrap_or_default();
+        let (titles, closing) = match &tab.split_exit {
+            Some(exit) if exit.side == 0 => ([exit.title.clone(), first], Some(0)),
+            Some(exit) => ([first, exit.title.clone()], Some(1)),
+            None => (
+                [first, tab.titles.get(1).cloned().unwrap_or_default()],
+                None,
+            ),
+        };
+        let shrinking = usize::from(closing != Some(0));
+        let steady = if closing.is_some() { 1 - shrinking } else { 0 };
+        let mut glyph = Some(self.tab_glyph(tab, request_icon, cx));
+        let narrow = tab.split_progress / 2.;
+        let split = tab.is_split();
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .children(titles.into_iter().enumerate().filter_map(|(side, title)| {
+                if side == 1 && !split && closing.is_none() {
+                    return None;
+                }
+                let narrow_side = side == shrinking;
+                let share = if narrow_side { narrow } else { 1. - narrow };
+                let icon = (side == steady)
+                    .then(|| glyph.take())
+                    .flatten()
+                    .unwrap_or_else(|| kind_icon(FileKind::Folder, theme::icon()));
+                let cell = div()
+                    .id(("vertical-tab-pane", side))
+                    .debug_selector(move || format!("vertical-tab-{ix}-pane-{side}"))
+                    .w(gpui::relative(share))
+                    .min_w_0()
+                    .flex_none()
+                    .overflow_hidden()
+                    .opacity(if narrow_side { tab.split_progress } else { 1. })
+                    .child(
+                        div()
+                            .h(theme::h_ctl_sm())
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_6())
+                            .px(theme::s_4() * tab.split_progress)
+                            .rounded(theme::r_4())
+                            .when(split && active && tab.active_pane == side, |d| {
+                                d.bg(theme::blend(
+                                    theme::clear(),
+                                    theme::signal_wash(),
+                                    tab.split_progress,
+                                ))
+                            })
+                            .child(icon)
+                            .child(div().min_w_0().truncate().child(title)),
+                    )
+                    .when(split, |d| {
+                        d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.activate_pane(ix, side, window, cx);
+                        }))
+                    });
+                Some(cell)
+            }))
+    }
+
+    fn tab_pin_button(&self, ix: usize) -> IconButton {
+        IconButton::new(
+            ("tab-pin", ix),
+            Icon::Pin,
+            t!("sidebar.unpin_tab").into_owned(),
+        )
+        .size(IconButtonSize::Small)
+        .icon_color(theme::text_subtle())
+        .tooltip(crate::workspace::tooltip(
+            t!("sidebar.unpin_tab").to_string(),
+        ))
+        .on_click(self.on_window(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.toggle_pin(ix, cx);
+        }))
+    }
+
+    fn tab_close_button(&self, ix: usize) -> IconButton {
+        let id = self.props.tabs.rows[ix].id;
+        IconButton::new(("tab-close", id), Icon::Close, t!("sidebar.close_tab").into_owned())
+            .selector(format!("tab-close-{ix}"))
+            .size(IconButtonSize::Small)
+            .icon_color(theme::text_subtle())
+            // Every icon-only button says what it does, as the pin beside it does.
+            .tooltip(crate::workspace::tooltip(
+                t!("sidebar.close_tab").to_string(),
+            ))
+            .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.close_tab_by_id(id, window, cx);
+            }))
+    }
+
+    pub(in crate::workspace) fn tab_glyph(
+        &self,
+        tab: &super::TabRow,
+        request_icon: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let glyph = tab.page.unwrap_or(tab.location_icon);
+        if tab.page.is_none()
+            && request_icon
+            && let Some(path) = tab.drop_folder.as_deref()
+            && let Some(image) = self.window_place_icon(path, glyph, theme::icon(), cx)
+        {
+            return crate::media::icon_element(image, theme::icon());
+        }
+        if glyph == Icon::Folder {
+            return kind_icon(FileKind::Folder, theme::icon());
+        }
+        svg()
+            .path(glyph.path())
+            .size(theme::icon())
+            .flex_none()
+            .text_color(theme::text_muted())
+            .into_any_element()
+    }
+
+    /// One tab, in the sidebar's list or on the strip on top (tabs on top: the strip's style,
+    /// wider, joined to the paper at the bottom). `strip_close` says the strip shows its close
+    /// button (it is the active tab, or under the pointer).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one tab's look, drag and menu together"
+    )]
+    pub(in crate::workspace) fn render_tab(
+        &self,
+        ix: usize,
+        strip_close: bool,
+        request_icon: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tabs = &self.props.tabs;
+        let Some(tab) = tabs.rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let id = tab.id;
+        let active = ix == tabs.active;
+        let split = tab.is_split();
+        let group = SharedString::from(format!("tab-{ix}"));
+        let titles = tab.titles.clone();
+        let close_button = self.tab_close_button(ix);
+        let horizontal = Workspace::horizontal_tabs(cx);
+        // Tabs on top: the close button sits over the end of the tab and takes its room from the
+        // title only where it shows (the active tab, the one under the pointer), so the other
+        // titles keep it (#533). The title doesn't move, its end is cut sooner.
+        let floating_close = horizontal && !tab.pinned;
+        let close_shown = floating_close && strip_close;
+        // Sidebar tabs follow the density like the other sidebar rows (#438); the top strip's
+        // tabs fill its bar and keep their height.
+        let row_h = if horizontal {
+            theme::h_row()
+        } else {
+            theme::h_row_side()
+        };
+        // Keyed by the tab's identity rather than its place: GPUI keeps the hover and tooltip
+        // state per id, so a place-based id left a moved tab with the tooltip of the tab that
+        // used to sit there.
+        let row = div()
+            .id(gpui::ElementId::from(("tab", tab.id)))
+            .debug_selector(|| format!("tab-{ix}"))
+            .when(horizontal, |d| {
+                d.w_full()
+                    .overflow_hidden()
+                    .window_control_area(gpui::WindowControlArea::Client)
+            })
+            .group(group.clone())
+            .h(if horizontal {
+                row_h
+            } else {
+                Self::vertical_tab_height(tab)
+            })
+            .when(tab.pinned, |d| d.text_size(theme::fs_13()))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_4())
+            .pl(if horizontal {
+                if split { theme::s_4() } else { theme::s_8() }
+            } else {
+                theme::s_8() - (theme::s_8() - theme::s_4()) * tab.split_progress
+            })
+            .pr(if close_shown {
+                theme::s_6() + super::super::tabstrip::close_room()
+            } else {
+                theme::s_6()
+            })
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            // Slides from the old position after a reorder (the offset is relative).
+            .relative()
+            // The active tab shares the paper surface with the list.
+            .when(active, |d| {
+                // Drawn by the tab once its highlight has travelled here (#605).
+                let glide = &self.tabs_glide;
+                d.when(!glide.moving(), |d| d.child(here_layer()))
+                    .child(glide.mark(here_look()))
+                    .when(!horizontal, |d| d.font_weight(theme::FW_STRONG))
+                    .text_color(theme::text())
+            })
+            // Asked for again in the background (middle click): fades out from the accent color.
+            .when_some(tab.flash, |d, serial| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(theme::r_8())
+                        .with_animation(
+                            ("tab-flash", serial as usize),
+                            crate::motion::transition(crate::motion::FLASH),
+                            |el, t| el.bg(theme::blend(theme::signal_wash(), theme::clear(), t)),
+                        ),
+                )
+            })
+            .when(!active, |d| {
+                d.text_color(theme::text_muted())
+                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+            })
+            // Dragging another tab over this one reorders live (workspace/tabdrag.rs); dropping on the right half
+            // of the content area opens it side by side. Files dropped on a tab go into its current folder (#32).
+            .map(|d| {
+                let place = self.tab_drop_place(ix);
+                d.children(place.spring_bar(cx)).drop_target(place)
+            })
+            // A tab let go over the tabs: its slot takes it (`Self::tab_drag_shell`).
+            .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                this.activate(ix, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                self.on_window(move |this, _: &MouseDownEvent, window, cx| {
+                    // Pinned tabs don't close by accident; unpin first.
+                    if this.tabs.iter().find(|t| t.id == id).is_some_and(|t| !t.pinned) {
+                        this.close_tab_by_id(id, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                self.on_window(move |this, e: &MouseDownEvent, _, cx| {
+                    let items = this.tab_menu(ix, cx);
+                    this.open_sidebar_menu(e.position, items, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        // Title on the drag preview; both sides for dual pane.
+        let drag_title: SharedString = titles
+            .iter()
+            .map(SharedString::as_ref)
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .into();
+        let workspace = self.workspace.clone();
+        let row = row
+            .a11y(gpui::Role::Tab, drag_title.clone())
+            .aria_selected(active)
+            // A tab's title is only the folder's name (cut off in a narrow tab): the full path is
+            // on hover, in the sidebar and on the strip alike.
+            .when_some(tab.tip.clone(), |d, tip| {
+                d.aria_description(tip.clone()).tooltip(crate::workspace::tooltip(tip))
+            });
+        let row = row.on_drag(
+            DraggedTab {
+                ix,
+                title: drag_title,
+            },
+            move |dragged, grab, _, cx| {
+                let _ = workspace.update(cx, |ws, cx| {
+                    ws.note_tabs_origin();
+                    ws.tab_drag.tab = Some(dragged.ix);
+                    if let Some(tab) = ws.tabs.get(dragged.ix) {
+                        ws.tab_drag.tabs.lift(tab.id, grab);
+                    }
+                    cx.notify();
+                });
+                cx.new(|_| dragged.clone())
+            },
+        );
+        let row = if !horizontal {
+            row.child(self.vertical_tab_titles(ix, tab, active, request_icon, cx))
+        } else if split {
+            let folder_icon = tab
+                .drop_folder
+                .as_deref()
+                .filter(|_| request_icon)
+                .and_then(|path| self.window_place_icon(path, Icon::Folder, theme::icon(), cx));
+            row.children(self.horizontal_tab_halves(
+                ix,
+                active.then_some(tab.active_pane),
+                titles,
+                folder_icon,
+            ))
+        } else {
+            let title = titles.into_iter().next().unwrap_or_default();
+            let icon = self.tab_glyph(tab, request_icon, cx);
+            row.gap(theme::s_8()).child(icon).child(
+                div()
+                    .debug_selector(move || format!("tab-title-{ix}"))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(title),
+            )
+        };
+        let row = if tab.pinned {
+            // Pinned: a pin instead of the close button, always shown; clicking it unpins.
+            row.child(self.tab_pin_button(ix))
+        } else if floating_close {
+            row.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(theme::s_6())
+                    .flex()
+                    .items_center()
+                    // Shown at once where hover styles see the pointer; the title gives way from
+                    // the next frame, once the strip saw the pointer there too (`strip_watch`).
+                    .when(!close_shown, |d| {
+                        d.invisible().group_hover(group, gpui::Styled::visible)
+                    })
+                    .child(close_button),
+            )
+        } else {
+            row.child(
+                // Close button only on the active tab or on hover.
+                div()
+                    .flex_none()
+                    .when(!active, |d| {
+                        d.invisible().group_hover(group, gpui::Styled::visible)
+                    })
+                    .child(close_button),
+            )
+        };
+        let last_pinned = tab.pinned && tabs.rows.get(ix + 1).is_none_or(|t| !t.pinned);
+        let shell = self.tab_drag_shell(ix, row);
+        if last_pinned && !horizontal && ix + 1 < tabs.rows.len() {
+            // A hairline under the pinned group sets it apart from the other tabs.
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::s_2())
+                .child(shell)
+                .child(
+                    div()
+                        .h(px(1.))
+                        .mx(theme::s_8())
+                        .my(theme::s_2())
+                        .bg(theme::line()),
+                )
+                .into_any_element()
+        } else {
+            shell
+        }
+    }
+}

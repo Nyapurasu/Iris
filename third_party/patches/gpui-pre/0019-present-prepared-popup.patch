@@ -1,0 +1,13 @@
+Allow the popup host to present the prepared frame before showing its window
+
+diff --git a/src/window.rs b/src/window.rs
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -4056,7 +4056,6 @@ impl Window {
+     }
+ 
+     /// Presents the most recently drawn frame if it hasn't been presented yet.
+-    #[cfg(all(test, feature = "profiler"))]
+     pub fn present_if_needed(&mut self) {
+         if self.needs_present.get() {
+             self.present();

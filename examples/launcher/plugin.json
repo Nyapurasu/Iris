@@ -1,0 +1,968 @@
+{
+  "id": "org.arke.launcher",
+  "name": {
+    "de": "Iris Starter",
+    "es": "Iris Lanzador",
+    "pt-BR": "Iris Inicializador",
+    "ja": "Iris ランチャー",
+    "en": "Iris Launcher",
+    "zh-CN": "Iris 启动台",
+    "zh-TW": "Iris 啟動台"
+  },
+  "version": "0.3.2",
+  "runtime": "native",
+  "architecture": "x86_64",
+  "api_version": 1,
+  "library": "iris-launcher.exe",
+  "permissions": [
+    "global_shortcut",
+    "search_popup",
+    "search",
+    "application_catalog",
+    "open_target",
+    "desktop_actions",
+    "file_media",
+    "enable_index",
+    "open_search_settings"
+  ],
+  "global_shortcut": {
+    "command": "toggle",
+    "setting": "shortcut",
+    "enabled_setting": "enabled"
+  },
+  "commands": [
+    {
+      "id": "toggle",
+      "label": {
+        "de": "Starter",
+        "es": "Lanzador",
+        "pt-BR": "Inicializador",
+        "ja": "ランチャー",
+        "en": "Launcher",
+        "zh-CN": "启动台",
+        "zh-TW": "啟動台"
+      }
+    },
+    {
+      "id": "index_settings",
+      "label": {
+        "en": "Configure in Search",
+        "zh-CN": "前往搜索设置",
+        "zh-TW": "前往搜尋設定",
+        "de": "In Suche konfigurieren",
+        "es": "Configurar en Búsqueda",
+        "pt-BR": "Configurar em Pesquisa",
+        "ja": "検索設定を開く"
+      }
+    },
+    {
+      "id": "exclude_apps",
+      "label": {
+        "de": "Anwendung",
+        "es": "Aplicación",
+        "pt-BR": "Aplicativo",
+        "ja": "アプリ",
+        "en": "Application",
+        "zh-CN": "应用",
+        "zh-TW": "應用程式"
+      }
+    },
+    {
+      "id": "restore",
+      "label": {
+        "en": "Restore excluded results",
+        "zh-CN": "恢复已排除结果",
+        "zh-TW": "還原已排除結果",
+        "de": "Ausgeschlossene Ergebnisse wiederherstellen",
+        "es": "Restaurar resultados excluidos",
+        "pt-BR": "Restaurar resultados excluídos",
+        "ja": "除外した結果を元に戻す"
+      }
+    },
+    {
+      "id": "clear_history",
+      "label": {
+        "en": "Clear launcher history",
+        "zh-CN": "清除启动台使用记录",
+        "zh-TW": "清除啟動台使用記錄",
+        "de": "Starterverlauf löschen",
+        "es": "Borrar historial del lanzador",
+        "pt-BR": "Limpar histórico do inicializador",
+        "ja": "ランチャーの履歴を消去"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "enabled",
+      "label": {
+        "en": "Enable launcher",
+        "zh-CN": "启用启动台",
+        "zh-TW": "啟用啟動台",
+        "de": "Starter aktivieren",
+        "es": "Activar lanzador",
+        "pt-BR": "Ativar inicializador",
+        "ja": "ランチャーを有効にする"
+      },
+      "icon": "power",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "id": "english_input",
+      "label": {
+        "en": "Start typing in English",
+        "zh-CN": "呼出时使用英文输入",
+        "zh-TW": "開啟時使用英文輸入",
+        "de": "Mit englischer Eingabe starten",
+        "es": "Iniciar con entrada en inglés",
+        "pt-BR": "Iniciar com entrada em inglês",
+        "ja": "英数入力で開始"
+      },
+      "icon": "font",
+      "type": "toggle",
+      "description": {
+        "en": "Restore the previous input mode when the launcher closes",
+        "zh-CN": "关闭启动台后恢复原来的输入模式",
+        "zh-TW": "關閉啟動台後恢復原來的輸入模式",
+        "de": "Beim Schließen den vorherigen Eingabemodus wiederherstellen",
+        "es": "Restaurar el modo de entrada al cerrar",
+        "pt-BR": "Restaurar o modo de entrada ao fechar",
+        "ja": "閉じると元の入力モードに戻します"
+      },
+      "default": false
+    },
+    {
+      "id": "shortcut",
+      "label": {
+        "de": "Globales Tastenkürzel",
+        "es": "Atajo global del lanzador",
+        "pt-BR": "Atalho global do inicializador",
+        "ja": "グローバルショートカット",
+        "en": "Global launcher shortcut",
+        "zh-CN": "全局启动台快捷键",
+        "zh-TW": "全域啟動台快速鍵"
+      },
+      "icon": "bolt",
+      "type": "shortcut",
+      "description": {
+        "en": "Click to record a shortcut. Esc cancels",
+        "zh-CN": "点击后按下组合键，Esc 取消",
+        "zh-TW": "按一下後輸入快速鍵，Esc 取消",
+        "de": "Zum Aufzeichnen klicken. Esc bricht ab",
+        "es": "Haz clic y pulsa el atajo. Esc cancela",
+        "pt-BR": "Clique e pressione o atalho. Esc cancela",
+        "ja": "クリックしてキーを入力。Esc でキャンセル"
+      },
+      "default": "ctrl-alt-space"
+    },
+    {
+      "id": "follow_material",
+      "label": {
+        "en": "Use Iris window material",
+        "zh-CN": "跟随 Iris 窗口材质",
+        "zh-TW": "沿用 Iris 視窗材質",
+        "de": "Iris-Fenstermaterial verwenden",
+        "es": "Usar el material de ventana de Iris",
+        "pt-BR": "Usar o material de janela do Iris",
+        "ja": "Iris のウィンドウ素材を使用"
+      },
+      "icon": "theme",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "id": "show",
+      "label": {
+        "en": "Open launcher",
+        "zh-CN": "打开启动台",
+        "zh-TW": "開啟啟動台",
+        "de": "Starter öffnen",
+        "es": "Abrir lanzador",
+        "pt-BR": "Abrir inicializador",
+        "ja": "ランチャーを開く"
+      },
+      "icon": "open",
+      "type": "button",
+      "command": "toggle",
+      "caption": {
+        "en": "Open",
+        "zh-CN": "打开",
+        "zh-TW": "開啟",
+        "de": "Öffnen",
+        "es": "Abrir",
+        "pt-BR": "Abrir",
+        "ja": "開く"
+      }
+    },
+    {
+      "id": "double_pinyin",
+      "label": {
+        "en": "Use double pinyin",
+        "zh-CN": "使用双拼",
+        "zh-TW": "使用雙拼",
+        "de": "Doppel-Pinyin verwenden",
+        "es": "Usar pinyin doble",
+        "pt-BR": "Usar pinyin duplo",
+        "ja": "双拼を使用"
+      },
+      "icon": "font",
+      "type": "toggle",
+      "description": {
+        "en": "Search apps and system commands with a double pinyin layout",
+        "zh-CN": "使用双拼方案搜索应用和系统项",
+        "zh-TW": "使用雙拼方案搜尋應用程式和系統項目",
+        "de": "Apps und Systembefehle mit einem Doppel-Pinyin-Layout suchen",
+        "es": "Buscar aplicaciones y comandos con un esquema de pinyin doble",
+        "pt-BR": "Pesquisar aplicativos e comandos com um layout de pinyin duplo",
+        "ja": "双拼配列でアプリとシステム項目を検索します"
+      },
+      "default": false
+    },
+    {
+      "id": "pinyin_layout",
+      "label": {
+        "en": "Double pinyin layout",
+        "zh-CN": "双拼方案",
+        "zh-TW": "雙拼方案",
+        "de": "Doppel-Pinyin-Layout",
+        "es": "Esquema de pinyin doble",
+        "pt-BR": "Layout de pinyin duplo",
+        "ja": "双拼配列"
+      },
+      "icon": "font",
+      "type": "choice",
+      "visible_when": {
+        "double_pinyin": true
+      },
+      "default": "2",
+      "choices": [
+        {
+          "value": "2",
+          "label": {
+            "en": "Xiaohe",
+            "zh-CN": "小鹤双拼",
+            "zh-TW": "小鶴雙拼",
+            "de": "Xiaohe",
+            "es": "Xiaohe",
+            "pt-BR": "Xiaohe",
+            "ja": "Xiaohe"
+          }
+        },
+        {
+          "value": "3",
+          "label": {
+            "en": "Ziranma",
+            "zh-CN": "自然码双拼",
+            "zh-TW": "自然碼雙拼",
+            "de": "Ziranma",
+            "es": "Ziranma",
+            "pt-BR": "Ziranma",
+            "ja": "Ziranma"
+          }
+        },
+        {
+          "value": "4",
+          "label": {
+            "en": "Microsoft Shuangpin",
+            "zh-CN": "微软双拼",
+            "zh-TW": "微軟雙拼",
+            "de": "Microsoft Shuangpin",
+            "es": "Microsoft Shuangpin",
+            "pt-BR": "Microsoft Shuangpin",
+            "ja": "Microsoft Shuangpin"
+          }
+        },
+        {
+          "value": "5",
+          "label": {
+            "en": "Intelligent ABC",
+            "zh-CN": "智能 ABC 双拼",
+            "zh-TW": "智能 ABC 雙拼",
+            "de": "Intelligent ABC",
+            "es": "Intelligent ABC",
+            "pt-BR": "Intelligent ABC",
+            "ja": "Intelligent ABC"
+          }
+        },
+        {
+          "value": "6",
+          "label": {
+            "en": "Pinyin Jiajia",
+            "zh-CN": "拼音加加",
+            "zh-TW": "拼音加加",
+            "de": "Pinyin Jiajia",
+            "es": "Pinyin Jiajia",
+            "pt-BR": "Pinyin Jiajia",
+            "ja": "Pinyin Jiajia"
+          }
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "label": {
+        "en": "Files and folders",
+        "zh-TW": "檔案與資料夾",
+        "zh-CN": "文件和文件夹",
+        "de": "Dateien und Ordner",
+        "es": "Archivos y carpetas",
+        "pt-BR": "Arquivos e pastas",
+        "ja": "ファイルとフォルダー"
+      },
+      "icon": "file",
+      "type": "toggle",
+      "description": {
+        "en": "Indexed local drives and network shares",
+        "zh-CN": "已加入索引的本地磁盘和网络共享",
+        "zh-TW": "已建立索引的本機磁碟和網路共用",
+        "de": "Indizierte Laufwerke und Netzwerkfreigaben",
+        "es": "Unidades y recursos de red indexados",
+        "pt-BR": "Unidades e compartilhamentos indexados",
+        "ja": "インデックス済みのローカルドライブとネットワーク共有"
+      },
+      "default": true
+    },
+    {
+      "id": "apps",
+      "label": {
+        "de": "Anwendung",
+        "es": "Aplicación",
+        "pt-BR": "Aplicativo",
+        "ja": "アプリ",
+        "en": "Application",
+        "zh-CN": "应用",
+        "zh-TW": "應用程式"
+      },
+      "icon": "window_start",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "id": "system_tools",
+      "label": {
+        "de": "Windows-Einstellungen",
+        "es": "Configuración de Windows",
+        "pt-BR": "Configurações do Windows",
+        "ja": "Windows の設定",
+        "en": "Windows Settings",
+        "zh-CN": "Windows 设置",
+        "zh-TW": "Windows 設定"
+      },
+      "icon": "settings",
+      "type": "toggle",
+      "description": {
+        "en": "Windows settings pages and system tools",
+        "zh-CN": "Windows 设置页面、控制面板和任务管理器",
+        "zh-TW": "Windows 設定頁面、控制台和工作管理員",
+        "de": "Windows-Einstellungen und Systemtools",
+        "es": "Configuración y herramientas de Windows",
+        "pt-BR": "Configurações e ferramentas do Windows",
+        "ja": "Windows の設定とシステムツール"
+      },
+      "default": true
+    },
+    {
+      "id": "actions",
+      "label": {
+        "en": "Power and session actions",
+        "zh-CN": "电源和会话操作",
+        "zh-TW": "電源與工作階段操作",
+        "de": "Energie- und Sitzungsaktionen",
+        "es": "Energía y sesión",
+        "pt-BR": "Energia e sessão",
+        "ja": "電源とセッションの操作"
+      },
+      "icon": "power",
+      "type": "toggle",
+      "description": {
+        "en": "Lock, restart or shut down the computer",
+        "zh-CN": "锁定、重启或关闭电脑",
+        "zh-TW": "鎖定、重新啟動或關閉電腦",
+        "de": "Sperren, neu starten oder herunterfahren",
+        "es": "Bloquear, reiniciar o apagar el equipo",
+        "pt-BR": "Bloquear, reiniciar ou desligar o computador",
+        "ja": "ロック、再起動、シャットダウン"
+      },
+      "default": true
+    },
+    {
+      "id": "visible_rows",
+      "label": {
+        "en": "Visible rows",
+        "zh-CN": "可见行数",
+        "zh-TW": "可見列數",
+        "de": "Sichtbare Zeilen",
+        "es": "Filas visibles",
+        "pt-BR": "Linhas visíveis",
+        "ja": "表示行数"
+      },
+      "icon": "view_list",
+      "type": "choice",
+      "default": "8",
+      "choices": [
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "6",
+          "label": "6"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        }
+      ]
+    },
+    {
+      "id": "max_results",
+      "label": {
+        "en": "Maximum results",
+        "zh-CN": "结果数量上限",
+        "zh-TW": "結果數量上限",
+        "de": "Maximale Ergebnisse",
+        "es": "Máximo de resultados",
+        "pt-BR": "Máximo de resultados",
+        "ja": "最大結果数"
+      },
+      "icon": "search",
+      "type": "choice",
+      "default": "0",
+      "choices": [
+        {
+          "value": "0",
+          "label": {
+            "en": "Unlimited (all matches)",
+            "zh-CN": "不限制（显示全部）",
+            "zh-TW": "不限制（顯示全部）",
+            "de": "Unbegrenzt",
+            "es": "Sin límite",
+            "pt-BR": "Ilimitado",
+            "ja": "無制限（すべて表示）"
+          }
+        },
+        {
+          "value": "50",
+          "label": "50"
+        },
+        {
+          "value": "100",
+          "label": "100"
+        },
+        {
+          "value": "200",
+          "label": "200"
+        },
+        {
+          "value": "500",
+          "label": "500"
+        }
+      ]
+    },
+    {
+      "id": "index_settings",
+      "label": {
+        "en": "File index scope",
+        "zh-CN": "搜索索引范围",
+        "zh-TW": "搜尋索引範圍",
+        "de": "Suchindex-Bereich",
+        "es": "Alcance del índice",
+        "pt-BR": "Escopo do índice",
+        "ja": "検索インデックスの範囲"
+      },
+      "icon": "folder",
+      "type": "button",
+      "description": {
+        "en": "Local drives, folders and network shares searched by the launcher",
+        "zh-CN": "配置启动台搜索的本地磁盘、文件夹和网络共享位置",
+        "zh-TW": "設定啟動台搜尋的本機磁碟、資料夾與網路共用位置",
+        "de": "Lokale Laufwerke, Ordner und Netzwerkfreigaben für den Starter",
+        "es": "Unidades, carpetas y recursos de red buscados por el lanzador",
+        "pt-BR": "Unidades, pastas e compartilhamentos pesquisados pelo inicializador",
+        "ja": "ランチャーが検索するローカルドライブやネットワーク共有を設定します"
+      },
+      "command": "index_settings",
+      "caption": {
+        "en": "Configure in Search",
+        "zh-CN": "前往搜索设置",
+        "zh-TW": "前往搜尋設定",
+        "de": "In Suche konfigurieren",
+        "es": "Configurar en Búsqueda",
+        "pt-BR": "Configurar em Pesquisa",
+        "ja": "検索設定を開く"
+      }
+    },
+    {
+      "id": "size",
+      "label": {
+        "en": "Launcher size",
+        "zh-CN": "启动台大小",
+        "zh-TW": "啟動台大小",
+        "de": "Startergröße",
+        "es": "Tamaño del lanzador",
+        "pt-BR": "Tamanho do inicializador",
+        "ja": "ランチャーのサイズ"
+      },
+      "icon": "font",
+      "type": "choice",
+      "default": "0",
+      "choices": [
+        {
+          "value": "0",
+          "label": {
+            "en": "Standard",
+            "zh-TW": "標準",
+            "zh-CN": "标准",
+            "de": "Standard",
+            "es": "Estándar",
+            "pt-BR": "Padrão",
+            "ja": "標準"
+          }
+        },
+        {
+          "value": "1",
+          "label": {
+            "en": "Large",
+            "zh-CN": "大",
+            "zh-TW": "大",
+            "de": "Groß",
+            "es": "Grande",
+            "pt-BR": "Grande",
+            "ja": "大"
+          }
+        },
+        {
+          "value": "2",
+          "label": {
+            "en": "Extra large",
+            "zh-CN": "更大",
+            "zh-TW": "更大",
+            "de": "Sehr groß",
+            "es": "Muy grande",
+            "pt-BR": "Muito grande",
+            "ja": "特大"
+          }
+        }
+      ]
+    },
+    {
+      "id": "monitor",
+      "label": {
+        "en": "Display",
+        "zh-CN": "显示位置",
+        "zh-TW": "顯示位置",
+        "de": "Bildschirm",
+        "es": "Pantalla",
+        "pt-BR": "Tela",
+        "ja": "表示先"
+      },
+      "icon": "window",
+      "type": "display",
+      "default": "current"
+    },
+    {
+      "id": "position",
+      "label": {
+        "en": "Search box position",
+        "zh-CN": "搜索框位置",
+        "zh-TW": "搜尋框位置",
+        "de": "Suchfeldposition",
+        "es": "Posición del buscador",
+        "pt-BR": "Posição da busca",
+        "ja": "検索欄の位置"
+      },
+      "icon": "window",
+      "type": "choice",
+      "default": "0",
+      "choices": [
+        {
+          "value": "0",
+          "label": {
+            "en": "Above center",
+            "zh-CN": "中央稍上",
+            "zh-TW": "中央偏上",
+            "de": "Oberhalb der Mitte",
+            "es": "Sobre el centro",
+            "pt-BR": "Acima do centro",
+            "ja": "中央よりやや上"
+          }
+        },
+        {
+          "value": "1",
+          "label": {
+            "en": "Top center",
+            "zh-CN": "顶部居中",
+            "zh-TW": "頂端置中",
+            "de": "Oben mittig",
+            "es": "Arriba al centro",
+            "pt-BR": "Superior central",
+            "ja": "上中央"
+          }
+        },
+        {
+          "value": "2",
+          "label": {
+            "en": "Top left",
+            "zh-CN": "左上角",
+            "zh-TW": "左上角",
+            "de": "Oben links",
+            "es": "Arriba a la izquierda",
+            "pt-BR": "Superior esquerdo",
+            "ja": "左上"
+          }
+        },
+        {
+          "value": "3",
+          "label": {
+            "en": "Top right",
+            "zh-CN": "右上角",
+            "zh-TW": "右上角",
+            "de": "Oben rechts",
+            "es": "Arriba a la derecha",
+            "pt-BR": "Superior direito",
+            "ja": "右上"
+          }
+        }
+      ]
+    },
+    {
+      "id": "clock",
+      "label": {
+        "en": "Clock format",
+        "zh-CN": "时钟格式",
+        "zh-TW": "時鐘格式",
+        "de": "Uhrzeitformat",
+        "es": "Formato del reloj",
+        "pt-BR": "Formato do relógio",
+        "ja": "時計の形式"
+      },
+      "icon": "clock",
+      "type": "choice",
+      "default": "1",
+      "choices": [
+        {
+          "value": "0",
+          "label": {
+            "en": "Hide clock",
+            "zh-CN": "不显示时间",
+            "zh-TW": "不顯示時間",
+            "de": "Uhr ausblenden",
+            "es": "Ocultar reloj",
+            "pt-BR": "Ocultar relógio",
+            "ja": "時計を表示しない"
+          }
+        },
+        {
+          "value": "1",
+          "label": "14:05"
+        },
+        {
+          "value": "2",
+          "label": "02:05 PM"
+        },
+        {
+          "value": "3",
+          "label": "2026-12-03 14:05"
+        },
+        {
+          "value": "4",
+          "label": "2026-12-03 02:05 PM"
+        },
+        {
+          "value": "5",
+          "label": "14:05:09"
+        },
+        {
+          "value": "6",
+          "label": "02:05:09 PM"
+        },
+        {
+          "value": "7",
+          "label": "2026-12-03 14:05:09"
+        },
+        {
+          "value": "8",
+          "label": "2026-12-03 02:05:09 PM"
+        }
+      ]
+    },
+    {
+      "id": "preview",
+      "label": {
+        "en": "Show result preview",
+        "zh-CN": "显示结果预览",
+        "zh-TW": "顯示結果預覽",
+        "de": "Vorschau anzeigen",
+        "es": "Mostrar vista previa",
+        "pt-BR": "Mostrar prévia",
+        "ja": "プレビューを表示"
+      },
+      "icon": "preview",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "id": "frequent",
+      "label": {
+        "en": "Prioritize frequently selected results",
+        "zh-CN": "常用结果优先",
+        "zh-TW": "常用結果優先",
+        "de": "Häufig gewählte Ergebnisse bevorzugen",
+        "es": "Priorizar resultados frecuentes",
+        "pt-BR": "Priorizar resultados frequentes",
+        "ja": "よく使う結果を優先"
+      },
+      "icon": "sort",
+      "type": "toggle",
+      "description": {
+        "en": "Uses your selection frequency and recency for similarly matching results",
+        "zh-CN": "匹配程度相近时，优先显示近期经常选择的结果",
+        "zh-TW": "符合程度相近時，優先顯示近期常選的結果",
+        "de": "Bei ähnlichen Treffern zählen Häufigkeit und Aktualität",
+        "es": "En coincidencias similares se priorizan el uso frecuente y reciente",
+        "pt-BR": "Em correspondências semelhantes, prioriza o uso frequente e recente",
+        "ja": "一致度が同じ場合、最近よく選んだ結果を優先します"
+      },
+      "default": true
+    },
+    {
+      "id": "clear_history",
+      "label": {
+        "en": "Clear launcher history",
+        "zh-CN": "清除启动台使用记录",
+        "zh-TW": "清除啟動台使用記錄",
+        "de": "Starterverlauf löschen",
+        "es": "Borrar historial del lanzador",
+        "pt-BR": "Limpar histórico do inicializador",
+        "ja": "ランチャーの履歴を消去"
+      },
+      "icon": "restore",
+      "type": "button",
+      "command": "clear_history",
+      "caption": {
+        "en": "Clear launcher history",
+        "zh-CN": "清除启动台使用记录",
+        "zh-TW": "清除啟動台使用記錄",
+        "de": "Starterverlauf löschen",
+        "es": "Borrar historial del lanzador",
+        "pt-BR": "Limpar histórico do inicializador",
+        "ja": "ランチャーの履歴を消去"
+      }
+    },
+    {
+      "id": "hide_system",
+      "label": {
+        "en": "Hide system files",
+        "zh-CN": "隐藏系统文件",
+        "zh-TW": "隱藏系統檔案",
+        "de": "Systemdateien ausblenden",
+        "es": "Ocultar archivos del sistema",
+        "pt-BR": "Ocultar arquivos do sistema",
+        "ja": "システムファイルを隠す"
+      },
+      "icon": "eye_off",
+      "type": "toggle",
+      "description": {
+        "en": "Windows directory and files with the System attribute",
+        "zh-CN": "隐藏 Windows 目录中的项目及具有系统属性的文件",
+        "zh-TW": "隱藏 Windows 目錄內的項目及具系統屬性的檔案",
+        "de": "Windows-Ordner und Dateien mit Systemattribut",
+        "es": "Carpeta de Windows y archivos con atributo de sistema",
+        "pt-BR": "Pasta Windows e arquivos com atributo de sistema",
+        "ja": "Windows フォルダーとシステム属性のファイル"
+      },
+      "default": false
+    },
+    {
+      "id": "excluded_files",
+      "label": {
+        "en": "File",
+        "zh-CN": "文件",
+        "zh-TW": "檔案",
+        "de": "Datei",
+        "es": "Archivo",
+        "pt-BR": "Arquivo",
+        "ja": "ファイル"
+      },
+      "icon": "file",
+      "type": "path_list",
+      "picker": "file",
+      "remove_label": {
+        "en": "Restore",
+        "zh-CN": "恢复展示",
+        "zh-TW": "恢復顯示",
+        "de": "Wiederherstellen",
+        "es": "Restaurar",
+        "pt-BR": "Restaurar",
+        "ja": "再表示"
+      }
+    },
+    {
+      "id": "excluded_folders",
+      "label": {
+        "en": "Folders",
+        "zh-TW": "資料夾",
+        "zh-CN": "文件夹",
+        "de": "Ordner",
+        "es": "Carpetas",
+        "pt-BR": "Pastas",
+        "ja": "フォルダー"
+      },
+      "icon": "folder",
+      "type": "path_list",
+      "picker": "folder",
+      "remove_label": {
+        "en": "Restore",
+        "zh-CN": "恢复展示",
+        "zh-TW": "恢復顯示",
+        "de": "Wiederherstellen",
+        "es": "Restaurar",
+        "pt-BR": "Restaurar",
+        "ja": "再表示"
+      }
+    },
+    {
+      "id": "exclude_apps",
+      "label": {
+        "de": "Anwendung",
+        "es": "Aplicación",
+        "pt-BR": "Aplicativo",
+        "ja": "アプリ",
+        "en": "Application",
+        "zh-CN": "应用",
+        "zh-TW": "應用程式"
+      },
+      "icon": "window_start",
+      "type": "button",
+      "command": "exclude_apps",
+      "caption": {
+        "de": "Anwendung",
+        "es": "Aplicación",
+        "pt-BR": "Aplicativo",
+        "ja": "アプリ",
+        "en": "Application",
+        "zh-CN": "应用",
+        "zh-TW": "應用程式"
+      }
+    },
+    {
+      "id": "restore",
+      "label": {
+        "en": "Restore excluded results",
+        "zh-CN": "恢复已排除结果",
+        "zh-TW": "還原已排除結果",
+        "de": "Ausgeschlossene Ergebnisse wiederherstellen",
+        "es": "Restaurar resultados excluidos",
+        "pt-BR": "Restaurar resultados excluídos",
+        "ja": "除外した結果を元に戻す"
+      },
+      "icon": "restore",
+      "type": "button",
+      "command": "restore",
+      "caption": {
+        "en": "Restore",
+        "zh-CN": "恢复展示",
+        "zh-TW": "恢復顯示",
+        "de": "Wiederherstellen",
+        "es": "Restaurar",
+        "pt-BR": "Restaurar",
+        "ja": "再表示"
+      }
+    }
+  ],
+  "settings_groups": [
+    {
+      "id": "general",
+      "rows": [
+        "enabled",
+        "english_input",
+        "shortcut",
+        "follow_material",
+        "show"
+      ]
+    },
+    {
+      "id": "search-input",
+      "rows": [
+        "double_pinyin",
+        "pinyin_layout"
+      ]
+    },
+    {
+      "id": "sources",
+      "title": {
+        "en": "Search results",
+        "zh-CN": "搜索结果",
+        "zh-TW": "搜尋結果",
+        "de": "Suchergebnisse",
+        "es": "Resultados",
+        "pt-BR": "Resultados",
+        "ja": "検索結果"
+      },
+      "rows": [
+        "files",
+        "apps",
+        "system_tools",
+        "actions"
+      ]
+    },
+    {
+      "id": "results",
+      "rows": [
+        "visible_rows",
+        "max_results",
+        "index_settings",
+        "size",
+        "monitor",
+        "position",
+        "clock",
+        "preview",
+        "frequent",
+        "clear_history"
+      ]
+    },
+    {
+      "id": "exclusions",
+      "title": {
+        "en": "Excluded results",
+        "zh-CN": "排除的搜索结果",
+        "zh-TW": "排除的搜尋結果",
+        "de": "Ausgeschlossene Ergebnisse",
+        "es": "Resultados excluidos",
+        "pt-BR": "Resultados excluídos",
+        "ja": "除外した検索結果"
+      },
+      "rows": [
+        "hide_system",
+        {
+          "label": {
+            "en": "Add exclusion",
+            "zh-CN": "添加排除项",
+            "zh-TW": "新增排除項目",
+            "de": "Ausschluss hinzufügen",
+            "es": "Añadir exclusión",
+            "pt-BR": "Adicionar exclusão",
+            "ja": "除外対象を追加"
+          },
+          "description": {
+            "en": "Excluding a folder also excludes its contents",
+            "zh-CN": "排除文件夹时，一并排除其中的文件和子文件夹",
+            "zh-TW": "排除資料夾時也會排除其內容",
+            "de": "Ein Ordner schließt seinen Inhalt mit aus",
+            "es": "Excluir una carpeta también excluye su contenido",
+            "pt-BR": "Excluir uma pasta também exclui seu conteúdo",
+            "ja": "フォルダーの中身も除外されます"
+          },
+          "icon": "plus",
+          "actions": [
+            "excluded_files",
+            "excluded_folders",
+            "exclude_apps"
+          ]
+        },
+        "restore"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,512 @@
+//! The combined search keeps each producer's snapshot and virtualizes the section controls
+//! alongside the displayed hits. All item actions still use the ordinary search result list.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{AnyElement, ClickEvent, Context, ScrollStrategy, div, prelude::*, px, svg};
+use iris_core::search::{IndexScope, SearchDepth};
+use iris_core::{SearchResults, SearchService};
+use rust_i18n::t;
+
+use super::scope::Scope;
+use super::{AppEvent, Explorer, Services};
+use crate::a11y::A11yExt as _;
+use crate::assets::Icon;
+use crate::keynav::KeyStop as _;
+use crate::theme;
+
+const INITIAL: usize = 200;
+const PAGE: usize = 1_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Partition {
+    Here,
+    Below,
+    Computer,
+}
+
+impl Partition {
+    pub(super) const ALL: [Self; 3] = [Self::Here, Self::Below, Self::Computer];
+
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::Here => 0,
+            Self::Below => 1,
+            Self::Computer => 2,
+        }
+    }
+
+    pub(super) fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Here => Scope::Here.label(),
+            Self::Below => Scope::Subfolders.label(),
+            Self::Computer => Scope::Computer.label(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Section {
+    result: Option<SearchResults>,
+    ordered: Option<Arc<Vec<Arc<iris_core::SearchHit>>>>,
+    pending: bool,
+    collapsed: bool,
+    limit: usize,
+    /// Range in the shared list of visible hits, without header or more rows.
+    hits: Range<usize>,
+    /// Position of this section's header in the virtual list.
+    header: Option<usize>,
+    more: bool,
+}
+
+pub(super) enum PartRow {
+    Header(Partition),
+    Hit(usize),
+    More(Partition),
+}
+
+pub(super) struct SearchParts {
+    pub(super) active: bool,
+    pub(super) virtual_page: bool,
+    root: Option<PathBuf>,
+    walk_key: Option<(PathBuf, bool)>,
+    below_key: Option<(PathBuf, bool)>,
+    query: String,
+
+    here: SearchService,
+    below: SearchService,
+    sections: [Section; 3],
+    len: usize,
+}
+
+impl SearchParts {
+    pub(super) fn new(services: &Services, events: &flume::Sender<AppEvent>) -> Self {
+        let sink = |part| {
+            let events = events.clone();
+            Arc::new(move |results| {
+                let _ = events.send(AppEvent::SearchPart(part, results));
+            }) as iris_core::search::SearchSink
+        };
+        Self {
+            active: false,
+            virtual_page: false,
+            root: None,
+            walk_key: None,
+            below_key: None,
+            query: String::new(),
+
+            here: SearchService::with_depth(
+                Arc::clone(&services.fs),
+                sink(Partition::Here),
+                None,
+                SearchDepth::Here,
+            ),
+            below: SearchService::with_filename_index(
+                Arc::clone(&services.fs),
+                sink(Partition::Below),
+                Arc::new(crate::global_search::indexed_tree),
+                Arc::new(crate::global_search::indexed_local_filenames),
+                SearchDepth::Below,
+            ),
+            sections: std::array::from_fn(|_| Section::default()),
+            len: 0,
+        }
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.here.stop();
+        self.below.stop();
+        self.root = None;
+        self.walk_key = None;
+        self.below_key = None;
+        self.query.clear();
+
+        self.sections = std::array::from_fn(|_| Section::default());
+        self.len = 0;
+    }
+
+    fn section(&self, part: Partition) -> &Section {
+        &self.sections[part.index()]
+    }
+
+    fn section_mut(&mut self, part: Partition) -> &mut Section {
+        &mut self.sections[part.index()]
+    }
+
+    pub(super) const fn row_count(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn computer_limit(&self) -> usize {
+        self.section(Partition::Computer).limit.max(PAGE)
+    }
+
+    pub(super) fn excluded_root(&self) -> Option<PathBuf> {
+        self.root.clone()
+    }
+
+    pub(super) const fn has_section_headers(&self) -> bool {
+        self.active
+    }
+    pub(super) fn invalidate_walk(&mut self) {
+        self.walk_key = None;
+        self.below_key = None;
+    }
+
+    pub(super) fn part_row(&self, row: usize) -> Option<PartRow> {
+        if !self.has_section_headers() {
+            return (row < self.len).then_some(PartRow::Hit(row));
+        }
+        for part in Partition::ALL {
+            let section = self.section(part);
+            let Some(header) = section.header else {
+                continue;
+            };
+            if row == header {
+                return Some(PartRow::Header(part));
+            }
+            if let Some(offset) = row.checked_sub(header + 1) {
+                if offset < section.hits.len() {
+                    return Some(PartRow::Hit(section.hits.start + offset));
+                }
+                if offset == section.hits.len() && section.more {
+                    return Some(PartRow::More(part));
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn row_of_hit(&self, hit: usize) -> usize {
+        self.sections
+            .iter()
+            .find_map(|section| {
+                let header = section.header?;
+                section
+                    .hits
+                    .contains(&hit)
+                    .then(|| header + 1 + hit - section.hits.start)
+            })
+            .unwrap_or(hit)
+    }
+
+    pub(super) fn sticky_at(&self, offset: usize) -> Option<Partition> {
+        Partition::ALL
+            .into_iter()
+            .rev()
+            .find(|part| self.section(*part).header.is_some_and(|row| row < offset))
+    }
+}
+
+impl Explorer {
+    pub(super) fn run_combined_search(&mut self, cx: &mut Context<Self>) {
+        if self.nothing_to_search() {
+            self.search.parts.stop();
+            self.pc_query.cancel();
+            self.search.results = None;
+            self.search.cursor = None;
+            cx.notify();
+            return;
+        }
+        let query = self.search_query();
+        let root = (!self.search.parts.virtual_page)
+            .then(|| {
+                self.search
+                    .within
+                    .clone()
+                    .or_else(|| self.current_path().map(Path::to_path_buf))
+            })
+            .flatten();
+        let show_hidden = self.display.show_hidden;
+        let parts = &mut self.search.parts;
+        let key = root.as_ref().map(|root| (root.clone(), show_hidden));
+        let new_query = parts.query != self.query;
+        parts.query.clone_from(&self.query);
+        for section in &mut parts.sections {
+            section.result = None;
+            section.ordered = None;
+            section.pending = false;
+            if new_query {
+                section.collapsed = false;
+                section.limit = INITIAL;
+            }
+        }
+        parts.root = root;
+        if let Some(root) = &parts.root {
+            if parts.walk_key == key {
+                parts.here.set_parsed(query);
+            } else {
+                parts.here.start_parsed(root.clone(), show_hidden, query);
+            }
+            parts
+                .here
+                .set_result_limit(parts.section(Partition::Here).limit.max(PAGE));
+            parts.section_mut(Partition::Here).pending = true;
+        } else {
+            parts.here.stop();
+            parts.below.stop();
+        }
+        parts.walk_key = key;
+        self.search.results = None;
+        self.search.cursor = None;
+        self.search.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh_combined_index(cx);
+    }
+
+    pub(super) fn refresh_combined_index(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_query();
+        crate::global_search::GlobalSearch::ensure_query_index(cx);
+        let parts = &mut self.search.parts;
+        let below = parts.section_mut(Partition::Below);
+        below.result = None;
+        below.ordered = None;
+        below.pending = false;
+        let computer = parts.section_mut(Partition::Computer);
+        computer.result = None;
+        computer.ordered = None;
+        computer.pending = false;
+        if let Some(root) = &parts.root {
+            let key = (root.clone(), self.display.show_hidden);
+            if parts.below_key.as_ref() == Some(&key) {
+                parts.below.set_parsed(query);
+            } else {
+                parts
+                    .below
+                    .start_parsed(root.clone(), self.display.show_hidden, query);
+                parts.below_key = Some(key);
+            }
+            parts
+                .below
+                .set_result_limit(parts.section(Partition::Below).limit.max(PAGE));
+            parts.section_mut(Partition::Below).pending = true;
+        } else {
+            parts.below.stop();
+            parts.below_key = None;
+        }
+        self.run_global(cx);
+        self.publish_parts(cx);
+    }
+
+    pub(super) fn combined_computer_pending(&mut self, pending: bool) {
+        let section = self.search.parts.section_mut(Partition::Computer);
+        section.pending = pending;
+    }
+
+    pub(super) fn search_part_result(
+        &mut self,
+        part: Partition,
+        results: SearchResults,
+        cx: &mut Context<Self>,
+    ) {
+        let parts = &self.search.parts;
+        if !parts.active
+            || match part {
+                Partition::Here => results.generation != parts.here.current_gen(),
+                Partition::Below => results.generation != parts.below.current_gen(),
+                Partition::Computer => false,
+            }
+        {
+            return;
+        }
+        let searching = results.searching;
+        let results = self.without_gone(results);
+        let section = self.search.parts.section_mut(part);
+        section.pending = searching;
+        section.ordered = self
+            .search
+            .sort
+            .map(|sort| Arc::new(super::similar::sort_hits(&results.hits, 0, sort)));
+        section.result = Some(results);
+        self.publish_parts(cx);
+    }
+
+    pub(super) fn reorder_search_parts(&mut self, cx: &mut Context<Self>) {
+        let sort = self.search.sort;
+        for section in &mut self.search.parts.sections {
+            section.ordered =
+                section.result.as_ref().zip(sort).map(|(result, sort)| {
+                    Arc::new(super::similar::sort_hits(&result.hits, 0, sort))
+                });
+        }
+        self.publish_parts(cx);
+    }
+
+    fn publish_parts(&mut self, cx: &mut Context<Self>) {
+        let parts = &mut self.search.parts;
+        let mut hits = Vec::new();
+        let mut rows = 0;
+        let mut matched = 0_u32;
+        let searching = parts.sections.iter().any(|section| section.pending);
+        let mut scanned = 0_u64;
+        let mut errors = 0_u32;
+        let mut read = 0_u64;
+        let mut truncated = false;
+        let mut contents = false;
+
+        for (part, section) in Partition::ALL.into_iter().zip(&mut parts.sections) {
+            section.hits = hits.len()..hits.len();
+            section.header = None;
+            section.more = false;
+            if parts.root.is_none() && part != Partition::Computer {
+                continue;
+            }
+            section.header = Some(rows);
+            rows += 1;
+            if let Some(result) = &section.result {
+                matched = matched.saturating_add(result.matched);
+                scanned = scanned.saturating_add(result.scanned);
+                errors = errors.saturating_add(result.errors);
+                read = read.saturating_add(result.read);
+                contents |= result.contents;
+                truncated |= result.truncated;
+                if !section.collapsed {
+                    let ordered = section.ordered.as_ref().unwrap_or(&result.hits);
+                    let limit = section.limit.max(INITIAL);
+                    section.hits.end += limit.min(ordered.len());
+                    hits.extend(ordered.iter().take(limit).cloned());
+                    rows += section.hits.len();
+                    section.more = section.hits.len() < result.matched as usize && !section.pending;
+                    rows += usize::from(section.more);
+                }
+            }
+        }
+        parts.len = rows;
+        let results = SearchResults {
+            generation: self.search.service.current_gen(),
+            root: parts.root.clone().unwrap_or_default(),
+            hits: Arc::new(hits),
+            matched,
+            scanned,
+            errors,
+            searching,
+            truncated,
+            contents,
+            index_scope: IndexScope::Requested,
+            read,
+            similar: 0,
+        };
+        self.show_search_results(results);
+        cx.notify();
+    }
+
+    pub(in crate::explorer) fn part_control(
+        &self,
+        part: Partition,
+        more: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let section = self.search.parts.section(part);
+        let count = iris_core::format::format_count(
+            section.result.as_ref().map_or(0, |r| r.matched as usize),
+        );
+        let label = if more {
+            t!("scope.part_more", count = count).into_owned()
+        } else {
+            t!("scope.part_header", name = part.label(), count = count).into_owned()
+        };
+        let icon = if more { Icon::Plus } else { Icon::ChevronRight };
+        let expanded = !more && !section.collapsed;
+        div()
+            .id((
+                (if more {
+                    "section-more"
+                } else {
+                    "section-heading"
+                }),
+                part.index(),
+            ))
+            .debug_selector(move || {
+                format!(
+                    "search-part-{}-{}",
+                    part.index(),
+                    if more { "more" } else { "title" }
+                )
+            })
+            .a11y_button(label.clone())
+            .when(!more, |d| d.aria_expanded(expanded))
+            .key_stop()
+            .h(self.row_height())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(theme::s_6())
+            .px(theme::s_8())
+            .bg(theme::paper())
+            .hover(|d| d.bg(theme::wash()))
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon_sm())
+                    .text_color(theme::text_muted())
+                    .when(expanded, |d| {
+                        d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::FRAC_PI_2,
+                        )))
+                    }),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when(!more && section.pending, |d| {
+                d.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(t!("list.searching").into_owned()),
+                )
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let target = this.search.parts.section_mut(part);
+                let header = target.header;
+                if more {
+                    let count = target
+                        .result
+                        .as_ref()
+                        .map_or(0, |result| result.matched as usize);
+                    target.limit = (target.limit + PAGE).min(count);
+                    let limit = target.limit;
+                    if target
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| result.hits.len() < limit)
+                    {
+                        target.pending = true;
+                        match part {
+                            Partition::Here => this.search.parts.here.set_result_limit(limit),
+                            Partition::Below => this.search.parts.below.set_result_limit(limit),
+                            Partition::Computer => this.run_global(cx),
+                        }
+                    }
+                } else {
+                    target.collapsed = !target.collapsed;
+                }
+                this.publish_parts(cx);
+                if let Some(row) = header {
+                    this.search
+                        .scroll
+                        .scroll_to_item(row, ScrollStrategy::Nearest);
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub(in crate::explorer) fn sticky_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.search.parts.active {
+            return None;
+        }
+        let scroll = self.search.scroll.0.borrow();
+        let offset = (-scroll.base_handle.offset().y / self.row_height()).max(0.) as usize;
+        let part = self.search.parts.sticky_at(offset)?;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right(theme::s_8())
+                .h(self.row_height() + px(1.))
+                .occlude()
+                .child(self.part_control(part, false, cx))
+                .into_any_element(),
+        )
+    }
+}

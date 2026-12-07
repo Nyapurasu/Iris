@@ -1,0 +1,3 @@
+# Release settings read by `cargo xtask`.
+# Official GitHub repository hosting Iris releases and signed auto-updates.
+repo = "Nyapurasu/Iris"
