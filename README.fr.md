@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>Un explorateur de fichiers Windows rapide, efficace et élégant.</b><br>
-Développé en Rust &amp; GPUI, réunissant un lanceur global natif, des gestes personnalisables, un renommage par lot intelligent et un système de plugins en bac à sable dans un seul exécutable compact.<br>
+Développé en Rust &amp; GPUI, il propose bien au-delà de la gestion de fichiers de nombreuses fonctionnalités de productivité dans un seul exécutable léger.<br>
 <sub>Inspiré par <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> et <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@ Si Iris vous est utile, une ⭐ sur GitHub aide d'autres personnes à le découv
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Lanceur global natif d'Iris recherchant des fichiers indexés avec aperçu multimédia en direct et métadonnées"></td>
   </tr>
   <tr>
-    <td><b>Lanceur global natif — Applications (`Alt+Space`) :</b> Lance instantanément les applications installées grâce aux raccourcis rapides `Alt+1`–`Alt+8`, à la navigation au clavier et à un aperçu grand format des icônes — le tout intégré sans plugin.</td>
-    <td><b>Lanceur global natif — Aperçu instantané de fichiers et médias :</b> Recherchez les fichiers indexés sur l'ensemble de vos lecteurs et consultez des aperçus détaillés de vidéos, d'images et de documents avec horodatages et taille directement en ligne.</td>
+    <td colspan="2"><b>Lanceur global natif (`Alt+Space`) :</b> Intégré sans aucun plugin — recherchez instantanément vos applications installées et fichiers indexés sur tous vos lecteurs, lancez-les via `Alt+1`–`Alt+8` et consultez en direct des aperçus vidéo, image et document avec taille et date.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Boîte de dialogue Renommage par lot d'Iris affichant Rechercher et remplacer, le mode Séquentiel, les formats Date/Heure, les jetons EXIF et l'aperçu avant/après en direct"></td>

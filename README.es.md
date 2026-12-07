@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>Un explorador de archivos para Windows rápido, eficiente y elegante.</b><br>
-Desarrollado en Rust y GPUI, que combina un lanzador global nativo, gestos personalizables, renombrado por lotes inteligente y un sistema de complementos en entorno aislado en un único ejecutable compacto.<br>
+Desarrollado en Rust y GPUI, ofrece numerosas herramientas de productividad más allá de la gestión de archivos en un único ejecutable ligero.<br>
 <sub>Inspirado en <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> y <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@ Si Iris te resulta útil, una ⭐ en GitHub ayuda a que más personas lo descubr
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Lanzador global nativo de Iris buscando archivos indexados con vista previa multimedia y metadatos en vivo"></td>
   </tr>
   <tr>
-    <td><b>Lanzador global nativo — Aplicaciones (`Alt+Space`):</b> Inicia aplicaciones instaladas al instante con atajos rápidos `Alt+1`–`Alt+8`, navegación por teclado y vista previa de iconos grandes, todo integrado sin complementos.</td>
-    <td><b>Lanzador global nativo — Vista previa instantánea de archivos y medios:</b> Busca archivos indexados en todas tus unidades e inspecciona vistas previas detalladas de vídeo, imagen y documentos con marcas de tiempo y tamaño integrados.</td>
+    <td colspan="2"><b>Lanzador global nativo (`Alt+Space`):</b> Integrado sin necesidad de complementos: busca al instante aplicaciones instaladas y archivos indexados en tus unidades, ábrelos con `Alt+1`–`Alt+8` y revisa vistas previas en vivo de vídeo, imagen y documentos con tamaño y fecha directamente en línea.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Diálogo de renombrado por lotes de Iris mostrando Buscar y reemplazar, modo Secuencial, formatos de fecha/hora, tokens EXIF y vista previa en vivo"></td>

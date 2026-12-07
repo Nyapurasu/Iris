@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>Um explorador de arquivos rápido, eficiente e elegante para Windows.</b><br>
-Construído em Rust e GPUI, reunindo um inicializador global nativo, gestos personalizáveis, renomeação em lote inteligente e um sistema de plugins em sandbox em um único executável compacto.<br>
+Construído em Rust e GPUI, reúne diversos recursos de produtividade além do gerenciamento de arquivos em um único executável leve.<br>
 <sub>Inspirado por <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> e <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@ Se o Iris for útil para você, uma ⭐ no GitHub ajuda outras pessoas a encontr
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Inicializador global nativo do Iris pesquisando arquivos indexados com pré-visualização de mídia e metadados ao vivo"></td>
   </tr>
   <tr>
-    <td><b>Inicializador global nativo — Aplicativos (`Alt+Space`):</b> Inicia aplicativos instalados instantaneamente com atalhos rápidos `Alt+1`–`Alt+8`, navegação por teclado e pré-visualização de ícones grandes — tudo integrado sem necessidade de plugins.</td>
-    <td><b>Inicializador global nativo — Visualização instantânea de arquivos e mídia:</b> Pesquise arquivos indexados em todas as suas unidades e inspecione pré-visualizações ricas de vídeo/imagem/documento com carimbos de data/hora e tamanho do arquivo diretamente no local.</td>
+    <td colspan="2"><b>Inicializador global nativo (`Alt+Space`):</b> Integrado sem precisar de plugins — pesquise instantaneamente aplicativos instalados e arquivos indexados em seus discos, abra com atalhos `Alt+1`–`Alt+8` e visualize vídeos, imagens e documentos ao vivo com tamanho e data diretamente no painel.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Diálogo Renomear em lote do Iris exibindo Localizar e Substituir, modo Sequencial, formatos de Data/Hora, tokens EXIF e pré-visualização antes/depois ao vivo"></td>

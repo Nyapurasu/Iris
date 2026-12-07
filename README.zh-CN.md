@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>快速、高效、优雅的 Windows 文件管理器。</b><br>
-基于 Rust 与 GPUI 构建，集原生全局启动台、可自定义手势、增强批量重命名与沙箱化插件宿主于一体，单个可执行文件即可运行。<br>
+基于 Rust 与 GPUI 构建，除核心文件管理外还内置诸多高效率实用功能，轻巧流畅、开箱即用。<br>
 <sub>本项目受到 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 与 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> 的启发。</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Iris 原生全局启动台搜索磁盘文件并即时预览视频媒体与详情"></td>
   </tr>
   <tr>
-    <td><b>原生内置全局启动台 · 应用直达（`Alt+Space`）：</b> 无需安装任何插件，随时搜索已安装应用，支持 `Alt+1`–`Alt+8` 快捷键秒开、方向键切换与大图标预览。</td>
-    <td><b>原生内置全局启动台 · 文件与媒体实时预览：</b> 毫秒级检索本地磁盘已索引文件，选中即可直接在右侧预览视频、图片或文档并展示体积与时间戳。</td>
+    <td colspan="2"><b>原生内置全局启动台（`Alt+Space`）：</b> 无需安装任何插件，随时毫秒级检索已安装应用与本地已索引文件；支持 `Alt+1`–`Alt+8` 快捷键秒开、方向键切换，并可在右侧直接实时预览视频、图片与文档及文件体积和时间戳。</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Iris 批量重命名窗口：查找替换/纯序号模式、日期时间、EXIF 元数据与前后对比预览"></td>

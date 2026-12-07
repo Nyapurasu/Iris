@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>快速、高效、優雅的 Windows 檔案總管。</b><br>
-以 Rust 與 GPUI 打造，將原生全域啟動器、可自訂手勢、智慧批次重新命名與沙箱化外掛系統整合於單一輕巧執行檔中。<br>
+以 Rust 與 GPUI 打造，除核心檔案管理外更內建多項高效率實用功能，輕巧流暢、開箱即用。<br>
 <sub>靈感來自 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 與 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>。</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Iris 原生全域啟動器搜尋已索引檔案並提供即時媒體預覽與中繼資料"></td>
   </tr>
   <tr>
-    <td><b>原生全域啟動器 — 應用程式（`Alt+Space`）：</b> 內建搜尋已安裝應用程式的功能，無須外掛即可支援 `Alt+1`–`Alt+8` 快速鍵秒開、鍵盤導覽與大圖示預覽。</td>
-    <td><b>原生全域啟動器 — 即時檔案與媒體預覽：</b> 跨磁碟搜尋已索引檔案，並直接內嵌檢視豐富的影片／圖片／文件預覽與時間戳記、檔案大小資訊。</td>
+    <td colspan="2"><b>原生全域啟動器（`Alt+Space`）：</b> 內建免外掛，隨時跨磁碟即時搜尋已安裝應用程式與索引檔案；支援 `Alt+1`–`Alt+8` 快速鍵秒開、鍵盤導覽，並於右側直接即時預覽影片、圖片與文件及檔案大小與時間戳記。</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Iris 批次重新命名對話方塊展示尋找與取代、序號模式、日期時間格式、EXIF 權杖與即時前後對照預覽"></td>

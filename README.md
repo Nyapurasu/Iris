@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>A fast, efficient, and elegant Windows file explorer.</b><br>
-Built in Rust &amp; GPUI, combining a native global launcher, customizable gestures, smart batch renaming, and a sandboxed plugin system in one compact executable.<br>
+Built with Rust &amp; GPUI, offering a rich set of productivity tools beyond file management in one lightweight executable.<br>
 <sub>Inspired by <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a>, and <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@ If Iris is useful to you, a ⭐ on GitHub helps other people find it.
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Iris Native Global Launcher searching indexed files with live media preview and metadata"></td>
   </tr>
   <tr>
-    <td><b>Native Global Launcher — Applications (`Alt+Space`):</b> Launches installed apps instantly with `Alt+1`–`Alt+8` quick shortcuts, keyboard navigation, and large icon preview—all built in without plugins.</td>
-    <td><b>Native Global Launcher — Instant File &amp; Media Preview:</b> Search indexed files across your drives and inspect rich video/image/document previews with timestamps and file size inline.</td>
+    <td colspan="2"><b>Native Global Launcher (`Alt+Space`):</b> Built directly into Iris with no plugins required—instantly search installed apps and indexed files across your drives, launch with `Alt+1`–`Alt+8` quick shortcuts, and inspect live video, image, and document previews with size and timestamps inline.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Iris Batch Rename dialog showing Find &amp; Replace, Sequential mode, Date/Time formats, EXIF tokens, and live before/after preview"></td>

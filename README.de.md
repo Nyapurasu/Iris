@@ -3,7 +3,7 @@
 <h1 align="center">Iris</h1>
 
 <p align="center"><b>Ein schneller, effizienter und eleganter Windows-Dateiexplorer.</b><br>
-Entwickelt in Rust &amp; GPUI – vereint einen nativen globalen Starter, anpassbare Gesten, intelligente Stapelumbenennung und ein isoliertes Plugin-System in einer kompakten ausführbaren Datei.<br>
+Entwickelt in Rust &amp; GPUI – bietet neben der Dateiverwaltung zahlreiche effiziente Produktivitätsfunktionen in einer kompakten Anwendung.<br>
 <sub>Inspiriert von <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> und <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
@@ -39,8 +39,7 @@ Wenn Ihnen Iris weiterhilft, hilft ein ⭐ auf GitHub anderen dabei, das Projekt
     <td width="50%"><img src=".github/assets/launcher-file.png" alt="Nativer globaler Starter von Iris bei der Suche in indizierten Dateien mit Live-Medienvorschau und Metadaten"></td>
   </tr>
   <tr>
-    <td><b>Nativer globaler Starter — Anwendungen (`Alt+Leertaste`):</b> Startet installierte Apps sofort mit `Alt+1`–`Alt+8`-Schnelltasten, Tastaturnavigation und großer Symbolvorschau – komplett integriert ohne Plugins.</td>
-    <td><b>Nativer globaler Starter — Sofortige Datei- &amp; Medienvorschau:</b> Durchsuchen Sie indizierte Dateien auf allen Laufwerken und prüfen Sie umfangreiche Video-, Bild- und Dokumentvorschauen inklusive Zeitstempeln und Dateigröße direkt inline.</td>
+    <td colspan="2"><b>Nativer globaler Starter (`Alt+Leertaste`):</b> Direkt ohne Plugins integriert – durchsuchen Sie installierte Apps und indizierte Dateien auf allen Laufwerken sofort, starten Sie per `Alt+1`–`Alt+8` und prüfen Sie Live-Vorschauen von Videos, Bildern und Dokumenten inklusive Größe und Zeitstempel direkt inline.</td>
   </tr>
   <tr>
     <td width="50%"><img src=".github/assets/batch%20rename.png" alt="Dialog zur Stapelumbenennung in Iris mit Suchen &amp; Ersetzen, fortlaufendem Modus, Datums-/Zeitformaten, EXIF-Tokens und Live-Vorher/Nachher-Vorschau"></td>
