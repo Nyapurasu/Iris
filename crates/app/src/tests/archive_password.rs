@@ -579,7 +579,8 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
         ("vo-details", "archive-member-0"),
     ] {
         click_drawn(cx, mode_button);
-        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        // Returning to Columns opens the outer folder in the background.
+        wait_screen(cx, selector, |cx| cx.debug_bounds(selector).is_some());
         assert!(file_row_visible(cx, "readme.txt"));
     }
     cx.simulate_keystrokes("escape");

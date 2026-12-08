@@ -430,22 +430,34 @@ mod tests {
             let versions = |r: &[Release]| r.iter().map(|r| r.version.clone()).collect::<Vec<_>>();
             assert_eq!(versions(&other), versions(&en), "{lang}");
             for (a, b) in en.iter().zip(&other) {
-                let shape = |r: &Release| {
-                    r.blocks
-                        .iter()
-                        .map(|b| matches!(b, Block::Item(_)))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(shape(b), shape(a), "{lang} {}: same items", a.version);
-                for block in &b.blocks {
-                    if let Block::Heading(h) = block {
-                        assert!(
-                            [Bump::Major, Bump::Minor, Bump::Patch]
-                                .iter()
-                                .any(|k| k.heading(lang) == h),
-                            "{lang} {}: heading {h}",
-                            a.version
-                        );
+                assert_eq!(
+                    b.blocks.len(),
+                    a.blocks.len(),
+                    "{lang} {}: same blocks",
+                    a.version
+                );
+                for (english, translated) in a.blocks.iter().zip(&b.blocks) {
+                    assert_eq!(
+                        std::mem::discriminant(translated),
+                        std::mem::discriminant(english),
+                        "{lang} {}: matching headings and items",
+                        a.version
+                    );
+                    if let (Block::Heading(english), Block::Heading(translated)) =
+                        (english, translated)
+                    {
+                        let category = [Bump::Major, Bump::Minor, Bump::Patch]
+                            .into_iter()
+                            .find(|bump| bump.heading("en") == english);
+                        if let Some(category) = category {
+                            assert_eq!(translated, category.heading(lang), "{lang} {}", a.version);
+                        } else {
+                            assert!(
+                                !translated.is_empty() && translated != english,
+                                "{lang} {}: translate the heading {english}",
+                                a.version
+                            );
+                        }
                     }
                 }
             }
