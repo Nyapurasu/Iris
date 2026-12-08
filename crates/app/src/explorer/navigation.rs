@@ -216,6 +216,7 @@ impl Explorer {
         );
         self.retry_token += 1;
         if kind != NavKind::Refresh {
+            self.clear_bitlocker(cx);
             self.cancel_disk_space();
             // Navigated away via the sidebar or a path bar dropdown: drop the path input.
             self.path_bar.editing = false;
@@ -317,6 +318,11 @@ impl Explorer {
             ErrorAction::Retry(path) => self.retry(path, cx),
             ErrorAction::RetryOp(op) => self.retry_op(*op, cx),
             ErrorAction::OpenDefault(path) => self.open_file(path, cx),
+            ErrorAction::UnlockDrive(request) => {
+                self.error = shown;
+                self.error_action = Some(ErrorAction::UnlockDrive(request.clone()));
+                self.ask_bitlocker(request, cx);
+            }
             ErrorAction::Login(path) => {
                 // Iris's own dialog (opened by Workspace) asks for credentials and reopens this tab
                 // on success. The message and button stay as they are, to be used again after a
@@ -427,6 +433,7 @@ impl Explorer {
                     p.kind,
                     crate::shell::PlaceKind::Drive {
                         remote: false,
+                        locked: false,
                         space: Some(_)
                     }
                 )
@@ -480,6 +487,10 @@ impl Explorer {
     }
 
     pub(crate) fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            cx.emit(crate::workspace::archive_page::ListAction::History(true));
+            return;
+        }
         if !self.locked {
             self.step_history(NavKind::Back, cx);
         }
@@ -519,6 +530,10 @@ impl Explorer {
     }
 
     pub(crate) fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            cx.emit(crate::workspace::archive_page::ListAction::History(false));
+            return;
+        }
         if !self.locked {
             self.step_history(NavKind::Forward, cx);
         }
@@ -715,6 +730,10 @@ impl Explorer {
     }
 
     pub(crate) fn go_up(&mut self, _: &GoUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            cx.emit(crate::workspace::archive_page::ListAction::Up);
+            return;
+        }
         let Some(here) = self.display_path().map(Path::to_path_buf) else {
             return;
         };
@@ -726,6 +745,10 @@ impl Explorer {
     }
 
     pub(crate) fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            cx.emit(crate::workspace::archive_page::ListAction::Refresh);
+            return;
+        }
         self.folder_sizes.invalidate();
         self.revisit_cloud_folder();
         self.reload(cx);

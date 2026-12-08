@@ -31,6 +31,22 @@ fn every_settings_category_draws_without_unassigned_cards(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn tab_behavior_search_results_are_under_global(cx: &mut TestAppContext) {
+    let (_, cx) = settings_window(cx);
+    for title in [
+        t!("settings.one_tab_per_folder"),
+        t!("settings.new_tab"),
+        t!("settings.last_tab"),
+    ] {
+        let found = search(cx, &title);
+        assert!(found.contains(&(0, title.to_string())), "{found:?}");
+        assert!(!found.contains(&(1, title.to_string())), "{found:?}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+}
+
+#[gpui::test]
 fn settings_omnibox_can_start_a_file_search_in_both_tab_directions(cx: &mut TestAppContext) {
     let (ws, cx) = settings_window(cx);
     for direction in [
@@ -132,7 +148,7 @@ fn hits(cx: &mut VisualTestContext) -> Vec<(usize, String)> {
             let label = n.label();
             #[cfg(feature = "plugins")]
             if let Some(title) = label.strip_suffix(", Test plugin") {
-                return (10, title.to_owned());
+                return (11, title.to_owned());
             }
             pages
                 .iter()
@@ -212,7 +228,7 @@ fn plugin_options_can_be_found_and_changed_in_settings(cx: &mut TestAppContext) 
     assert!(
         matches
             .iter()
-            .any(|(page, title)| *page == 10 && title == "Follow test signals")
+            .any(|(page, title)| *page == 11 && title == "Follow test signals")
     );
     cx.simulate_keystrokes("enter");
     settle(cx);
@@ -267,7 +283,7 @@ fn enabling_a_plugin_requires_one_permission_review(cx: &mut TestAppContext) {
     assert!(
         search(cx, "Installed plugins")
             .iter()
-            .any(|(page, title)| *page == 10 && title == "Installed plugins")
+            .any(|(page, title)| *page == 11 && title == "Installed plugins")
     );
     cx.simulate_keystrokes("enter");
     settle(cx);
@@ -432,6 +448,7 @@ fn page_names() -> Vec<String> {
         "settings.shortcuts",
         "settings.gestures",
         "settings.favorites",
+        "extensions.title",
         #[cfg(feature = "plugins")]
         "plugins.title",
         "settings.about",
@@ -523,6 +540,7 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
         (7, t!("settings.shortcuts")),
         (8, t!("settings.mouse_gestures")),
         (9, t!("favorites_mgr.title")),
+        (10, t!("extensions.archive_title")),
         (5, t!("launcher.frequent")),
         (page_names().len() - 1, t!("whats_new.auto")),
     ];

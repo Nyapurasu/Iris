@@ -420,7 +420,7 @@ impl Sidebar {
                         .into_owned()
                     },
                 );
-                (Icon::Drive, label, tip)
+                (super::place_icon(place.kind), label, tip)
             }
             _ => (Icon::Cloud, place.label.clone(), place.label),
         };

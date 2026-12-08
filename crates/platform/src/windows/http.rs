@@ -211,6 +211,38 @@ pub fn get_text_via(
     Ok(String::from_utf8(body)?)
 }
 
+/// GET a small text asset, refusing to buffer more than `limit` bytes.
+pub fn get_small_text(
+    agent: &str,
+    url: &str,
+    limit: usize,
+    proxy: Option<&str>,
+) -> Result<String, HttpError> {
+    struct Sink {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.limit - self.bytes.len() {
+                return Err(std::io::Error::other("response exceeds size limit"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut body = Sink {
+        bytes: Vec::new(),
+        limit,
+    };
+    get_via(agent, url, &[], &mut body, &mut |_, _| {}, proxy)?;
+    Ok(String::from_utf8(body.bytes)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HttpError, https_url};

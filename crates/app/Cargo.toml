@@ -20,14 +20,14 @@ path = "src/main.rs"
 
 [features]
 default = ["plugins"]
-plugins = ["dep:iris-plugin-api", "dep:tempfile", "dep:wasmi", "dep:zip", "iris-platform/plugin-tray"]
+plugins = ["dep:iris-plugin-api", "dep:wasmi", "dep:zip", "iris-platform/plugin-tray"]
 
 [dependencies]
 async-lock = "3.5"
 iris-core.workspace = true
 iris-plugin-api = { path = "../plugin-api", optional = true }
 wasmi = { version = "1.0.9", default-features = false, features = ["std"], optional = true }
-tempfile = { workspace = true, optional = true }
+tempfile.workspace = true
 # The plugin importer uses ZIP's streaming central-directory reader.
 zip = { version = "=9.6.1", default-features = false, features = ["deflate"], optional = true }
 iris-notes.workspace = true
@@ -80,6 +80,7 @@ features = [
     # Crash log: which module faulted
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",
@@ -104,14 +105,13 @@ features = [
 embed-resource = "3"
 
 [dev-dependencies]
-tempfile.workspace = true
 # Node ids for accessibility actions in tests; the version gpui uses.
 accesskit = "0.24"
 # Signs test downloads with a throwaway key
 minisign.workspace = true
 zip.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-iris-core = { workspace = true, features = ["test-support"] }
+iris-core = { workspace = true, features = ["test-support", "archive-engine"] }
 iris-platform = { workspace = true, features = ["test-support"] }
 iris-remote = { workspace = true, features = ["test-support"] }
 iris-ui = { workspace = true, features = ["test-support"] }

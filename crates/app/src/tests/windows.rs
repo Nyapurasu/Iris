@@ -121,6 +121,39 @@ fn settle(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn new_window_defaults_to_home_with_horizontal_tabs(cx: &mut TestAppContext) {
+    let service = services(&fake_fs());
+    no_window_yet(cx);
+    settings(cx, |_| {});
+    assert!(cx.update(|cx| crate::open_request::handle_open(
+        cx,
+        &service,
+        request(Some(r"C:\a"), true),
+        Instant::now(),
+    )));
+    settle(cx);
+    let folder = window_on(cx, r"C:\a");
+    assert_eq!(page_of(folder, cx), None);
+
+    assert!(cx.update(|cx| crate::open_request::handle_open(
+        cx,
+        &service,
+        request(None, true),
+        Instant::now(),
+    )));
+    settle(cx);
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 2);
+    let home = windows
+        .into_iter()
+        .find(|window| *window != folder)
+        .unwrap();
+    assert_eq!(page_of(home, cx), Some(t!("home.title").into_owned()));
+    let mut home_window = VisualTestContext::from_window(home.into(), cx);
+    assert!(home_window.debug_bounds("tab-strip").is_some());
+}
+
 /// The window whose first tab shows `first`.
 fn window_on(cx: &mut TestAppContext, first: &str) -> gpui::WindowHandle<Workspace> {
     workspaces(cx)

@@ -202,7 +202,9 @@ pub(super) fn extract(
     let read = || (&*position).stream_position().unwrap_or(0);
     match super::extract_tar_with_counter(stdout, &read, total, dest, opts) {
         // Dropping the decoder kills tar.exe.
-        Ok(summary) if summary.cancelled => Ok(summary),
+        Ok(summary) if summary.cancelled || (opts.member.is_some() && summary.files > 0) => {
+            Ok(summary)
+        }
         Ok(summary) => decoder.finish(kind, opts.decode_legacy).map(|()| summary),
         Err(
             e @ (ArchiveError::NotTar { .. }

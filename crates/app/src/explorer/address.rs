@@ -35,6 +35,7 @@ pub(crate) struct TabLocation {
 enum Location {
     Folder(PathBuf),
     File(PathBuf),
+    Archive(PathBuf, String),
     Visit(PathBuf),
     Tab(u64),
 }
@@ -50,6 +51,7 @@ enum Validation {
     Idle,
     Pending,
     Valid(PathBuf, bool),
+    Archive(PathBuf, String),
     Network(PathBuf),
     Missing,
 }
@@ -115,6 +117,9 @@ impl Address {
             Validation::Valid(path, true) => Some(Location::Folder(path.clone())),
             Validation::Valid(path, false) => Some(Location::File(path.clone())),
             Validation::Network(path) => Some(Location::Visit(path.clone())),
+            Validation::Archive(path, member) => {
+                Some(Location::Archive(path.clone(), member.clone()))
+            }
             _ => None,
         }
     }
@@ -123,13 +128,13 @@ impl Address {
         self.locations.len()
             + usize::from(matches!(
                 self.checked,
-                Validation::Valid(..) | Validation::Network(_)
+                Validation::Valid(..) | Validation::Archive(..) | Validation::Network(_)
             ))
     }
 
     pub(super) fn default_row(&self) -> usize {
         match self.checked {
-            Validation::Valid(..) | Validation::Network(_) => 0,
+            Validation::Valid(..) | Validation::Archive(..) | Validation::Network(_) => 0,
             _ => self.locations.len(),
         }
     }
@@ -224,7 +229,10 @@ pub(super) fn network_path(path: &Path, roots: &[PathBuf]) -> bool {
 impl Explorer {
     #[cfg(test)]
     pub(crate) fn address_is_valid(&self, _: &App) -> bool {
-        matches!(self.path_bar.address.checked, Validation::Valid(..))
+        matches!(
+            self.path_bar.address.checked,
+            Validation::Valid(..) | Validation::Archive(..)
+        )
     }
 
     pub(super) fn mapped_network_roots(&self) -> Vec<PathBuf> {
@@ -313,7 +321,18 @@ impl Explorer {
             cx.notify();
             return;
         }
-        let path_input = input_intent(text) == InputIntent::Location;
+        let archive_tools = crate::archive_tools::available(cx);
+        let local_archive_name = archive_tools
+            && crate::archive_tools::archive_kind(iris_core::path::unquote(text)).is_some()
+            && self.model.as_ref().is_some_and(|model| {
+                model.entries.iter().any(|entry| {
+                    !entry.is_dir_like()
+                        && entry
+                            .name
+                            .eq_ignore_ascii_case(iris_core::path::unquote(text))
+                })
+            });
+        let path_input = local_archive_name || input_intent(text) == InputIntent::Location;
         if path_input {
             self.cancel_search_draft(cx);
         } else {
@@ -382,7 +401,16 @@ impl Explorer {
                     match target {
                         Some(path) if network_path(&path, &roots) => Validation::Network(path),
                         Some(path) if !cancel.canceled() => {
-                            if let Ok(entry) = fs.stat(&path) {
+                            let entry = fs.stat(&path).ok();
+                            if archive_tools
+                                && !entry.as_ref().is_some_and(|entry| entry.is_dir_like())
+                                && let Some((archive, member)) =
+                                    crate::archive_tools::address_archive(&path, |p| {
+                                        fs.stat(p).is_ok_and(|e| !e.is_dir_like())
+                                    })
+                            {
+                                Validation::Archive(archive, member)
+                            } else if let Some(entry) = entry {
                                 Validation::Valid(path, entry.is_dir_like())
                             } else {
                                 add_local_completions(
@@ -426,7 +454,9 @@ impl Explorer {
                     if submit
                         && matches!(
                             address.checked,
-                            Validation::Valid(..) | Validation::Network(_)
+                            Validation::Valid(..)
+                                | Validation::Archive(..)
+                                | Validation::Network(_)
                         )
                     {
                         this.run_address_row(0, window, cx);
@@ -482,7 +512,9 @@ impl Explorer {
             self.refresh_address(window, cx);
             match self.path_bar.address.checked {
                 Validation::Pending => self.path_bar.address.submit_when_ready = true,
-                Validation::Network(_) => self.run_address_row(0, window, cx),
+                Validation::Archive(..) | Validation::Network(_) => {
+                    self.run_address_row(0, window, cx)
+                }
                 _ if self.top_row.draft.is_some() => self.confirm_dropdown(window, cx),
                 _ => {}
             }
@@ -536,6 +568,9 @@ impl Explorer {
             }
             // The directory service opens typed files and selects them in their parent.
             Some(Location::File(path)) => self.open_typed_location(path, cx),
+            Some(Location::Archive(path, member)) => {
+                cx.emit(ExplorerEvent::OpenArchiveAt(path, member))
+            }
             Some(Location::Tab(id)) => cx.emit(ExplorerEvent::AddressTab(id)),
             None if !query.is_empty() => {
                 self.sync_address_query(query, home, cx);
@@ -626,7 +661,7 @@ impl Explorer {
         let text = editing.then(|| input.committed_text());
         let typed = text.as_deref().unwrap_or_default().trim();
         let live = editing && (!typed.is_empty() || self.panel.strip_open);
-        let Some(((), pose)) = address.motion.frame(live.then_some(()), window, cx) else {
+        let Some(((), frame)) = address.motion.frame(live.then_some(()), window, cx) else {
             address.preview.borrow_mut().take();
             return None;
         };
@@ -673,7 +708,7 @@ impl Explorer {
                         .overflow_y_scroll()
                         .child(Self::render_address_candidates(preview, cx)),
                 )
-                .child(Self::render_dropdown(search, width, window, cx))
+                .child(self.render_dropdown(search, width, window, cx))
                 .into_any_element()
         } else {
             Self::render_address_candidates(preview, cx)
@@ -702,11 +737,7 @@ impl Explorer {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .child(if live {
-                                pose.panel(panel, false)
-                            } else {
-                                crate::motion::inert(pose.panel(panel, false))
-                            }),
+                            .child(frame.panel(panel, false)),
                     ),
             )
             .with_priority(2)
@@ -720,7 +751,7 @@ impl Explorer {
         let selected = address.selected;
         let exact = matches!(
             address.checked,
-            Validation::Valid(..) | Validation::Network(_)
+            Validation::Valid(..) | Validation::Archive(..) | Validation::Network(_)
         );
         let mut candidates = div().flex().flex_col().gap(theme::s_2());
         let mut row = 0;

@@ -32,6 +32,18 @@ jobs:
         shell: bash
         run: bash .github/release-tag.sh
 
+  archive-tools:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Archive Tools installs from GitHub
+        run: cargo test --locked -p iris-app --lib archive_tools_installs_from_github -- --ignored
+
   # The release has iris-<version>.exe (x64) and iris-<version>-arm64.exe, their installers
   # iris-<version>[-arm64]-setup.exe, each with a .sha256, and THIRD_PARTY_LICENSES.md. Each architecture builds in its own job, at the same time (fat
   # LTO makes each one long); ARM64 is cross-compiled (the runner image has the MSVC ARM64 build
@@ -107,7 +119,7 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [ci, version, build]
+    needs: [ci, version, build, archive-tools]
     runs-on: windows-latest
     permissions:
       contents: write

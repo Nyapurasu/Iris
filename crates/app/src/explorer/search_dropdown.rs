@@ -214,7 +214,7 @@ impl Explorer {
             .filter(|d| !d.query.trim().is_empty())?;
         Some(SearchPreview {
             icons: self.dropdown_icons(&draft.hits, window, cx),
-            hits: std::sync::Arc::clone(&draft.hits),
+            hits: draft.hits.clone(),
             pending: draft.pending,
             virtual_page: draft.virtual_page,
             selected: self.dropdown_index(),
@@ -223,6 +223,7 @@ impl Explorer {
     }
 
     pub(super) fn render_dropdown(
+        &self,
         draft: &SearchPreview,
         width: Pixels,
         window: &Window,

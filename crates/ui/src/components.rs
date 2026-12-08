@@ -14,6 +14,10 @@
 //! handling). The text box frames ([`field_frame`], [`search_frame`]) and a segment's style
 //! ([`segment`]) are functions on the caller's own element, as what goes in them differs from
 //! place to place.
+//!
+//! Use [`DialogSlot`] for a standard dialog's lifetime and [`Dialog::on_cancel`] for its
+//! Escape and outside-click callback. Native dropdowns use [`crate::popup::Single`], and
+//! in-window dropdowns paint the frame returned by [`crate::motion::DropdownMotion`].
 
 pub mod button;
 pub mod card;
@@ -33,7 +37,7 @@ pub mod toggle;
 pub use button::{Button, ButtonSize, ButtonVariant, uac_shield};
 pub use card::Card;
 pub use checkbox::{CheckState, Checkbox};
-pub use dialog::{Dialog, DialogWidth, error_line};
+pub use dialog::{Dialog, DialogSlot, DialogWidth, error_line};
 pub use dialog_buttons::DialogButtons;
 pub use dropdown::{Dropdown, DropdownChevron, DropdownOption, dropdown_divider};
 pub use field::{field, field_frame, search_field, search_frame};

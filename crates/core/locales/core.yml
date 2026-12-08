@@ -1,5 +1,11 @@
 _version: 2
 
+archive.component_required:
+  en: "Install the Archive Tools extension in Settings › Extensions"
+  zh-CN: "请在设置 › 拓展中安装压缩包工具"
+  zh-TW: "請在設定 › 擴充功能中安裝壓縮檔工具"
+  ko: "설정 › 확장 기능에서 압축 파일 도구를 설치하세요"
+
 # ─── Type column (format::type_label)
 type.folder:
   en: Folder

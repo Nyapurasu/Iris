@@ -782,6 +782,20 @@ impl Watch {
                     Target::Folder(folder) => takeover::selected_names(folder, &items),
                     _ => Vec::new(),
                 };
+                // Leave Windows in charge of the locked drive, including AutoPlay and the
+                // native unlock prompt Iris can open from its own dialog.
+                if let Target::Folder(path) = &target
+                    && (path.parent().is_none()
+                        || !matches!(
+                            on_disk(path),
+                            OnDisk::Folder | OnDisk::File | OnDisk::Network
+                        ))
+                    && super::bitlocker::locked(path)
+                {
+                    // SAFETY: asynchronous post to the window that originated the request.
+                    let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWNA) };
+                    return true;
+                }
                 let selected = select.len();
                 let (reply, answer) = flume::bounded(1);
                 // SAFETY: only reads the window's thread id.
@@ -1488,7 +1502,13 @@ pub fn reveal_in_explorer(path: &Path, select: bool) -> Result<(), PlatformError
     debug_assert!(!iris_core::fs::is_ui_thread());
     // This Explorer window is wanted; "Open folders in Iris" must leave it alone.
     note_reveal(path, select);
-    let quoted = format!("\"{}\"", path.display());
+    let text = path.to_string_lossy();
+    // A normal drive root needs no quotes. Its final backslash could escape a closing quote.
+    let quoted = if matches!(text.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\']) {
+        text.into_owned()
+    } else {
+        format!("\"{text}\"")
+    };
     let params = if select {
         format!("/select,{quoted}")
     } else {
@@ -1635,7 +1655,13 @@ fn exited(process: &Process) -> bool {
 fn on_disk(path: &Path) -> OnDisk {
     match how_to_look(path, drive_type) {
         Look::Disk => match std::fs::metadata(path) {
-            Ok(meta) if meta.is_dir() => OnDisk::Folder,
+            Ok(meta) if meta.is_dir() => {
+                if path.parent().is_none() && super::bitlocker::locked(path) {
+                    OnDisk::Unknown
+                } else {
+                    OnDisk::Folder
+                }
+            }
             Ok(_) => OnDisk::File,
             Err(_) => OnDisk::Unknown,
         },

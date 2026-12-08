@@ -14,8 +14,8 @@ use iris_core::{
 };
 
 use super::{
-    AppEvent, DeltaMerge, ErrorAction, Explorer, ExplorerEvent, FailedNav, PendingNav, StartClock,
-    cloud, short_path, spawn_thread,
+    AppEvent, BitLockerRequest, DeltaMerge, ErrorAction, Explorer, ExplorerEvent, FailedNav,
+    PendingNav, StartClock, cloud, short_path, spawn_thread,
 };
 use crate::shell::Place;
 
@@ -27,6 +27,7 @@ impl Explorer {
                 self.cancel_disk_space();
                 // The first places of a window: Quick Access pins from File Explorer (#45).
                 crate::quick_access::refresh(&self.services.shell, places.clone(), cx);
+                self.bitlocker_drive_removed(&places, cx);
                 self.places = places.into();
                 self.folder_view_on_places(cx);
                 cx.notify();
@@ -74,6 +75,7 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::OpenFolder(path) => self.navigate(path, NavKind::New, cx),
+            AppEvent::OpenArchive(path) => cx.emit(ExplorerEvent::OpenArchive(path)),
             AppEvent::RevealPath(path) => match (path.parent(), path.file_name()) {
                 (Some(parent), Some(name)) => self.navigate_selecting(
                     parent.to_path_buf(),
@@ -91,9 +93,10 @@ impl Explorer {
             AppEvent::CloudFolderHint(dir) => self.cloud_folder_hint(&dir),
             AppEvent::CloudItems {
                 dir,
+                visit,
                 checked,
-                pending,
-            } => self.handle_cloud_items(&dir, &checked, &pending, cx),
+                states,
+            } => self.handle_cloud_items(&dir, visit, &checked, states, cx),
             AppEvent::CloudRechecked {
                 dir,
                 generation,
@@ -121,6 +124,11 @@ impl Explorer {
                 parent,
                 names,
             } => self.handle_clipboard_set(result, cut, count, parent, names, cx),
+            AppEvent::RecycleListChanged => {
+                let shell = self.services.shell.clone();
+                crate::recycle_bin::RecycleCatalog::refresh_if_present(shell, cx);
+                crate::recycle_bin::notify_changed(cx);
+            }
             AppEvent::OpFinished {
                 verb,
                 result,
@@ -242,7 +250,7 @@ impl Explorer {
                 error,
                 kind,
             } if generation == current => {
-                self.list_failed(path, error, kind, cx);
+                self.resolve_list_failure(generation, path, error, kind, cx);
             }
             IoEvent::Delta { generation, delta } if generation == current => {
                 self.folder_contents_changed(cx);
@@ -401,6 +409,47 @@ impl Explorer {
         }
     }
 
+    fn resolve_list_failure(
+        &mut self,
+        generation: Gen,
+        path: PathBuf,
+        error: String,
+        kind: FailKind,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(kind, FailKind::AccessDenied | FailKind::Other)
+            || !path.is_absolute()
+            || path
+                .ancestors()
+                .last()
+                .and_then(crate::place_names::drive_letter)
+                .is_none()
+        {
+            self.list_failed(path, error, kind, cx);
+            return;
+        }
+        let shell = Arc::clone(&self.services.shell);
+        let probe = path.clone();
+        let (tx, rx) = flume::bounded(1);
+        spawn_thread("bitlocker-status", move || {
+            let _ = tx.send(shell.bitlocker_locked(&probe));
+        });
+        cx.spawn(async move |this, cx| {
+            let locked = rx.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                if this.dir_service.current_gen() == generation {
+                    let kind = if locked {
+                        FailKind::BitLockerLocked
+                    } else {
+                        kind
+                    };
+                    this.list_failed(path, error, kind, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The folder asked for can't be listed: stay put and say why (or show the error page).
     fn list_failed(
         &mut self,
@@ -411,6 +460,13 @@ impl Explorer {
     ) {
         self.refresh_failed();
         let failed_nav = self.pending.take();
+        let unlock = (kind == FailKind::BitLockerLocked).then(|| BitLockerRequest {
+            path: path.clone(),
+            kind: failed_nav.as_ref().map_or(NavKind::Refresh, |nav| nav.kind),
+            select: failed_nav
+                .as_ref()
+                .map_or_else(Vec::new, |nav| nav.select.clone()),
+        });
         let restore = failed_nav
             .as_ref()
             .is_some_and(|p| p.kind != NavKind::Refresh);
@@ -427,6 +483,8 @@ impl Explorer {
                 path: path.clone(),
                 reason: error,
             });
+        } else if kind == FailKind::BitLockerLocked {
+            self.error = None;
         } else if kind == FailKind::Offline {
             // The reason names the server already; with the path in front as well, the toast
             // runs past its four lines and gets cut off.
@@ -438,7 +496,7 @@ impl Explorer {
         self.error_action = match kind {
             FailKind::Offline => Some(ErrorAction::Retry(path.clone())),
             FailKind::NeedsLogin => Some(ErrorAction::Login(path.clone())),
-            FailKind::Other => None,
+            FailKind::Other | FailKind::AccessDenied | FailKind::BitLockerLocked => None,
         };
         let offline = kind == FailKind::Offline;
         if offline && let Some(failed) = self.failed.as_mut() {
@@ -455,6 +513,9 @@ impl Explorer {
         // Server unreachable: reopen automatically when it comes back (e.g. VPN connects).
         if offline {
             self.schedule_auto_retry(path, cx);
+        }
+        if let Some(request) = unlock {
+            self.show_locked_drive(request, cx);
         }
         cx.notify();
     }

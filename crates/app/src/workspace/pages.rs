@@ -22,6 +22,10 @@ pub(super) struct Owner {
 }
 
 impl Owner {
+    pub(super) fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+
     /// The tab was opened just for this page.
     pub(super) const fn own_tab(&self) -> bool {
         self.own_tab
@@ -34,6 +38,7 @@ impl Owner {
 /// was opened from, are this module's.
 #[derive(Default)]
 pub(super) struct Pages {
+    pub(super) archives: Vec<super::archive_page::ArchiveTab>,
     #[cfg(feature = "plugins")]
     pub(super) plugin_tabs: Vec<super::plugin_views::PluginTab>,
     #[cfg(feature = "plugins")]
@@ -105,7 +110,8 @@ impl Pages {
     }
 
     /// Closes every page the list view `view` owns.
-    fn close_owned_by(&mut self, view: EntityId) {
+    pub(super) fn close_owned_by(&mut self, view: EntityId) {
+        self.archives.retain(|archive| archive.owner.view != view);
         #[cfg(feature = "plugins")]
         self.plugin_tabs.retain(|tab| tab.owner.view != view);
         if self.settings.as_ref().is_some_and(|p| p.owner.view == view) {
@@ -134,7 +140,15 @@ impl Pages {
             self.whats_new.as_mut().map(|p| &mut p.owner),
         ];
         let mut covered = false;
-        for owner in homes.chain(owners.into_iter().flatten()) {
+        for owner in homes
+            .chain(
+                self.archives
+                    .iter_mut()
+                    .filter(|a| a.visible)
+                    .map(|a| &mut a.owner),
+            )
+            .chain(owners.into_iter().flatten())
+        {
             if owner.view == view {
                 owner.path = Some(path.to_path_buf());
                 covered = true;
@@ -274,6 +288,15 @@ impl Workspace {
 
     /// Removes the page the active tab shows and returns its owner (`None` when a folder shows).
     pub(super) fn take_shown_page(&mut self) -> Option<Owner> {
+        let view = self.active_view().entity_id();
+        if let Some(index) = self
+            .pages
+            .archives
+            .iter()
+            .position(|p| p.owner.view == view && p.visible)
+        {
+            return Some(self.pages.archives.remove(index).owner);
+        }
         #[cfg(feature = "plugins")]
         {
             let view = self.active_view().entity_id();
@@ -301,6 +324,9 @@ impl Workspace {
 
     /// Whether a page covers the active tab.
     pub(super) fn page_shown(&self) -> bool {
+        if self.archive_tab(self.active_view().entity_id()).is_some() {
+            return true;
+        }
         #[cfg(feature = "plugins")]
         if self.plugin_tab(self.active_view().entity_id()).is_some() {
             return true;
@@ -338,6 +364,9 @@ impl Workspace {
 
     /// Focus handle of the page the active tab shows, if one covers its list.
     pub(super) fn page_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        if let Some(tab) = self.archive_tab(self.active_view().entity_id()) {
+            return Some(tab.focus(cx));
+        }
         #[cfg(feature = "plugins")]
         if let Some(tab) = self.plugin_tab(self.active_view().entity_id()) {
             return Some(tab.focus.clone());
@@ -359,6 +388,9 @@ impl Workspace {
 
     /// Page shown in this list view, used for the tab title.
     pub(super) fn page_title(&self, view: EntityId) -> Option<(String, Icon)> {
+        if let Some(tab) = self.archive_tab(view) {
+            return Some((tab.name.clone(), Icon::Zip));
+        }
         #[cfg(feature = "plugins")]
         if let Some(tab) = self.plugin_tab(view) {
             return Some((tab.panel.title.to_string(), Icon::Info));
@@ -369,6 +401,9 @@ impl Workspace {
     /// The icon of the page shown in this list view: [`Self::page_title`] without translating
     /// its name, for what asks on every frame only which page it is, or whether there is one.
     pub(super) fn page_icon(&self, view: EntityId) -> Option<Icon> {
+        if self.archive_tab(view).is_some() {
+            return Some(Icon::Zip);
+        }
         #[cfg(feature = "plugins")]
         if self.plugin_tab(view).is_some() {
             return Some(Icon::Info);

@@ -129,19 +129,17 @@ impl Element for SlidingFace {
         id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         target: Bounds<Pixels>,
-        (): &mut (),
+        _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        let shown = id.map_or(target, |id| {
-            visual_bounds(
-                id,
-                target,
-                self.revision,
-                cx.background_executor().now(),
-                window,
-            )
-        });
+        let shown = visual_bounds(
+            id.expect("editing face has an id"),
+            target,
+            self.revision,
+            cx.background_executor().now(),
+            window,
+        );
         window.with_element_offset(shown.origin - target.origin, |window| {
             self.child.prepaint(window, cx)
         });
@@ -152,8 +150,8 @@ impl Element for SlidingFace {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        (): &mut (),
-        (): &mut (),
+        _: &mut (),
+        _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {

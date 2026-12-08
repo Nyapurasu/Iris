@@ -48,7 +48,7 @@ impl Popup {
             (50. * n as f32 + 4.).max(minimum)
         };
         let height = 52. + panel;
-        let height = if self.confirm.is_some() {
+        let height = if self.confirm.is_open() || self.confirm.is_dismissing() {
             height.max(184.)
         } else {
             height
@@ -503,7 +503,7 @@ impl Popup {
     }
 
     fn reveal_result(&mut self, _: &RevealResult, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_none() {
+        if !self.confirm.is_open() {
             self.menu_action(&MenuCommand::Reveal, window, cx);
         }
     }
@@ -515,7 +515,7 @@ impl Popup {
     ) {
         let key = &event.keystroke;
         let mods = key.modifiers;
-        if self.confirm.is_none()
+        if !self.confirm.is_open()
             && mods.alt
             && !mods.control
             && !mods.shift

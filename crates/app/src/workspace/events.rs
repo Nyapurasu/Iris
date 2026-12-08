@@ -176,6 +176,12 @@ impl Workspace {
             return;
         };
         match event {
+            ExplorerEvent::OpenArchive(path) => {
+                if tab_ix != self.active || pane_ix != self.tabs[tab_ix].active_pane {
+                    self.activate_pane(tab_ix, pane_ix, window, cx);
+                }
+                self.open_archive(path.clone(), window, cx);
+            }
             ExplorerEvent::OpenInNewTab { path, activate } => {
                 self.open_child_tab(tab_ix, path.clone(), *activate, window, cx);
             }
@@ -203,6 +209,10 @@ impl Workspace {
                         .read(cx)
                         .display_path()
                         .map_or_else(home, Path::to_path_buf);
+                    let path = self
+                        .archive_tab(source.entity_id())
+                        .and_then(|a| a.path.parent())
+                        .map_or(path, Path::to_path_buf);
                     self.split(tab_ix, path, window, cx);
                 }
             }
@@ -237,8 +247,29 @@ impl Workspace {
             ExplorerEvent::NavigationHistory(position) => {
                 self.open_navigation_history(source, *position, cx);
             }
-            ExplorerEvent::ToolbarBack => self.go_in_history(true, window, cx),
-            ExplorerEvent::ToolbarForward => self.go_in_history(false, window, cx),
+            ExplorerEvent::ToolbarBack => {
+                if !self.archive_back(window, cx) {
+                    self.go_in_history(true, window, cx);
+                }
+            }
+            ExplorerEvent::ToolbarForward => {
+                if !self.archive_forward(window, cx) {
+                    self.go_in_history(false, window, cx);
+                }
+            }
+            ExplorerEvent::OpenRecycledItem(id) => {
+                self.open_recycle(true, window, cx);
+                if let Some(page) = &self.pages.recycle {
+                    page.view
+                        .update(cx, |bin, cx| bin.reveal_result(id.clone(), cx));
+                }
+            }
+            ExplorerEvent::OpenArchiveAt(path, member) => {
+                if tab_ix != self.active || pane_ix != self.tabs[tab_ix].active_pane {
+                    self.activate_pane(tab_ix, pane_ix, window, cx);
+                }
+                self.open_archive_at(path.clone(), member.clone(), window, cx);
+            }
             ExplorerEvent::OpenSearchSettings => self.open_search_settings(window, cx),
             ExplorerEvent::AddressTabs => {
                 let tabs = self

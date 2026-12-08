@@ -64,6 +64,7 @@ mod office;
 mod pane;
 mod pdf_pane;
 mod quick_look;
+pub(crate) mod selection;
 mod text;
 mod video;
 mod zoom;
@@ -631,6 +632,12 @@ impl ExternalLook {
 }
 
 impl Explorer {
+    pub(crate) fn quick_look_text_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.quick_look.open
+            && self
+                .preview
+                .update(cx, |pane, cx| pane.look_text_key(key, cx))
+    }
     /// The item to preview: the cursor item when it's selected, otherwise the only selected item.
     /// With nothing selected (Esc, a click on empty space, back from another folder) there's
     /// nothing to preview, even though the keyboard cursor still rests on an item; showing it

@@ -7,7 +7,7 @@ use gpui::Modifiers;
 use super::*;
 use crate::build_info::Channel;
 use crate::onboarding::Source;
-use crate::settings::{Density, Settings, SettingsStore, TabLayout, ThemeMode};
+use crate::settings::{Accent, Density, Settings, SettingsStore, TabLayout, ThemeMode};
 
 const STEPS: usize = 7;
 const LAYOUT: usize = 0;
@@ -427,4 +427,192 @@ fn the_whats_new_entry_shows_once(cx: &mut TestAppContext) {
     }
     let s = settings(cx);
     assert!(s.onboarding_offered && !s.onboarding_done);
+}
+
+#[gpui::test]
+fn first_run_guide_opens_as_a_large_centered_modal(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    first_run(cx);
+    let veil = cx.debug_bounds("welcome-veil").expect("full-window veil");
+    assert_eq!(veil.size, gpui::size(gpui::px(1400.), gpui::px(1000.)));
+    let modal = cx.debug_bounds("welcome").expect("centered modal");
+    assert!(modal.size.width >= gpui::px(760.), "wide modal: {modal:?}");
+    assert!(modal.size.height >= gpui::px(480.), "tall modal: {modal:?}");
+    assert!(
+        (modal.center().x - gpui::px(700.)).abs() < gpui::px(24.),
+        "horizontally centered: {modal:?}"
+    );
+    assert!(
+        (modal.center().y - gpui::px(500.)).abs() < gpui::px(24.),
+        "vertically centered: {modal:?}"
+    );
+    assert!(
+        cx.debug_bounds("welcome-stage").is_some(),
+        "left OOBE stage shown on wide window"
+    );
+
+    let skip = cx.debug_bounds("welcome-skip").expect("skip button");
+    assert!(
+        skip.origin.x < modal.center().x && skip.origin.y > modal.center().y,
+        "skip sits cleanly in the bottom-left corner: skip={skip:?} modal={modal:?}"
+    );
+
+    for step_ix in [SEARCH, LAUNCHER, APPEARANCE, MIGRATION, WINDOWS] {
+        advance_to(cx, step_ix);
+        let step_bounds = cx.debug_bounds("welcome").expect("modal across steps");
+        assert_eq!(
+            step_bounds.size, modal.size,
+            "step {step_ix} keeps uniform dimensions"
+        );
+    }
+
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(700.)));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("welcome-stage").is_none(),
+        "left OOBE stage collapses on narrow window"
+    );
+    let narrow = cx.debug_bounds("welcome").expect("narrow centered modal");
+    assert!(
+        narrow.origin.x >= gpui::px(0.)
+            && narrow.origin.y >= gpui::px(0.)
+            && narrow.right() <= gpui::px(640.)
+            && narrow.bottom() <= gpui::px(700.)
+            && (narrow.center().x - gpui::px(320.)).abs() < gpui::px(24.),
+        "fits and stays centered: {narrow:?}"
+    );
+}
+
+#[gpui::test]
+fn search_index_updates_and_launcher_sources_commit_on_next(cx: &mut TestAppContext) {
+    use crate::settings::IndexScheduleMode;
+
+    let (_ws, cx) = start(cx);
+    first_run(cx);
+    advance_to(cx, SEARCH);
+
+    let before = chosen(cx);
+    assert!(before.search_index_updates.realtime);
+    assert_eq!(
+        before.search_index_updates.schedule,
+        IndexScheduleMode::Calendar
+    );
+
+    click(cx, "welcome-search-index");
+    click(cx, "welcome-index-monitor");
+    click(cx, "welcome-index-schedule-1");
+    assert_eq!(chosen(cx), before, "search/index choices wait for Next");
+
+    click(cx, "welcome-next");
+    assert_eq!(step(cx), Some(LAUNCHER));
+    let after_search = chosen(cx);
+    assert!(after_search.global_search);
+    assert!(!after_search.search_index_updates.realtime);
+    assert_eq!(
+        after_search.search_index_updates.schedule,
+        IndexScheduleMode::Interval
+    );
+
+    let before_launcher = chosen(cx);
+    click(cx, "welcome-launcher-english");
+    click(cx, "welcome-launcher-src-actions");
+    assert_eq!(
+        chosen(cx),
+        before_launcher,
+        "launcher choices wait for Next"
+    );
+
+    click(cx, "welcome-next");
+    assert_eq!(step(cx), Some(APPEARANCE));
+    let after_launcher = chosen(cx);
+    assert_eq!(
+        after_launcher.launcher_results.english_input,
+        !before_launcher.launcher_results.english_input
+    );
+    assert_eq!(
+        after_launcher.launcher_results.actions,
+        !before_launcher.launcher_results.actions
+    );
+}
+
+#[gpui::test]
+fn clicking_visited_steps_in_the_rail_jumps_directly_there(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    first_run(cx);
+    advance_to(cx, APPEARANCE);
+
+    click(cx, "welcome-step-4");
+    assert_eq!(step(cx), Some(APPEARANCE), "uncompleted step does not jump");
+
+    click(cx, "welcome-step-0");
+    assert_eq!(step(cx), Some(LAYOUT), "jumps back to completed first step");
+
+    click(cx, "welcome-step-3");
+    assert_eq!(
+        step(cx),
+        Some(LAYOUT),
+        "cannot skip back to uncompleted step"
+    );
+
+    click(cx, "welcome-step-2");
+    assert_eq!(step(cx), Some(LAUNCHER), "jumps to completed launcher step");
+
+    click(cx, "welcome-step-1");
+    assert_eq!(step(cx), Some(SEARCH), "jumps to completed search step");
+}
+
+#[gpui::test]
+fn layout_step_opens_and_resumes_from_layout_editor(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    first_run(cx);
+    assert!(
+        cx.debug_bounds("welcome-layout-diagram").is_some(),
+        "top-bar customization diagram renders in Step 1"
+    );
+    click(cx, "welcome-edit-layout");
+    assert!(!shown(cx), "guide pauses while layout editor is open");
+    assert!(cx.debug_bounds("layout-apply").is_some());
+
+    click(cx, "layout-tabs-side");
+    click(cx, "layout-apply");
+    assert!(shown(cx), "guide resumes after layout editor closes");
+    assert_eq!(step(cx), Some(LAYOUT));
+    assert_eq!(settings(cx).tab_layout, TabLayout::Vertical);
+}
+
+#[gpui::test]
+fn appearance_step_applies_accent_color_live(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    first_run(cx);
+    advance_to(cx, APPEARANCE);
+    click(cx, "accent-1");
+    assert_eq!(
+        settings(cx).accent,
+        Accent::Color(crate::theme::ACCENT_PRESETS[0].1)
+    );
+}
+
+#[gpui::test]
+fn guide_exit_animation_draws_leaving_ghost_when_motion_is_on(cx: &mut TestAppContext) {
+    let (_ws, cx) = start(cx);
+    crate::motion::force_for_test(true);
+    first_run(cx);
+    click(cx, "welcome-skip");
+    assert!(!shown(cx), "guide closes immediately on Skip");
+    let leaving = cx
+        .debug_bounds("welcome-leaving")
+        .expect("closing animation ghost renders while fading out");
+    assert!(
+        (leaving.center().x - gpui::px(700.)).abs() < gpui::px(24.)
+            && (leaving.center().y - gpui::px(500.)).abs() < gpui::px(24.),
+        "closing animation ghost stays centered: {leaving:?}"
+    );
+    cx.executor()
+        .advance_clock(crate::motion::EXIT + Duration::from_millis(40));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("welcome-leaving").is_none(),
+        "closing animation ghost clears once finished"
+    );
+    crate::motion::force_for_test(false);
 }

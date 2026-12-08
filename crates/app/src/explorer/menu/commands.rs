@@ -50,6 +50,10 @@ impl Explorer {
             return;
         };
         window.focus(&self.list_focus, cx);
+        if self.archive_location.is_some() && self.run_archive_command(&command, window, cx) {
+            cx.notify();
+            return;
+        }
         let targets = menu.targets;
         let direct_targets = menu.direct_targets;
         let pending_drop = self.pending_drop.take();
@@ -81,6 +85,8 @@ impl Explorer {
                 if let Some(drop) = pending_drop {
                     self.delete_dropped(drop.sources, command == C::DropRecycle, window, cx);
                 }
+            }
+            C::ArchiveExtractSelected | C::ArchiveTest | C::ArchiveSelectAll | C::ArchiveDelete => {
             }
             C::Open => self.open_targets(&targets, cx),
             C::OpenInSplit => {
@@ -290,6 +296,7 @@ impl Explorer {
             }
             // The same as the buttons in the pane row.
             C::ToggleSync => cx.emit(ExplorerEvent::ToggleSync),
+            C::ToggleCompare => cx.emit(ExplorerEvent::ToggleCompare),
             C::SetBackground => {
                 if let Some((path, false)) = targets.first().cloned() {
                     crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {

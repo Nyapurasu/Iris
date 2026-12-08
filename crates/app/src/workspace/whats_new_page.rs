@@ -713,7 +713,7 @@ impl Workspace {
             .filter(|p| self.shows(&p.owner))?;
         let focus = self.whats_new_focus(cx)?;
         let path = self.active_view().clone().update(cx, |view, cx| {
-            view.render_virtual_path_row(focus, "whats_new.title", None, window, cx)
+            view.render_virtual_path_row(focus, "whats_new.title", None, None, window, cx)
         });
         let toolbar = self.virtual_toolbar(path, None, window, cx);
         Some((

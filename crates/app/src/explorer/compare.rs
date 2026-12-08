@@ -14,6 +14,7 @@ use rust_i18n::t;
 use super::toolbar::ToolbarStop as _;
 use super::{Explorer, ExplorerEvent};
 use crate::assets::Icon;
+use crate::keynav::KeyStop as _;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
 
@@ -49,28 +50,15 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Dual pane toggles beside the split button: synchronized browsing and compare folders.
-    pub(super) fn render_dual_toggles(
-        &self,
-        show_sync: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::s_4())
-            // A pinned tab keeps both folders: synchronized browsing can't move them.
-            .when(show_sync && !self.locked, |d| {
-                d.child(self.sync_toggle(cx))
-            })
-            .child(toggle(
-                "toggle-compare",
-                Icon::Compare,
-                self.pane.comparing,
-                format!("{} (Ctrl+Shift+D)", t!("compare.compare_tip")),
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleCompare)),
-            ))
+    pub(super) fn compare_toggle(&self, address: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        toggle(
+            "toggle-compare",
+            Icon::Compare,
+            self.pane.comparing,
+            format!("{} (Ctrl+Shift+D)", t!("compare.compare_tip")),
+            address,
+            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleCompare)),
+        )
     }
 
     pub(super) fn sync_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -79,6 +67,7 @@ impl Explorer {
             Icon::Link,
             self.pane.synced,
             format!("{} (Ctrl+Shift+S)", t!("compare.sync_tip")),
+            true,
             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSync)),
         )
         .into_any_element()
@@ -96,6 +85,7 @@ fn toggle(
     icon: Icon,
     on: bool,
     tip: String,
+    address: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     // A new id per state, so the tooltip from before the click doesn't linger.
@@ -103,7 +93,7 @@ fn toggle(
         .into_div()
         .debug_selector(move || id.to_owned())
         // The id without the state, so the keyboard stays on it.
-        .toolbar_button(id, on_click)
+        .map(|button| if address { button.toolbar_button(id, on_click) } else { button.key_stop().on_click(on_click) })
         .tooltip_below(tip)
 }
 

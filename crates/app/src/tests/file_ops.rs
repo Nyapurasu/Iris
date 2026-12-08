@@ -599,6 +599,7 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
             path: PathBuf::from(r"C:\"),
             kind: PlaceKind::Drive {
                 remote: false,
+                locked: false,
                 space: Some((10, 100)),
             },
         },
@@ -607,6 +608,7 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
             path: PathBuf::from(r"X:\"),
             kind: PlaceKind::Drive {
                 remote: true,
+                locked: false,
                 space: None,
             },
         },
@@ -631,6 +633,7 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
         space(v, r"C:\")
             == Some(PlaceKind::Drive {
                 remote: false,
+                locked: false,
                 space: Some((60, 100)),
             })
     });
@@ -638,6 +641,7 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
         view.update(cx, |v, _| space(v, r"X:\")),
         Some(PlaceKind::Drive {
             remote: true,
+            locked: false,
             space: None
         }),
         "network drives are not queried"

@@ -57,10 +57,6 @@ impl PreviewPane {
     /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a
     /// stage. The title bar names the item and holds its actions. File navigation is in the
     /// lower-right corner.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep preview content, dismissal and focus behavior together."
-    )]
     pub(in crate::explorer) fn render_quick_look(
         &mut self,
         window: &Window,
@@ -72,12 +68,13 @@ impl PreviewPane {
             Some(_) | None => return None,
         };
         self.follow_neighbor_selection(window, cx);
+        self.text_selection.begin_frame();
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
         // A video in fullscreen: the picture over the whole window, nothing else of Quick Look.
         if leaving.is_none()
             && self.video_fullscreen()
-            && let Some(player) = self.video_player(preview, cx)
+            && let Some(player) = self.video_player(preview, px(0.), cx)
         {
             return Some(
                 deferred(
@@ -101,7 +98,7 @@ impl PreviewPane {
         if let Some(media) = MediaStore::existing(cx) {
             let id = cx.entity_id();
             media.update(cx, |media, cx| {
-                media.drawing(window.window_handle().window_id(), id, cx);
+                media.drawing(window.window_handle().window_id(), id, cx)
             });
         }
         // What the title bar says (type, size, pages...), read after the name.
@@ -186,18 +183,23 @@ impl PreviewPane {
         }
         let base = self.neighbor_scroll.0.borrow().base_handle.clone();
         let now = cx.background_executor().now();
-        if let Some(index) = self.neighbor_center.take() {
+        if let Some((index, strategy)) = self.neighbor_reveal.take() {
             let size = base.bounds().size.height;
             if size <= px(0.) || !crate::motion::enabled() {
-                self.neighbor_scroll
-                    .scroll_to_item_strict(index, ScrollStrategy::Center);
+                self.neighbor_scroll.scroll_to_item_strict(index, strategy);
                 self.neighbor_scroll_motion = None;
             } else {
-                let limit =
-                    (neighbor_row_height() * self.props.position.1 as f32 - size).max(px(0.));
-                let target = (size / 2. - neighbor_row_height() * (index as f32 + 0.5))
-                    .clamp(-limit, px(0.));
+                let row = neighbor_row_height();
+                let limit = (row * self.props.position.1 as f32 - size).max(px(0.));
                 let from = base.offset().y;
+                let top = -row * index as f32;
+                let target = if strategy == ScrollStrategy::Center {
+                    top + (size - row) / 2.
+                } else {
+                    // Changing the preview should leave rows already in view in place.
+                    from.clamp(top, top + (size - row).max(px(0.)))
+                }
+                .clamp(-limit, px(0.));
                 self.neighbor_scroll_motion = (from != target).then_some((now, from, target));
             }
         }
@@ -221,14 +223,15 @@ impl PreviewPane {
     fn look_neighbors(
         &self,
         window: &Window,
-        bottom: Pixels,
+        footer_height: Pixels,
+        video: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (selected, count) = self.props.position;
         if !self.props.look_open || count == 0 {
             return None;
         }
-        let width = theme::scaled_px(252.).min(look_card(window.viewport_size()).width * 0.4);
+        let width = neighbor_width(window);
         let interactive = self.neighbors_visible;
         let (opacity, moving) = self.neighbor_opacity(cx.background_executor().now());
         if moving {
@@ -236,11 +239,21 @@ impl PreviewPane {
         }
         let drawer = (interactive || opacity > 0.).then(|| {
             let base = self.neighbor_scroll.0.borrow().base_handle.clone();
+            // The rail covers the stage. The count sits over its footer, outside the scroll
+            // viewport so it never covers the last file.
+            let viewport = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom(footer_height)
+                .overflow_hidden()
+                .debug_selector(|| "ql-neighbor-viewport".into());
             let panel = div()
                 .absolute()
                 .right_0()
                 .top_0()
-                .bottom(bottom)
+                .bottom_0()
                 .w(width)
                 .debug_selector(move || {
                     if interactive {
@@ -268,18 +281,17 @@ impl PreviewPane {
                         this.render_neighbor_rows(range, selected, true, cx)
                     }),
                 )
-                .with_fixed_item_size(gpui::size(px(0.), neighbor_row_height()))
+                .with_fixed_item_size(gpui::size(width, neighbor_row_height()))
                 .track_scroll(&self.neighbor_scroll)
                 .size_full();
                 panel
                     .id("ql-neighbors")
                     .occlude()
                     .a11y_list(|| t!("preview.nearby_items").into_owned(), count)
-                    .child(list)
-                    .child(crate::scrollbar::scrollbar(
+                    .child(viewport.child(list).child(crate::scrollbar::scrollbar(
                         base,
                         Rc::clone(&self.neighbor_drag),
-                    ))
+                    )))
                     .into_any_element()
             } else {
                 // Paint the same viewport during exit, without installing any scroll, click,
@@ -290,20 +302,30 @@ impl PreviewPane {
                 let end = (((base.bounds().size.height - offset) / row).ceil().max(0.) as usize)
                     .min(count);
                 panel
-                    .child(FadingNeighborRows {
-                        pane: cx.entity(),
-                        range: first..end,
-                        selected,
-                        top: offset + row * first as f32,
-                    })
-                    .child(crate::scrollbar::passive_scrollbar(
-                        base,
-                        Rc::clone(&self.neighbor_drag),
-                    ))
+                    .child(
+                        viewport
+                            .child(FadingNeighborRows {
+                                pane: cx.entity(),
+                                range: first..end,
+                                selected,
+                                top: offset + row * first as f32,
+                            })
+                            .child(crate::scrollbar::passive_scrollbar(
+                                base,
+                                Rc::clone(&self.neighbor_drag),
+                            )),
+                    )
                     .into_any_element()
             }
         });
         let edge_width = if interactive { width } else { theme::s_16() };
+        let edge_bottom = if interactive {
+            px(0.)
+        } else if video {
+            super::video::video_controls_height()
+        } else {
+            footer_height
+        };
         Some(
             div()
                 .absolute()
@@ -312,7 +334,7 @@ impl PreviewPane {
                 .top_0()
                 .bottom_0()
                 .children(drawer)
-                .child(self.neighbor_edge(edge_width, bottom, cx))
+                .child(self.neighbor_edge(edge_width, edge_bottom, cx))
                 .into_any_element(),
         )
     }
@@ -394,10 +416,10 @@ impl PreviewPane {
                 let icon = file_visual(&entry, &path, images.next().flatten(), side, scale);
                 let current = selected == Some(index);
                 let row = div()
+                    .w_full()
+                    .min_w_0()
                     .h(neighbor_row_height())
                     .flex_none()
-                    .ml(theme::s_4())
-                    .mr(theme::s_12())
                     .px(theme::s_8())
                     .flex()
                     .items_center()
@@ -419,6 +441,7 @@ impl PreviewPane {
                     .child(icon)
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .child(SharedString::from(Arc::clone(name))),
@@ -449,29 +472,32 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let video = self.look_player_ready(preview);
-        let navigation_bottom = theme::s_4()
-            + if video {
-                super::video::video_controls_height()
-            } else {
-                px(0.)
-            };
-        let drawer_bottom = navigation_bottom + look_position_height();
+        let navigation_bottom = theme::s_4();
+        let footer_height = navigation_bottom + look_position_height();
+        // The seek track spans the player. Leave room beside its lower buttons for the overlaid
+        // drawer and count, even while the drawer is fading.
+        let buttons_right = if self.props.position.1 > 0 {
+            neighbor_width(window)
+        } else {
+            px(0.)
+        };
         div()
             .debug_selector(|| "ql-stage".into())
             .flex_1()
             .min_h_0()
             .relative()
-            .when(!video, |d| d.border_t_1().border_color(theme::line()))
+            .border_t_1()
+            .border_color(if video { theme::clear() } else { theme::line() })
             .bg(if video {
                 theme::video_stage()
             } else {
                 look_backdrop(preview)
             })
-            .child(self.quick_look_body(preview, window, cx))
+            .child(self.quick_look_body(preview, buttons_right, window, cx))
             .children(self.video_note(preview, cx))
             .children(self.doc_zoom_chip(preview, cx))
             .child(Self::look_wheel_capture(cx))
-            .children(self.look_neighbors(window, drawer_bottom, cx))
+            .children(self.look_neighbors(window, footer_height, video, cx))
             .when(self.props.position.1 > 0, |stage| {
                 stage.child(self.quick_look_position(navigation_bottom, cx))
             })
@@ -989,9 +1015,12 @@ impl PreviewPane {
                         return;
                     }
                     let over = view.neighbor_bounds.get().is_some_and(|b| b.contains(&e.position));
-                    if over != view.neighbors_hovered {
+                    let selection_changed = e.pressed_button == Some(MouseButton::Left)
+                        && view.text_selection.drag(e.position);
+                    if over != view.neighbors_hovered || selection_changed {
                         movement.update(cx, |view, cx| {
                             view.update_neighbor_hover(over, cx);
+                            if selection_changed { cx.notify(); }
                         });
                     }
                 });
@@ -1005,10 +1034,21 @@ impl PreviewPane {
                                 this.neighbor_scroll_motion = None;
                             }
                         });
+                        if e.button == MouseButton::Left && !e.modifiers.control && bounds.contains(&e.position) {
+                            down.update(cx, |this, cx| {
+                                let in_neighbors = this.neighbors_visible && this.neighbor_bounds.get().is_some_and(|b| b.contains(&e.position));
+                                if this.props.look_open && !in_neighbors && this.text_selection.press(e.position, e.modifiers.shift) {
+                                    cx.notify();
+                                }
+                            });
+                        }
                     }
                 });
                 let up = this.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        up.read(cx).text_selection.release();
+                    }
                     if phase == DispatchPhase::Capture && up.read(cx).neighbor_drag.is_dragging() {
                         let up = up.downgrade();
                         cx.defer(move |cx| {
@@ -1072,11 +1112,12 @@ impl PreviewPane {
     pub(super) fn quick_look_body(
         &self,
         preview: &Preview,
+        buttons_right: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // A video Quick Look plays covers its poster frame once its first frame is in.
-        if let Some(player) = self.video_player(preview, cx) {
+        if let Some(player) = self.video_player(preview, buttons_right, cx) {
             return player;
         }
         let open = |cx: &Context<Self>| {
@@ -1099,7 +1140,13 @@ impl PreviewPane {
             PreviewBody::Text { doc, .. } => {
                 let wrap = !Self::is_table_text(preview);
                 return Self::with_preview_scrollbars(
-                    super::text::code_view(doc, Some(zoom), wrap, &self.previewer.look_scroll),
+                    super::text::code_view(
+                        doc,
+                        Some(zoom),
+                        wrap,
+                        &self.previewer.look_scroll,
+                        Some(&self.text_selection),
+                    ),
                     &self.previewer.look_scroll,
                     &self.previewer.look_scrollbar,
                     (!wrap).then_some(&self.previewer.look_hscrollbar),
@@ -1124,7 +1171,7 @@ impl PreviewPane {
                             .py(theme::s_24())
                             .map(theme::preview_sheet)
                             .rounded(theme::r_12())
-                            .child(super::super::markdown_view::markdown_at(text, true, zoom)),
+                            .child(super::super::markdown_view::markdown_at(text, true, zoom, Some(&self.text_selection))),
                     )
                     .into_any_element();
                 return Self::with_preview_scrollbar(
@@ -1177,7 +1224,12 @@ impl PreviewPane {
             }
             PreviewBody::Document(doc) => {
                 return Self::with_preview_scrollbar(
-                    super::office::document_at(doc, Some(zoom), &self.previewer.look_scroll),
+                    super::office::document_at(
+                        doc,
+                        Some(zoom),
+                        &self.previewer.look_scroll,
+                        Some(&self.text_selection),
+                    ),
                     &self.previewer.look_scroll,
                     &self.previewer.look_scrollbar,
                 );
@@ -1330,6 +1382,54 @@ impl PreviewPane {
     }
 }
 
+impl PreviewPane {
+    pub(super) fn look_text_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if !self.props.look_open {
+            return false;
+        }
+        let Some(preview) = &self.preview else {
+            return false;
+        };
+        let document = match &preview.body {
+            PreviewBody::Text { doc, .. } => Some(Rc::clone(doc)),
+            PreviewBody::Markdown(_)
+            | PreviewBody::Document(_)
+            | PreviewBody::Slides(_)
+            | PreviewBody::Workbook(_) => None,
+            _ => return false,
+        };
+        match key {
+            "a" => {
+                let last = match &preview.body {
+                    PreviewBody::Workbook(view) => view.last_cell(),
+                    _ => document.as_ref().and_then(|doc| doc.count().checked_sub(1)),
+                };
+                self.text_selection.select_all(last);
+                cx.notify();
+            }
+            "c" => {
+                if let Some(range) = self.text_selection.range() {
+                    if let Some(doc) = document {
+                        self.text_copy = doc.copy_range(range, cx);
+                    } else {
+                        let text = match &preview.body {
+                            PreviewBody::Workbook(view) => view.selected_text(&range),
+                            _ => self.text_selection.plain_text(&range),
+                        };
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                    }
+                }
+            }
+            // Pasting the copied text works in other apps. The preview does not edit the file.
+            "v" | "x" => {}
+            _ => return false,
+        }
+        true
+    }
+}
+
 fn file_visual(
     entry: &Entry,
     path: &std::path::Path,
@@ -1345,6 +1445,10 @@ fn file_visual(
 
 fn neighbor_row_height() -> Pixels {
     theme::scaled_px(28.)
+}
+
+fn neighbor_width(window: &Window) -> Pixels {
+    theme::scaled_px(252.).min(look_card(window.viewport_size()).width * 0.4)
 }
 
 /// Quick Look card size for a window: most of it, keeping a margin on every side, and no larger

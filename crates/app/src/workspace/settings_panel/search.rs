@@ -659,7 +659,7 @@ impl SettingsPanel {
     ) {
         // Not from under the "Remove Iris" dialog.
         #[cfg(windows)]
-        if self.uninstall.is_some() {
+        if self.uninstall.is_open() {
             return;
         }
         let input = self.search.input.clone();
@@ -704,6 +704,9 @@ impl SettingsPanel {
             return;
         };
         self.category = hit.page;
+        if super::PAGES[hit.page].title == super::extensions::TITLE {
+            crate::extensions::enter(cx);
+        }
         self.dropdown = None;
         crate::components::Switch::settle();
         self.scroll.set_offset(point(px(0.), px(0.)));

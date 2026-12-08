@@ -1387,6 +1387,8 @@ cbuffer BlurParams: register(b2) {
     float2 blur_step_dir;
     float blur_opacity;
     float blur_scale;
+    float4 blur_tint;
+    float blur_feather_right;
 };
 
 Texture2D<float4> t_blur_blurred: register(t4);
@@ -1461,5 +1463,12 @@ float4 blur_composite_fragment(BlurFragmentInput input): SV_Target {
     ) * 0.25;
     float distance = quad_sdf(input.position.xy, blur_panel_bounds, blur_corner_radii);
     float mask = saturate(0.5 - distance) * blur_opacity;
-    return lerp(sharp, blurred, mask);
+    if (blur_feather_right > 0.0) {
+        float edge = blur_panel_bounds.origin.x + blur_panel_bounds.size.x;
+        mask *= smoothstep(0.0, blur_feather_right, edge - input.position.x);
+    }
+    // The render target holds premultiplied colors. Composite the tint into the
+    // blurred image before mixing it with the sharp backdrop at the edge.
+    float4 frosted = lerp(blurred, float4(blur_tint.rgb, 1.0), blur_tint.a);
+    return lerp(sharp, frosted, mask);
 }

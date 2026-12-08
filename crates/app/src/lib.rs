@@ -58,6 +58,7 @@ mod api;
 mod api_host;
 mod app_windows;
 mod archive_password;
+mod archive_tools;
 mod assets;
 mod bench;
 mod bench_index;
@@ -70,6 +71,7 @@ mod cloud_places;
 mod commands;
 mod crashlog;
 mod explorer;
+mod extensions;
 mod external;
 mod folder_views;
 mod follow_settings;
@@ -178,6 +180,10 @@ const INDEXD_ARG: &str = "--indexd";
 pub fn run() -> std::process::ExitCode {
     text_input::set_edit_labels(edit_label);
     let args = text_args();
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some(iris_platform::windows::bitlocker::HELPER_ARG) {
+        std::process::exit(iris_platform::windows::bitlocker::run_helper(&args[2..]));
+    }
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
         return iris_indexd::cli::run(args[2..].to_vec(), Some(INDEXD_ARG));
@@ -447,6 +453,13 @@ fn app_main(mut args: Args) {
         );
         // Keys, with the shortcuts changed in Settings
         commands::init(&store, cx);
+        if bench.is_none() {
+            extensions::start(
+                extensions::Component::ArchiveTools,
+                extensions::Action::Read,
+                cx,
+            );
+        }
         // Per-folder views, next to the settings file; benchmarks keep them in memory only
         folder_views::FolderViewStore::init(
             if bench.is_some() {

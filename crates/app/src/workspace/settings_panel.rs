@@ -43,6 +43,7 @@ mod about;
 mod appearance;
 mod backup;
 mod context_menu;
+mod extensions;
 mod favorites;
 mod files;
 mod gestures;
@@ -67,7 +68,7 @@ pub(crate) use rows::{group, set, text_button};
 #[cfg(feature = "plugins")]
 pub(crate) use rows::{inline_switch, switch_action};
 pub(in crate::workspace) use tiles::{
-    Held, OnPick, TileLook, radio_group_with, theme_tiles, tile_with,
+    Held, OnPick, TileLook, accent_swatches, radio_group_with, theme_tiles, tile_with,
 };
 
 #[cfg(feature = "plugins")]
@@ -170,8 +171,7 @@ pub(crate) struct SettingsPanel {
     accent_input: Entity<TextInput>,
     /// Expanded cards.
     expanded: HashSet<&'static str>,
-    custom_accent: Option<crate::theme::PickerColor>,
-    accent_closing: Option<crate::motion::Leaving<crate::theme::PickerColor>>,
+    custom_accent: crate::components::DialogSlot<crate::theme::PickerColor>,
     picker_target: appearance::ColorTarget,
     tint_slider_drag: Rc<Cell<bool>>,
     accent_picker_focus: FocusHandle,
@@ -224,11 +224,7 @@ pub(crate) struct SettingsPanel {
     slider_drag: Rc<Cell<bool>>,
     /// "Remove Iris from this PC" confirmation, when open.
     #[cfg(windows)]
-    pub(super) uninstall: Option<super::uninstall_page::UninstallAsk>,
-    /// The confirmation, cancelled and fading out.
-    #[cfg(windows)]
-    pub(super) uninstall_closing:
-        Option<crate::motion::Leaving<super::uninstall_page::UninstallAsk>>,
+    pub(super) uninstall: crate::components::DialogSlot<super::uninstall_page::UninstallAsk>,
     /// Last applied UI language, to keep cached text input placeholders in sync on switch.
     language: crate::settings::Language,
     /// The search box in the title bar and what it found (#400).
@@ -372,6 +368,11 @@ const PAGES: &[PageDef] = &[
         title: "settings.favorites",
         icon: Icon::Star,
         draw: favorites::draw,
+    },
+    PageDef {
+        title: extensions::TITLE,
+        icon: Icon::KfDownload,
+        draw: extensions::draw,
     },
     #[cfg(feature = "plugins")]
     PageDef {
@@ -918,8 +919,7 @@ impl SettingsPanel {
             // Theme and accent show their previews right away; the rest stay collapsed to keep
             // the page short.
             expanded: HashSet::from(["theme", "accent"]),
-            custom_accent: None,
-            accent_closing: None,
+            custom_accent: crate::components::DialogSlot::new(),
             picker_target: appearance::ColorTarget::Accent,
             tint_slider_drag: Rc::default(),
             accent_picker_focus: cx.focus_handle(),
@@ -950,9 +950,7 @@ impl SettingsPanel {
             backdrop: None,
             slider_drag: Rc::default(),
             #[cfg(windows)]
-            uninstall: None,
-            #[cfg(windows)]
-            uninstall_closing: None,
+            uninstall: crate::components::DialogSlot::new(),
             language: settings.language,
             search,
             _subscriptions: subscriptions,
@@ -1082,7 +1080,7 @@ impl SettingsPanel {
 
     /// Esc: an open dropdown closes first, then the page is left.
     fn close(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.custom_accent.is_some() {
+        if self.custom_accent.is_open() {
             self.close_accent(window, cx);
         } else if !self.close_dropdown(cx) {
             cx.emit(SettingsEvent::Close);
@@ -1104,7 +1102,7 @@ impl SettingsPanel {
         self.dropdown_shown.set(0);
         self.dropdown_window.set(None);
         self.dropdown_panel.borrow_mut().take();
-        old.popup.dismiss_dropdown(cx);
+        old.popup.dismiss(cx);
         cx.notify();
         true
     }
@@ -1242,6 +1240,9 @@ impl SettingsPanel {
         if self.category != ix {
             self.shortcuts.cancel_recording();
             self.category = ix;
+            if PAGES[ix].title == extensions::TITLE {
+                crate::extensions::enter(cx);
+            }
             self.card_motion.clear();
             self.close_dropdown(cx);
             crate::components::Switch::settle();
@@ -1450,10 +1451,6 @@ impl SettingsPanel {
 }
 
 impl Render for SettingsPanel {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the settings panel layout with navigation and focus handling."
-    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
         self.tick_card_motion(window, cx);

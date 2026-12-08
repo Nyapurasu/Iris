@@ -140,7 +140,19 @@ impl Explorer {
     /// In the column view (not showing search results). Its preview is its own last column, so
     /// a split tab draws no shared preview for this side (#806).
     pub(crate) fn columns_active(&self) -> bool {
-        self.view_mode == ViewMode::Columns && !self.search.mode
+        self.view_mode == ViewMode::Columns
+            && !self.search.mode
+            && !self
+                .archive_location
+                .as_ref()
+                .is_some_and(|archive| archive.searching)
+    }
+
+    fn column_location(&self) -> Option<&Path> {
+        self.archive_location
+            .as_ref()
+            .map(|loc| loc.archive.as_path())
+            .or_else(|| self.current_path())
     }
 
     /// Called on every render: in column view, list the parent after a folder change. Nothing to
@@ -154,7 +166,7 @@ impl Explorer {
         if self.search.mode {
             return;
         }
-        let Some(level) = self.current_path().and_then(parent_level) else {
+        let Some(level) = self.column_location().and_then(parent_level) else {
             self.column_view.parent = None;
             return;
         };
@@ -171,7 +183,7 @@ impl Explorer {
                 .as_ref()
                 .and_then(|c| c.listing.as_ref())
                 .and_then(|l| l.failed.as_ref())
-                .is_some_and(|f| f.from.as_deref() != self.current_path());
+                .is_some_and(|f| f.from.as_deref() != self.column_location());
             if moved {
                 self.parent_relist();
             }
@@ -264,7 +276,7 @@ impl Explorer {
     /// A listing, change or failure for the parent column's folder.
     pub(super) fn handle_parent_io(&mut self, id: u64, event: IoEvent, cx: &mut Context<Self>) {
         let opts = self.tree_list_options();
-        let here = self.current_path().map(Path::to_path_buf);
+        let here = self.column_location().map(Path::to_path_buf);
         let here_name = here.as_deref().and_then(iris_core::path::leaf_name);
         let Some(column) = self.column_view.parent.as_mut() else {
             return;
@@ -352,28 +364,29 @@ impl Explorer {
         let Some(listing) = &column.listing else {
             return self.render_drive_rows(range, window, cx);
         };
-        let entries = Arc::clone(&listing.model.entries);
+        let entries = listing.model.entries.clone();
         let dir = listing.model.path.clone();
-        let here = self.current_path().map(Path::to_path_buf);
+        let here = self.column_location().map(Path::to_owned);
         let shares = super::view::cells::lists_shares(Some(&dir));
         // System icons for .exe/.lnk/.ico like the middle column, loaded after it so they don't
         // compete.
-        let keys: Vec<_> = range
-            .clone()
-            .filter_map(|ix| entries.get(ix))
-            .map(|entry| {
-                MediaKey::windows_entry(
-                    entry,
-                    || dir.join(&*entry.name),
-                    f32::from(theme::icon()),
-                    self.measured.ui_scale,
-                )
-            })
-            .collect();
-        let owner = cx.entity_id();
-        let images = self
-            .media
-            .update(cx, |media, cx| media.window_icons(owner, &keys, cx));
+        let images = {
+            let keys: Vec<_> = range
+                .clone()
+                .filter_map(|ix| entries.get(ix))
+                .map(|entry| {
+                    MediaKey::windows_entry(
+                        entry,
+                        || dir.join(&*entry.name),
+                        f32::from(theme::icon()),
+                        self.measured.ui_scale,
+                    )
+                })
+                .collect();
+            let owner = cx.entity_id();
+            self.media
+                .update(cx, |media, cx| media.window_icons(owner, &keys, cx))
+        };
         let show_ext = self.display.show_extensions;
         let width = self.parent_column_drawn();
         let parent_row_h = self.parent_row_h();
@@ -405,16 +418,16 @@ impl Explorer {
                         d.tooltip(crate::workspace::tooltip(SharedString::from(&*entry.name)))
                     })
                     .relative()
+                    .w_full()
                     .h(parent_row_h)
                     .px(theme::s_8())
                     .flex()
                     .items_center()
                     .gap(theme::s_8())
-                    .rounded(theme::r_8())
                     .cursor_pointer()
-                    // The folder shown on the right: neutral selection (focus is there).
-                    .when(current, |d| d.bg(theme::selection()))
-                    .when(!current, |d| d.hover(|s| s.bg(theme::wash())))
+                    .group(format!("parent-row-{ix}"))
+                    .child(super::view::cells::row_wash(ix, &format!("parent-row-{ix}").into(), current, false, false, None)
+                        .debug_selector(move ||format!("parent-wash-{ix}")))
                     .text_color(if entry.is_hidden() {
                         theme::text_subtle()
                     } else {
@@ -440,6 +453,13 @@ impl Explorer {
                     // A folder here takes drops like a folder row in the list.
                     .when_some(drop_to, |d, dest| accept_drops(d, dest, Role::Column, true, &me))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if this.archive_location.is_some() {
+                            if !current {
+                                let (dest, select) = if is_dir {(path.clone(), None)} else {(parent.clone(), Some(name.clone()))};
+                                cx.emit(crate::workspace::archive_page::ListAction::Leave(dest, select));
+                            }
+                            return;
+                        }
                         if is_dir {
                             // Sibling folder: go there
                             this.navigate(path.clone(), NavKind::New, cx);
@@ -550,35 +570,39 @@ impl Explorer {
             .pt(theme::s_4())
             .border_r_1()
             .border_color(theme::line());
-        let Some(parent) = &self.column_view.parent else {
-            return column.into_any_element();
-        };
-        let (column, len) = match &parent.listing {
-            Some(listing) => {
-                let dir = &listing.model.path;
-                // The empty space takes drops for the folder the column shows, like the list's
-                // own.
-                let column = accept_drops(column, dir.clone(), Role::Column, false, &cx.entity());
-                if let Some(failed) = &listing.failed {
-                    return parent_failed(column, dir, &failed.reason);
+        let (column, len, scroll) = {
+            let Some(parent) = &self.column_view.parent else {
+                return column.into_any_element();
+            };
+            let (column, len) = match &parent.listing {
+                Some(listing) => {
+                    let dir = &listing.model.path;
+                    // The empty space takes drops for the folder the column shows, like the list's
+                    // own.
+                    let column =
+                        accept_drops(column, dir.clone(), Role::Column, false, &cx.entity());
+                    if let Some(failed) = &listing.failed {
+                        return parent_failed(column, dir, &failed.reason);
+                    }
+                    let model = &listing.model;
+                    if model.entries.is_empty() {
+                        return if model.complete {
+                            parent_empty(column, dir)
+                        } else {
+                            column
+                                .items_center()
+                                .justify_center()
+                                .text_size(theme::fs_12())
+                                .text_color(theme::text_subtle())
+                                .child(t!("info.loading").to_string())
+                                .into_any_element()
+                        };
+                    }
+                    (column, model.entries.len())
                 }
-                let model = &listing.model;
-                if model.entries.is_empty() {
-                    return if model.complete {
-                        parent_empty(column, dir)
-                    } else {
-                        column
-                            .items_center()
-                            .justify_center()
-                            .text_size(theme::fs_12())
-                            .text_color(theme::text_subtle())
-                            .child(t!("info.loading").to_string())
-                            .into_any_element()
-                    };
-                }
-                (column, model.entries.len())
-            }
-            None => (column, self.column_drives().count()),
+                None => (column, self.column_drives().count()),
+            };
+            (column, len, parent.scroll.clone())
         };
         column
             .child(
@@ -589,13 +613,13 @@ impl Explorer {
                         this.render_parent_rows(range, window, cx)
                     }),
                 )
-                .track_scroll(&parent.scroll)
+                .track_scroll(&scroll)
                 .px(theme::s_8())
                 .flex_1(),
             )
             // A drag resting near its top or bottom scrolls it, as it does the current column.
             .children(super::dnd::edge_scroller(
-                parent.scroll.0.borrow().base_handle.clone(),
+                scroll.0.borrow().base_handle.clone(),
                 super::dnd::ScrollAxis::Vertical,
                 cx,
             ))

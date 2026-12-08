@@ -89,6 +89,13 @@ impl Workspace {
     /// Turns synchronized browsing on or off. Not in a pinned tab: its panes keep their folders,
     /// so there would be nothing to repeat.
     pub(super) fn toggle_sync(&mut self, tab_ix: usize, cx: &mut Context<Self>) {
+        if self.tabs.get(tab_ix).is_some_and(|tab| {
+            tab.panes
+                .iter()
+                .any(|pane| self.archive_tab(pane.view.entity_id()).is_some())
+        }) {
+            return;
+        }
         if let Some(tab) = self
             .tabs
             .get_mut(tab_ix)
@@ -177,6 +184,13 @@ impl Workspace {
     // --- Compare folders ---
 
     pub(super) fn toggle_compare(&mut self, tab_ix: usize, cx: &mut Context<Self>) {
+        if self.tabs.get(tab_ix).is_some_and(|tab| {
+            tab.panes
+                .iter()
+                .any(|pane| self.archive_tab(pane.view.entity_id()).is_some())
+        }) {
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(tab_ix).filter(|t| t.is_split()) else {
             return;
         };

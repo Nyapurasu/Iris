@@ -626,8 +626,7 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let open = self.panel.menu.is_some();
-        let (facet, pose) = self.panel.menu_motion.frame(self.panel.menu, window, cx)?;
+        let (facet, frame) = self.panel.menu_motion.frame(self.panel.menu, window, cx)?;
         let (left, top) = {
             let g = self.panel.geometry.borrow();
             let (panel, button) = (g.panel?, g.buttons[facet_slot(facet)]?);
@@ -687,10 +686,7 @@ impl Explorer {
                             })
                         })
                         // Drop in smoothly under the filter button.
-                        .map(|panel| {
-                            let panel = pose.panel(panel, false);
-                            if open { panel } else { crate::motion::inert(panel) }
-                        }),
+                        .map(|panel| frame.panel(panel, false)),
                 )
                 .into_any_element(),
         )

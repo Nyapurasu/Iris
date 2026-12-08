@@ -3,10 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, Context, SharedString, Window, div, prelude::*,
-    svg,
-};
+use gpui::{AnyElement, App, ClickEvent, Context, SharedString, Window, div, prelude::*, svg};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -623,62 +620,59 @@ fn notice_card(version: &str, body: String, actions: Vec<AnyElement>) -> AnyElem
             s.update(|st| st.update_dismissed = Some(version), cx);
         });
     });
-    crate::motion::corner_card(
-        div()
-            .id("update-notice")
-            .debug_selector(|| "update-notice".to_owned())
-            .a11y(gpui::Role::Dialog, title.clone())
-            .occlude()
-            .w_full()
-            .p(theme::s_16())
-            .flex()
-            .flex_col()
-            .gap(theme::s_12())
-            .rounded(theme::r_12())
-            .bg(theme::overlay())
-            .shadow(theme::elev_float())
-            .text_size(theme::fs_13())
-            .child(
+    let card = div()
+        .id("update-notice")
+        .debug_selector(|| "update-notice".to_owned())
+        .a11y(gpui::Role::Dialog, title.clone())
+        .occlude()
+        .w_full()
+        .p(theme::s_16())
+        .flex()
+        .flex_col()
+        .gap(theme::s_12())
+        .map(|el| theme::notification_surface(el, theme::overlay()))
+        .text_size(theme::fs_13())
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(theme::s_12())
+                .child(
+                    svg()
+                        .path(Icon::Bolt.path())
+                        .flex_none()
+                        .mt(theme::s_2())
+                        .size(theme::icon())
+                        .text_color(theme::signal()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_4())
+                        .child(
+                            div()
+                                .text_size(theme::fs_14())
+                                .font_weight(theme::FW_STRONG)
+                                .child(title),
+                        )
+                        .child(div().text_color(theme::text_muted()).child(body)),
+                )
+                .child(close),
+        )
+        .when(!actions.is_empty(), |d| {
+            d.child(
                 div()
                     .flex()
-                    .items_start()
-                    .gap(theme::s_12())
-                    .child(
-                        svg()
-                            .path(Icon::Bolt.path())
-                            .flex_none()
-                            .mt(theme::s_2())
-                            .size(theme::icon())
-                            .text_color(theme::signal()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::s_4())
-                            .child(
-                                div()
-                                    .text_size(theme::fs_14())
-                                    .font_weight(theme::FW_STRONG)
-                                    .child(title),
-                            )
-                            .child(div().text_color(theme::text_muted()).child(body)),
-                    )
-                    .child(close),
+                    .justify_end()
+                    .gap(theme::s_8())
+                    .children(actions),
             )
-            .when(!actions.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(theme::s_8())
-                        .children(actions),
-                )
-            })
-            .with_animation("update-notice-appear", crate::motion::enter(), |el, t| {
-                crate::motion::slide_in(el, t, 0., crate::motion::SLIDE)
-            }),
-    )
+        });
+    crate::motion::corner_card(crate::motion::notification_enter(
+        card,
+        "update-notice-appear".into(),
+    ))
 }

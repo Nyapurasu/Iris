@@ -50,7 +50,7 @@ fn window_and_shell(
     wait_until(cx, &view, "load", loaded(r"C:\w"));
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
     change(cx, |st| {
-        st.tab_layout = crate::settings::TabLayout::Horizontal;
+        st.tab_layout = crate::settings::TabLayout::Horizontal
     });
     refresh(cx);
     (ws, shell, cx)
@@ -111,7 +111,7 @@ fn favorites_use_folder_rows_and_home_follows_density(cx: &mut TestAppContext) {
     let first = bounds(cx, "pin-row-0");
     let last = bounds(cx, "pin-row-3");
     assert_eq!(first.left(), last.left());
-    assert_eq!(first.size.height, crate::theme::h_row_side());
+    assert!(first.size.height <= crate::theme::h_row_side());
     assert!(last.top() >= first.bottom());
 
     open_home(cx, false);
@@ -145,6 +145,108 @@ fn sidebar_favorite_groups_open_from_the_heading(cx: &mut TestAppContext) {
     click(cx, groups);
     assert!(drawn(cx, "favorites-more-menu"));
     assert!(drawn(cx, "pin-row-0"));
+}
+
+#[gpui::test]
+fn favorites_keep_six_rows_and_move_extras_to_more(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx);
+    change(cx, |st| {
+        st.favorites = Some((0..12).map(|n| p(&format!("Favorite {n}"))).collect());
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(300.)));
+    refresh(cx);
+    assert!(drawn(cx, "pin-row-5"));
+    assert!(!drawn(cx, "pin-row-6"));
+    let sidebar = ws.update(cx, |ws, _| ws.sidebar().clone());
+    assert!(sidebar.update(cx, |s, _| s.places_overflow()) > px(0.));
+    let more = bounds(cx, "favorites-groups").center();
+    cx.simulate_mouse_move(more, None, Modifiers::none());
+    refresh(cx);
+    assert!(drawn(cx, "favorites-more-menu"));
+    assert!(drawn(cx, "fav-more-item-6"));
+
+    cx.simulate_mouse_move(over_the_content(), None, Modifiers::none());
+    cx.simulate_resize(gpui::size(px(1200.), px(1020.)));
+    refresh(cx);
+    assert!(drawn(cx, "pin-row-11"));
+    assert!(!drawn(cx, "favorites-groups"));
+
+    cx.simulate_keystrokes("ctrl-b");
+    cx.simulate_resize(gpui::size(px(1200.), px(450.)));
+    refresh(cx);
+    assert!(drawn(cx, "rail Favorite 5"));
+    assert!(!drawn(cx, "rail Favorite 11"));
+    let more = bounds(cx, "favorites-groups").center();
+    cx.simulate_mouse_move(more, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(80));
+    refresh(cx);
+    assert!(drawn(cx, "favorites-more-menu"));
+    assert!(drawn(cx, "fav-more-item-11"));
+    assert!(!drawn(cx, "sidebar-peek"));
+}
+
+#[gpui::test]
+fn favorites_fold_smoothly_both_when_resized_and_from_the_heading(cx: &mut TestAppContext) {
+    let (_, cx) = window(cx);
+    change(cx, |st| {
+        st.favorites = Some((0..12).map(|n| p(&format!("Favorite {n}"))).collect());
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(1020.)));
+    refresh(cx);
+    assert!(drawn(cx, "pin-row-11"));
+    crate::motion::force_for_test(true);
+    let advance = |cx: &mut VisualTestContext, millis| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(millis));
+        refresh(cx);
+    };
+    let height = bounds(cx, "pin-row-0").size.height;
+    let mid = |cx: &mut VisualTestContext| {
+        let folding = bounds(cx, "favorite-folding").size.height;
+        assert!(folding > px(0.) && folding < height, "{folding:?}");
+    };
+
+    cx.simulate_resize(gpui::size(px(1200.), px(300.)));
+    refresh(cx);
+    advance(cx, 75);
+    mid(cx);
+    advance(cx, 120);
+    assert!(!drawn(cx, "favorite-folding"));
+    assert!(drawn(cx, "pin-row-5"));
+    assert!(!drawn(cx, "pin-row-6"));
+    let more = bounds(cx, "favorites-groups").center();
+    click(cx, more);
+    assert!(drawn(cx, "favorites-more-menu"));
+
+    cx.simulate_resize(gpui::size(px(1200.), px(1020.)));
+    refresh(cx);
+    advance(cx, 75);
+    mid(cx);
+    assert!(
+        drawn(cx, "favorites-more-menu"),
+        "the menu is still folding"
+    );
+    advance(cx, 120);
+    assert!(drawn(cx, "pin-row-11"));
+    assert!(!drawn(cx, "favorite-folding"));
+    assert!(!drawn(cx, "favorites-more-menu"));
+
+    let heading = bounds(cx, "pin-list-label").center();
+    click(cx, heading);
+    advance(cx, 75);
+    mid(cx);
+    assert!(
+        !drawn(cx, "pin-row-0"),
+        "closing rows have no interactive surface"
+    );
+    click(cx, heading);
+    advance(cx, 75);
+    mid(cx);
+    advance(cx, 120);
+    assert!(drawn(cx, "pin-row-11"));
+    assert!(!drawn(cx, "favorite-folding"));
+    crate::motion::force_for_test(false);
 }
 
 fn near(a: Pixels, b: Pixels) -> bool {

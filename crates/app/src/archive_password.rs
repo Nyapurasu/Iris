@@ -31,9 +31,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// An extraction that stopped for a password.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PasswordAsk {
+    pub(crate) encoding: crate::archive_tools::NameEncoding,
     pub(crate) archive: std::path::PathBuf,
-    /// Into the folder the archive is in, not a new one.
-    pub(crate) here: bool,
+    pub(crate) destination: std::path::PathBuf,
+    pub(crate) select_folder: Option<String>,
+    pub(crate) selection: Option<std::collections::HashSet<String>>,
     /// The last password didn't open it.
     pub(crate) wrong: bool,
 }
@@ -55,6 +57,7 @@ pub(crate) struct ArchivePasswordDialog {
     appear: bool,
     /// Cancelled, and fading out until the window drops it.
     leaving: bool,
+    member: bool,
     focus: FocusHandle,
     password: Entity<TextInput>,
     _input: Subscription,
@@ -87,10 +90,16 @@ impl ArchivePasswordDialog {
             wrong,
             appear: !wrong,
             leaving: false,
+            member: false,
             focus: cx.focus_handle(),
             password,
             _input: input,
         }
+    }
+
+    pub(crate) fn for_member(mut self) -> Self {
+        self.member = true;
+        self
     }
 
     /// Enter extracts and Esc cancels in the input; typing clears "wrong password".
@@ -152,11 +161,11 @@ impl Render for ArchivePasswordDialog {
         .focus_scope(&self.focus)
         .on_action(cx.listener(|this, _: &ArchivePasswordCancel, _, cx| this.cancel(cx)))
         .on_dismiss(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.cancel(cx)))
-        .child(
-            div()
-                .text_color(theme::text_muted())
-                .child(t!("archive_password.intro", name = self.name).into_owned()),
-        )
+        .message(if self.member {
+            t!("archive_password.member_intro", name = self.name).into_owned()
+        } else {
+            t!("archive_password.intro", name = self.name).into_owned()
+        })
         .child(
             div()
                 .flex()
@@ -182,7 +191,11 @@ impl Render for ArchivePasswordDialog {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
             Button::new(
                 "archive-password-ok",
-                t!("archive_password.ok").into_owned(),
+                if self.member {
+                    t!("archive_password.member_ok").into_owned()
+                } else {
+                    t!("archive_password.ok").into_owned()
+                },
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
         ))

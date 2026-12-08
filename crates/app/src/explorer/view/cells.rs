@@ -49,7 +49,7 @@ pub(crate) fn shown_name(entry: &Entry, show_ext: bool) -> SharedString {
 /// target. It lies under the row's content and follows the row's hover and the drag over it
 /// through the row's `group`; `drop_ok` is the row's own answer to that drag (`None`: the row
 /// isn't a drop target).
-pub(in crate::explorer) fn row_wash(
+pub(crate) fn row_wash(
     ix: usize,
     group: &SharedString,
     is_selected: bool,
@@ -525,12 +525,10 @@ pub(crate) fn date_cell(text: SharedString, width: Pixels) -> gpui::Div {
 /// placeholder info only, never contents.
 pub(super) fn cloud_badge(
     ix: usize,
-    entry: &Entry,
-    in_cloud: bool,
-    sync: Option<iris_core::entry::CloudSync>,
+    status: Option<iris_core::entry::CloudStatus>,
 ) -> Option<impl IntoElement> {
     use iris_core::entry::CloudStatus as S;
-    let (icon, color, tip) = match entry.cloud_status(in_cloud, sync)? {
+    let (icon, color, tip) = match status? {
         S::OnlineOnly => (Icon::Cloud, theme::text_subtle(), t!("cloud.online_only")),
         S::Local => (Icon::CloudLocal, theme::synced(), t!("cloud.local")),
         S::Pinned => (Icon::CloudPinned, theme::synced(), t!("cloud.pinned")),

@@ -1413,6 +1413,10 @@ pub fn overlay() -> Rgba {
 pub fn acrylic_blur() -> Pixels {
     scaled_px(24.)
 }
+/// Translucent tint for the sidebar when it opens over the content.
+pub fn sidebar_acrylic_tint() -> Rgba {
+    alpha(frame(), if is_dark() { 0.65 } else { 0.60 })
+}
 /// Fill of an Acrylic floating menu, dropdown, or popover (`80%`/`84%` over Gaussian blur when
 /// Acrylic is active, solid [`overlay`] otherwise).
 pub fn menu_bg() -> Rgba {
@@ -1433,6 +1437,29 @@ pub fn acrylic_border() -> Rgba {
     } else {
         alpha(hex(0x000000), 0.10)
     }
+}
+
+/// Translucent notification fill over the file list, independent of the window material.
+pub fn notification_surface<E: gpui::Styled>(el: E, fill: Rgba) -> E {
+    el.rounded(r_12())
+        .shadow(elev_float())
+        .backdrop_blur(acrylic_blur())
+        .bg(alpha(fill, ACRYLIC_MENU_ALPHA[usize::from(is_dark())]))
+        .border_1()
+        .border_color(acrylic_border())
+}
+/// Frosted Acrylic modal shell with Gaussian backdrop blur, hairline edge, and floating elevation.
+pub fn acrylic_modal_surface<E: gpui::Styled>(el: E) -> E {
+    el.rounded(r_12())
+        .shadow(elev_float())
+        .backdrop_blur(acrylic_blur())
+        .bg(alpha(overlay(), ACRYLIC_MENU_ALPHA[usize::from(is_dark())]))
+        .border_1()
+        .border_color(acrylic_border())
+}
+/// Translucent interior pane fill (sidebar rail, footer) letting the Acrylic blur shine through.
+pub fn acrylic_pane_bg() -> Rgba {
+    alpha(surface(), if is_dark() { 0.42 } else { 0.52 })
 }
 /// Border color for bordered floating popovers: [`acrylic_border`] under Acrylic, [`line_strong`]
 /// otherwise.
@@ -1685,6 +1712,10 @@ pub fn history_swipe_light() -> Rgba {
 /// Text on the signal color.
 pub fn on_signal() -> Rgba {
     accent(1).unwrap_or_else(|| p().on_signal)
+}
+/// Pure white glyph fill (such as checkmarks on vivid accent badges).
+pub fn pure_white() -> Rgba {
+    hex(0xffffff)
 }
 /// Only for destructive actions and errors, always paired with an icon.
 pub fn danger() -> Rgba {

@@ -21,3 +21,11 @@ pub(crate) fn about_mark() -> AnyElement {
         .flex_none()
         .into_any_element()
 }
+
+/// Compact Iris mark for the centered setup guide wizard.
+pub(crate) fn guide_mark() -> AnyElement {
+    img(LARGE.clone())
+        .size(crate::theme::scaled_px(40.))
+        .flex_none()
+        .into_any_element()
+}

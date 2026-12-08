@@ -31,7 +31,16 @@ actions!(page_filter, [SearchBoxDown]);
 const CONTEXT: &str = "PageSearch";
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("down", SearchBoxDown, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("down", SearchBoxDown, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f", crate::explorer::FocusFilter, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-f", crate::explorer::FocusSearch, Some(CONTEXT)),
+        KeyBinding::new(
+            "ctrl-k",
+            crate::explorer::FocusComputerSearch,
+            Some(CONTEXT),
+        ),
+    ]);
 }
 
 /// What typing in a page's search box does.

@@ -5,8 +5,11 @@ use rust_i18n::t;
 
 use super::rows::{card, choice, expander, group, nested, nested_row, switch};
 use super::{Page, SettingsPanel, backup, search};
+use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::settings::{Language, StartLocation};
+use crate::components::{Segmented, segment, segment_radius, uac_shield};
+use crate::keynav::KeyStop as _;
+use crate::settings::{Language, LastTabAction, NewTabAction, StartLocation};
 use crate::theme;
 
 #[expect(
@@ -118,6 +121,55 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         integration.push(autostart);
     }
     behavior.push(single_window);
+    behavior.extend([
+        card(
+            Icon::TabOpen,
+            t!("settings.one_tab_per_folder"),
+            None,
+            switch("one-tab-per-folder", s.one_tab_per_folder, |st| {
+                st.one_tab_per_folder = !st.one_tab_per_folder;
+            }),
+        ),
+        card(
+            Icon::TabNew,
+            t!("settings.new_tab"),
+            None,
+            choice(
+                "new-tab",
+                &[
+                    (NewTabAction::GoToFolder, t!("settings.new_tab_box")),
+                    (NewTabAction::Home, t!("settings.new_tab_home")),
+                    (NewTabAction::CurrentFolder, t!("settings.new_tab_here")),
+                ],
+                s.new_tab,
+                |st, v| st.new_tab = v,
+                ui,
+            ),
+        ),
+        card(
+            Icon::Close,
+            t!("settings.last_tab"),
+            None,
+            choice(
+                "last-tab",
+                &[
+                    (LastTabAction::CloseWindow, t!("settings.last_tab_close")),
+                    (LastTabAction::Home, t!("settings.last_tab_home")),
+                ],
+                s.last_tab,
+                |st, v| st.last_tab = v,
+                ui,
+            ),
+        ),
+    ]);
+    if cfg!(windows) {
+        behavior.push(card(
+            Icon::Lock,
+            t!("bitlocker.setting"),
+            Some(t!("bitlocker.setting_desc")),
+            bitlocker_choice(s.bitlocker_in_iris == Some(true)),
+        ));
+    }
     integration.push(tray);
     let language = card(
         Icon::Globe,
@@ -161,6 +213,70 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         group(Some(t!("settings.group_system_integration")), integration),
         group(None, vec![data]),
     ]
+}
+
+fn bitlocker_choice(enabled: bool) -> AnyElement {
+    Segmented::new()
+        .into_div()
+        .id("bitlocker-in-iris")
+        .a11y(gpui::Role::RadioGroup, t!("bitlocker.setting").into_owned())
+        .children([true, false].into_iter().map(|on| {
+            let selected = enabled == on;
+            let label = if on {
+                t!("onboarding.on")
+            } else {
+                t!("onboarding.off")
+            }
+            .into_owned();
+            let id = if on {
+                "bitlocker-in-iris-on"
+            } else {
+                "bitlocker-in-iris-off"
+            };
+            let option = div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .a11y(gpui::Role::RadioButton, label.clone())
+                .aria_toggled(crate::a11y::toggled(selected))
+                .key_stop()
+                .h(theme::h_ctl_xs())
+                .px(theme::s_8())
+                .min_w(theme::scaled_px(48.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(theme::s_4())
+                .text_size(theme::fs_12())
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    super::rows::set(cx, |st| st.bitlocker_in_iris = Some(on))
+                })
+                .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    match (on, event.keystroke.key.as_str()) {
+                        (true, "right") => crate::keynav::next(window, cx),
+                        (false, "left") => crate::keynav::prev(window, cx),
+                        _ => return,
+                    }
+                    super::rows::set(cx, |st| st.bitlocker_in_iris = Some(!on));
+                    cx.stop_propagation();
+                });
+            let option = if selected && on {
+                option
+                    .rounded(segment_radius())
+                    .bg(theme::signal())
+                    .text_color(theme::on_signal())
+            } else {
+                segment(option, selected, theme::text_muted())
+            };
+            option
+                .when(on, |d| d.child(uac_shield(theme::icon_sm())))
+                .child(label)
+        }))
+        .into_any_element()
 }
 
 /// "Open folders in Iris", with Win+E nested underneath (and, when administrator programs still

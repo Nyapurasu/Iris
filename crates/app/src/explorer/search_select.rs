@@ -18,7 +18,6 @@ use gpui::{Bounds, Context, Modifiers, Pixels};
 use iris_core::{Entry, NavKind, SearchHit, SearchResults, Selection};
 
 use super::Explorer;
-use super::similar::hit_at_row;
 
 /// The hits, and the same hits as entries named by `rel` (what `Selection` takes).
 type HitKeys = (Arc<Vec<Arc<SearchHit>>>, Arc<Vec<Entry>>);
@@ -295,7 +294,7 @@ impl Explorer {
             return;
         };
         let at = self.similar_row().map(|(at, _)| at);
-        let hits = self.marquee_rows(area, keys.len(), |row| hit_at_row(row, at));
+        let hits = self.marquee_rows(area, keys.len(), |row| self.search_hit_at_row(row, at));
         // The selection before the drag (kept with Ctrl) and the hits in the box.
         let selection = &mut self.search_pick.selection;
         selection.select_names(

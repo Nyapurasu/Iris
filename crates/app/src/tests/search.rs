@@ -16,7 +16,7 @@ pub(super) fn use_current_folder_by_default(cx: &mut VisualTestContext) {
     });
 }
 
-fn enable_fake_index(fs: Arc<FakeFs>, cx: &mut VisualTestContext) {
+pub(super) fn enable_fake_index(fs: Arc<FakeFs>, cx: &mut VisualTestContext) {
     use crate::global_search::{GlobalSearch, Roots};
     cx.update(|_, cx| {
         GlobalSearch::init(

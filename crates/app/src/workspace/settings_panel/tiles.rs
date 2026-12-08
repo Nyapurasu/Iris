@@ -10,7 +10,7 @@ use rust_i18n::t;
 use super::rows::set;
 use crate::a11y::A11yExt as _;
 use crate::keynav::KeyStop as _;
-use crate::settings::{DarkShade, Settings, ThemeMode};
+use crate::settings::{Accent, DarkShade, Settings, ThemeMode};
 use crate::theme;
 
 /// Colors of a preview tile's mini window.
@@ -386,7 +386,97 @@ pub(in crate::workspace) fn theme_tiles(
     radio_group("theme-tiles", t!("settings.theme"), focus, picks, at, tiles).into_any_element()
 }
 
-/// A swatch's width and height.
+/// Localized label for a built-in accent or tint preset name.
+pub(super) fn accent_name(name: &str) -> Cow<'static, str> {
+    match name {
+        "blue" => t!("accent.blue"),
+        "indigo" => t!("accent.indigo"),
+        "purple" => t!("accent.purple"),
+        "pink" => t!("accent.pink"),
+        "red" => t!("accent.red"),
+        "amber" => t!("accent.amber"),
+        "green" => t!("accent.green"),
+        "teal" => t!("accent.teal"),
+        _ => t!("accent.graphite"),
+    }
+}
+
+/// Accent swatch radio group shared by Settings › Appearance and the Setup Guide.
+pub(in crate::workspace) fn accent_swatches(
+    s: &Settings,
+    focus: &FocusHandle,
+    held: Held,
+) -> gpui::Stateful<gpui::Div> {
+    let current = s.accent;
+    let mut options = vec![(
+        ("accent", 0),
+        t!("accent.iris_purple").into_owned(),
+        Accent::IrisPurple,
+        theme::accent_default(),
+    )];
+    options.extend(
+        theme::ACCENT_PRESETS
+            .iter()
+            .enumerate()
+            .map(|(ix, &(name, color))| {
+                (
+                    ("accent", ix + 1),
+                    accent_name(name).into_owned(),
+                    Accent::Color(color),
+                    theme::accent_preview(color),
+                )
+            }),
+    );
+    if cfg!(windows) {
+        let system = crate::platform::sys::system_accent().unwrap_or(0x0078d7);
+        options.push((
+            ("accent-windows", 0),
+            t!("settings.accent_windows").into_owned(),
+            Accent::Windows,
+            theme::accent_preview(system),
+        ));
+    }
+    let mut picks = Vec::new();
+    let mut at = None;
+    let tiles = options
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (id, label, accent, preview))| {
+            let selected = current == accent;
+            if selected {
+                at = Some(ix);
+            }
+            let pick = pick(move |st| st.accent = accent, held, selected);
+            picks.push(Rc::clone(&pick.0));
+            let face = if accent == Accent::Windows {
+                let square = || div().size(theme::scaled_px(7.)).bg(preview);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(1.))
+                    .bg(theme::wash())
+                    .children(
+                        (0..2).map(|_| div().flex().gap(px(1.)).child(square()).child(square())),
+                    )
+            } else {
+                div().size_full().bg(preview)
+            };
+            swatch(id, label, selected, face.into_any_element(), &pick)
+        })
+        .collect();
+    radio_group(
+        "accent-tiles",
+        t!("settings.accent"),
+        focus,
+        picks,
+        at,
+        tiles,
+    )
+    .gap(theme::s_4())
+}
 pub(super) fn swatch_size() -> gpui::Pixels {
     theme::scaled_px(26.)
 }

@@ -49,11 +49,17 @@ pub(super) fn list(
     mut reader: impl Read + Seek,
     max: usize,
     decode_legacy: &dyn Fn(&[u8]) -> String,
+    password: Option<&str>,
 ) -> Result<ArchiveListing, ArchiveError> {
-    let archive =
-        Archive::read(&mut reader, &Password::empty()).map_err(|e| map_error(e, false, false))?;
+    let archive = Archive::read(
+        &mut reader,
+        &password.map_or_else(Password::empty, Password::from),
+    )
+    .map_err(|e| map_error(e, false, password.is_some()))?;
     let mut listing = ArchiveListing {
         complete: true,
+        encrypted: password.is_some()
+            || (0..archive.files.len()).any(|ix| archive.is_file_encrypted(ix)),
         ..ArchiveListing::default()
     };
     // Anti-items are deletion markers for update archives, not content.
@@ -79,7 +85,9 @@ pub(super) fn extract(
     let mut file = BufReader::new(file);
     let header = Archive::read(&mut file, &password).map_err(|e| map_error(e, false, given))?;
     // Ask for the password, or check it, before writing anything rather than halfway through.
-    let encrypted = (0..header.files.len()).any(|i| header.is_file_encrypted(i));
+    let encrypted = header.files.iter().enumerate().any(|(i, entry)| {
+        super::matches_member(entry.name.as_bytes(), opts) && header.is_file_encrypted(i)
+    });
     if encrypted && !given {
         return Err(ArchiveError::Encrypted);
     }
@@ -105,7 +113,7 @@ pub(super) fn extract(
         if cancelled(opts) {
             return Ok(EntryDecision::Stop);
         }
-        if entry.is_anti_item {
+        if entry.is_anti_item || !super::matches_member(entry.name.as_bytes(), opts) {
             return Ok(EntryDecision::Continue);
         }
         let rel = safe_relative_path(entry.name.as_bytes(), opts.decode_legacy);
@@ -150,11 +158,13 @@ pub(super) fn extract(
                 return Ok(EntryDecision::Stop);
             }
         }
-        Ok(if cancelled(opts) {
-            EntryDecision::Stop
-        } else {
-            EntryDecision::Continue
-        })
+        Ok(
+            if cancelled(opts) || (opts.member.is_some() && summary.files > 0) {
+                EntryDecision::Stop
+            } else {
+                EntryDecision::Continue
+            },
+        )
     });
     // Data that doesn't decode in an encrypted archive is most likely a wrong password (7-Zip
     // asks the same: "Data error in encrypted file. Wrong password?").

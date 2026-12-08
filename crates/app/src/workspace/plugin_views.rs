@@ -145,7 +145,7 @@ impl Workspace {
     ) -> Option<(AnyElement, AnyElement)> {
         let tab = self.plugin_tab(self.active_view().entity_id())?;
         let path = self.active_view().clone().update(cx, |view, cx| {
-            view.render_virtual_path_row(tab.focus.clone(), "plugins.title", None, window, cx)
+            view.render_virtual_path_row(tab.focus.clone(), "plugins.title", None, None, window, cx)
         });
         let toolbar = self.virtual_toolbar(path, None, window, cx);
         Some((

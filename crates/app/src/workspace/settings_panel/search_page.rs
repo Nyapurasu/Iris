@@ -429,7 +429,7 @@ fn index_updates(p: &Page<'_>, cx: &App) -> AnyElement {
         t!("settings.index_monitor"),
         Some(t!("settings.index_monitor_desc")),
         switch("index-monitor", options.realtime, |s| {
-            s.search_index_updates.realtime = !s.search_index_updates.realtime;
+            s.search_index_updates.realtime = !s.search_index_updates.realtime
         }),
     );
     let mut schedule_children = schedule_details(p, cx);

@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/formats",
     "crates/app",
+    "crates/archive-component",
     "crates/indexd",
     "crates/notes",
     "crates/platform",
@@ -60,7 +61,7 @@ nucleo = "0.5"
 # Archive support: zip, tar and .tar.gz. Every method 7-Zip, WinRAR and Bandizip write into a zip
 # (#341), and passwords: ZipCrypto and AES (#346). Not the crate's zstd: that is the C library
 # (zstd-sys), with its encoder; zstd entries are decoded by ruzstd instead.
-zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "xz", "ppmd", "aes-crypto"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # zstd decoder in pure Rust (MIT), for zip entries compressed with it (#341)
 ruzstd = "0.9"
 # CRC-32 of the zstd entries ruzstd decodes; already in the build through flate2

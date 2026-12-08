@@ -15,7 +15,7 @@ use crate::theme;
 
 /// Checkbox state.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Check {
+pub(crate) enum Check {
     Off,
     /// Header select-all: partially selected
     Some,
@@ -23,7 +23,7 @@ enum Check {
 }
 
 /// Draw one checkbox. With `visible` false it keeps its space but stays hidden until hover.
-fn check_box(state: Check, visible: bool) -> gpui::Div {
+pub(crate) fn check_box(state: Check, visible: bool) -> gpui::Div {
     let on = state != Check::Off;
     div()
         .size(theme::icon())
@@ -66,7 +66,12 @@ impl Explorer {
     }
 
     /// An unselected item reserves the checkbox space and reveals its box on hover.
-    pub(super) fn item_checkbox(ix: usize, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn item_checkbox(
+        &self,
+        ix: usize,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = if selected { Check::On } else { Check::Off };
         div()
             .id(("item-check", ix))
@@ -139,7 +144,7 @@ impl Explorer {
             .flex()
             .items_center()
             .gap(theme::s_6())
-            .when(total > 0, gpui::Styled::cursor_pointer)
+            .when(total > 0, |d| d.cursor_pointer())
             .child(check_box(state, true))
             .when(show_label, |d| d.child(label.clone().into_owned()))
             .tooltip(crate::workspace::tooltip(label))

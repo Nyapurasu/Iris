@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.png binary
 *.ico binary
+# Preserve the leading context marker on empty lines in unified patches.
+*.patch whitespace=-blank-at-eol,-blank-at-eof

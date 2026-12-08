@@ -26,11 +26,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Task, Window};
 use iris_core::Gen;
-use iris_core::entry::{CloudSync, Entry, EntryKind, unsynced_by_attributes};
+use iris_core::entry::{CloudStatus, CloudSync, Entry, EntryKind, unsynced_by_attributes};
 
 use super::{AppEvent, Explorer, spawn_thread};
 use crate::shell::WindowRef;
-use crate::shell::{CloudScan, Shell};
+use crate::shell::{CloudItem as Item, CloudItems, CloudScan, Shell};
 
 /// Shortest time between two reads of the same folder while it keeps changing.
 const RESCAN_GAP: Duration = Duration::from_millis(500);
@@ -75,10 +75,9 @@ pub(crate) struct CloudStates {
     /// What the last scan of the current folder found, before items still uploading are added.
     scanned: States,
     reads: ProviderReads,
+    visit_id: u64,
+    google_overlays: bool,
 }
-
-/// An item of the current folder and whether it is a folder.
-type Item = (Arc<str>, bool);
 
 /// The items of the current folder whose upload state was read (#619). A folder's own Cloud Files
 /// state says in sync while a file inside still uploads, and a file the sync client hasn't taken
@@ -92,13 +91,14 @@ struct ProviderReads {
     /// Read, or being read.
     asked: HashSet<Arc<str>>,
     /// Read as still uploading (the flag: a folder).
-    pending: HashMap<Arc<str>, bool>,
+    pending: HashMap<Arc<str>, (bool, u32)>,
     /// A read is running; one at a time.
     inflight: bool,
     /// Asked for while one ran.
-    queued: HashMap<Arc<str>, bool>,
+    queued: HashMap<Arc<str>, (bool, u32)>,
     /// The next read of the items still uploading, while there are any.
     poll: Option<Task<()>>,
+    google: HashMap<Arc<str>, CloudStatus>,
 }
 
 impl ProviderReads {
@@ -118,7 +118,7 @@ impl ProviderReads {
                     && !e.is_cloud_placeholder()
                     && !self.asked.contains(&e.name)
             })
-            .map(|e| (Arc::clone(&e.name), e.kind == EntryKind::Dir))
+            .map(|e| (Arc::clone(&e.name), e.kind == EntryKind::Dir, e.attributes))
             .collect()
     }
 
@@ -131,7 +131,7 @@ impl ProviderReads {
     fn pending_items(&self) -> Vec<Item> {
         self.pending
             .iter()
-            .map(|(n, folder)| (Arc::clone(n), *folder))
+            .map(|(n, (folder, attributes))| (Arc::clone(n), *folder, *attributes))
             .collect()
     }
 
@@ -140,14 +140,19 @@ impl ProviderReads {
     fn ask(&mut self, items: Vec<Item>, again: bool) -> Option<Vec<Item>> {
         let items: Vec<Item> = items
             .into_iter()
-            .filter(|(n, _)| again || !self.asked.contains(n))
+            .filter(|(n, _, _)| again || !self.asked.contains(n))
             .collect();
-        self.asked.extend(items.iter().map(|(n, _)| Arc::clone(n)));
+        self.asked
+            .extend(items.iter().map(|(n, _, _)| Arc::clone(n)));
         if items.is_empty() {
             return None;
         }
         if self.inflight {
-            self.queued.extend(items);
+            self.queued.extend(
+                items
+                    .into_iter()
+                    .map(|(n, folder, attrs)| (n, (folder, attrs))),
+            );
             return None;
         }
         self.inflight = true;
@@ -157,22 +162,44 @@ impl ProviderReads {
     /// A read of `checked` found `pending` still uploading. Returns what was asked for meanwhile,
     /// to read next.
     fn finished(&mut self, checked: &[Item], pending: &[Arc<str>]) -> Option<Vec<Item>> {
-        for (name, folder) in checked {
+        for (name, folder, attrs) in checked {
             self.pending.remove(name);
             if pending.contains(name) {
-                self.pending.insert(Arc::clone(name), *folder);
+                self.pending.insert(Arc::clone(name), (*folder, *attrs));
             }
         }
         self.inflight = false;
         if self.queued.is_empty() {
             return None;
         }
-        Some(self.queued.drain().collect())
+        Some(
+            self.queued
+                .drain()
+                .map(|(n, (folder, attrs))| (n, folder, attrs))
+                .collect(),
+        )
+    }
+
+    fn update_google(&mut self, checked: &[Item], states: Vec<(Arc<str>, CloudStatus)>) -> bool {
+        let mut states: HashMap<_, _> = states.into_iter().collect();
+        let mut changed = false;
+        for (name, _, _) in checked {
+            let state = states.remove(name);
+            if self.google.get(name).copied() != state {
+                changed = true;
+                if let Some(state) = state {
+                    self.google.insert(Arc::clone(name), state);
+                } else {
+                    self.google.remove(name);
+                }
+            }
+        }
+        changed
     }
 }
 
 /// `scanned` states plus the items found still uploading, which show as syncing.
-fn with_pending(scanned: &States, pending: &HashMap<Arc<str>, bool>) -> States {
+fn with_pending(scanned: &States, pending: &HashMap<Arc<str>, (bool, u32)>) -> States {
     if pending.is_empty() {
         return Arc::clone(scanned);
     }
@@ -344,6 +371,10 @@ impl Recheck {
 }
 
 impl CloudStates {
+    pub(crate) fn google_status(&self, name: &str) -> Option<CloudStatus> {
+        self.reads.google.get(name).copied()
+    }
+
     /// The sync client's state for an item of the current folder.
     #[cfg(test)]
     pub(crate) fn sync_of(&self, name: &str) -> Option<CloudSync> {
@@ -405,6 +436,8 @@ impl Explorer {
                 .map_or_default(|(_, s)| Arc::clone(s));
             self.cloud.scanned = Arc::clone(&self.cloud.states);
             self.cloud.reads = ProviderReads::default();
+            self.cloud.visit_id += 1;
+            self.cloud.google_overlays = false;
             self.cloud.dir = Some(model.path.clone());
             self.cloud.version = None;
             self.cloud.inflight = false;
@@ -510,6 +543,10 @@ impl Explorer {
             return;
         }
         self.cloud.scanned = scanned;
+        self.cloud.google_overlays = scan.google_overlays;
+        if !scan.google_overlays {
+            self.cloud.reads.google.clear();
+        }
         // The drawn items are read again: an upload may have started or ended.
         self.cloud.reads.rescan();
         self.cloud.inflight = false;
@@ -535,7 +572,8 @@ impl Explorer {
         range: std::ops::Range<usize>,
         cx: &mut Context<Self>,
     ) {
-        if !self.current_path().is_some_and(|dir| self.in_cloud(dir)) {
+        if !self.cloud.google_overlays && !self.current_path().is_some_and(|dir| self.in_cloud(dir))
+        {
             return;
         }
         let unread = self.cloud.reads.unread(entries, range);
@@ -544,8 +582,13 @@ impl Explorer {
         }
         // Not while drawing: the result comes back as an event anyway.
         let this = cx.entity().downgrade();
+        let visit = self.cloud.visit_id;
         cx.defer(move |cx| {
-            let _ = this.update(cx, |this, _| this.read_cloud_items(unread, false));
+            let _ = this.update(cx, |this, _| {
+                if this.cloud.visit_id == visit {
+                    this.read_cloud_items(unread, false);
+                }
+            });
         });
     }
 
@@ -568,17 +611,16 @@ impl Explorer {
         };
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
+        let native = self.in_cloud(&dir);
+        let google = self.cloud.google_overlays;
+        let visit = self.cloud.visit_id;
         spawn_thread("cloud-items", move || {
-            let pending = shell.cloud_pending_items(&dir, &items);
-            log::debug!(
-                "cloud items of {}: read {}, uploading {pending:?}",
-                dir.display(),
-                items.len()
-            );
+            let states = shell.cloud_visible_items(&dir, &items, native, google);
             let _ = tx.send(AppEvent::CloudItems {
                 dir,
+                visit,
                 checked: items,
-                pending,
+                states,
             });
         });
     }
@@ -586,17 +628,24 @@ impl Explorer {
     pub(super) fn handle_cloud_items(
         &mut self,
         dir: &Path,
+        visit: u64,
         checked: &[Item],
-        pending: &[Arc<str>],
+        mut reported: CloudItems,
         cx: &mut Context<Self>,
     ) {
         // Another folder since: its reads started over.
-        if self.cloud.dir.as_deref() != Some(dir) {
+        if self.cloud.visit_id != visit || self.cloud.dir.as_deref() != Some(dir) {
             return;
         }
-        let next = self.cloud.reads.finished(checked, pending);
+        reported
+            .pending
+            .extend(reported.google.iter().filter_map(|(name, status)| {
+                (*status == CloudStatus::Syncing).then(|| Arc::clone(name))
+            }));
+        let next = self.cloud.reads.finished(checked, &reported.pending);
+        let google_changed = self.cloud.reads.update_google(checked, reported.google);
         let states = with_pending(&self.cloud.scanned, &self.cloud.reads.pending);
-        if self.cloud.states != states {
+        if self.cloud.states != states || google_changed {
             self.cloud.states = states;
             cx.notify();
         }
@@ -967,7 +1016,7 @@ mod tests {
     }
 
     fn items(list: &[(&str, bool)]) -> Vec<Item> {
-        list.iter().map(|(n, f)| (Arc::from(*n), *f)).collect()
+        list.iter().map(|(n, f)| (Arc::from(*n), *f, 0)).collect()
     }
 
     fn names(list: &[&str]) -> Vec<Arc<str>> {
@@ -1016,7 +1065,10 @@ mod tests {
         let reads = ProviderReads::default();
         assert_eq!(
             reads.unread(&rows, 0..6),
-            items(&[("plain.txt", false), ("placeholder.txt", false)])
+            vec![
+                (Arc::from("plain.txt"), false, 0),
+                (Arc::from("placeholder.txt"), false, 0x400)
+            ]
         );
     }
 

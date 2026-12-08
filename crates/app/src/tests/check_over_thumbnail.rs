@@ -82,7 +82,7 @@ fn check_box_draws_over_the_thumbnail(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(DIR));
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.show_checkboxes = Some(true), cx);
+            s.update(|st| st.show_checkboxes = Some(true), cx)
         });
     });
     cx.run_until_parked();
@@ -147,7 +147,7 @@ fn icon_checkboxes_follow_hover_and_selection(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(DIR));
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.show_checkboxes = Some(true), cx);
+            s.update(|st| st.show_checkboxes = Some(true), cx)
         });
     });
     cx.simulate_keystrokes("ctrl-shift-3");

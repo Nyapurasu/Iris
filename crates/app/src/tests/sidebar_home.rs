@@ -147,6 +147,7 @@ fn a_drive_plugged_in_shows_in_the_sidebar(cx: &mut TestAppContext) {
         path: PathBuf::from(r"E:\"),
         kind: PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });

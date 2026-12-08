@@ -174,6 +174,7 @@ impl Explorer {
             self.render_confirm(window, cx),
             self.render_conflicts(window, cx),
             self.render_batch_rename(window, cx),
+            self.render_bitlocker(window, cx),
         ]
         .into_iter()
         .flatten()
@@ -194,6 +195,7 @@ impl Explorer {
     /// needed (preview, parent, folder sizes).
     fn before_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_frame(window, cx);
+        self.prepare_bitlocker(window, cx);
         self.follow_localized(cx);
         // Windows' type names arrive after the first sort: order by what the column shows.
         if self.sort.uses(SortColumn::Type)
@@ -201,7 +203,6 @@ impl Explorer {
         {
             self.ensure_sorted(cx);
         }
-        self.track_notice_exit(cx);
         self.track_progress_toasts(cx);
         self.sync_error_keys(window, cx);
         self.sync_failed_keys(window, cx);
@@ -274,6 +275,32 @@ impl Render for Explorer {
         let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
         self.media
             .update(cx, |m, cx| m.drawing(window_id, view, cx));
+        if self.archive_location.is_some() {
+            self.sync_parent_column();
+            self.measured.ui_scale = window.scale_factor();
+            self.measured.screen = (window.viewport_size(), window.scale_factor());
+            self.measured.paper_width = self.measured.pane_width - layout::paper_margin();
+            self.measured.cols = self.compute_columns(None);
+            return div()
+                .id("archive-explorer")
+                .map(|d| Self::view_actions(d, cx))
+                .key_context("Explorer")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .text_color(theme::text())
+                .ui_font()
+                .text_size(theme::fs_14())
+                .child(self.folder_list_surface(
+                    div().flex().flex_col().flex_1().min_h_0().min_w_0(),
+                    window,
+                    cx,
+                ))
+                .children(self.render_context_menu(cx))
+                .into_any_element();
+        }
         self.before_render(window, cx);
         let searching = self.address_search_focused(cx);
         div()
@@ -323,35 +350,8 @@ impl Render for Explorer {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    // Column headers are for Details and search results. The icon
-                                    // grid instead shows a compact select-all row when enabled.
                                     .children(self.batch_rules_link(cx))
-                                    .when(
-                                        self.failed.is_none()
-                                            && (self.search.mode
-                                                || self.view_mode == ViewMode::Details)
-                                            && !(self.search.global
-                                                && self.search.results.is_none()),
-                                        |d| d.child(self.render_header(cx)),
-                                    )
-                                    .when(
-                                        self.failed.is_none()
-                                            && !self.search.mode
-                                            && self.view_mode == ViewMode::Icons
-                                            && self.display.show_checkboxes,
-                                        |d| d.child(
-                                            div()
-                                                .flex()
-                                                .flex_none()
-                                                .items_center()
-                                                .h(theme::h_header())
-                                                .pl(theme::list_inset() + theme::s_12())
-                                                .text_size(theme::fs_12())
-                                                .text_color(theme::text_muted())
-                                                .child(self.header_checkbox(true, cx)),
-                                        ),
-                                    )
-                                    .child(self.render_list_appearing(window, cx))
+                                    .map(|d| self.folder_list_surface(d, window, cx))
                                     // The status row under the list (`status_chip.rs`, #528):
                                     // the preview pane beside it runs to the paper's bottom,
                                     // its divider and details with it.
@@ -365,6 +365,7 @@ impl Render for Explorer {
             )
             .children(self.render_floating(window, cx))
             .children(self.render_right_drag_listener(cx))
+            .into_any_element()
     }
 }
 
@@ -659,9 +660,39 @@ impl Explorer {
         })
     }
 
-    /// The list. Choosing another layout brightens it in quickly from a dim start (never from
-    /// blank, so no frame shows an empty pane). Folder and tab switches, search and refresh draw it
-    /// at once: they must never wait on an animation.
+    /// Column headers and the virtualized listing shared by disk and archive folders.
+    fn folder_list_surface(
+        &mut self,
+        container: gpui::Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let header = self.failed.is_none()
+            && (self.search.mode || self.view_mode == ViewMode::Details)
+            && !(self.search.global && self.search.results.is_none());
+        let grid_checkbox = self.failed.is_none()
+            && !self.search.mode
+            && self.view_mode == ViewMode::Icons
+            && self.display.show_checkboxes;
+        container
+            .when(header, |d| d.child(self.render_header(cx)))
+            .when(grid_checkbox, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(theme::h_header())
+                        .pl(theme::list_inset() + theme::s_12())
+                        .text_size(theme::fs_12())
+                        .text_color(theme::text_muted())
+                        .child(self.header_checkbox(true, cx)),
+                )
+            })
+            .child(self.render_list_appearing(window, cx))
+    }
+
+    /// A layout change brightens from a dim start without hiding the list or intercepting clicks.
     fn render_list_appearing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let list = div()
             .flex()

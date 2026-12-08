@@ -279,8 +279,17 @@ impl Explorer {
             .is_some_and(|m| m.button == MouseButton::Left);
         let allow_drag = !left_marquee
             && (is_selected || self.columns_active() || cx.has_global::<super::super::RightDrag>());
-        Self::item_events(ix, allow_drag, place, cx)
-            .debug_selector(move || format!("row-{ix}"))
+        self.item_events(ix, allow_drag, place, cx)
+            .debug_selector({
+                let archive = self.archive_location.is_some();
+                move || {
+                    if archive {
+                        format!("archive-member-{ix}")
+                    } else {
+                        format!("row-{ix}")
+                    }
+                }
+            })
             .group(group)
             .relative()
             .map(|d| match width {
@@ -322,7 +331,7 @@ impl Explorer {
             .is_some_and(|m| m.button == MouseButton::Left);
         let allow_drag =
             !left_marquee && (is_selected || cx.has_global::<super::super::RightDrag>());
-        Self::item_events(ix, allow_drag, place, cx)
+        self.item_events(ix, allow_drag, place, cx)
             .rounded(theme::r_8())
             .border_1()
             .border_color(if is_cursor && focused {
@@ -342,17 +351,23 @@ impl Explorer {
     /// Shared by rows and tiles: mouse events, dragging and drops. `place` is the folder the item
     /// takes drops into, if any.
     fn item_events(
+        &self,
         ix: usize,
         allow_drag: bool,
         place: Option<DropPlace>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let source = cx.entity().downgrade();
-        div()
-            .id(ix)
+        let row = div().id(ix);
+        let row = if let Some(loc) = &self.archive_location {
+            loc.item_events(row, &loc.folder, ix, allow_drag, cx)
+        } else {
+            row
+        };
+        row
             // Drag only when already selected (or right-drag / columns view): dragging from an
             // unselected item starts a marquee selection instead, like Windows File Explorer.
-            .when(allow_drag, |d| {
+            .when(allow_drag && self.archive_location.is_none(), |d| {
                 d.on_drag(
                     DraggedFiles::from_list(source, ix),
                     |dragged, grab, _, cx| {
@@ -452,7 +467,12 @@ impl Explorer {
             .children(super::super::compare::compare_badge(
                 self.compare_mark(&entry.name),
             ))
-            .children(cloud_badge(ix, entry, in_cloud, sync))
+            .children(cloud_badge(
+                ix,
+                self.cloud
+                    .google_status(&entry.name)
+                    .or_else(|| entry.cloud_status(in_cloud, sync)),
+            ))
     }
 
     /// A row's Name column: checkbox, tree lead, icon and name, as wide as the header's Name
@@ -510,7 +530,7 @@ impl Explorer {
                 let check = self
                     .display
                     .show_checkboxes
-                    .then(|| Self::item_checkbox(ix, is_selected, cx));
+                    .then(|| self.item_checkbox(ix, is_selected, cx));
                 self.row_shell(ix, is_selected, is_cursor, focused, cx)
                     .when(tips.get(k).copied().unwrap_or(false), |d| {
                         d.tooltip(crate::workspace::tooltip(SharedString::from(&*entry.name)))
@@ -573,6 +593,14 @@ impl Explorer {
         thumbnails: bool,
         cx: &mut Context<Self>,
     ) -> Vec<Option<Arc<RenderImage>>> {
+        if self.archive_location.is_some() {
+            let size = f32::from(if thumbnails {
+                self.tile().icon
+            } else {
+                theme::icon()
+            });
+            return self.archive_icons(entries, range, size, cx);
+        }
         self.folder_sizes_shown(entries, range.clone(), cx);
         self.cloud_items_shown(entries, range.clone(), cx);
         let Some(dir) = self.current_path().map(Path::to_path_buf) else {
@@ -780,7 +808,7 @@ impl Explorer {
                 .absolute()
                 .top(theme::s_6())
                 .left(theme::s_6())
-                .child(Self::item_checkbox(ix, is_selected, cx))
+                .child(self.item_checkbox(ix, is_selected, cx))
         })
     }
 
@@ -799,10 +827,6 @@ impl Explorer {
             .and_then(|frame| video_badge(frame, tile.image, tile.icon, self.measured.ui_scale))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep tile layout with interaction and selection handling."
-    )]
     pub(in crate::explorer) fn render_tile_rows(
         &mut self,
         rows: Vec<Range<usize>>,
@@ -859,16 +883,21 @@ impl Explorer {
                         let image = images.next().flatten();
                         let play = self.play_mark(entry, image.as_deref(), shares, tile);
                         let label = self.tile_label(ix, entry, rename_input, cx);
-                        // Folder compare badge (top-right) and check box (top-left)
-                        let badge =
-                            super::super::compare::compare_badge(self.compare_mark(&entry.name))
-                                .map(|badge| {
-                                    div()
-                                        .absolute()
-                                        .top(theme::s_4())
-                                        .right(theme::s_4())
-                                        .child(badge)
-                                });
+                        // Status badges share the corner opposite the selection checkbox.
+                        let cloud = cloud_badge(ix, self.cloud.google_status(&entry.name));
+                        let compare =
+                            super::super::compare::compare_badge(self.compare_mark(&entry.name));
+                        let badges = (cloud.is_some() || compare.is_some()).then(|| {
+                            div()
+                                .absolute()
+                                .top(theme::s_4())
+                                .right(theme::s_4())
+                                .flex()
+                                .items_center()
+                                .gap(theme::s_4())
+                                .children(cloud)
+                                .children(compare)
+                        });
                         let check = self.tile_check(ix, is_selected, cx);
                         let drops = (self.drop_dir(ix), self.drop_program(ix));
                         self.item_shell(ix, is_selected, is_cursor, focused, drops, cx)
@@ -911,7 +940,7 @@ impl Explorer {
                             .child(label)
                             // Last: GPUI paints in order, so they cover the thumbnail (#746).
                             .children(check)
-                            .children(badge)
+                            .children(badges)
                             .into_any_element()
                     })
                     .collect();
@@ -1150,7 +1179,11 @@ impl Explorer {
             |n| n.to_string_lossy().into_owned(),
         );
         let has_parent = iris_core::path::parent(&failed.path).is_some();
-        let login = matches!(self.error_action, Some(ErrorAction::Login(_)));
+        let action_label = match self.error_action {
+            Some(ErrorAction::Login(_)) => t!("toast.login"),
+            Some(ErrorAction::UnlockDrive(_)) => t!("bitlocker.unlock"),
+            _ => t!("toast.retry"),
+        };
         div()
             .flex_1()
             .flex()
@@ -1205,11 +1238,7 @@ impl Explorer {
                     .child(outline_button(
                         "failed-retry",
                         Some(&self.failed_keys[0]),
-                        if login {
-                            t!("toast.login")
-                        } else {
-                            t!("toast.retry")
-                        },
+                        action_label,
                         cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.press_failed(0, window, cx);
                         }),
@@ -1258,17 +1287,10 @@ impl Explorer {
         // "Similar results" (#396) is a row between hits, not a hit.
         let similar = self.similar_row();
         let at = similar.map(|(at, _)| at);
-        let hit_at = |row| {
-            if self.search.parts.active {
-                match self.search.parts.part_row(row) {
-                    Some(super::super::search_parts::PartRow::Hit(ix)) => Some(ix),
-                    _ => None,
-                }
-            } else {
-                super::super::similar::hit_at_row(row, at)
-            }
-        };
-        let indexed: Vec<_> = range.clone().filter_map(hit_at).collect();
+        let indexed: Vec<_> = range
+            .clone()
+            .filter_map(|row| self.search_hit_at_row(row, at))
+            .collect();
         let keys: Vec<_> = indexed
             .iter()
             .filter_map(|&ix| results.hits.get(ix))
@@ -1296,6 +1318,10 @@ impl Explorer {
                 match self.search.parts.part_row(row) {
                     Some(PartRow::Header(part)) => rows.push(self.part_control(part, false, cx)),
                     Some(PartRow::More(part)) => rows.push(self.part_control(part, true, cx)),
+                    Some(PartRow::RecycleHeader) => rows.push(self.recycle_search_row(None, cx)),
+                    Some(PartRow::RecycleItem(ix)) => {
+                        rows.push(self.recycle_search_row(Some(ix), cx))
+                    }
                     Some(PartRow::Hit(ix)) => {
                         if let Some(hit) = results.hits.get(ix) {
                             rows.push(self.search_row(
@@ -1462,6 +1488,41 @@ impl Explorer {
                 .child(text)
                 .into_any_element()
         };
+        if let Some(loc) = &self.archive_location {
+            let len = loc.entries.len();
+            let list = if len == 0 {
+                let text = if loc.searching {
+                    t!("list.no_match")
+                } else {
+                    t!("archive.empty_folder")
+                };
+                message(text.into_owned().into())
+            } else if self.view_mode == ViewMode::Icons {
+                self.grid_list(len, focused, cx)
+            } else {
+                self.details_list(len, focused, cx)
+            };
+            if self.columns_active() {
+                return div()
+                    .flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_parent_column(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .pt(theme::s_4())
+                            .child(list),
+                    )
+                    .child(self.render_parent_divider(cx))
+                    .into_any_element();
+            }
+            return list;
+        }
         if self.search.global
             && !self.search.parts.active
             && let Some(placeholder) = self.computer_placeholder(cx)
@@ -1627,6 +1688,9 @@ impl Explorer {
             .when_some(self.current_path().map(Path::to_path_buf), |d, here| {
                 accept_drops_into(d, here, cx)
             })
+            .when(self.archive_location.is_some(),|d|d
+                .on_action(cx.listener(|_,_:&super::super::CopyFiles,_,cx|cx.emit(crate::workspace::archive_page::ListAction::Copy)))
+                .on_action(cx.listener(|_,_:&super::super::PasteFiles,_,cx|cx.emit(crate::workspace::archive_page::ListAction::Paste))))
             .on_action(cx.listener(Self::open_context_menu_action))
             .on_action(cx.listener(Self::open_extended_context_menu_action))
             .on_key_down(cx.listener(Self::on_list_key_down))

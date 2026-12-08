@@ -914,6 +914,143 @@ impl IDataObject_Impl for RemoteData_Impl {
 
 // ───────────────────────── Clipboard and drags ─────────────────────────
 
+// CF_HDROP is materialized only if an external target actually requests the paths.
+#[implement(IDataObject)]
+struct ArchiveData {
+    store: Option<IDataObject>,
+    export: crate::workspace::archive_page::Export,
+    staged: std::sync::OnceLock<Result<Vec<std::path::PathBuf>, String>>,
+    failure: Arc<Mutex<Option<crate::archive_tools::ArchiveError>>>,
+}
+
+impl IDataObject_Impl for ArchiveData_Impl {
+    fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        // SAFETY: the caller supplies the FORMATETC for the duration of this call.
+        let asked = unsafe { format.as_ref() }.ok_or(E_INVALIDARG)?;
+        if asked.cfFormat != 15 {
+            return unsafe { self.store.as_ref().ok_or(DV_E_FORMATETC)?.GetData(format) };
+        }
+        self.QueryGetData(format).ok()?;
+        let paths = self
+            .staged
+            .get_or_init(|| {
+                let work = self.export.clone();
+                let failure = Arc::clone(&self.failure);
+                std::thread::spawn(move || {
+                    work.stage().map_err(|e| {
+                        let msg = e.to_string();
+                        *failure.lock() = Some(e);
+                        msg
+                    })
+                })
+                .join()
+                .unwrap_or_else(|_| Err("Archive extraction failed".into()))
+            })
+            .as_ref()
+            .map_err(|message| windows::core::Error::new(E_FAIL, message))?;
+        use std::os::windows::ffi::OsStrExt as _;
+        // DROPFILES: offset, POINT, fNC and fWide, followed by a double-NUL UTF-16 list.
+        let mut bytes = Vec::from([20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        for path in paths {
+            for unit in path.as_os_str().encode_wide().chain(std::iter::once(0)) {
+                bytes.extend(unit.to_le_bytes());
+            }
+        }
+        bytes.extend(0u16.to_le_bytes());
+        global_medium(&bytes)
+    }
+    fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+        let Some(f) = (unsafe { format.as_ref() }) else {
+            return E_INVALIDARG;
+        };
+        if f.cfFormat != 15 {
+            return self.store.as_ref().map_or(DV_E_FORMATETC, |store| unsafe {
+                store.QueryGetData(format)
+            });
+        }
+        if f.dwAspect != DVASPECT_CONTENT.0 || f.lindex != -1 {
+            return DV_E_FORMATETC;
+        }
+        if f.tymed & TYMED_HGLOBAL.0 as u32 == 0 {
+            DV_E_TYMED
+        } else {
+            S_OK
+        }
+    }
+    fn EnumFormatEtc(&self, d: u32) -> windows::core::Result<IEnumFORMATETC> {
+        if d != DATADIR_GET.0 as u32 {
+            return Err(E_NOTIMPL.into());
+        }
+        unsafe { SHCreateStdEnumFmtEtc(&[format_of(15, TYMED_HGLOBAL)]) }
+    }
+    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+        E_NOTIMPL
+    }
+    fn SetData(
+        &self,
+        format: *const FORMATETC,
+        medium: *const STGMEDIUM,
+        release: BOOL,
+    ) -> windows::core::Result<()> {
+        // SAFETY: forward the caller's pointers and ownership flag as received.
+        unsafe {
+            self.store
+                .as_ref()
+                .ok_or(E_NOTIMPL)?
+                .SetData(format, medium, release.as_bool())
+        }
+    }
+    fn DAdvise(
+        &self,
+        _: *const FORMATETC,
+        _: u32,
+        _: Ref<IAdviseSink>,
+    ) -> windows::core::Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+    fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+    fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
+pub(crate) fn drag_archive(
+    export: crate::workspace::archive_page::Export,
+    lost: bool,
+    error: &mut Option<crate::archive_tools::ArchiveError>,
+) -> Result<crate::shell::DragOutEnd, ShellError> {
+    let failure = Arc::new(Mutex::new(None));
+    // Windows' drag-image helper stores the bitmap and drop description on this data object.
+    let store =
+        unsafe { SHCreateDataObject::<_, IDataObject>(None, None, None::<&IDataObject>) }.ok();
+    let data: IDataObject = ArchiveData {
+        store,
+        export,
+        staged: Default::default(),
+        failure: failure.clone(),
+    }
+    .into();
+    let _modal = gpui_windows::begin_modal_drag();
+    let label = rust_i18n::t!("archive.extract_selected");
+    let image = iris_platform::windows::dragimage::action_label(&label, [33, 45, 68]);
+    let outcome = super::fileops::drag_object_out(
+        &data,
+        image.as_ref(),
+        lost,
+        windows::Win32::System::Ole::DROPEFFECT_COPY,
+    );
+    *error = failure.lock().take();
+    Ok(match outcome? {
+        Some(DragOutcome::Returned) => crate::shell::DragOutEnd::Returned,
+        _ => crate::shell::DragOutEnd::Finished,
+    })
+}
+
 /// The clipboard sequence number, and the window that owned the clipboard, right after Iris put
 /// remote items there.
 static PLACED: Mutex<Option<(u32, usize)>> = Mutex::new(None);
@@ -1043,6 +1180,57 @@ mod tests {
     use crate::shell::OpProgress;
     use iris_remote::testing_mtp::{FakeDevices, Node};
     use windows::Win32::System::Ole::ReleaseStgMedium;
+
+    #[test]
+    fn archive_drag_renders_only_selected_paths_on_request() {
+        use std::{collections::HashSet, io::Write as _};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("drag.zip");
+        let export = crate::workspace::archive_page::Export::zip_fixture(
+            source.clone(),
+            HashSet::from(["docs".into()]),
+        );
+        let data: IDataObject = ArchiveData {
+            store: None,
+            export,
+            staged: Default::default(),
+            failure: Default::default(),
+        }
+        .into();
+        let fmt = format_of(15, TYMED_HGLOBAL);
+        // Negotiating the format must work even before the archive exists.
+        assert_eq!(unsafe { data.QueryGetData(&fmt) }, S_OK);
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(source).unwrap());
+        for name in ["docs/item.txt", "unrelated.txt"] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(name.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut medium = unsafe { data.GetData(&fmt) }.unwrap();
+        let handle = HDROP(unsafe { medium.u.hGlobal }.0);
+        assert_eq!(unsafe { DragQueryFileW(handle, u32::MAX, None) }, 1);
+        let mut name = vec![0; unsafe { DragQueryFileW(handle, 0, None) } as usize + 1];
+        let len = unsafe { DragQueryFileW(handle, 0, Some(&mut name)) } as usize;
+        let folder = std::path::PathBuf::from(String::from_utf16(&name[..len]).unwrap());
+        unsafe { ReleaseStgMedium(&raw mut medium) };
+        assert_eq!(
+            std::fs::read(folder.join("item.txt")).unwrap(),
+            b"docs/item.txt"
+        );
+        let parent = folder.parent().unwrap();
+        assert!(!parent.join("unrelated.txt").exists());
+        assert!(
+            parent
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("member-")
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 
     /// A phone with photos in `DCIM` and a folder in it, and the guard of the hub's cache.
     fn phone() -> (Arc<Remotes>, tempfile::TempDir) {

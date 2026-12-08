@@ -159,6 +159,7 @@ pub struct TextInput {
     is_selecting: bool,
     /// Password field: drawn as dots, copy and cut disabled
     masked: bool,
+    password_revealed: bool,
     /// Tab stops here and the page scrolls it into view ([`Self::key_stop`]).
     key_stop: bool,
     /// Earlier states (content and selection), newest last, for Undo.
@@ -282,6 +283,7 @@ impl TextInput {
             scroll_x: Pixels::ZERO,
             is_selecting: false,
             masked: false,
+            password_revealed: false,
             key_stop: false,
             undo: Vec::new(),
             step: None,
@@ -302,13 +304,29 @@ impl TextInput {
     /// off the clipboard).
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         self.masked = masked;
+        self.password_revealed = false;
         cx.notify();
+    }
+
+    /// Reveal a password visually while retaining its password role and clipboard behavior.
+    pub fn reveal_password(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        self.password_revealed = self.masked && reveal;
+        cx.notify();
+    }
+
+    /// Whether the password is visible on screen.
+    pub const fn password_revealed(&self) -> bool {
+        self.password_revealed
+    }
+
+    fn displays_mask(&self) -> bool {
+        self.masked && !self.password_revealed
     }
 
     /// Content byte offset -> offset in the drawn line (password dots differ in length from the
     /// characters).
     fn display_offset(&self, offset: usize) -> usize {
-        if !self.masked {
+        if !self.displays_mask() {
             return offset;
         }
         let offset = offset.min(self.content.len());
@@ -321,7 +339,7 @@ impl TextInput {
 
     /// Offset in the drawn line -> content byte offset.
     fn content_offset(&self, display: usize) -> usize {
-        if !self.masked {
+        if !self.displays_mask() {
             return display;
         }
         self.content
@@ -1350,7 +1368,7 @@ impl Element for TextElement {
 
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), theme::placeholder())
-        } else if input.masked {
+        } else if input.displays_mask() {
             (
                 SharedString::from(MASK.repeat(content.chars().count())),
                 style.color,
@@ -1853,6 +1871,17 @@ mod mask_tests {
             // A click inside a dot still lands on a character boundary, never mid-character.
             assert_eq!(input.content_offset(dot + 1), 1);
             assert_eq!(input.content_offset(99), 7);
+        });
+        input.update(cx, |input, cx| {
+            input.selected_range = 1..6;
+            input.reveal_password(true, cx);
+            assert!(!input.displays_mask());
+            assert_eq!(input.display_offset(6), 6);
+            assert_eq!(input.content_offset(3), 3);
+            assert!(!input.can(EditCommand::Copy));
+            assert!(!input.can(EditCommand::Cut));
+            input.reveal_password(false, cx);
+            assert_eq!(input.display_offset(6), 3 * MASK.len());
         });
     }
 }

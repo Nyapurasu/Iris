@@ -52,6 +52,30 @@ fn set_preview(cx: &mut VisualTestContext, on: bool) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn column_marquee_only_selects_current_folder_rows(cx: &mut TestAppContext) {
+    let (view, cx) = open_columns_with(
+        cx,
+        vec![file("a.txt", 1), file("b.txt", 2), file("c.txt", 3)],
+        false,
+    );
+    cx.run_until_parked();
+    let row = cx.debug_bounds("row-0").unwrap();
+    let parent = cx.debug_bounds("parent-row-0").unwrap();
+    let wash = cx.debug_bounds("parent-wash-0").unwrap();
+    assert_eq!(wash.size.width, parent.size.width);
+    let start = row.center() + point(px(0.), row.size.height * 4.);
+    let end = point(parent.center().x, row.center().y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    release(cx, end);
+    assert_eq!(view.update(cx, |view, _| view.selection.len()), 3);
+    assert_eq!(
+        view.update(cx, |view, _| view.current_path().map(Path::to_owned)),
+        Some(PathBuf::from(r"C:\m\one"))
+    );
+}
+
 fn preview_setting(cx: &mut VisualTestContext) -> bool {
     cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.preview_pane)
 }
@@ -679,6 +703,7 @@ fn drive(label: &str, root: &str, remote: bool) -> Place {
         path: PathBuf::from(root),
         kind: PlaceKind::Drive {
             remote,
+            locked: false,
             space: None,
         },
     }

@@ -8,6 +8,7 @@
 //! Clicking the Shelf opens it the same way, since its items need the full width.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -16,7 +17,8 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::sidebar::{Sidebar, SidebarAction, display_name};
+use super::sidebar::favorites::{favorite_entry, favorite_row_height, folding_favorite};
+use super::sidebar::{Sidebar, SidebarAction};
 use super::{ToggleSidebar, TooltipBelowExt as _, Workspace};
 
 /// The full sidebar opened over the collapsed one: whether it is open, the hover changes that
@@ -27,7 +29,8 @@ pub(super) struct Peek {
     /// The collapsed sidebar is open over the content (pointer resting on it, or the Shelf
     /// clicked in it).
     open: bool,
-    opened_at: Option<std::time::Instant>,
+    opening: Option<(std::time::Instant, gpui::Pixels)>,
+    retreat: Option<(std::time::Instant, gpui::Pixels)>,
     width_drawn: std::cell::Cell<Option<gpui::Pixels>>,
     /// Bumped by every hover change, so a pending open or close that is no longer wanted drops.
     hover: u64,
@@ -43,8 +46,23 @@ impl Peek {
         if !self.open {
             self.open = true;
             self.width_drawn.set(None);
-            self.opened_at = crate::motion::enabled().then_some(now);
+            self.opening = crate::motion::enabled().then(|| {
+                (
+                    now,
+                    self.retreating_width(now).unwrap_or_else(theme::rail_w),
+                )
+            });
+            self.retreat = None;
         }
+    }
+
+    fn retreating_width(&self, now: std::time::Instant) -> Option<gpui::Pixels> {
+        let (start, from) = self.retreat?;
+        let progress =
+            crate::motion::progress(now.saturating_duration_since(start), crate::motion::EXIT);
+        let rail = theme::rail_w();
+        (progress < 1. && from > rail)
+            .then(|| rail + (from - rail) * (1. - crate::motion::ease_in(progress)))
     }
     /// The full sidebar is open over the collapsed one.
     pub(super) const fn is_open(&self) -> bool {
@@ -53,7 +71,7 @@ impl Peek {
 
     /// A hover change: a pending open or close from before it drops. Returns the change's
     /// ticket, which a pending open or close checks with [`Self::is_current`].
-    const fn bump(&mut self) -> u64 {
+    pub(in crate::workspace) const fn bump(&mut self) -> u64 {
         self.hover += 1;
         self.hover
     }
@@ -67,20 +85,15 @@ impl Peek {
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::drop_policy::{Role, Target as DropTarget};
-use crate::explorer::{DropPlace, TakesDrops as _, kind_icon};
+use crate::explorer::{DropPlace, TakesDrops as _};
 use crate::keynav::KeyStop as _;
 use crate::settings::{SettingsStore, SidebarSection};
 use crate::shell::PlaceKind;
 use crate::theme;
-use iris_core::filetype::FileKind;
 
 /// Side of a rail button.
 const BUTTON: f32 = 36.;
 
-/// Height of `n` buttons stacked with their gaps.
-fn buttons_h(n: f32) -> gpui::Pixels {
-    px(BUTTON) * n + theme::s_2() * (n - 1.).max(0.)
-}
 /// How long the pointer must rest, still, on the column before the full sidebar opens over the
 /// content. Moving restarts it and a click cancels it: someone heading for a drive or a tab gets
 /// there and clicks without the sidebar opening under the pointer.
@@ -103,6 +116,8 @@ pub(super) struct DockTransition {
     floating_from: f32,
     pub(super) to: gpui::Pixels,
     content_from: gpui::Pixels,
+    rail_from: f32,
+    rail_to: f32,
 }
 
 impl DockTransition {
@@ -128,6 +143,10 @@ impl DockTransition {
 
     pub(super) fn offset(self, cx: &App) -> gpui::Pixels {
         self.content_from * (1. - self.progress(cx))
+    }
+
+    pub(super) fn rail_mix(self, cx: &App) -> f32 {
+        self.rail_from + (self.rail_to - self.rail_from) * self.progress(cx)
     }
 }
 /// One square button of the rail: an icon, its name on hover.
@@ -234,9 +253,14 @@ impl Workspace {
             s.peek.ghost = None;
             s.peek.ghost_task = None;
             s.peek.open = false;
-            s.peek.opened_at = None;
+            s.peek.opening = None;
+            s.peek.retreat = None;
         });
         let collapsing = !Self::sidebar_collapsed(cx);
+        let rail_from = self.sidebar_width_motion.map_or_else(
+            || if collapsing || peek.is_some() { 0. } else { 1. },
+            |motion| motion.rail_mix(cx),
+        );
         SettingsStore::global(cx).update(cx, |s, cx| {
             s.update(|st| st.set_sidebar_collapsed(collapsing), cx);
         });
@@ -250,6 +274,8 @@ impl Workspace {
                 floating_from,
                 to,
                 content_from,
+                rail_from,
+                rail_to: if collapsing { 1. } else { 0. },
             });
         cx.notify();
     }
@@ -301,6 +327,8 @@ impl Workspace {
     /// leaving before then cancels it.
     fn rail_hovered(&mut self, hovered: bool, window: &Window, cx: &mut Context<Self>) {
         let ticket = self.sidebar.update(cx, |s, _| s.peek.bump());
+        let sidebar = self.sidebar.read(cx);
+        let more = &sidebar.more_favorites;
         // Moving onto the manual toggle must not replace it with the moving peek button.
         if !hovered
             || window.mouse_position().y
@@ -309,7 +337,9 @@ impl Workspace {
                 } else {
                     theme::h_bar()
                 }
-            || self.sidebar.read(cx).peek.open
+            || sidebar.peek.open
+            || (more.rail
+                && (more.is_open() || more.anchor.get().contains(&window.mouse_position())))
             || !SettingsStore::global(cx).read(cx).settings.sidebar_peek
         {
             return;
@@ -334,8 +364,16 @@ impl Workspace {
             return;
         }
         // A favorite being dragged out of it to be removed: it stays until the drag ends.
-        let outside = e.position.x > self.sidebar.read(cx).peek_width(cx)
-            && !self.sidebar.read(cx).favorite_drag.pin_dragging;
+        let sidebar = self.sidebar.read(cx);
+        let right = if theme::acrylic() {
+            sidebar.peek.width_drawn.get().unwrap_or_else(theme::rail_w)
+        } else {
+            sidebar.peek_width(cx)
+        };
+        let outside = e.position.x > right
+            && !sidebar.favorite_drag.pin_dragging
+            && !(sidebar.more_favorites.is_open()
+                && sidebar.more_favorites.pointer_inside(e.position));
         if !outside {
             // Cancels a pending close.
             self.sidebar.update(cx, |s, _| s.peek.bump());
@@ -365,6 +403,13 @@ impl Workspace {
     /// `motion::EXIT`.
     fn fade_out_peek(&mut self, cx: &mut Context<Self>) {
         if !crate::motion::enabled() {
+            return;
+        }
+        if theme::acrylic() {
+            let now = cx.background_executor().now();
+            self.sidebar.update(cx, |s, _| {
+                s.peek.retreat = s.peek.width_drawn.get().map(|width| (now, width));
+            });
             return;
         }
         let serial = self.sidebar.read(cx).peek.ghost.unwrap_or(0) + 1;
@@ -414,7 +459,7 @@ impl Sidebar {
                 Workspace::sidebar_toggle(
                     self.workspace.clone(),
                     self.props.collapsed && !self.props.use_drawer,
-                    self.props.peek_width.is_some(),
+                    self.peek.is_open(),
                 )
                 .relative()
                 .left(-offset)
@@ -463,16 +508,16 @@ impl Sidebar {
         let hidden = |section| super::sidebar::section_hidden(section, cx);
         let (home_hidden, this_pc_hidden) =
             (hidden(SidebarSection::Home), hidden(SidebarSection::ThisPc));
-        let mut places = if self.props.vertical {
-            self.rail_tabs(cx)
+        let (mut places, favorite_counts) = if self.props.vertical {
+            (self.rail_tabs(cx), (0, 0))
         } else {
-            self.rail_tiles(cx)
+            self.rail_favorites(cx)
         };
         if !self.props.vertical && !places.is_empty() {
             places.push(divider());
         }
         if !self.props.vertical {
-            places.extend(self.rail_pins(cx));
+            places.extend(self.rail_extra_places(cx));
         }
         let drives = if this_pc_hidden || self.props.vertical {
             Vec::new()
@@ -483,6 +528,18 @@ impl Sidebar {
             places.push(divider());
             places.extend(drives);
         }
+        let favorite_fit = self.rail_favorite_fit.measure(
+            &self.rail_places_scroll,
+            favorite_counts,
+            places.len(),
+            favorite_row_height() + theme::s_2(),
+            true,
+            cx,
+        );
+        let place_frame = div()
+            .w_full()
+            .when(self.props.vertical, gpui::Styled::flex_initial)
+            .when(!self.props.vertical, |d| d.flex_1().min_h_0());
         let menu = vec![(
             if peek {
                 t!("sidebar.peek_off")
@@ -547,8 +604,14 @@ impl Sidebar {
                             .gap(theme::s_2()),
                         places,
                         &self.rail_places_scroll,
-                        div().w_full().flex_initial().min_h(if self.props.vertical { px(0.) } else { buttons_h(2.) }),
-                    ))
+                        place_frame,
+                    )
+                    .relative()
+                    .children(favorite_fit)
+                    .child(crate::scrollbar::scrollbar(
+                        self.rail_places_scroll.clone(),
+                        Rc::clone(&self.rail_places_bar),
+                    )))
             .when(self.props.vertical, |d| d.child(
                 crate::components::IconButton::new("rail-new-tab", Icon::Plus, t!("sidebar.new_tab"))
                     .accent_ink()
@@ -562,7 +625,7 @@ impl Sidebar {
                         this.open_palette(&super::OpenPalette, window, cx);
                     })),
             ))
-            .child(div().flex_1().min_h(theme::s_8()))
+            .child(div().min_h(theme::s_8()).when(self.props.vertical, gpui::Styled::flex_1))
             .when(self.props.vertical, |d| d.child(self.sidebar_workspaces_button(true).size(px(BUTTON))))
             .when(!self.props.vertical, |d| d.child(self.rail_settings(settings_open, cx))))
     }
@@ -776,19 +839,26 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// The quick access folders, the current one lit. Those the full sidebar draws as tiles go
-    /// with Favorites when it is hidden (#323, #463); hiding Home leaves them.
-    fn rail_tiles(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Uses the same order as the expanded Favorites list.
+    fn rail_favorites(&self, cx: &mut Context<Self>) -> (Vec<AnyElement>, (usize, usize)) {
         let current = self.here(cx);
-        let list_hidden = super::sidebar::section_hidden(SidebarSection::Favorites, cx);
-        let favorites = if list_hidden {
-            Vec::new()
-        } else {
-            self.favorites(cx)
-        };
+        if super::sidebar::section_hidden(SidebarSection::Favorites, cx) {
+            return (Vec::new(), (0, 0));
+        }
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        let places = self.places(cx);
+        let favorites = settings.favorite_rows(places);
+        let total = favorites.len();
+        let shown = self.rail_favorite_fit.shown(total);
+        let layout = self.rail_favorite_fit.layout(shown, total, self, cx);
+        let favorites = favorites
+            .into_iter()
+            .take(layout.len())
+            .map(|path| favorite_entry(settings, places, path))
+            .collect::<Vec<_>>();
         // A folder's own icon (#274) here too, as on its tile (#808).
         let custom = self.favorite_icons(&favorites, theme::icon(), cx);
-        favorites
+        let mut rows: Vec<_> = favorites
             .into_iter()
             .zip(custom)
             .enumerate()
@@ -811,9 +881,47 @@ impl Sidebar {
                     )
                     .into_any_element(),
                 };
-                self.rail_folder(("rail-tile", ix), glyph, &label, path, here, cx)
+                let row = if ix < layout.shown {
+                    self.rail_folder(("rail-favorite", ix), glyph, &label, path, here, cx)
+                        .h(favorite_row_height())
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(BUTTON))
+                        .h(favorite_row_height())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(glyph)
+                        .into_any_element()
+                };
+                folding_favorite(row, favorite_row_height(), theme::s_2(), layout.amount(ix))
             })
-            .collect()
+            .collect();
+        if let Some(last) = total.checked_sub(1) {
+            let amount = 1. - layout.amount(last);
+            if amount > 0. {
+                let more = if shown < total {
+                    self.render_favorites_groups(true, true, cx)
+                } else {
+                    div()
+                        .w(theme::h_ctl())
+                        .h(favorite_row_height())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::More, false))
+                        .into_any_element()
+                };
+                rows.push(folding_favorite(
+                    more,
+                    favorite_row_height(),
+                    theme::s_2(),
+                    amount,
+                ));
+            }
+        }
+        (rows, (total, shown))
     }
 
     /// A button that opens a folder here (middle click: in a new tab). Files dropped on it go
@@ -826,7 +934,7 @@ impl Sidebar {
         path: PathBuf,
         here: bool,
         cx: &App,
-    ) -> AnyElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let place = DropPlace::folder(
             path.as_path(),
             Role::Rail,
@@ -846,52 +954,15 @@ impl Sidebar {
                     this.open_middle_clicked(background.clone(), e.modifiers, window, cx);
                 }),
             )
-            .into_any_element()
     }
 
-    /// The pinned list: pinned folders, then the Recycle Bin (when pinned) and the Shelf. With
-    /// Favorites hidden (#323) only the Shelf stays, as in the full sidebar, unless it is hidden
-    /// too.
-    fn rail_pins(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // Named first, with the settings borrowed rather than the names copied on every frame:
-        // drawing the buttons needs `cx` to itself.
-        let hidden_shelf = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .is_hidden(SidebarSection::Shelf);
-        let (pinned, recycle_pinned): (Vec<(PathBuf, String)>, bool) = {
-            let settings = &SettingsStore::global(cx).read(cx).settings;
-            if settings.is_hidden(SidebarSection::Favorites) {
-                (Vec::new(), false)
-            } else {
-                // A favorite's own name (#259) shows here too.
-                let named = settings
-                    .pinned
-                    .iter()
-                    .map(|path| {
-                        let label = settings
-                            .favorite_names
-                            .get(&crate::place_names::key(path))
-                            .cloned()
-                            .unwrap_or_else(|| display_name(path));
-                        (path.clone(), label)
-                    })
-                    .collect();
-                (named, settings.recycle_pinned)
-            }
-        };
-        let current = self.here(cx);
+    /// The Recycle Bin (when pinned) and the Shelf, following the favorites.
+    fn rail_extra_places(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        let hidden_shelf = settings.is_hidden(SidebarSection::Shelf);
+        let recycle_pinned =
+            settings.recycle_pinned && !settings.is_hidden(SidebarSection::Favorites);
         let mut out = Vec::new();
-        for (ix, (path, label)) in pinned.into_iter().enumerate() {
-            let here = current.as_deref() == Some(path.as_path());
-            let icon = self
-                .window_place_icon(&path, Icon::Folder, theme::icon(), cx)
-                .map_or_else(
-                    || kind_icon(FileKind::Folder, theme::icon()),
-                    |image| crate::media::icon_element(image, theme::icon()),
-                );
-            out.push(self.rail_folder(("rail-pin", ix), icon, &label, path, here, cx));
-        }
         if recycle_pinned {
             let open = self.props.recycle_open;
             out.push(
@@ -1018,6 +1089,7 @@ impl Sidebar {
                         |image| crate::media::icon_element(image, theme::icon()),
                     );
                 self.rail_folder(("rail-drive", ix), art, &label, path, here, cx)
+                    .into_any_element()
             })
             .collect()
     }
@@ -1035,6 +1107,62 @@ impl Sidebar {
         }
         let frame = || div().absolute().top_0().left_0().h_full();
         let full = self.peek_width(cx);
+        if theme::acrylic() {
+            let width = self.props.peek_width?;
+            let feather = theme::scaled_px(20.);
+            let opacity = (f32::from(width - theme::rail_w()) / f32::from(feather)).clamp(0., 1.);
+            let tint = theme::sidebar_acrylic_tint();
+            let radius = theme::acrylic_blur();
+            let material = gpui::canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    window.paint_frosted_backdrop(bounds, radius, tint, feather, opacity);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(width + feather);
+            // The feather extends past the interactive panel. The canvas has no hitbox.
+            let panel = frame().w(width).overflow_hidden().child(
+                self.full_sidebar_body(window, cx)
+                    .w(full)
+                    .h_full()
+                    .when(!self.peek.is_open(), |body| body.opacity(opacity)),
+            );
+            let panel = if self.peek.is_open() {
+                self.peek.width_drawn.set(Some(width));
+                panel
+                    .id("sidebar-peek")
+                    .debug_selector(|| "sidebar-peek".to_owned())
+                    .occlude()
+                    .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, _, cx| {
+                        this.peek_pointer_moved(e, cx);
+                    }))
+                    .into_any_element()
+            } else {
+                panel
+                    .debug_selector(|| "sidebar-leaving".to_owned())
+                    .child(
+                        frame()
+                            .id("sidebar-peek-cover")
+                            .w_full()
+                            .occlude()
+                            .on_mouse_move(self.on_window(
+                                |this, e: &MouseMoveEvent, window, cx| {
+                                    this.rail_hovered(e.position.x <= theme::rail_w(), window, cx);
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            };
+            return Some(
+                deferred(frame().w(width).child(material).child(panel))
+                    .with_priority(1)
+                    .into_any_element(),
+            );
+        }
         let travel = f32::from(full - theme::rail_w());
         if let Some(width) = self.props.peek_width {
             self.peek.width_drawn.set(Some(width));
@@ -1093,23 +1221,27 @@ impl Sidebar {
     }
 
     pub(super) fn peek_visible_width(&self, full: gpui::Pixels, cx: &App) -> Option<gpui::Pixels> {
-        self.peek.open.then(|| {
-            self.peek.opened_at.map_or(full, |start| {
-                let progress = eased_sidebar_progress(
-                    cx.background_executor()
-                        .now()
-                        .saturating_duration_since(start),
-                );
-                let rail = theme::rail_w();
-                rail + (full - rail) * progress
-            })
-        })
+        if !crate::motion::enabled() {
+            return self.peek.open.then_some(full);
+        }
+        let now = cx.background_executor().now();
+        if self.peek.open {
+            return Some(self.peek.opening.map_or(full, |(start, from)| {
+                let progress = eased_sidebar_progress(now.saturating_duration_since(start));
+                let from = from.min(full);
+                from + (full - from) * progress
+            }));
+        }
+        if theme::acrylic() {
+            return self.peek.retreating_width(now).map(|width| width.min(full));
+        }
+        None
     }
     pub(super) fn peek_width(&self, _cx: &App) -> gpui::Pixels {
-        if self.props.vertical {
-            self.props.fusion_width
-        } else {
+        if !self.props.vertical {
             theme::sidebar_full_width()
+        } else {
+            self.props.fusion_width
         }
     }
 

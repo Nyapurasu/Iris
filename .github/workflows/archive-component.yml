@@ -1,0 +1,106 @@
+name: Archive Tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the first signed Archive Tools release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iris-components
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and package Archive Tools
+        id: package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup target add "$env:ARCH-pc-windows-msvc"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $directory = ./tools/package-archive-component.ps1 -Architecture $env:ARCH | Select-Object -Last 1
+          if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "Missing package directory" }
+          "dir=$directory" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-tools-${{ matrix.arch }}
+          path: ${{ steps.package.outputs.dir }}/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-tools-*
+          path: components
+          merge-multiple: true
+      - name: Sign and verify manifests
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          cargo xtask sign-check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($manifest in Get-ChildItem components -Filter '*.json') {
+            cargo xtask sign-file $manifest.FullName $manifest.Name 1 "$($manifest.FullName).minisig"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Publish component assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = 'iris-components'
+          $assets = @(Get-ChildItem components -File | Select-Object -ExpandProperty FullName)
+          if ($assets.Count -ne 6) { throw 'Expected three Archive Tools assets per architecture' }
+          gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Iris extensions' --notes 'Archive Tools for Windows x64 and ARM64.' --draft --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check public assets against the staged files
+        run: |
+          $destination = New-Item -ItemType Directory 'public-assets'
+          foreach ($asset in Get-ChildItem components -File) {
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/iris-components/$($asset.Name)"
+            $local = Join-Path $destination.FullName $asset.Name
+            curl.exe --fail --silent --show-error --location --retry 5 --retry-all-errors --max-time 60 --output $local $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ((Get-FileHash $local).Hash -ne (Get-FileHash $asset.FullName).Hash) {
+              throw "Public file differs from the signed build: $($asset.Name)"
+            }
+          }
+
+  verify-install:
+    needs: publish
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install from GitHub into an empty extension store
+        run: cargo test --locked -p iris-app --lib archive_tools_installs_from_github -- --ignored

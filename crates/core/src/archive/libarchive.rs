@@ -451,6 +451,9 @@ pub(super) fn extract(
             summary.cancelled = true;
             return Ok(summary);
         }
+        if !super::matches_member(&header.name, opts) {
+            continue;
+        }
         let Some(rel) = safe_relative_path(&header.name, opts.decode_legacy) else {
             summary.skipped_unsafe += 1;
             continue;
@@ -476,6 +479,9 @@ pub(super) fn extract(
                 write_new_file(&target, &mut reader, None, &mut on_bytes, opts)?
                     .count(&mut summary);
                 progress.files = summary.files;
+                if opts.member.is_some() && summary.files > 0 {
+                    break;
+                }
             }
             EntryType::Other => summary.skipped_unsafe += 1,
         }

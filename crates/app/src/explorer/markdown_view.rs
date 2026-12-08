@@ -12,6 +12,7 @@ use iris_core::markdown::{Align, Block, Doc, Inline, Item, Style};
 use rust_i18n::t;
 
 use crate::assets::Icon;
+use crate::explorer::preview::selection::TextSelection;
 use crate::theme::{self, UiFont as _};
 
 /// Code font (the text and code previews use the same).
@@ -19,11 +20,16 @@ const MONO: &str = theme::MONO_FONT;
 
 /// One Markdown document. `large` is Quick Look: bigger text and more room between blocks.
 pub(super) fn markdown(doc: &Doc, large: bool) -> AnyElement {
-    markdown_at(doc, large, 1.)
+    markdown_at(doc, large, 1., None)
 }
 
 /// [`markdown`] with its text scaled by `zoom` (Quick Look's Ctrl+wheel).
-pub(super) fn markdown_at(doc: &Doc, large: bool, zoom: f32) -> AnyElement {
+pub(super) fn markdown_at(
+    doc: &Doc,
+    large: bool,
+    zoom: f32,
+    selection: Option<&TextSelection>,
+) -> AnyElement {
     let layout = Layout {
         large,
         zoom,
@@ -33,6 +39,7 @@ pub(super) fn markdown_at(doc: &Doc, large: bool, zoom: f32) -> AnyElement {
             theme::fs_13()
         } * zoom,
         next_id: Cell::new(0),
+        selection,
     };
     div()
         .flex()
@@ -61,16 +68,17 @@ impl Tone {
     }
 }
 
-struct Layout {
+struct Layout<'a> {
     large: bool,
     /// Text scale; `body` already includes it
     zoom: f32,
     body: gpui::Pixels,
     /// Ids for text with links (each needs its own).
     next_id: Cell<usize>,
+    selection: Option<&'a TextSelection>,
 }
 
-impl Layout {
+impl Layout<'_> {
     fn block_gap(&self) -> gpui::Pixels {
         if self.large {
             theme::s_16()
@@ -214,7 +222,11 @@ impl Layout {
                             theme::fs_12()
                         } * self.zoom,
                     )
-                    .child(StyledText::new(text.to_owned()).with_highlights(highlights)),
+                    .child({
+                        let text = SharedString::from(text.to_owned());
+                        let styled = StyledText::new(text.clone()).with_highlights(highlights);
+                        self.selectable(text, styled)
+                    }),
             )
             .into_any_element()
     }
@@ -281,14 +293,15 @@ impl Layout {
         }
         let styled = StyledText::new(inline.text.clone()).with_runs(runs);
         if link_ranges.is_empty() {
-            return styled.into_any_element();
+            return self.selectable(inline.text.clone().into(), styled);
         }
+        let geometry = styled.layout().clone();
         let id = self.next_id.get();
         self.next_id.set(id + 1);
         let targets = std::rc::Rc::new(link_targets);
         let ranges = link_ranges.clone();
         let tips = std::rc::Rc::clone(&targets);
-        InteractiveText::new(("md-text", id), styled)
+        let face = InteractiveText::new(("md-text", id), styled)
             .on_click(link_ranges, move |ix, window, cx| {
                 if window.modifiers().control
                     && let Some(url) = targets.get(ix)
@@ -302,7 +315,20 @@ impl Layout {
                 let tip = t!("preview.md_link_tip", url = url).into_owned();
                 Some(cx.new(|_| crate::workspace::Tooltip(tip.into())).into())
             })
-            .into_any_element()
+            .into_any_element();
+        if let Some(selection) = self.selection {
+            selection.track(None, inline.text.clone().into(), geometry, face)
+        } else {
+            face
+        }
+    }
+
+    fn selectable(&self, text: SharedString, styled: StyledText) -> AnyElement {
+        if let Some(selection) = self.selection {
+            selection.styled(text, styled)
+        } else {
+            styled.into_any_element()
+        }
     }
 }
 

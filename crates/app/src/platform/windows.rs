@@ -12,8 +12,10 @@ pub(crate) mod plugin_desktop;
 pub(crate) mod popup_input;
 pub(crate) mod popup_window;
 mod remote_clip;
+pub(crate) use remote_clip::drag_archive;
 
 use rust_i18n::t;
+use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,8 +36,8 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_NetHood,
     FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, KF_FLAG_DONT_VERIFY,
     SEE_MASK_FLAG_HINST_IS_SITE, SEE_MASK_FLAG_LOG_USAGE, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC,
-    SHARD_PATHW, SHARD_PIDL, SHAddToRecentDocs, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
-    ShellExecuteExW,
+    SEE_MASK_NOCLOSEPROCESS, SHARD_PATHW, SHARD_PIDL, SHAddToRecentDocs, SHELLEXECUTEINFOW,
+    SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, Interface, PCWSTR};
@@ -86,6 +88,28 @@ fn zone_stream(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(":Zone.Identifier");
     PathBuf::from(name)
+}
+
+/// Propagates the archive's Windows security zone to a materialized member.
+pub(crate) fn copy_zone(source: &Path, destination: &Path) {
+    if let Some(zone) = read_zone(source) {
+        write_zone(destination, &zone);
+    }
+}
+
+pub(crate) fn read_zone(source: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut zone = Vec::new();
+    std::fs::File::open(zone_stream(source))
+        .ok()?
+        .take(32 * 1024)
+        .read_to_end(&mut zone)
+        .ok()?;
+    Some(zone)
+}
+
+pub(crate) fn write_zone(destination: &Path, zone: &[u8]) {
+    let _ = std::fs::write(zone_stream(destination), zone);
 }
 
 /// Bytes a file takes on disk (`GetCompressedFileSizeW`: asks the file system, opens no data).
@@ -674,6 +698,116 @@ fn handler_progid(path: &Path) -> Option<String> {
     (!progid.is_empty()).then_some(progid)
 }
 
+impl WinShell {
+    fn shell_open(
+        &self,
+        path: &Path,
+        sort: Option<iris_core::SortSpec>,
+        track: bool,
+    ) -> Result<Option<OwnedHandle>, ShellError> {
+        debug_assert!(
+            !iris_core::fs::is_ui_thread(),
+            "open must not run on the UI thread"
+        );
+        // Past `MAX_PATH` ShellExecuteEx cuts the path, and `…\abcdefg.zip` was opened as `…\ab`
+        // (#645): it gets a form short enough that keeps the file's own name.
+        let shown = long_path::shell_form(path);
+        let file = wide(shown.as_os_str());
+        // SAFETY: initializes STA on this dedicated background thread; ShellExecuteEx needs COM.
+        let com =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        // With no form short enough (no 8.3 names, as on many shares), by its item instead (#712).
+        let item = iris_core::path::over_max_path(&shown)
+            .then(|| long_path::shell_item(path))
+            .flatten();
+        let dir = shown
+            .parent()
+            .filter(|_| item.is_none())
+            .map(|p| wide(p.as_os_str()));
+        // The folder view it is opened from, so Photos and the like can step through the folder
+        // in this order (`platform/src/windows/viewsite.rs`). Packaged apps only: handed a folder view, Windows
+        // Photo Viewer stays on "Loading..." (#412).
+        let site = sort
+            .filter(|_| {
+                let progid = handler_progid(path);
+                let wanted =
+                    crate::platform::windows::viewsite::handler_wants_site(progid.as_deref());
+                log::debug!(
+                    "open {}: handler {progid:?}, view site {wanted}",
+                    path.display()
+                );
+                wanted
+            })
+            .and_then(|sort| crate::platform::windows::viewsite::site(path, &sort));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            // NOASYNC: return only when done, since this thread exits right after.
+            // LOG_USAGE: this open is the user's own, so the Shell may count it as usage.
+            fMask: SEE_MASK_NOASYNC
+                | SEE_MASK_FLAG_LOG_USAGE
+                | if track { SEE_MASK_NOCLOSEPROCESS } else { 0 }
+                | if site.is_some() {
+                    SEE_MASK_FLAG_HINST_IS_SITE
+                } else {
+                    0
+                }
+                | if item.is_some() {
+                    SEE_MASK_INVOKEIDLIST
+                } else {
+                    0
+                },
+            lpFile: if item.is_some() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(file.as_ptr())
+            },
+            lpIDList: item
+                .as_ref()
+                .map_or(std::ptr::null_mut(), |i| i.as_ptr().cast_mut().cast()),
+            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            hInstApp: site
+                .as_ref()
+                .map_or_else(HINSTANCE::default, |s| HINSTANCE(s.as_raw())),
+            ..Default::default()
+        };
+        // SAFETY: the string pointers in info live until the end of the function, and so does
+        // the site, which the shell only borrows for the call.
+        let result = unsafe { ShellExecuteExW(&raw mut info) };
+        drop(site);
+        if result.is_ok() && records_as_recent(path) {
+            // File Explorer does this for the files it opens; the Shell then lists the file in the
+            // Recent items and in the opening app's taskbar jump list (#532). It honors the
+            // "Show recently opened items" setting and the NoRecentDocsHistory policy itself.
+            let (kind, what) = match &item {
+                Some(item) => (SHARD_PIDL.0, item.as_ptr().cast()),
+                None => (SHARD_PATHW.0, file.as_ptr().cast()),
+            };
+            // SAFETY: file is a NUL-terminated wide path, and the item an ID list, that live past
+            // the call.
+            unsafe { SHAddToRecentDocs(kind as u32, Some(what)) };
+        }
+        // Freed before COM goes.
+        drop(item);
+        if com.is_ok() {
+            // SAFETY: pairs with the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+        result.map_err(|e| {
+            log::warn!("could not open {}: {e:?}", path.display());
+            // Access denied usually means antivirus or policy blocks launching other programs.
+            if e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                ShellError::OpenBlocked(e.into())
+            } else {
+                ShellError::Os(e.into())
+            }
+        })?;
+        // SAFETY: NOCLOSEPROCESS transfers ownership of a non-null returned process handle.
+        Ok((track && !info.hProcess.is_invalid())
+            .then(|| unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) }))
+    }
+}
+
 impl Shell for WinShell {
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
         quick_access::read_pins()
@@ -748,7 +882,18 @@ impl Shell for WinShell {
             let removable_space = (drive_type == DRIVE_REMOVABLE && !floppy)
                 .then(|| media_space(&root_w))
                 .flatten();
-            if drive_type == DRIVE_REMOVABLE && !floppy && removable_space.is_none() {
+            let space = match space_read(drive_type) {
+                SpaceRead::Direct => disk_space(&root_w),
+                SpaceRead::Optical => optical_space(&root_w),
+                SpaceRead::Skip => None,
+            }
+            .or(removable_space);
+            // Capacity failures can mean a locked volume as well as an empty slot.
+            let locked = !floppy
+                && matches!(drive_type, 0 | 1 | DRIVE_FIXED | DRIVE_REMOVABLE)
+                && space.is_none()
+                && iris_platform::windows::bitlocker::locked(Path::new(&root));
+            if drive_type == DRIVE_REMOVABLE && !floppy && removable_space.is_none() && !locked {
                 hidden |= 1 << i;
                 continue;
             }
@@ -774,16 +919,14 @@ impl Shell for WinShell {
                 DRIVE_CDROM => (t!("drive.cdrom").into_owned(), false),
                 _ => (t!("drive.other").into_owned(), false),
             };
-            let space = match space_read(drive_type) {
-                SpaceRead::Direct => disk_space(&root_w),
-                SpaceRead::Optical => optical_space(&root_w),
-                SpaceRead::Skip => None,
-            }
-            .or(removable_space);
             places.push(Place {
                 label: format!("{label} ({letter}:)"),
                 path: PathBuf::from(root),
-                kind: PlaceKind::Drive { remote, space },
+                kind: PlaceKind::Drive {
+                    remote,
+                    space,
+                    locked,
+                },
             });
         }
         log_hidden_drives(hidden);
@@ -793,102 +936,11 @@ impl Shell for WinShell {
     }
 
     fn open(&self, path: &Path, sort: Option<iris_core::SortSpec>) -> Result<(), ShellError> {
-        debug_assert!(
-            !iris_core::fs::is_ui_thread(),
-            "open must not run on the UI thread"
-        );
-        // Past `MAX_PATH` ShellExecuteEx cuts the path, and `…\abcdefg.zip` was opened as `…\ab`
-        // (#645): it gets a form short enough that keeps the file's own name.
-        let shown = long_path::shell_form(path);
-        let file = wide(shown.as_os_str());
-        // SAFETY: initializes STA on this dedicated background thread; ShellExecuteEx needs COM.
-        let com =
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        // With no form short enough (no 8.3 names, as on many shares), by its item instead (#712).
-        let item = iris_core::path::over_max_path(&shown)
-            .then(|| long_path::shell_item(path))
-            .flatten();
-        let dir = shown
-            .parent()
-            .filter(|_| item.is_none())
-            .map(|p| wide(p.as_os_str()));
-        // The folder view it is opened from, so Photos and the like can step through the folder
-        // in this order (`platform/src/windows/viewsite.rs`). Packaged apps only: handed a folder view, Windows
-        // Photo Viewer stays on "Loading..." (#412).
-        let site = sort
-            .filter(|_| {
-                let progid = handler_progid(path);
-                let wanted =
-                    crate::platform::windows::viewsite::handler_wants_site(progid.as_deref());
-                log::debug!(
-                    "open {}: handler {progid:?}, view site {wanted}",
-                    path.display()
-                );
-                wanted
-            })
-            .and_then(|sort| crate::platform::windows::viewsite::site(path, &sort));
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            // NOASYNC: return only when done, since this thread exits right after.
-            // LOG_USAGE: this open is the user's own, so the Shell may count it as usage.
-            fMask: SEE_MASK_NOASYNC
-                | SEE_MASK_FLAG_LOG_USAGE
-                | if site.is_some() {
-                    SEE_MASK_FLAG_HINST_IS_SITE
-                } else {
-                    0
-                }
-                | if item.is_some() {
-                    SEE_MASK_INVOKEIDLIST
-                } else {
-                    0
-                },
-            lpFile: if item.is_some() {
-                PCWSTR::null()
-            } else {
-                PCWSTR(file.as_ptr())
-            },
-            lpIDList: item
-                .as_ref()
-                .map_or(std::ptr::null_mut(), |i| i.as_ptr().cast_mut().cast()),
-            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-            nShow: SW_SHOWNORMAL.0,
-            hInstApp: site
-                .as_ref()
-                .map_or_else(HINSTANCE::default, |s| HINSTANCE(s.as_raw())),
-            ..Default::default()
-        };
-        // SAFETY: the string pointers in info live until the end of the function, and so does
-        // the site, which the shell only borrows for the call.
-        let result = unsafe { ShellExecuteExW(&raw mut info) };
-        drop(site);
-        if result.is_ok() && records_as_recent(path) {
-            // File Explorer does this for the files it opens; the Shell then lists the file in the
-            // Recent items and in the opening app's taskbar jump list (#532). It honors the
-            // "Show recently opened items" setting and the NoRecentDocsHistory policy itself.
-            let (kind, what) = match &item {
-                Some(item) => (SHARD_PIDL.0, item.as_ptr().cast()),
-                None => (SHARD_PATHW.0, file.as_ptr().cast()),
-            };
-            // SAFETY: file is a NUL-terminated wide path, and the item an ID list, that live past
-            // the call.
-            unsafe { SHAddToRecentDocs(kind as u32, Some(what)) };
-        }
-        // Freed before COM goes.
-        drop(item);
-        if com.is_ok() {
-            // SAFETY: pairs with the successful CoInitializeEx above.
-            unsafe { CoUninitialize() };
-        }
-        result.map_err(|e| {
-            log::warn!("could not open {}: {e:?}", path.display());
-            // Access denied usually means antivirus or policy blocks launching other programs.
-            if e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
-                ShellError::OpenBlocked(e.into())
-            } else {
-                ShellError::Os(e.into())
-            }
-        })
+        self.shell_open(path, sort, false).map(|_| ())
+    }
+
+    fn open_tracked(&self, path: &Path) -> Result<Option<OwnedHandle>, ShellError> {
+        self.shell_open(path, None, true)
     }
 
     fn open_many(
@@ -2044,6 +2096,27 @@ impl Shell for WinShell {
         )?)
     }
 
+    fn bitlocker_locked(&self, path: &Path) -> bool {
+        iris_platform::windows::bitlocker::locked(path)
+    }
+
+    fn bitlocker_authorize(
+        &self,
+        path: &Path,
+    ) -> Result<Option<crate::shell::BitLockerSession<'_>>, ShellError> {
+        let Some(mut session) = iris_platform::windows::bitlocker::UnlockSession::authorize(path)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(
+            move |password| Ok(session.submit(password)?),
+        )))
+    }
+
+    fn bitlocker_unlock(&self, path: &Path, owner: Option<WindowRef>) -> Result<bool, ShellError> {
+        Ok(iris_platform::windows::bitlocker::unlock(path, owner)?)
+    }
+
     fn hand_drive_to_explorer(&self, root: &Path) {
         crate::platform::windows::takeover::hand_drive_to_explorer(root);
     }
@@ -2130,12 +2203,14 @@ impl Shell for WinShell {
         crate::platform::windows::cloud::verify(dir, plain)
     }
 
-    fn cloud_pending_items(
+    fn cloud_visible_items(
         &self,
         dir: &Path,
-        items: &[(std::sync::Arc<str>, bool)],
-    ) -> Vec<std::sync::Arc<str>> {
-        crate::platform::windows::cloud::pending_items(dir, items)
+        items: &[crate::shell::CloudItem],
+        native: bool,
+        google: bool,
+    ) -> crate::shell::CloudItems {
+        crate::platform::windows::cloud::visible_items(dir, items, native, google)
     }
 
     fn folder_visit(&self, slot: u64, visit: Option<crate::shell::FolderVisit>) {
@@ -3231,6 +3306,7 @@ fn read_network_shortcuts(
             path: target,
             kind: PlaceKind::Drive {
                 remote: true,
+                locked: false,
                 space: None,
             },
         });
@@ -3341,6 +3417,7 @@ mod network_shortcut_tests {
             places[0].kind,
             PlaceKind::Drive {
                 remote: true,
+                locked: false,
                 space: None,
             }
         );
@@ -3350,6 +3427,7 @@ mod network_shortcut_tests {
             places[1].kind,
             PlaceKind::Drive {
                 remote: true,
+                locked: false,
                 space: None,
             }
         );

@@ -45,6 +45,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
             path: PathBuf::from(r"C:\"),
             kind: PlaceKind::Drive {
                 remote: false,
+                locked: false,
                 space: None,
             },
         },
@@ -53,6 +54,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
             path: PathBuf::from(DRIVE),
             kind: PlaceKind::Drive {
                 remote: true,
+                locked: false,
                 space: None,
             },
         },
@@ -434,6 +436,7 @@ fn a_disc_menu_has_no_format_or_disk_cleanup(cx: &mut TestAppContext) {
         path: PathBuf::from(r"E:\"),
         kind: PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });

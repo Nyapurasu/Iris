@@ -1,14 +1,15 @@
 //! Favorite folders, their groups and the Recycle Bin in the sidebar.
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity,
-    Focusable as _, MouseButton, MouseDownEvent, Pixels, SharedString, Subscription, Window,
-    anchored, canvas, deferred, div, point, prelude::*, svg,
+    Focusable as _, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Subscription,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -34,6 +35,212 @@ const HOVER_GROUPS: u8 = 1;
 const HOVER_BRIDGE: u8 = 2;
 const HOVER_MENU: u8 = 4;
 const HOVER_SUBMENU: u8 = 8;
+const MIN_FAVORITES: usize = 6;
+const FAVORITE_FOLD: Duration = Duration::from_millis(165);
+
+pub(in crate::workspace) fn favorite_row_height() -> Pixels {
+    (theme::h_row_side() - theme::s_4()).max(theme::h_ctl_xs())
+}
+
+/// Reuses the places scroller's measured row bounds, so sections such as an expanded folder tree
+/// and the Shelf get their actual space before extra favorites are shown.
+#[derive(Default)]
+pub(in crate::workspace) struct FavoriteFit {
+    limit: Rc<Cell<Option<usize>>>,
+    rows: RefCell<FavoriteRows>,
+}
+
+#[derive(Default)]
+struct FavoriteRows {
+    total: usize,
+    shown: usize,
+    moving: Option<(Instant, Vec<f32>)>,
+}
+
+impl FavoriteRows {
+    fn at(&self, now: Instant) -> Vec<f32> {
+        let Some((started, from)) = self.moving.as_ref() else {
+            return Vec::new();
+        };
+        let t = crate::motion::progress(now.saturating_duration_since(*started), FAVORITE_FOLD);
+        if t >= 1. {
+            return Vec::new();
+        }
+        let t = crate::motion::ease_out_soft(t);
+        from.iter()
+            .enumerate()
+            .map(|(ix, from)| {
+                let to = f32::from(u8::from(ix < self.shown));
+                from + (to - from) * t
+            })
+            .collect()
+    }
+}
+
+pub(in crate::workspace) struct FavoriteLayout {
+    pub(in crate::workspace) shown: usize,
+    amounts: Vec<f32>,
+}
+
+impl FavoriteLayout {
+    pub(in crate::workspace) fn len(&self) -> usize {
+        self.shown.max(self.amounts.len())
+    }
+
+    pub(in crate::workspace) fn amount(&self, ix: usize) -> f32 {
+        self.amounts
+            .get(ix)
+            .copied()
+            .unwrap_or_else(|| f32::from(u8::from(ix < self.shown)))
+    }
+}
+
+/// The outgoing rows keep their room while they fold. Their contents slide upward and fade.
+pub(in crate::workspace) fn folding_favorite(
+    row: AnyElement,
+    height: Pixels,
+    gap: Pixels,
+    amount: f32,
+) -> AnyElement {
+    if amount >= 1. {
+        return row;
+    }
+    div()
+        .debug_selector(|| "favorite-folding".into())
+        .relative()
+        .flex_none()
+        .h(height * amount)
+        .mb(-gap * (1. - amount))
+        .overflow_hidden()
+        .opacity(amount)
+        .child(
+            div()
+                .relative()
+                .top(-theme::s_6() * (1. - amount))
+                .child(row),
+        )
+        .into_any_element()
+}
+
+impl FavoriteFit {
+    pub(in crate::workspace) fn shown(&self, total: usize) -> usize {
+        self.limit.get().unwrap_or(MIN_FAVORITES).min(total)
+    }
+
+    pub(in crate::workspace) fn layout(
+        &self,
+        shown: usize,
+        total: usize,
+        sidebar: &Sidebar,
+        cx: &Context<Sidebar>,
+    ) -> FavoriteLayout {
+        let mut state = self.rows.borrow_mut();
+        let now = cx.background_executor().now();
+        if !crate::motion::enabled() || state.total != total || cx.has_active_drag() {
+            *state = FavoriteRows {
+                total,
+                shown,
+                moving: None,
+            };
+        } else if state.shown != shown {
+            // If the window changes direction while resizing, reverse from the current height.
+            let mut from = state.at(now);
+            if from.is_empty() {
+                from.resize(state.shown, 1.);
+            }
+            from.resize(from.len().max(shown), 0.);
+            state.shown = shown;
+            state.moving = Some((now, from));
+        }
+        let amounts = state.at(now);
+        if amounts.is_empty() {
+            state.moving = None;
+        } else {
+            sidebar.frame_wanted.set(true);
+        }
+        FavoriteLayout { shown, amounts }
+    }
+
+    pub(in crate::workspace) fn measure(
+        &self,
+        scroll: &ScrollHandle,
+        counts: (usize, usize),
+        item_count: usize,
+        step: Pixels,
+        more_row: bool,
+        cx: &Context<Sidebar>,
+    ) -> Option<AnyElement> {
+        let (total, shown) = counts;
+        // During the transition parts of rows are still in the layout. Measure the settled sizes.
+        if total <= MIN_FAVORITES || shown == 0 || self.rows.borrow().moving.is_some() {
+            return None;
+        }
+        let last = item_count.checked_sub(1)?;
+        let limit = Rc::clone(&self.limit);
+        let scroll = scroll.clone();
+        let sidebar = cx.entity().downgrade();
+        Some(
+            canvas(
+                move |bounds, window, _| {
+                    let Some(first) = scroll.bounds_for_item(0) else {
+                        return;
+                    };
+                    let Some(last) = scroll.bounds_for_item(last) else {
+                        return;
+                    };
+                    let used = last.bottom() - first.top();
+                    let rendered = shown + usize::from(more_row && shown < total);
+                    let reserved = used - step * rendered as f32;
+                    let slots = ((bounds.size.height - reserved + px(0.5)) / step).floor() as usize;
+                    let next = fit_favorites(total, slots, more_row);
+                    if next != limit.get().unwrap_or(MIN_FAVORITES).min(total) {
+                        limit.set(Some(next));
+                        window.on_next_frame(move |_, cx| {
+                            let _ = sidebar.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+}
+
+fn fit_favorites(total: usize, slots: usize, more_row: bool) -> usize {
+    if slots >= total {
+        total
+    } else {
+        slots
+            .saturating_sub(usize::from(more_row))
+            .max(MIN_FAVORITES)
+            .min(total)
+    }
+}
+
+fn favorite_glyph(path: &Path, icon: Icon) -> AnyElement {
+    if let Some(rgb) = crate::prefs::favorite_color(path) {
+        crate::explorer::colored_folder_icon(rgb, theme::icon())
+    } else {
+        crate::assets::tinted(icon, theme::icon(), theme::text_muted())
+    }
+}
+
+fn favorite_ghost(path: &Path, label: String, icon: Icon) -> AnyElement {
+    div()
+        .h(favorite_row_height())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(theme::s_4())
+        .pl(theme::s_4() + theme::s_20() + theme::s_4())
+        .pr(theme::s_8())
+        .child(favorite_glyph(path, icon))
+        .child(div().min_w_0().truncate().child(label))
+        .into_any_element()
+}
 
 impl Sidebar {
     /// Pinned list row: draggable, flashes when just added. A folder or tab dragged over its top or
@@ -72,7 +279,7 @@ impl Sidebar {
                 // Where it lands, drawn like the block that showed the list takes it.
                 // A row's height with its border, so the rows under it don't move when it opens.
                 d.debug_selector(|| "pin-row-gap".to_owned())
-                    .h(theme::h_row_side())
+                    .h(favorite_row_height())
                     .overflow_hidden()
                     .mx(theme::s_4())
                     .border_1()
@@ -119,7 +326,7 @@ impl Sidebar {
     }
 
     /// The places of the window's active pane, which the favorites are named and drawn from.
-    pub(super) fn places<'a>(&self, cx: &'a App) -> &'a [Place] {
+    pub(in crate::workspace) fn places<'a>(&self, cx: &'a App) -> &'a [Place] {
         self.props
             .view
             .as_ref()
@@ -136,30 +343,22 @@ impl Sidebar {
     }
 
     /// Favorites use the standard folder row as a link to open the folder.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep pinned items with their section layout and drag interactions."
-    )]
     pub(super) fn render_pins(
         &self,
         current: Option<&Path>,
         cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, Option<usize>) {
+    ) -> (Vec<AnyElement>, Option<usize>, (usize, usize)) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let recycle_pinned = settings.recycle_pinned;
         let home_hidden = self.section_hidden_live(SidebarSection::Home, cx);
         let collapsed = settings.is_collapsed(SidebarSection::Favorites);
         let list_hidden = self.section_hidden_live(SidebarSection::Favorites, cx);
         let has_groups = !settings.favorite_groups.is_empty();
+        let places = self.places(cx);
         let favorites = if list_hidden {
             Vec::new()
         } else {
-            let places = self.places(cx);
-            settings
-                .favorite_rows(places)
-                .into_iter()
-                .map(|path| favorite_entry(settings, places, path))
-                .collect()
+            settings.favorite_rows(places)
         };
         let heading = !list_hidden
             && (self.props.edit_sections.is_some()
@@ -168,13 +367,32 @@ impl Sidebar {
                 || recycle_pinned);
         let folded = heading && collapsed;
         let count = favorites.len();
-        self.fav_here.set(
-            !folded && current.is_some_and(|here| favorites.iter().any(|(path, ..)| path == here)),
-        );
+        let shown = if folded {
+            0
+        } else {
+            self.favorite_fit.shown(count)
+        };
+        let layout = self.favorite_fit.layout(shown, count, self, cx);
+        self.fav_here
+            .set(current.is_some_and(|here| favorites.iter().take(shown).any(|path| path == here)));
+        let favorites: Vec<_> = favorites
+            .into_iter()
+            .take(layout.len())
+            .map(|path| favorite_entry(settings, places, path))
+            .collect();
         let mut pinned_rows = Vec::new();
         let mut pinned_keys = Vec::new();
-        if !folded {
-            for (ix, (path, label, icon)) in favorites.into_iter().enumerate() {
+        for (ix, (path, label, icon)) in favorites.into_iter().enumerate() {
+            let amount = layout.amount(ix);
+            if ix >= shown {
+                pinned_rows.push(folding_favorite(
+                    favorite_ghost(&path, label, icon),
+                    favorite_row_height(),
+                    theme::s_2(),
+                    amount,
+                ));
+                pinned_keys.push(PlaceRow::Pinned(path, 0));
+            } else {
                 let row_at = pinned_rows.len();
                 self.render_tree(
                     &path,
@@ -189,7 +407,11 @@ impl Sidebar {
                     cx,
                 );
                 let row = pinned_rows.remove(row_at);
-                pinned_rows.insert(row_at, self.pin_list_row(ix, &path, label, icon, row, cx));
+                let row = self.pin_list_row(ix, &path, label, icon, row, cx);
+                pinned_rows.insert(
+                    row_at,
+                    folding_favorite(row, favorite_row_height(), theme::s_2(), amount),
+                );
                 pinned_keys.extend(
                     (0..pinned_rows.len() - row_at).map(|n| PlaceRow::Pinned(path.clone(), n)),
                 );
@@ -238,7 +460,11 @@ impl Sidebar {
             out.push(
                 self.section_header(
                     SidebarSection::Favorites, collapsed,
-                    if has_groups && !folded { vec![self.render_favorites_groups(cx)] } else { Vec::new() },
+                     if (has_groups || shown < count) && !folded {
+                         vec![self.render_favorites_groups(shown < count, false, cx)]
+                     } else {
+                         Vec::new()
+                     },
                     cx,
                 )
                     // A folder or tab goes first in the list; with the list collapsed, or no
@@ -264,9 +490,6 @@ impl Sidebar {
                     .into_any_element(),
             );
         }
-        if folded {
-            return (out, None);
-        }
         let start = out.len();
         // A parent for each pinned row, so a folder pinned and also shown under This PC doesn't
         // repeat an element id (the screen reader tree needs them unique). Each row stays its own
@@ -288,7 +511,7 @@ impl Sidebar {
                     )
                 }),
         );
-        (out, Some(start))
+        (out, (!folded).then_some(start), (count, shown))
     }
 
     /// Physical size a favorite's custom icon, drawn `size` wide, is asked for at: by the
@@ -333,6 +556,9 @@ impl Sidebar {
         size: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<Arc<gpui::RenderImage>> {
+        if icon == Icon::Lock {
+            return None;
+        }
         let media = self.props.view.as_ref()?.read(cx).media.clone();
         let key = crate::media::MediaKey::windows_place(
             path,
@@ -479,7 +705,7 @@ impl Sidebar {
         }
     }
 
-    fn close_more_favorites(
+    pub(super) fn close_more_favorites(
         &mut self,
         close_locations: bool,
         animate: bool,
@@ -510,10 +736,20 @@ impl Sidebar {
     }
 
     /// Opens the favorite groups from the section heading.
-    fn render_favorites_groups(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workspace) fn render_favorites_groups(
+        &self,
+        overflow: bool,
+        rail: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = self.more_favorites.is_open();
         let anchor = Rc::clone(&self.more_favorites.anchor);
-        let label = t!("sidebar.favorite_groups").into_owned();
+        let label = if overflow {
+            t!("sidebar.favorites_more")
+        } else {
+            t!("sidebar.favorite_groups")
+        }
+        .into_owned();
         div()
             .id("favorites-groups")
             .debug_selector(|| "favorites-groups".to_owned())
@@ -521,6 +757,9 @@ impl Sidebar {
             .aria_expanded(active)
             .relative()
             .size(theme::h_ctl_xs().min(theme::h_row_side()))
+            .when(rail, |d| {
+                d.w(theme::h_ctl()).h(favorite_row_height()).flex_none()
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -556,11 +795,18 @@ impl Sidebar {
                 .absolute()
                 .inset_0(),
             )
-            .on_hover(cx.listener(|this, &hovered, window, cx| {
+            .on_hover(cx.listener(move |this, &hovered, window, cx| {
+                if hovered {
+                    this.more_favorites.rail = rail;
+                    if rail {
+                        this.peek.bump();
+                    }
+                }
                 this.set_more_hover(HOVER_GROUPS, hovered, window, cx);
             }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
+                this.more_favorites.rail = rail;
                 this.more_favorites.close_task = None;
                 if this.more_favorites.is_pinned() {
                     this.close_more_favorites(false, true, cx);
@@ -579,12 +825,65 @@ impl Sidebar {
     fn build_more_menu_panel(
         &self,
         settings: &crate::settings::Settings,
+        places: &[Place],
         active_group: Option<&crate::settings::FavoriteGroup>,
         max_list_h: Pixels,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         let groups = &settings.favorite_groups;
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let fit = if self.more_favorites.rail {
+            &self.rail_favorite_fit
+        } else {
+            &self.favorite_fit
+        };
+        let favorites = settings.favorite_rows(places);
+        let shown = fit.shown(favorites.len());
+        // As rows gain space in the sidebar, let them give up the same fraction of their space
+        // in an open menu. Leaving rows use the same face without interactive targets.
+        let amounts = {
+            let state = fit.rows.borrow();
+            if self.more_favorites.is_open()
+                && state.shown == shown
+                && state.total == favorites.len()
+            {
+                state.at(cx.background_executor().now())
+            } else {
+                Vec::new()
+            }
+        };
+        let first = amounts
+            .iter()
+            .position(|&amount| amount < 1.)
+            .unwrap_or(shown)
+            .min(shown);
+        let mut rows: Vec<AnyElement> = favorites
+            .into_iter()
+            .enumerate()
+            .skip(first)
+            .filter_map(|(ix, path)| {
+                let amount = 1. - amounts.get(ix).copied().unwrap_or(0.);
+                if amount <= 0. {
+                    return None;
+                }
+                let (path, label, icon) = favorite_entry(settings, places, path);
+                let row = if ix >= shown {
+                    self.render_more_folder_row(("fav-more-item", ix), path, label, icon, cx)
+                } else {
+                    more_folder_face(&path, label, icon).into_any_element()
+                };
+                Some(folding_favorite(row, theme::h_row_side(), px(0.), amount))
+            })
+            .collect();
+        if !rows.is_empty() && !groups.is_empty() {
+            rows.push(
+                div()
+                    .h(px(1.))
+                    .my(theme::s_4())
+                    .mx(theme::s_8())
+                    .bg(theme::line())
+                    .into_any_element(),
+            );
+        }
         for (ix, group) in groups.iter().enumerate() {
             let active = active_group.is_some_and(|g| g.name == group.name);
             rows.push(Self::render_more_group_row(
@@ -596,18 +895,10 @@ impl Sidebar {
             ));
         }
         if rows.is_empty() {
-            rows.push(
-                div()
-                    .px(theme::s_12())
-                    .py(theme::s_8())
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_subtle())
-                    .child(t!("sidebar.favorites_more_empty").into_owned())
-                    .into_any_element(),
-            );
+            return None;
         }
         let menu_bounds = Rc::clone(&self.more_favorites.menu_bounds);
-        div()
+        let card = div()
             .id("favorites-more-menu")
             .debug_selector(|| "favorites-more-menu".to_owned())
             .relative()
@@ -645,10 +936,11 @@ impl Sidebar {
                         self.more_favorites.menu_scroll.clone(),
                         Rc::clone(&self.more_favorites.menu_bar),
                     )),
-            )
+            );
+        Some(card)
     }
 
-    /// Favorite groups anchored to the button in the heading.
+    /// Overflow favorites and groups, anchored to the button in the heading or rail.
     pub(super) fn render_favorites_more_menu(
         &self,
         window: &Window,
@@ -679,7 +971,18 @@ impl Sidebar {
                     .and_then(|name| settings.favorite_groups.iter().find(|g| g.name == name))
             })
             .flatten();
-        let main_card = self.build_more_menu_panel(&settings, active_group, max_list_h, cx);
+        let Some(main_card) =
+            self.build_more_menu_panel(&settings, &places, active_group, max_list_h, cx)
+        else {
+            if self.more_favorites.is_open() {
+                let sidebar = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ =
+                        sidebar.update(cx, |this, cx| this.close_more_favorites(false, false, cx));
+                });
+            }
+            return None;
+        };
         // Zero-gap hover bridge: starts right at `anchor.right()` with `pl(s_6())` inside the hit box.
         let pos = point(anchor.right(), anchor.top());
         let shell = if let Some((_, leave_id)) = leaving {
@@ -884,32 +1187,17 @@ impl Sidebar {
         icon: Icon,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let folder_icon = if let Some(rgb) = crate::prefs::favorite_color(&path) {
-            crate::explorer::colored_folder_icon(rgb, theme::icon())
-        } else {
-            crate::assets::tinted(icon, theme::icon(), theme::text_muted())
-        };
+        let face = more_folder_face(&path, label, icon);
         let open = path.clone();
         let tab_path = path.clone();
         let menu_path = path;
         let ws_open = self.workspace.clone();
         let ws_mid = self.workspace.clone();
         let ws_menu = self.workspace.clone();
-        div()
-            .id(id)
-            .h(theme::h_row_side())
-            .mx(theme::s_4())
-            .px(theme::s_8())
-            .flex()
-            .items_center()
-            .gap(theme::s_8())
-            .rounded(theme::r_8())
+        face.id(id)
+            .debug_selector(move || format!("{}-{}", id.0, id.1))
             .cursor_pointer()
-            .text_size(theme::fs_13())
-            .text_color(theme::text())
             .hover(|s| s.bg(theme::wash()))
-            .child(folder_icon)
-            .child(div().flex_1().min_w_0().truncate().child(label))
             .on_hover(cx.listener(move |this, &hovered, _, cx| {
                 if hovered && id.0 == "fav-more-item" && this.more_favorites.group.is_some() {
                     this.more_favorites.group = None;
@@ -943,6 +1231,21 @@ impl Sidebar {
             )
             .into_any_element()
     }
+}
+
+fn more_folder_face(path: &Path, label: String, icon: Icon) -> gpui::Div {
+    div()
+        .h(theme::h_row_side())
+        .mx(theme::s_4())
+        .px(theme::s_8())
+        .flex()
+        .items_center()
+        .gap(theme::s_8())
+        .rounded(theme::r_8())
+        .text_size(theme::fs_13())
+        .text_color(theme::text())
+        .child(favorite_glyph(path, icon))
+        .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
 /// What a favorite on the tiles is called without a name of its own: the place's name (a mapped
@@ -998,7 +1301,7 @@ pub(in crate::workspace) fn favorite_groups_resolved(
         .collect()
 }
 
-fn favorite_entry(
+pub(in crate::workspace) fn favorite_entry(
     settings: &crate::settings::Settings,
     places: &[Place],
     path: PathBuf,

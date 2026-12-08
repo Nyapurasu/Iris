@@ -617,17 +617,14 @@ fn recent_commands_are_kept_newest_first_and_bounded() {
 }
 
 #[gpui::test]
-fn ctrl_n_opens_a_new_window_on_the_folder_and_without_one_on_a_page(cx: &mut TestAppContext) {
+fn ctrl_n_opens_a_new_window_at_the_start_location(cx: &mut TestAppContext) {
     let (ws, cx) = start(cx);
     // Nothing left over from other tests on this thread.
     crate::instance::take_new_windows();
 
     cx.simulate_keystrokes("ctrl-n");
     cx.run_until_parked();
-    assert_eq!(
-        crate::instance::take_new_windows(),
-        [Some(PathBuf::from(r"C:\a\sub"))]
-    );
+    assert_eq!(crate::instance::take_new_windows(), [None]);
     // A new window is not a new tab.
     assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 1);
 
@@ -642,10 +639,7 @@ fn ctrl_n_opens_a_new_window_on_the_folder_and_without_one_on_a_page(cx: &mut Te
     );
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(
-        crate::instance::take_new_windows(),
-        [Some(PathBuf::from(r"C:\a\sub"))]
-    );
+    assert_eq!(crate::instance::take_new_windows(), [None]);
 
     // On a page there is no folder: the new window starts where new windows do.
     cx.dispatch_action(crate::workspace::OpenSettings);

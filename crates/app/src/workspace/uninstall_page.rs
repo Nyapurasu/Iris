@@ -10,7 +10,6 @@ use rust_i18n::t;
 use super::settings_panel::{SettingsPanel, card};
 use crate::assets::Icon;
 use crate::components::{Button, ButtonVariant, Dialog, DialogButtons, DialogWidth, error_line};
-use crate::motion::Leaving;
 use crate::theme;
 use crate::uninstall::{self, Step};
 
@@ -56,7 +55,7 @@ impl SettingsPanel {
     pub(super) fn ask_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.uninstall = Some(UninstallAsk {
+        self.uninstall.show(UninstallAsk {
             keep_settings: false,
             service: None,
             error: None,
@@ -87,11 +86,13 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ask) = self.uninstall.take() {
-            window.focus(&self.focus, cx);
-            Leaving::start(self, ask, |this| &mut this.uninstall_closing, cx);
-            cx.notify();
-        }
+        let focus = self.focus.clone();
+        crate::components::DialogSlot::dismiss(
+            self,
+            |this| &mut this.uninstall,
+            Some((&focus, window)),
+            cx,
+        );
     }
 
     fn toggle_keep_settings(&mut self, cx: &mut Context<Self>) {
@@ -125,11 +126,12 @@ impl SettingsPanel {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let (ask, leaving) = match (&self.uninstall, &self.uninstall_closing) {
-            (Some(ask), _) => (ask, None),
-            (None, Some(ghost)) => (&ghost.value, Some(ghost.id("uninstall-leave"))),
-            (None, None) => return None,
-        };
+        self.uninstall
+            .render(|ask, _| Self::uninstall_dialog(ask, cx))
+            .map(IntoElement::into_any_element)
+    }
+
+    fn uninstall_dialog(ask: &UninstallAsk, cx: &mut Context<Self>) -> Option<Dialog> {
         let machine = uninstall::Machine::detect(ask.service == Some(true))?;
         let steps = uninstall::plan(&machine, ask.keep_settings);
         let items = steps
@@ -168,7 +170,6 @@ impl SettingsPanel {
         .alert(true)
         .width(DialogWidth::Form)
         .message(t!("uninstall.intro").into_owned())
-        .leaving(leaving)
         .key_context(CONTEXT)
         .focus_scope(&ask.focus)
         .on_action(cx.listener(Self::cancel_uninstall))
@@ -219,6 +220,6 @@ impl SettingsPanel {
             )
             .danger(true),
         );
-        Some(dialog.into_any_element())
+        Some(dialog)
     }
 }

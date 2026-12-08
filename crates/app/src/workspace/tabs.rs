@@ -47,6 +47,35 @@ const fn index_after_move(ix: usize, from: usize, to: usize) -> usize {
 }
 
 impl Workspace {
+    /// A known locked drive waits in the originating pane, keeping its page and tabs intact.
+    pub(super) fn unlock_before_open(
+        &mut self,
+        path: &Path,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pane = self.active_view().clone();
+        if pane.read(cx).locked_drive_label(path).is_none() {
+            return false;
+        }
+        let workspace = cx.weak_entity();
+        let source = pane.downgrade();
+        let resume = Box::new(move |window: &mut Window, cx: &mut App| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                if source
+                    .upgrade()
+                    .is_some_and(|source| source == *workspace.active_view())
+                {
+                    open(workspace, window, cx);
+                }
+            });
+        });
+        pane.update(cx, |view, cx| {
+            view.intercept_bitlocker(path.to_path_buf(), resume, cx)
+        });
+        true
+    }
+
     /// Inserts a new tab at `at`. Background tabs do not take focus.
     pub(crate) fn open_tab(
         &mut self,
@@ -60,11 +89,49 @@ impl Workspace {
         self.tab_lifecycle.opened(self.tabs[at].id, cx);
     }
 
+    pub(super) fn open_file_search_tab(
+        &mut self,
+        path: PathBuf,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(path, self.active + 1, true, window, cx);
+        self.active_view().clone().update(cx, |view, cx| {
+            if query.is_empty() {
+                view.focus_address_search(window, cx);
+            } else {
+                view.submit_file_query(query, false, cx);
+            }
+        });
+    }
+
     /// "Open in new tab" and the like: with one tab per folder (a setting, on by default), a tab
     /// already showing `path` comes forward instead of a second one opening. Asked for in the
     /// background (middle click), that tab stays where it is: a run of middle clicks isn't
     /// interrupted. Duplicate tab and New tab here always open one ([`Self::open_tab`]).
     pub(crate) fn open_folder_tab(
+        &mut self,
+        path: PathBuf,
+        at: usize,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = path.clone();
+        if self.unlock_before_open(
+            &path,
+            move |this, window, cx| {
+                this.open_folder_tab_ready(target, at, activate, window, cx);
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.open_folder_tab_ready(path, at, activate, window, cx);
+    }
+
+    fn open_folder_tab_ready(
         &mut self,
         path: PathBuf,
         at: usize,
@@ -100,9 +167,33 @@ impl Workspace {
         let Some(opener_id) = self.tabs.get(opener).map(|t| t.id) else {
             return;
         };
+        let target = path.clone();
+        if self.unlock_before_open(
+            &path,
+            move |this, window, cx| {
+                if let Some(opener) = this.tabs.iter().position(|tab| tab.id == opener_id) {
+                    this.open_child_tab_ready(opener, opener_id, target, activate, window, cx);
+                }
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.open_child_tab_ready(opener, opener_id, path, activate, window, cx);
+    }
+
+    fn open_child_tab_ready(
+        &mut self,
+        opener: usize,
+        opener_id: u64,
+        path: PathBuf,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let at = self.child_slot(opener, opener_id);
         let before = self.tabs.len();
-        self.open_folder_tab(path, at, activate, window, cx);
+        self.open_folder_tab_ready(path, at, activate, window, cx);
         if self.tabs.len() > before {
             self.opener_run = if activate {
                 None
@@ -665,20 +756,9 @@ impl Workspace {
         self.open_tab(path, at, true, window, cx);
     }
 
-    /// Ctrl+N: opens another window on this tab's folder. On a page (Home, Settings...) there is
-    /// no folder to show, so the new window starts where any new window does.
-    pub(super) fn new_window(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
-        crate::instance::open_new_window(self.new_window_folder(cx));
-    }
-
-    fn new_window_folder(&self, cx: &App) -> Option<PathBuf> {
-        if self.page_shown() {
-            return None;
-        }
-        self.active_view()
-            .read(cx)
-            .display_path()
-            .map(Path::to_path_buf)
+    /// Ctrl+N follows the configured start location, just like a launch without a folder.
+    pub(super) fn new_window(&mut self, _: &NewWindow, _: &mut Window, _: &mut Context<Self>) {
+        crate::instance::open_new_window(None);
     }
 
     pub(super) fn current_dir(&self, cx: &App) -> PathBuf {
@@ -769,6 +849,7 @@ impl Workspace {
                 pane.view.update(cx, |e, cx| e.set_compare(None, cx));
             }
         }
+        self.pages.close_owned_by(closed.view.entity_id());
         drop(closed);
         self.active = tab_ix;
         self.focus_active(window, cx);
@@ -809,6 +890,25 @@ impl Workspace {
     }
 
     pub(super) fn navigate_active(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = path.clone();
+        if self.unlock_before_open(
+            &path,
+            move |this, window, cx| {
+                this.navigate_active_ready(target, window, cx);
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.navigate_active_ready(path, window, cx);
+    }
+
+    fn navigate_active_ready(
         &mut self,
         path: PathBuf,
         window: &mut Window,

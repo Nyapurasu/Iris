@@ -96,7 +96,7 @@ impl Properties {
             .border_color(theme::line())
             .when(picture, |d| d.shadow(theme::elev_1()))
             .child(inner);
-        let editable = single.is_some_and(|r| !is_drive_root(&r.path));
+        let editable = self.recycled.is_none() && single.is_some_and(|r| !is_drive_root(&r.path));
         let title: AnyElement = if editable {
             div()
                 .id("props-name")
@@ -128,6 +128,7 @@ impl Properties {
         } else {
             let text = match (single, loaded.and_then(|l| l.drive.as_ref())) {
                 (_, Some(d)) if !d.label.is_empty() => format!("{} ({})", d.label, self.name),
+                _ if self.recycled.is_some() => self.name.clone(),
                 (Some(_), _) => self.name.clone(),
                 _ => tn!("props.items", self.targets.len()).into_owned(),
             };
@@ -191,6 +192,9 @@ impl Properties {
 
     /// Open, Copy path, ... for what is shown.
     fn actions(&self, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+        if self.recycled.is_some() {
+            return None;
+        }
         self.loaded.as_ref()?;
         let single = self.single();
         let mut row = div().flex().flex_wrap().gap(theme::s_8());
@@ -269,7 +273,7 @@ impl Properties {
     }
 
     fn title_bar(&self, window: &Window) -> AnyElement {
-        let title = window_title(&self.targets);
+        let title = window_title(&self.targets, self.recycled.as_ref());
         div()
             .flex_none()
             .h(px(EST_TITLE))
@@ -329,13 +333,16 @@ impl Properties {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(button(
-                        "props-native",
-                        t!("props.windows_properties"),
-                        cx.listener(|this, _: &ClickEvent, window, _| {
-                            this.windows_properties(window);
-                        }),
-                    ))
+                    .when(self.recycled.is_some(), |d| d.justify_end())
+                    .when(self.recycled.is_none(), |d| {
+                        d.child(button(
+                            "props-native",
+                            t!("props.windows_properties"),
+                            cx.listener(|this, _: &ClickEvent, window, _| {
+                                this.windows_properties(window);
+                            }),
+                        ))
+                    })
                     .child(button(
                         "props-close",
                         t!("props.close"),
@@ -358,7 +365,7 @@ impl Render for Properties {
         crate::redraw::drawing(cx.entity_id());
         // Screen readers (and the taskbar) name the window by its title: it follows a rename, as
         // the title bar drawn below does.
-        let title = window_title(&self.targets);
+        let title = window_title(&self.targets, self.recycled.as_ref());
         if title != self.shown_title {
             window.set_window_title(&title);
             self.shown_title = title;
@@ -448,7 +455,7 @@ impl Render for Properties {
             .id("properties")
             // The window's keys are here from the start: a screen reader is told it is in the
             // Properties of the item, not just in a window with nothing focused (#795).
-            .a11y_lazy(gpui::Role::Dialog, || window_title(&self.targets))
+            .a11y_lazy(gpui::Role::Dialog, || window_title(&self.targets, self.recycled.as_ref()))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close))

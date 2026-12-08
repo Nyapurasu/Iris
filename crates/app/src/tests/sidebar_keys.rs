@@ -27,6 +27,7 @@ fn drive(letter: char) -> Place {
         path: PathBuf::from(format!(r"{letter}:\")),
         kind: PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     }

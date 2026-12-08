@@ -96,7 +96,8 @@ impl Tree {
 impl Explorer {
     /// The Details view shows the tree right now (chevrons on folders, nested rows).
     pub(crate) fn tree_active(&self) -> bool {
-        self.tree.enabled
+        self.archive_location.is_none()
+            && self.tree.enabled
             && self.view_mode == ViewMode::Details
             && !self.search.mode
             && !self.is_filtering()
@@ -422,6 +423,9 @@ impl Explorer {
 
     /// Turns the setting on or off for every tab.
     pub(super) fn toggle_tree(&mut self, _: &ToggleTree, _: &mut Window, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            return;
+        }
         let on = !self.tree.enabled;
         SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.details_tree = on, cx));
     }

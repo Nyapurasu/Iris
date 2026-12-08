@@ -261,6 +261,18 @@ impl Explorer {
         hits + usize::from(self.similar_row().is_some())
     }
 
+    /// The file hit displayed at a visual row. Section controls have no file.
+    pub(super) fn search_hit_at_row(&self, row: usize, similar: Option<usize>) -> Option<usize> {
+        if self.search.parts.active {
+            match self.search.parts.part_row(row) {
+                Some(super::search_parts::PartRow::Hit(ix)) => Some(ix),
+                _ => None,
+            }
+        } else {
+            hit_at_row(row, similar)
+        }
+    }
+
     /// List row of hit `ix` (for scrolling to it).
     pub(crate) fn search_row_of(&self, ix: usize) -> usize {
         if self.search.parts.active {

@@ -634,11 +634,24 @@ impl Canvas {
 /// Count badge: white text on a `color` pill. GDI draws the text on an opaque fill and
 /// the rounded ends are computed here, since GDI doesn't write alpha.
 fn badge_pixels(count: usize, color: [u8; 3]) -> Option<Thumbnail> {
-    let text: Vec<u16> = if count > 9999 {
-        "9999+".encode_utf16().collect()
+    let text = if count > 9999 {
+        "9999+".to_owned()
     } else {
-        count.to_string().encode_utf16().collect()
+        count.to_string()
     };
+    label_pixels(&text, color)
+}
+
+/// A small action label that travels with the native drag image.
+pub fn action_label(text: &str, color: [u8; 3]) -> Option<DragImage> {
+    let label = label_pixels(text, color)?;
+    let mut canvas = Canvas::around(&label, false);
+    canvas.draw(&label, 0, 0);
+    Some(canvas.finish())
+}
+
+fn label_pixels(text: &str, color: [u8; 3]) -> Option<Thumbnail> {
+    let text: Vec<u16> = text.encode_utf16().take(150).collect();
     let fill =
         COLORREF(u32::from(color[0]) | (u32::from(color[1]) << 8) | (u32::from(color[2]) << 16));
     // The memory DC, DIB, font and brush are created and freed here.

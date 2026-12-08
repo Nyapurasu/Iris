@@ -35,6 +35,10 @@ fn sort_entries(
 impl Explorer {
     /// The user picked a sort (column header): show it and remember it for this folder.
     pub(crate) fn set_sort(&mut self, sort: SortSpec, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            cx.emit(crate::workspace::archive_page::ListAction::Sort(sort));
+            return;
+        }
         self.apply_sort(sort, cx);
         self.remember_folder_view(cx);
     }
@@ -199,6 +203,9 @@ impl Explorer {
 
     /// The displayed list: filter results when there's a query, otherwise the whole folder.
     pub(crate) fn view(&self) -> Option<Arc<Vec<Entry>>> {
+        if let Some(location) = &self.archive_location {
+            return Some(location.entries.clone());
+        }
         let model = self.model.as_ref()?;
         if self.is_filtering()
             && let Some(f) = self

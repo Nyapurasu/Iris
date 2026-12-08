@@ -106,7 +106,7 @@ impl Workspace {
             }
             SidebarAction::SetSidebarPeek(on) => Self::set_sidebar_peek(on, cx),
             SidebarAction::SetTabLayout(layout, _) if self.layout_editor.is_some() => {
-                self.preview_tab_layout(layout, cx);
+                self.preview_tab_layout(layout, cx)
             }
             SidebarAction::SetTabLayout(layout, _) => {
                 SettingsStore::global(cx).update(cx, |store, cx| {

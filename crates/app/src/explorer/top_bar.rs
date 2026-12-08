@@ -212,10 +212,6 @@ impl Explorer {
             .into_any_element()
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep pane toolbar layout with its focus and customization state."
-    )]
     fn render_toolbar(
         &mut self,
         width: Pixels,
@@ -224,8 +220,6 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crate::workspace::edit_layout::{ToolbarEdit, ToolbarItem};
-
         let virtual_page = self.path_bar.on_home();
         // How the row fits (#388, #474, #528), from the pane's width alone: the path bar keeps
         // its share whatever folder it shows, and collapses levels to fit its box.
@@ -241,6 +235,7 @@ impl Explorer {
         self.toolbar
             .begin(held, held && window.last_input_was_keyboard());
         // Up, the folder's or the selection's actions, the view buttons.
+        use crate::workspace::edit_layout::{ActionZone, ToolbarEdit, ToolbarItem};
         let edit = self.pane.layout_edit.clone();
         let navigation = if virtual_page && edit.is_none() {
             ToolbarItem::NAVIGATION.to_vec()
@@ -262,6 +257,7 @@ impl Explorer {
             .filter_map(|item| {
                 let button = match item {
                     ToolbarItem::Back => Some(self.render_back_button(cx)),
+                    ToolbarItem::Up => Some(self.render_up_button(!virtual_page, cx)),
                     ToolbarItem::Refresh => Some(
                         refresh
                             .take()
@@ -278,14 +274,18 @@ impl Explorer {
             &ToolbarItem::CONTROLS,
         );
         let sort_fits = width >= theme::scaled_px(460.);
+        let sort_folds = !sort_fits
+            && !virtual_page
+            && !self.search.mode
+            && controls.contains(&ToolbarItem::Sort);
+        let sync_folds = self.pane.pair_toggles && !self.locked && width < theme::scaled_px(600.);
+        // In the trailing pane show a lone Sort or Sync control directly.
+        let fold_controls = !self.pane.pair_toggles || (sort_folds && sync_folds);
         self.row_fold = super::RowFold {
-            sort: !sort_fits
-                && !virtual_page
-                && !self.search.mode
-                && controls.contains(&ToolbarItem::Sort),
-            sync: self.pane.pair_toggles && !self.locked && width < theme::scaled_px(600.),
+            sort: sort_folds && fold_controls,
+            sync: sync_folds && fold_controls,
         };
-        let info = self.render_fixed_actions(width, window, cx);
+        let info = self.render_file_actions(ActionZone::Address, width, window, cx);
         #[cfg(feature = "plugins")]
         let plugins = crate::plugins::context_menu::has_toolbar_commands(cx).then(|| {
             super::ghost_button(
@@ -300,7 +300,12 @@ impl Explorer {
         #[cfg(not(feature = "plugins"))]
         let plugins: Option<AnyElement> = None;
         let view = self
-            .render_view_controls(controls, sort_fits, window, cx)
+            .render_view_controls(
+                controls,
+                sort_fits || (sort_folds && !fold_controls),
+                window,
+                cx,
+            )
             .into_any_element();
         if self.toolbar.end() {
             window.request_animation_frame();
@@ -328,7 +333,11 @@ impl Explorer {
                         .inset_0()
                         .occlude(),
                 )
-            });
+            })
+            .children(
+                edit.as_ref()
+                    .and_then(|edit| edit.action_target(ActionZone::Address)),
+            );
         let address_and_actions = div()
             .relative()
             .flex()
@@ -372,12 +381,13 @@ impl Explorer {
         home: FocusHandle,
         label: &'static str,
         refresh: Option<AnyElement>,
+        path_override: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.path_bar.home = Some(home);
         self.path_bar.virtual_label = label;
-        let path = self.render_path_slot(false, window, cx);
+        let path = path_override.unwrap_or_else(|| self.render_path_slot(false, window, cx));
         let overlays = self.render_path_overlays(window, cx);
         let back = self.render_back_button(cx);
         Self::toolbar_frame("home-path-row")
@@ -392,6 +402,24 @@ impl Explorer {
                     .child(path),
             )
             .children(overlays)
+            .into_any_element()
+    }
+
+    pub(crate) fn archive_toolbar(
+        &mut self,
+        focus: FocusHandle,
+        navigation: AnyElement,
+        path: AnyElement,
+        extract: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.path_bar.home = Some(focus);
+        self.path_bar.virtual_label = "extensions.archive_title";
+        Self::toolbar_frame("archive-path-row")
+            .child(self.render_back_button(cx))
+            .child(navigation)
+            .child(path)
+            .child(extract)
             .into_any_element()
     }
 
@@ -422,9 +450,28 @@ impl Explorer {
         .into_any_element()
     }
 
+    fn render_up_button(&self, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
+        super::ghost_button(
+            "go-up",
+            Icon::ArrowUp,
+            interactive
+                && self
+                    .display_path()
+                    .and_then(iris_core::path::parent)
+                    .is_some(),
+            t!("nav.up"),
+            cx.listener(|this, _: &ClickEvent, window, cx| this.go_up(&super::GoUp, window, cx)),
+        )
+        .into_any_element()
+    }
+
     fn render_back_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let settings = self.path_bar.on_home() && self.path_bar.virtual_label == "settings.title";
-        let enabled = settings
+        let virtual_back = self.path_bar.on_home()
+            && matches!(
+                self.path_bar.virtual_label,
+                "settings.title" | "extensions.archive_title"
+            );
+        let enabled = virtual_back
             || self
                 .global_nav
                 .map_or_else(|| self.can_go(true), |(back, _)| back);
@@ -444,7 +491,7 @@ impl Explorer {
             label,
             cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if !std::mem::take(&mut this.top_row.history_opened_by_hold) {
-                    if this.global_nav.is_some() || settings {
+                    if this.global_nav.is_some() || virtual_back {
                         cx.emit(ExplorerEvent::ToolbarBack);
                     } else {
                         this.go_back(&GoBack, window, cx);

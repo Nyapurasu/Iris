@@ -86,7 +86,7 @@ impl SortOptions {
     pub(super) fn new() -> Self {
         Self {
             open: false,
-            motion: crate::motion::DropdownMotion::default(),
+            motion: Default::default(),
         }
     }
 
@@ -246,18 +246,13 @@ impl Explorer {
             .with_priority(1);
             root = root.child(scrim);
         }
-        if let Some(((), pose)) = self
+        if let Some(((), frame)) = self
             .sort_options
             .motion
             .frame(open.then_some(()), window, cx)
         {
             let panel = self.sort_options_panel(window, cx);
-            let panel = pose.panel(panel, false);
-            let panel = if open {
-                panel
-            } else {
-                crate::motion::inert(panel)
-            };
+            let panel = frame.panel(panel, false);
             root = root.child(Self::view_options_flyout(panel));
         }
         root.into_any_element()

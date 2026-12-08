@@ -18,12 +18,15 @@ actions!(
         /// Moves the keyboard to the dialog's next control, staying in the dialog.
         DialogNext,
         /// Moves the keyboard to the dialog's previous control, staying in the dialog.
-        DialogPrev
+        DialogPrev,
+        /// Dismisses the current standard dialog.
+        DialogCancel
     ]
 );
 
 /// The veil's key context: Tab and Shift+Tab stay in the dialog under it.
 const CONTEXT: &str = "ArkeDialog";
+const CANCELLABLE_CONTEXT: &str = "ArkeCancellableDialog";
 
 /// The key context of a dialog's button bar ([`super::DialogButtons`]); a row of other buttons in
 /// a dialog wears it too, so Enter presses the one with the keyboard there.
@@ -36,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", DialogNext, Some(CONTEXT)),
         KeyBinding::new("shift-tab", DialogPrev, Some(CONTEXT)),
+        KeyBinding::new("escape", DialogCancel, Some(CANCELLABLE_CONTEXT)),
         KeyBinding::new("enter", gpui::NoAction {}, Some(BUTTONS_CONTEXT)),
     ]);
 }
@@ -53,6 +57,111 @@ pub enum DialogWidth {
 
 /// What a press on the veil runs (cancelling the dialog).
 type DismissHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+type CancelHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// Owns a standard dialog's open and dismissed states. Open with `show`, draw with
+/// `render`, and use `dismiss` for cancellation or `take` to run an accepted action.
+/// Only the open value participates in focus and actions.
+pub struct DialogSlot<T> {
+    open: Option<T>,
+    leaving: Option<motion::Leaving<T>>,
+    appearance: u64,
+}
+
+impl<T> Default for DialogSlot<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> DialogSlot<T> {
+    /// An empty dialog slot.
+    pub const fn new() -> Self {
+        Self {
+            open: None,
+            leaving: None,
+            appearance: 0,
+        }
+    }
+
+    /// Open a dialog and discard any previous dismissal.
+    pub fn show(&mut self, value: T) {
+        self.leaving = None;
+        self.open = Some(value);
+        self.appearance = self.appearance.wrapping_add(1);
+    }
+
+    /// Whether a dialog currently handles input.
+    pub const fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Whether a dismissed dialog is still being drawn.
+    pub fn is_dismissing(&self) -> bool {
+        motion::enabled() && self.leaving.is_some()
+    }
+
+    /// The live value.
+    pub const fn as_ref(&self) -> Option<&T> {
+        self.open.as_ref()
+    }
+
+    /// The live value, for form edits or asynchronous results.
+    pub fn as_mut(&mut self) -> Option<&mut T> {
+        self.open.as_mut()
+    }
+
+    /// Close immediately and return the input for the action the user accepted.
+    pub fn take(&mut self) -> Option<T> {
+        self.open.take()
+    }
+}
+
+impl<T: 'static> DialogSlot<T> {
+    /// Close immediately for input, retaining the display until its exit animation finishes.
+    /// Returns whether there was an open dialog.
+    pub fn dismiss<V: 'static>(
+        owner: &mut V,
+        slot: fn(&mut V) -> &mut Self,
+        restore_focus: Option<(&FocusHandle, &mut Window)>,
+        cx: &mut gpui::Context<V>,
+    ) -> bool {
+        let Some(value) = slot(owner).take() else {
+            return false;
+        };
+        Self::fade_out(owner, slot, value, cx);
+        if let Some((focus, window)) = restore_focus {
+            window.focus(focus, cx);
+        }
+        true
+    }
+
+    /// Retain a value taken for cancellation when the caller also needs it for cleanup.
+    pub fn fade_out<V: 'static>(
+        owner: &mut V,
+        slot: fn(&mut V) -> &mut Self,
+        value: T,
+        cx: &mut gpui::Context<V>,
+    ) {
+        if motion::enabled() {
+            motion::Leaving::start(owner, value, move |view| &mut slot(view).leaving, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Draw the dialog, passing whether it is fading out to builders with editable fields.
+    pub fn render(&self, build: impl FnOnce(&T, bool) -> Option<Dialog>) -> Option<Dialog> {
+        if let Some(open) = &self.open {
+            return build(open, false).map(|mut dialog| {
+                dialog.appear_id = ElementId::NamedInteger("dialog-appear".into(), self.appearance);
+                dialog
+            });
+        }
+        let leaving = self.leaving.as_ref().filter(|_| motion::enabled())?;
+        build(&leaving.value, true).map(|dialog| dialog.leaving(Some(leaving.id("dialog-leave"))))
+    }
+}
 
 /// A dialog: a veil over the whole window (or what the caller places it in) that takes every
 /// press, and centered on it the panel: the title, a muted message, the content given with
@@ -77,9 +186,11 @@ pub struct Dialog {
     children: Vec<AnyElement>,
     buttons: Option<AnyElement>,
     on_dismiss: Option<DismissHandler>,
+    on_cancel: Option<CancelHandler>,
     viewport: Option<Size<Pixels>>,
     leaving: Option<ElementId>,
     appear: bool,
+    appear_id: ElementId,
     veil_id: ElementId,
 }
 
@@ -96,9 +207,11 @@ impl Dialog {
             children: Vec::new(),
             buttons: None,
             on_dismiss: None,
+            on_cancel: None,
             viewport: None,
             leaving: None,
             appear: true,
+            appear_id: "dialog-appear".into(),
             veil_id: SharedString::from(format!("{id}-veil")).into(),
         }
     }
@@ -142,6 +255,13 @@ impl Dialog {
         handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_dismiss = Some(Box::new(handler));
+        self
+    }
+
+    /// Use one cancellation callback for Escape and a click on the veil.
+    /// Use `DialogSlot::dismiss` in the callback to play the exit animation.
+    pub fn on_cancel(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(std::rc::Rc::new(handler));
         self
     }
 
@@ -199,12 +319,17 @@ impl RenderOnce for Dialog {
             children,
             buttons,
             on_dismiss,
+            on_cancel,
             viewport,
             leaving,
             appear,
+            appear_id,
             veil_id,
         } = self;
         let out = leaving.is_some();
+        if out && !motion::enabled() {
+            return div().into_any_element();
+        }
         // The caller's styles refine the panel's own.
         let refine = std::mem::take(panel.style());
         let mut panel = panel
@@ -249,6 +374,15 @@ impl RenderOnce for Dialog {
             .children(children)
             .children(buttons);
         panel.style().refine(&refine);
+        let press_veil = on_dismiss.or_else(|| {
+            on_cancel.clone().map(|cancel| {
+                Box::new(
+                    move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                        cancel(window, cx);
+                    },
+                ) as DismissHandler
+            })
+        });
         let veil = div()
             .id(veil_id)
             .key_context(CONTEXT)
@@ -271,10 +405,18 @@ impl RenderOnce for Dialog {
                     // be clicked or changed.
                     d.occlude()
                         .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .when_some(on_dismiss, |d, dismiss| {
+                        .when_some(press_veil, |d, dismiss| {
                             d.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                 dismiss(event, window, cx);
                             })
+                        })
+                        .when_some(on_cancel, |d, cancel| {
+                            d.key_context("ArkeDialog ArkeCancellableDialog").on_action(
+                                move |_: &DialogCancel, window, cx| {
+                                    cancel(window, cx);
+                                    cx.stop_propagation();
+                                },
+                            )
                         })
                         .child(panel)
                 }
@@ -287,7 +429,7 @@ impl RenderOnce for Dialog {
                 .with_animation(id, motion::exit(), |el, t| motion::slide_out(el, t, 0., 0.))
                 .into_any_element(),
             None if appear => veil
-                .with_animation("dialog-appear", motion::enter(), |el, t| {
+                .with_animation(appear_id, motion::enter(), |el, t| {
                     motion::slide_in(el, t, 0., 0.)
                 })
                 .into_any_element(),
@@ -367,6 +509,32 @@ mod tests {
         );
         redraw(cx);
         assert_eq!((cancels.get(), oks.get()), (1, 1));
+    }
+
+    #[gpui::test]
+    fn one_callback_handles_escape_and_a_press_on_the_veil(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let focus = cx.update(|cx| cx.focus_handle());
+        let cancels = Count::default();
+        let cx = open(cx, {
+            let (focus, cancels) = (focus.clone(), cancels.clone());
+            move || {
+                let cancels = cancels.clone();
+                Dialog::new("ask", "Cancel this dialog?")
+                    .focus_scope(&focus)
+                    .on_cancel(move |_, _| cancels.hit())
+                    .into_any_element()
+            }
+        });
+        cx.update(|window, cx| window.focus(&focus, cx));
+        redraw(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(cancels.get(), 1);
+        cx.simulate_click(
+            gpui::point(gpui::px(2.), gpui::px(2.)),
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(cancels.get(), 2);
     }
 
     #[gpui::test]

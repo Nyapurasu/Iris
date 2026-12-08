@@ -59,8 +59,7 @@ impl Dialogs {
 struct ArchivePasswordSlot {
     dialog: Entity<ArchivePasswordDialog>,
     view: Entity<Explorer>,
-    archive: PathBuf,
-    here: bool,
+    ask: PasswordAsk,
     _events: Subscription,
 }
 
@@ -115,8 +114,7 @@ impl Workspace {
         self.dialogs.archive_password = Some(ArchivePasswordSlot {
             dialog,
             view,
-            archive: ask.archive,
-            here: ask.here,
+            ask,
             _events: events,
         });
         cx.notify();
@@ -137,7 +135,15 @@ impl Workspace {
             ArchivePasswordEvent::Submit(password) => {
                 let password = password.clone();
                 slot.view.update(cx, |v, cx| {
-                    v.extract_archive(slot.archive, slot.here, Some(password), cx);
+                    v.extract_archive_to(
+                        slot.ask.archive,
+                        slot.ask.destination,
+                        slot.ask.select_folder,
+                        Some(password),
+                        slot.ask.encoding,
+                        slot.ask.selection,
+                        cx,
+                    );
                 });
             }
             ArchivePasswordEvent::Closed => {
@@ -166,8 +172,11 @@ impl Workspace {
     ) {
         let view = self.active_view().clone();
         let ask = PasswordAsk {
+            destination: archive.with_extension(""),
             archive,
-            here: false,
+            select_folder: None,
+            selection: None,
+            encoding: Default::default(),
             wrong: false,
         };
         self.ask_password(&view, &ask, window, cx);

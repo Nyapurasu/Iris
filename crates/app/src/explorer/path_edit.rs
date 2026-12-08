@@ -124,7 +124,7 @@ impl Explorer {
         cx.notify();
     }
 
-    pub(super) fn open_typed_location(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn open_typed_location(&mut self, target: PathBuf, cx: &mut Context<Self>) {
         if self.locked_elsewhere(&target) {
             self.locked_nav(target, Vec::new(), cx);
         } else {

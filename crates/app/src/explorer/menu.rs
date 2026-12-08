@@ -132,6 +132,10 @@ pub(crate) enum MenuCommand {
     /// Delete's key with Shift: no Recycle Bin, after asking (Shift+Delete).
     DeleteForever,
     CopyPath,
+    ArchiveSelectAll,
+    ArchiveExtractSelected,
+    ArchiveDelete,
+    ArchiveTest,
     /// Details tree: the item's path below the folder shown (`src\ui\view.rs`).
     CopyRelativePath,
     NewFolder,
@@ -220,6 +224,7 @@ pub(crate) enum MenuCommand {
     AddToShelf,
     /// Split view, from the pane row's "⋯": synchronized browsing on or off.
     ToggleSync,
+    ToggleCompare,
     /// A registered plugin command in the file context menu.
     #[cfg(feature = "plugins")]
     Plugin(usize),
@@ -265,15 +270,21 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer => Icon::Copy,
         C::Paste => Icon::Paste,
         C::Rename | C::BatchRename | C::EditAddress => Icon::Rename,
-        C::Delete | C::DeleteForever | C::ClearHistory | C::DropRecycle | C::DropDelete => {
-            Icon::Trash
-        }
+        C::Delete
+        | C::DeleteForever
+        | C::ArchiveDelete
+        | C::ClearHistory
+        | C::DropRecycle
+        | C::DropDelete => Icon::Trash,
         C::CopyPath | C::CopyRelativePath => Icon::CopyPath,
         C::NewFolder | C::NewFolderIn | C::MoveToNewFolder => Icon::FolderPlus,
         C::Undo => Icon::Undo,
         C::Redo => Icon::Redo,
         C::OpenTerminal => Icon::Terminal,
         C::Compress => Icon::Zip,
+        C::ExtractHere => Icon::Extract,
+        C::ExtractToFolder | C::ArchiveExtractSelected => Icon::ExtractFolder,
+        C::ArchiveTest => Icon::Info,
         C::Refresh => Icon::Refresh,
         C::ViewDetails => Icon::ViewList,
         C::ViewIcons => Icon::ViewGrid,
@@ -291,6 +302,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::FreeUpSpace => Icon::Cloud,
         C::AddToShelf => Icon::Shelf,
         C::ToggleSync => Icon::Link,
+        C::ToggleCompare => Icon::Compare,
         _ => return None,
     })
 }
@@ -325,7 +337,7 @@ fn drop_shadowed_button_keys(entries: &mut [MenuEntry]) {
     }
 }
 
-fn decorate(entries: &mut [MenuEntry]) {
+pub(crate) fn decorate(entries: &mut [MenuEntry]) {
     drop_shadowed_button_keys(entries);
     for entry in entries {
         match entry {
@@ -520,7 +532,7 @@ impl Label {
 }
 
 /// `text` as the row `name` of the `access.*` letters.
-fn lab(name: &'static str, text: impl Into<SharedString>) -> Label {
+pub(crate) fn lab(name: &'static str, text: impl Into<SharedString>) -> Label {
     Label {
         text: text.into(),
         name: Some(name),
@@ -580,7 +592,7 @@ fn action(label: impl Into<Label>, command: MenuCommand, enabled: bool) -> MenuI
     }
 }
 
-fn item(
+pub(crate) fn item(
     label: impl Into<Label>,
     shortcut: Option<&'static str>,
     command: MenuCommand,
@@ -620,7 +632,7 @@ fn error_line(label: impl Into<SharedString>) -> MenuEntry {
     })
 }
 
-fn item_if(
+pub(crate) fn item_if(
     enabled: bool,
     label: impl Into<Label>,
     shortcut: Option<&'static str>,

@@ -10,6 +10,8 @@
 //! One `CreateFileW` and one call per item: a 10,000-item OneDrive folder takes a fraction of a
 //! second on a background thread, and the explorer caches the result per folder.
 
+mod google;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -25,7 +27,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::{HSTRING, Owned, PCWSTR};
 
-use crate::types::CloudScan;
+use crate::types::{CloudItem, CloudItems, CloudScan};
 use crate::windows::dll::system_dll;
 
 /// The Cloud Files API. A Windows without it (a stripped install) has no cloud status: every
@@ -138,8 +140,12 @@ fn not_in_sync(path: &Path, buffer: &mut [u64]) -> Option<bool> {
 
 /// See the app's `Shell::cloud_scan`.
 pub fn scan(dir: &Path, items: &[Arc<str>]) -> CloudScan {
+    let google_overlays = google::available();
     if !available() || !in_sync_root(dir) {
-        return CloudScan::default();
+        return CloudScan {
+            google_overlays,
+            ..CloudScan::default()
+        };
     }
     log_placeholder_mode();
     // Room for the fixed part and the largest file identity (4 KB).
@@ -152,6 +158,7 @@ pub fn scan(dir: &Path, items: &[Arc<str>]) -> CloudScan {
         .collect();
     CloudScan {
         sync_root: true,
+        google_overlays,
         syncing,
         not_synced: Vec::new(),
     }
@@ -213,22 +220,33 @@ fn provider_state(path: &Path) -> Option<u32> {
     unsafe { item.GetUInt32(&PKEY_StorageProviderState) }.ok()
 }
 
-/// See the app's `Shell::cloud_pending_items`. Only `items` that read as pending are returned;
-/// one that can't be read is left out, so a failed read never changes what is shown.
-pub fn pending_items(dir: &Path, items: &[(Arc<str>, bool)]) -> Vec<Arc<str>> {
-    if items.is_empty() || !available() || !in_sync_root(dir) {
-        return Vec::new();
+/// Reads provider metadata for visible rows. The Google handler also covers mirrored folders
+/// that live on an ordinary local drive outside a Cloud Files sync root.
+pub fn visible_items(dir: &Path, items: &[CloudItem], native: bool, google: bool) -> CloudItems {
+    if items.is_empty() || !(native || google) {
+        return CloudItems::default();
     }
     let Ok(_com) = crate::windows::fileops::Com::init() else {
-        return Vec::new();
+        return CloudItems::default();
     };
-    items
-        .iter()
-        .filter(|(name, folder)| {
-            provider_state(&dir.join(&**name)).is_some_and(|s| provider_state_pending(s, *folder))
-        })
-        .map(|(name, _)| Arc::clone(name))
-        .collect()
+    let pending = if native && in_sync_root(dir) {
+        items
+            .iter()
+            .filter(|(name, folder, _)| {
+                provider_state(&dir.join(&**name))
+                    .is_some_and(|s| provider_state_pending(s, *folder))
+            })
+            .map(|(name, _, _)| Arc::clone(name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let google = if google {
+        google::items(dir, items)
+    } else {
+        Vec::new()
+    };
+    CloudItems { pending, google }
 }
 
 /// Logs this process's placeholder compatibility mode once (0 the application default, 1
@@ -301,7 +319,8 @@ mod tests {
     fn plain_folders_are_never_pending() {
         let tmp_dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp_dir.path().join("sub")).unwrap();
-        assert!(pending_items(tmp_dir.path(), &[(Arc::from("sub"), true)]).is_empty());
+        let states = visible_items(tmp_dir.path(), &[(Arc::from("sub"), true, 0)], true, false);
+        assert!(states.pending.is_empty());
     }
 
     /// A plain temp folder is no sync root and nothing in it is read as syncing.

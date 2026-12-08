@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::Context;
-use iris_core::archive::{
-    self, ExtractOptions, ExtractProgress, ExtractSummary, archive_kind, folder_name_for,
+use crate::archive_tools::{
+    self as archive, ExtractOptions, ExtractProgress, ExtractSummary, archive_kind, folder_name_for,
 };
+use gpui::Context;
 use parking_lot::Mutex;
 use rust_i18n::t;
 
@@ -18,8 +18,8 @@ use crate::shell::OpProgress;
 
 pub(crate) struct ExtractJob {
     pub(crate) name: String,
-    /// What is extracted, and whether into the folder it is in: asked again for its password.
-    archive: Option<(PathBuf, bool)>,
+    /// Retains the exact destination across password retries.
+    archive: Option<crate::archive_password::PasswordAsk>,
     /// Compressing rather than extracting; changes the banner text.
     pub(crate) compress: bool,
     /// Progress center job. Cancelling sets its `cancel`; the progress center and banner share one
@@ -92,6 +92,10 @@ const fn can_not_read(e: &archive::ArchiveError) -> bool {
         archive::ArchiveError::UnsupportedMethod { .. }
             | archive::ArchiveError::SystemUnsupported { .. }
             | archive::ArchiveError::SystemReaderMissing { .. }
+            | archive::ArchiveError::Component {
+                unsupported: true,
+                ..
+            }
     )
 }
 
@@ -130,7 +134,7 @@ impl Explorer {
         let name = archive_path
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
-        let (Some(kind), Some(model)) = (archive_kind(&name), self.model.as_ref()) else {
+        let Some(model) = self.model.as_ref() else {
             return;
         };
         let parent = model.path.clone();
@@ -144,13 +148,50 @@ impl Explorer {
                 iris_core::path::unique_name(&folder_name_for(&name), |n| taken.contains(n));
             (parent.join(&folder), Some(folder))
         };
+        self.extract_archive_to(
+            archive_path,
+            dest,
+            folder,
+            password,
+            Default::default(),
+            None,
+            cx,
+        );
+    }
+
+    pub(crate) fn extract_archive_to(
+        &mut self,
+        archive_path: PathBuf,
+        dest: PathBuf,
+        folder: Option<String>,
+        password: Option<String>,
+        encoding: archive::NameEncoding,
+        selection: Option<std::collections::HashSet<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = archive_path
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        let Some(kind) = archive_kind(&name) else {
+            return;
+        };
         let (job, ops) =
             crate::op_center::OpCenter::begin(cx, "op.extract", Some((name.clone(), 1)));
-        let claim = folder.as_ref().map(|f| (parent.clone(), f.to_lowercase()));
+        let claim = dest
+            .parent()
+            .zip(dest.file_name())
+            .map(|(p, n)| (p.to_owned(), n.to_string_lossy().to_lowercase()));
         self.queue_archive_job(
             ExtractJob {
                 name,
-                archive: Some((archive_path.clone(), here)),
+                archive: Some(crate::archive_password::PasswordAsk {
+                    archive: archive_path.clone(),
+                    destination: dest.clone(),
+                    select_folder: folder.clone(),
+                    wrong: false,
+                    encoding,
+                    selection: selection.clone(),
+                }),
                 compress: false,
                 job,
                 ops,
@@ -159,23 +200,28 @@ impl Explorer {
             },
             "extract",
             move |shell, progress, ops| {
-                let decode = |bytes: &[u8]| shell.decode_ansi(bytes);
+                let decode = |bytes: &[u8]| encoding.decode(shell, bytes);
+                let created = std::fs::create_dir(&dest).is_ok();
                 let result = archive::extract(
                     &archive_path,
                     &dest,
                     kind,
                     &ExtractOptions {
+                        test_only: false,
+                        selection: selection.as_ref(),
+                        member: None,
                         cancel: &ops.cancel,
                         progress,
                         decode_legacy: &decode,
                         password: password.as_deref(),
-                        workers: archive_workers(shell, &archive_path, &parent),
+                        workers: archive_workers(shell, &archive_path, &dest),
                     },
-                );
+                )
+                .map_err(|e| archive::password_error(kind, e));
                 drop(password);
                 // Stopped before writing anything (a password to ask for, a method Iris can't
                 // read): the new folder goes. Only while it is empty, so nothing extracted is lost.
-                if folder.is_some() && result.is_err() {
+                if created && result.is_err() {
                     let _ = std::fs::remove_dir(&dest);
                 }
                 AppEvent::ExtractDone {
@@ -414,23 +460,17 @@ impl Explorer {
         // failing. The try that stopped to ask isn't a job in the operation center.
         if let (Err(e), Some(job)) = (&result, &job)
             && needs_password(e)
-            && let Some((archive, here)) = job.archive.clone()
+            && let Some(mut ask) = job.archive.clone()
         {
             crate::op_center::OpCenter::forget(cx, job.job);
-            let wrong = matches!(e, archive::ArchiveError::WrongPassword);
-            cx.emit(ExplorerEvent::ArchivePassword(
-                crate::archive_password::PasswordAsk {
-                    archive,
-                    here,
-                    wrong,
-                },
-            ));
+            ask.wrong = matches!(e, archive::ArchiveError::WrongPassword);
+            cx.emit(ExplorerEvent::ArchivePassword(ask));
             cx.notify();
             return;
         }
         let archive = job
             .as_ref()
-            .and_then(|j| j.archive.as_ref().map(|(path, _)| path.clone()));
+            .and_then(|j| j.archive.as_ref().map(|ask| ask.archive.clone()));
         let name = match job {
             Some(job) => {
                 // The count the job ends with, not the last progress tick the writer got to.

@@ -35,18 +35,28 @@ pub(crate) enum ToolbarItem {
     Open,
     Rename,
     Delete,
+    Up,
+    Compare,
+}
+
+/// The two places file actions can be placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionZone {
+    Address,
+    Status,
 }
 
 impl ToolbarItem {
     pub(crate) const CONTROLS: [Self; 3] = [Self::Sort, Self::Preview, Self::Split];
-    pub(crate) const NAVIGATION: [Self; 2] = [Self::Back, Self::Refresh];
-    pub(crate) const ACTIONS: [Self; 6] = [
+    pub(crate) const NAVIGATION: [Self; 3] = [Self::Back, Self::Up, Self::Refresh];
+    pub(crate) const ACTIONS: [Self; 7] = [
         Self::NewFolder,
         Self::Copy,
         Self::Paste,
         Self::Open,
         Self::Rename,
         Self::Delete,
+        Self::Compare,
     ];
 
     fn all() -> Vec<Self> {
@@ -66,9 +76,23 @@ impl ToolbarItem {
             (&settings.toolbar_order, &settings.toolbar_hidden),
             |edit| (&edit.order, &edit.hidden),
         );
-        ordered(order, group)
+        // Insert Up between Back and Refresh when loading older saved navigation orders.
+        let order = normalized_order(order, group);
+        order
             .into_iter()
             .filter(|item| !hidden.contains(item))
+            .collect()
+    }
+
+    pub(crate) fn actions_in(
+        settings: &Settings,
+        edit: Option<&ToolbarEdit>,
+        zone: ActionZone,
+    ) -> Vec<Self> {
+        let address = edit.map_or(&settings.toolbar_address_actions, |edit| &edit.address);
+        Self::visible(settings, edit, &Self::ACTIONS)
+            .into_iter()
+            .filter(|item| zone_of(address, *item) == zone)
             .collect()
     }
 
@@ -80,6 +104,27 @@ impl ToolbarItem {
         } else {
             &Self::CONTROLS
         }
+    }
+}
+
+fn normalized_order(saved: &[ToolbarItem], group: &[ToolbarItem]) -> Vec<ToolbarItem> {
+    let mut order = ordered(saved, group);
+    if group.contains(&ToolbarItem::Up) && !saved.contains(&ToolbarItem::Up) {
+        order.retain(|item| *item != ToolbarItem::Up);
+        let after_back = order
+            .iter()
+            .position(|item| *item == ToolbarItem::Back)
+            .map_or(0, |i| i + 1);
+        order.insert(after_back, ToolbarItem::Up);
+    }
+    order
+}
+
+fn zone_of(address: &[ToolbarItem], item: ToolbarItem) -> ActionZone {
+    if address.contains(&item) {
+        ActionZone::Address
+    } else {
+        ActionZone::Status
     }
 }
 
@@ -113,6 +158,7 @@ impl Item {
             Self::Toolbar(ToolbarItem::Split) => (Icon::Split, t!("ctx.split_on")),
             Self::Toolbar(ToolbarItem::Operations) => (Icon::History, t!("ops.center_title")),
             Self::Toolbar(ToolbarItem::Back) => (Icon::ArrowLeft, t!("nav.back")),
+            Self::Toolbar(ToolbarItem::Up) => (Icon::ArrowUp, t!("nav.up")),
             Self::Toolbar(ToolbarItem::Refresh) => (Icon::Refresh, t!("nav.refresh")),
             Self::Toolbar(ToolbarItem::NewFolder) => (Icon::FolderPlus, t!("ctx.new_folder")),
             Self::Toolbar(ToolbarItem::Copy) => (Icon::Copy, t!("sel.copy")),
@@ -120,6 +166,7 @@ impl Item {
             Self::Toolbar(ToolbarItem::Open) => (Icon::ArrowRight, t!("sel.open")),
             Self::Toolbar(ToolbarItem::Rename) => (Icon::Rename, t!("sel.rename")),
             Self::Toolbar(ToolbarItem::Delete) => (Icon::Trash, t!("sel.delete")),
+            Self::Toolbar(ToolbarItem::Compare) => (Icon::Compare, t!("compare.compare_tip")),
             Self::Sidebar(section) => (
                 super::sidebar::sections::section_icon(section),
                 std::borrow::Cow::Owned(
@@ -141,11 +188,28 @@ impl Item {
         }
         match (self, target) {
             (Self::Toolbar(from), Self::Toolbar(to)) if from.group() == to.group() => {
+                if ToolbarItem::ACTIONS.contains(&from) {
+                    let zone = zone_of(&editor.address, to);
+                    set_zone(&mut editor.address, from, zone);
+                }
                 move_to(&mut editor.toolbar, from, to);
             }
             (Self::Sidebar(from), Self::Sidebar(to)) => move_to(&mut editor.sidebar, from, to),
             _ => {}
         }
+    }
+
+    fn movable_action(self) -> Option<ToolbarItem> {
+        match self {
+            Self::Toolbar(item) if ToolbarItem::ACTIONS.contains(&item) => Some(item),
+            _ => None,
+        }
+    }
+}
+
+fn set_zone(address: &mut Vec<ToolbarItem>, item: ToolbarItem, zone: ActionZone) {
+    if zone_of(address, item) != zone {
+        toggle(address, item);
     }
 }
 
@@ -178,7 +242,7 @@ impl Item {
                 .sidebar
                 .iter()
                 .position(|&entry| entry == section)
-                .unwrap_or_else(|| 3 + usize::from(section == SidebarSection::Shelf)),
+                .unwrap_or(3 + usize::from(section == SidebarSection::Shelf)),
         }
     }
 
@@ -193,6 +257,10 @@ impl Item {
         let items: Vec<_> = match self {
             Self::Toolbar(item) => ordered(&editor.toolbar, item.group())
                 .into_iter()
+                .filter(|entry| {
+                    !ToolbarItem::ACTIONS.contains(&item)
+                        || zone_of(&editor.address, *entry) == zone_of(&editor.address, item)
+                })
                 .map(Self::Toolbar)
                 .collect(),
             Self::Sidebar(_) => editor.sidebar.iter().copied().map(Self::Sidebar).collect(),
@@ -243,6 +311,7 @@ pub(super) struct LayoutFeedback {
 
 struct OriginalOrder {
     toolbar: Vec<ToolbarItem>,
+    address: Vec<ToolbarItem>,
     sidebar: Vec<SidebarSection>,
 }
 
@@ -250,13 +319,14 @@ pub(super) struct Editor {
     pub(super) feedback: LayoutFeedback,
     original: Option<OriginalOrder>,
     toolbar: Vec<ToolbarItem>,
+    address: Vec<ToolbarItem>,
     hidden: Vec<ToolbarItem>,
     pub(super) sidebar: Vec<SidebarSection>,
     pub(super) hidden_sections: Vec<SidebarSection>,
     tabs: TabLayout,
     return_tab: Option<u64>,
     drawer_was_open: bool,
-    actions_open: Option<usize>,
+    actions_open: Option<(usize, ActionZone)>,
     focus: FocusHandle,
 }
 
@@ -285,7 +355,8 @@ impl Workspace {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let focus = cx.focus_handle();
         self.layout_editor = Some(Editor {
-            toolbar: ordered(&settings.toolbar_order, &ToolbarItem::all()),
+            toolbar: normalized_order(&settings.toolbar_order, &ToolbarItem::all()),
+            address: settings.toolbar_address_actions.clone(),
             hidden: settings
                 .toolbar_hidden
                 .iter()
@@ -335,25 +406,26 @@ impl Workspace {
                     |settings| {
                         settings.toolbar_order = editor.toolbar;
                         settings.toolbar_hidden = editor.hidden;
+                        settings.toolbar_address_actions = editor.address;
                         settings.sidebar_section_order = editor.sidebar;
                         settings.hidden_sections = editor.hidden_sections;
                         settings.tab_layout = editor.tabs;
                     },
                     cx,
-                );
+                )
             });
         }
         if let Some(ix) = self.tabs.iter().position(|t| Some(t.id) == return_tab) {
             self.activate(ix, window, cx);
         }
-        self.focus_active(window, cx);
+        if super::welcome::resume_after_layout_editor(cx) {
+            self.welcome_closing = None;
+        } else {
+            self.focus_active(window, cx);
+        }
         cx.notify();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the layout editor composition with drag interactions."
-    )]
     pub(super) fn render_layout_editor(
         &self,
         _window: &Window,
@@ -406,6 +478,7 @@ impl Workspace {
                                         let defaults = Settings::default();
                                         editor.feedback.revision += 1;
                                         editor.toolbar = ToolbarItem::all();
+                                        editor.address.clear();
                                         editor.hidden.clear();
                                         editor.sidebar = SIDEBAR_ORDER.to_vec();
                                         editor.hidden_sections = defaults.hidden_sections;
@@ -418,14 +491,14 @@ impl Workspace {
                         .child(
                             layout_button("layout-close", t!("confirm.cancel"), false).on_click(
                                 cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.finish_layout(false, window, cx);
+                                    this.finish_layout(false, window, cx)
                                 }),
                             ),
                         )
                         .child(
                             layout_button("layout-apply", t!("settings.layout_done"), true)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.finish_layout(true, window, cx);
+                                    this.finish_layout(true, window, cx)
                                 })),
                         ),
                 );
@@ -461,6 +534,12 @@ impl Workspace {
                                 .text_color(theme::text_muted())
                                 .child(t!("settings.edit_layout_desc").into_owned()),
                         ),
+                )
+                .child(
+                    div()
+                        .text_size(theme::fs_12())
+                        .text_color(theme::text_muted())
+                        .child(t!("settings.layout_move_file_actions").into_owned()),
                 )
                 .when(
                     !editor.hidden.is_empty() || !editor.hidden_sections.is_empty(),
@@ -560,7 +639,7 @@ fn tab_diagram(mode: TabLayout) -> gpui::Div {
         .overflow_hidden()
         .bg(theme::surface())
         .flex()
-        .when(horizontal, gpui::Styled::flex_col)
+        .when(horizontal, |d| d.flex_col())
         .child(strip)
         .child(page)
 }
@@ -635,10 +714,6 @@ fn restore_item(
 }
 
 // Draw the editing outline on the hit area so the original control keeps its size.
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep the layout editor composition with drag interactions."
-)]
 fn editable_face(
     ix: usize,
     pane: usize,
@@ -697,6 +772,7 @@ fn editable_face(
                     if let Some(editor) = &mut ws.layout_editor {
                         editor.original = Some(OriginalOrder {
                             toolbar: editor.toolbar.clone(),
+                            address: editor.address.clone(),
                             sidebar: editor.sidebar.clone(),
                         });
                         editor.feedback.lifted = Some(*item);
@@ -764,7 +840,13 @@ fn editable_face(
                         (e.event.position.x, e.bounds.center().x)
                     };
                     let forward = from.index(editor) < item.index(editor);
-                    if (forward && pos >= mid) || (!forward && pos <= mid) {
+                    let crosses_zones = from
+                        .movable_action()
+                        .zip(item.movable_action())
+                        .is_some_and(|(a, b)| {
+                            zone_of(&editor.address, a) != zone_of(&editor.address, b)
+                        });
+                    if crosses_zones || (forward && pos >= mid) || (!forward && pos <= mid) {
                         from.reorder(item, editor);
                         editor.feedback.revision += 1;
                         cx.notify();
@@ -817,12 +899,62 @@ fn bind<E: 'static>(
 pub(crate) struct ToolbarEdit {
     feedback: LayoutFeedback,
     owner: gpui::WeakEntity<Workspace>,
-    pub(crate) actions_open: bool,
+    open_zone: Option<ActionZone>,
     order: Vec<ToolbarItem>,
     hidden: Vec<ToolbarItem>,
+    address: Vec<ToolbarItem>,
     pane: usize,
 }
 impl ToolbarEdit {
+    pub(crate) fn overflow_open(&self, zone: ActionZone) -> bool {
+        self.open_zone == Some(zone)
+    }
+
+    /// The empty part of either bar is a drop target, including when every button has left it.
+    pub(crate) fn action_target(&self, zone: ActionZone) -> Option<impl IntoElement> {
+        let item = self.feedback.lifted?.movable_action()?;
+        let other_zone = zone_of(&self.address, item) != zone;
+        Some({
+            div()
+                .id("layout-action-drop-zone")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .when(other_zone, |d| {
+                    d.rounded(theme::r_4())
+                        .border_1()
+                        .border_dashed()
+                        .border_color(theme::signal())
+                        .bg(theme::signal_wash())
+                })
+                .on_drag_move(bind(
+                    &self.owner,
+                    move |ws, event: &gpui::DragMoveEvent<Item>, _, cx| {
+                        if event.bounds.contains(&event.event.position)
+                            && let Some(editor) = &mut ws.layout_editor
+                            && editor.feedback.lifted == Some(*event.drag(cx))
+                            && zone_of(&editor.address, item) != zone
+                        {
+                            move_action_to_end(editor, item, zone);
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(bind(&self.owner, move |ws, from: &Item, _, cx| {
+                    if let Some(editor) = &mut ws.layout_editor
+                        && editor.feedback.lifted == Some(*from)
+                    {
+                        if zone_of(&editor.address, item) != zone {
+                            move_action_to_end(editor, item, zone);
+                        }
+                        editor.original = None;
+                        editor.feedback.lifted = None;
+                        cx.notify();
+                    }
+                }))
+        })
+    }
+
     pub(crate) fn path_slot(&self, path: AnyElement) -> AnyElement {
         transitions::path_slot(path, self.feedback.revision)
     }
@@ -855,11 +987,12 @@ impl ToolbarEdit {
         &self,
         button: impl IntoElement,
         entries: Vec<AnyElement>,
+        zone: ActionZone,
     ) -> AnyElement {
         let pane = self.pane;
         let anchor =
             std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
-        let measured = std::rc::Rc::clone(&anchor);
+        let measured = anchor.clone();
         let hint = t!("settings.layout_more_actions");
         let trigger = div()
             .id("edit-more-hit")
@@ -875,10 +1008,10 @@ impl ToolbarEdit {
             .cursor_pointer()
             .on_click(bind(&self.owner, move |this, _: &ClickEvent, _, cx| {
                 if let Some(editor) = &mut this.layout_editor {
-                    editor.actions_open = if editor.actions_open == Some(pane) {
+                    editor.actions_open = if editor.actions_open == Some((pane, zone)) {
                         None
                     } else {
-                        Some(pane)
+                        Some((pane, zone))
                     };
                     cx.notify();
                 }
@@ -895,13 +1028,16 @@ impl ToolbarEdit {
                     .inset_0()
                     .size_full(),
             )
-            .when(self.actions_open, |d| {
+            .when(self.overflow_open(zone), |d| {
                 d.child(
                     gpui::deferred(
                         div()
                             .id("edit-overflow-menu")
                             .absolute()
-                            .top_full()
+                            .map(|d| match zone {
+                                ActionZone::Address => d.top_full(),
+                                ActionZone::Status => d.bottom_full(),
+                            })
                             .right_0()
                             .occlude()
                             .bg(theme::overlay())
@@ -916,7 +1052,9 @@ impl ToolbarEdit {
                                     if anchor.get().contains(&event.position) {
                                         return;
                                     }
-                                    if let Some(editor) = &mut this.layout_editor {
+                                    if let Some(editor) = &mut this.layout_editor
+                                        && editor.actions_open == Some((pane, zone))
+                                    {
                                         editor.actions_open = None;
                                         cx.notify();
                                     }
@@ -930,10 +1068,18 @@ impl ToolbarEdit {
             .into_any_element()
     }
 }
+
+fn move_action_to_end(editor: &mut Editor, item: ToolbarItem, zone: ActionZone) {
+    set_zone(&mut editor.address, item, zone);
+    editor.toolbar.retain(|entry| *entry != item);
+    editor.toolbar.push(item);
+    editor.feedback.revision += 1;
+}
 impl Editor {
     pub(super) fn cancel_drag(&mut self) {
         if let Some(original) = self.original.take() {
             self.toolbar = original.toolbar;
+            self.address = original.address;
             self.sidebar = original.sidebar;
             self.feedback.lifted = None;
             self.feedback.revision += 1;
@@ -944,10 +1090,14 @@ impl Editor {
         ToolbarEdit {
             feedback: self.feedback,
             owner,
-            actions_open: self.actions_open == Some(pane),
+            open_zone: self
+                .actions_open
+                .filter(|(owner, _)| *owner == pane)
+                .map(|(_, zone)| zone),
             pane,
             order: self.toolbar.clone(),
             hidden: self.hidden.clone(),
+            address: self.address.clone(),
         }
     }
 }
@@ -973,7 +1123,7 @@ impl super::sidebar::Sidebar {
         let ix = order
             .iter()
             .position(|s| *s == section)
-            .unwrap_or_else(|| 3 + usize::from(section == SidebarSection::Shelf));
+            .unwrap_or(3 + usize::from(section == SidebarSection::Shelf));
         editable_face(
             ix,
             0,

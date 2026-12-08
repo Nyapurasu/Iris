@@ -6,7 +6,6 @@ use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, Point, point,
 
 use super::*;
 use crate::theme;
-use crate::workspace::edit_layout::ToolbarItem;
 
 const DEEP: &str = r"C:\top1\projects\clients\acme\reports";
 const OTHER: &str = r"C:\other";
@@ -52,6 +51,122 @@ fn open_deep(
     cx.simulate_resize(size(px(width), px(650.)));
     settle(cx);
     (ws, view, cx)
+}
+
+#[gpui::test]
+fn default_actions_beside_views_and_up_between_back_and_refresh(cx: &mut TestAppContext) {
+    let (ws, view, cx) = open_deep(cx, 1500.);
+    let bar = bounds(cx, "status-row");
+    let view_switcher = bounds(cx, "view-switcher");
+    let back = bounds(cx, "back").center().x;
+    let up = bounds(cx, "go-up").center().x;
+    let refresh = bounds(cx, "refresh").center().x;
+    assert!(back < up && up < refresh);
+    assert!(((up - back) - (refresh - up)).abs() <= px(1.));
+    let action_pitch = bounds(cx, "sel-copy").center().x - bounds(cx, "new-folder").center().x;
+    assert!((up - back - action_pitch).abs() <= px(1.));
+    let mut last = bar.left();
+    for id in [
+        "new-folder",
+        "sel-copy",
+        "paste",
+        "sel-open",
+        "sel-rename",
+        "sel-delete",
+    ] {
+        let at = bounds(cx, id).center();
+        assert!(
+            bar.contains(&at) && last < at.x && at.x < view_switcher.left(),
+            "{id}"
+        );
+        last = at.x;
+    }
+    let up = bounds(cx, "go-up").center();
+    press(cx, up);
+    wait_until(
+        cx,
+        &view,
+        "parent loaded",
+        loaded(r"C:\top1\projects\clients\acme"),
+    );
+    split(&ws, &view, cx);
+    let compare = bounds(cx, "toggle-compare").center();
+    assert!((compare.y - bounds(cx, "status-row").center().y).abs() <= px(1.));
+}
+
+#[gpui::test]
+fn right_split_keeps_a_single_address_action_outside_overflow(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+    use crate::workspace::edit_layout::ToolbarItem;
+    let (ws, view, cx) = open_deep(cx, 930.);
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |settings| settings.toolbar_address_actions = vec![ToolbarItem::Compare],
+                cx,
+            );
+        })
+    });
+    split(&ws, &view, cx);
+    settle(cx);
+    let action = bounds(cx, "toggle-compare").center();
+    let more = bounds(cx, "toolbar-more");
+    assert!((action.y - more.center().y).abs() <= px(1.));
+    assert!(action.x < more.left());
+
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|settings| settings.toolbar_address_actions.clear(), cx);
+        })
+    });
+    cx.simulate_resize(size(px(1250.), px(650.)));
+    settle(cx);
+    assert!(cx.debug_bounds("toggle-sync").is_some());
+    assert!(cx.debug_bounds("toolbar-more").is_none());
+}
+
+#[gpui::test]
+fn layout_editor_moves_file_actions_between_bars(cx: &mut TestAppContext) {
+    use crate::workspace::edit_layout::{EditLayout, ToolbarItem};
+    let (_, _, cx) = open_deep(cx, 1200.);
+    let drag = |cx: &mut VisualTestContext, to| {
+        let from = bounds(cx, "new-folder").center();
+        cx.set_drag_threshold(size(px(4.), px(4.)));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + point(px(8.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        settle(cx);
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        settle(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        settle(cx);
+    };
+    cx.dispatch_action(EditLayout);
+    settle(cx);
+    let to = bounds(cx, "path-bar").center();
+    drag(cx, to);
+    let done = bounds(cx, "layout-apply").center();
+    press(cx, done);
+    assert_eq!(
+        settings(cx).toolbar_address_actions,
+        [ToolbarItem::NewFolder]
+    );
+    assert!(
+        (bounds(cx, "new-folder").center().y - bounds(cx, "path-bar").center().y).abs() <= px(2.)
+    );
+
+    cx.dispatch_action(EditLayout);
+    settle(cx);
+    let to = bounds(cx, "view-switcher").center();
+    drag(cx, to);
+    let done = bounds(cx, "layout-apply").center();
+    press(cx, done);
+    assert!(settings(cx).toolbar_address_actions.is_empty());
+    let bar = bounds(cx, "status-row");
+    assert!(bar.contains(&bounds(cx, "new-folder").center()));
 }
 
 /// The folder of #528's report (`D:\Transfer\Programs\Word\Macros`), five levels deep.
@@ -346,15 +461,12 @@ fn search_shortcut_uses_the_recycle_bin_address(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-f");
     cx.simulate_input("monthly");
     settle(cx);
-    assert_eq!(
-        view.update(cx, |view, _| view.editing_query().to_owned()),
-        "monthly"
-    );
-    assert!(cx.debug_bounds("home-path-row").is_some());
+    assert!(cx.debug_bounds("page-search").is_some());
     cx.simulate_keystrokes("enter");
     settle(cx);
-    assert_eq!(view.update(cx, |view, _| view.query.clone()), "monthly");
-    assert!(cx.debug_bounds("home-path-row").is_none());
+    assert!(view.update(cx, |view, _| view.query.is_empty()));
+    assert!(cx.debug_bounds("home-path-row").is_some());
+    assert!(ws.update(cx, |ws, _| ws.recycle_for_test()).is_some());
 }
 
 #[gpui::test]
@@ -623,10 +735,9 @@ fn a_narrow_window_keeps_everything_in_reach(cx: &mut TestAppContext) {
     assert!(bounds(cx, "path-bar").size.width >= px(150.));
 }
 
-/// With items selected the pane row shows their actions; the path bar keeps its room. The item
-/// count isn't in the row but in the status row under the list (#528).
+/// The item count and file actions share the status row under the list.
 #[gpui::test]
-fn the_selection_actions_share_the_pane_row(cx: &mut TestAppContext) {
+fn the_selection_actions_share_the_status_row(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 1600.);
     let status = bounds(cx, "status-row");
     assert!(
@@ -639,12 +750,12 @@ fn the_selection_actions_share_the_pane_row(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-a");
     settle(cx);
     assert_eq!(view.update(cx, |v, _| v.selection.len()), 3);
-    let row = bounds(cx, "pane-row");
+    let row = bounds(cx, "status-row");
     let actions = bounds(cx, "selection-actions");
     assert!(actions.top() >= row.top() && actions.bottom() <= row.bottom());
     // At this width the buttons used to squeeze the path bar down to its 160 px minimum (#388).
     assert!(bounds(cx, "path-bar").size.width >= path_keep() - px(0.5));
-    assert!(bounds(cx, "path-bar").right() <= actions.left());
+    assert!(actions.right() <= bounds(cx, "view-switcher").left());
 }
 
 /// Narrowest the selection's buttons let the path bar get before they fold into "⋯": the width
@@ -659,6 +770,7 @@ fn path_keep() -> Pixels {
 #[gpui::test]
 fn the_selection_never_squeezes_the_path_bar(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1600.);
+    place_actions_at_address(cx);
     // `crumb`: the current folder's breadcrumb.
     let check =
         |cx: &mut VisualTestContext, view: &Entity<Explorer>, crumb: &'static str, at: String| {
@@ -666,7 +778,7 @@ fn the_selection_never_squeezes_the_path_bar(cx: &mut TestAppContext) {
             let before = bounds(cx, "path-bar").size.width;
             select(cx, view, true);
             let path = bounds(cx, "path-bar");
-            let actions = bounds(cx, "selection-actions");
+            let actions = bounds(cx, "address-actions");
             let folded = folded(cx);
             let at = format!("{at}, folded {folded}: {path:?} {actions:?}");
             assert!(path.right() <= actions.left() + px(0.5), "{at}");
@@ -725,6 +837,25 @@ fn folded(cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds("toolbar-more").is_some() && cx.debug_bounds("sel-delete").is_none()
 }
 
+/// Exercises the optional address layout where the path shares space with the file actions.
+fn place_actions_at_address(cx: &mut VisualTestContext) {
+    use crate::workspace::edit_layout::ToolbarItem;
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| {
+                    s.toolbar_address_actions = ToolbarItem::ACTIONS
+                        .into_iter()
+                        .filter(|item| *item != ToolbarItem::Compare)
+                        .collect()
+                },
+                cx,
+            );
+        })
+    });
+    settle(cx);
+}
+
 /// Selects `view`'s first item alone.
 fn select_one(cx: &mut VisualTestContext, view: &Entity<Explorer>) {
     view.update(cx, |v, cx| {
@@ -752,6 +883,7 @@ const FILE_BUTTONS: [&str; 6] = [
 #[gpui::test]
 fn the_buttons_fold_by_the_width_alone(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_pair(cx, 2200.);
+    place_actions_at_address(cx);
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx)
             .update(cx, |s, cx| s.update(|st| st.preview_pane = true, cx));
@@ -795,7 +927,7 @@ fn the_buttons_fold_by_the_width_alone(cx: &mut TestAppContext) {
         assert!(switcher, "the status-bar layout button stays visible: {at}");
         assert_eq!(more, drawn.contains(&false) || !sort, "{at}");
         assert!(
-            bounds(cx, "path-bar").right() <= bounds(cx, "selection-actions").left(),
+            bounds(cx, "path-bar").right() <= bounds(cx, "address-actions").left(),
             "{at}"
         );
         collapsed |= shown < levels;
@@ -824,14 +956,14 @@ fn a_medium_window_keeps_the_buttons_in_a_deep_folder(cx: &mut TestAppContext) {
     select_one(cx, &view);
     let deep = row_drawn(cx);
     assert!(
-        cx.debug_bounds("sel-delete").is_some() || cx.debug_bounds("toolbar-more").is_some(),
-        "file actions remain reachable beside the path: {deep:?}"
+        cx.debug_bounds("sel-delete").is_some() || cx.debug_bounds("status-actions-more").is_some(),
+        "file actions remain reachable by the view controls: {deep:?}"
     );
     let path = bounds(cx, "path-bar");
     let actions = bounds(cx, "selection-actions");
     assert!(
-        path.right() <= actions.left() + px(0.5),
-        "{path:?} {actions:?}"
+        bounds(cx, "status-row").contains(&actions.center()),
+        "{actions:?}"
     );
     assert!(path.size.width >= px(160.), "{path:?}");
     // Drawn whole, not cut off by the row.
@@ -881,6 +1013,7 @@ fn the_main_layout_button_cycles_and_the_arrow_opens_options(cx: &mut TestAppCon
 fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 2000.);
     // Sort alone must create a More button even when the user hides every file action.
+    use crate::workspace::edit_layout::ToolbarItem;
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(|s| s.toolbar_hidden = ToolbarItem::ACTIONS.to_vec(), cx);
@@ -1095,6 +1228,7 @@ fn row_state(cx: &mut VisualTestContext) -> ([bool; 6], bool, bool) {
 #[gpui::test]
 fn the_pane_row_keeps_up_with_a_resize(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 1600.);
+    place_actions_at_address(cx);
     select_one(cx, &view);
     for width in (600..=1600_u16).rev().step_by(25) {
         resize_like_the_platform(cx, f32::from(width));
@@ -1121,6 +1255,7 @@ fn the_pane_row_keeps_up_with_a_resize(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_folded_selection_opens_from_the_keyboard(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1000.);
+    place_actions_at_address(cx);
     let view = split(&ws, &left, cx);
     select(cx, &view, true);
     assert!(
@@ -1155,7 +1290,7 @@ fn the_folded_selection_opens_from_the_keyboard(cx: &mut TestAppContext) {
                 .map(crate::explorer::ContextMenuForTest::labels)
         })
         .expect("Enter on ⋯ opens the selection's menu");
-    for label in [t!("sel.copy"), t!("menu.batch_rename"), t!("sel.delete")] {
+    for label in [t!("menu.batch_rename"), t!("sel.delete")] {
         assert!(
             labels.iter().any(|item| item == label.as_ref()),
             "{labels:?}"
@@ -1178,7 +1313,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
         "a wide pane keeps its buttons"
     );
 
-    cx.simulate_resize(size(px(1000.), px(650.)));
+    cx.simulate_resize(size(px(800.), px(650.)));
     settle(cx);
     let right = split(&ws, &left, cx);
     cx.simulate_keystrokes("ctrl-a");
@@ -1189,9 +1324,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
             .any(|v| v.update(cx, |v, _| !v.selection.is_empty())),
         "a pane with a selection"
     );
-    assert!(folded(cx), "folded");
-    let actions = bounds(cx, "selection-actions");
-    assert!(actions.size.width < px(100.), "only ⋯: {actions:?}");
+    assert!(cx.debug_bounds("status-actions-more").is_some());
     // The status rows a screen reader finds, the left pane's first.
     let rows = super::status_chip::status_rows(cx);
     assert_eq!(rows.len(), 2, "a row per pane: {rows:?}");
@@ -1214,7 +1347,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
             .count()
     };
     assert_eq!(menus(cx), 0);
-    let more = bounds(cx, "toolbar-more").center();
+    let more = bounds(cx, "status-actions-more").center();
     press(cx, more);
     assert_eq!(menus(cx), 1, "⋯ opens the selection's menu");
 }
@@ -1282,10 +1415,11 @@ fn file_action_slots_do_not_shift_when_selection_changes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn split_view_folds_file_action_buttons_into_more_menu(cx: &mut TestAppContext) {
+fn a_wide_split_view_keeps_inline_actions_beside_views(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1860.);
-    let right = split(&ws, &left, cx);
+    split(&ws, &left, cx);
     settle(cx);
+    let footer = bounds(cx, "status-row");
     for id in [
         "new-folder",
         "sel-copy",
@@ -1295,17 +1429,11 @@ fn split_view_folds_file_action_buttons_into_more_menu(cx: &mut TestAppContext) 
         "sel-delete",
     ] {
         assert!(
-            cx.debug_bounds(id).is_none(),
-            "split view should hide inline {id} button"
+            (bounds(cx, id).center().y - footer.center().y).abs() <= px(1.),
+            "{id} belongs in the footer"
         );
     }
-    let more = bounds(cx, "toolbar-more").center();
-    press(cx, more);
-    let open = [&left, &right]
-        .into_iter()
-        .filter(|v| v.update(cx, |v, _| v.context_menu.open.is_some()))
-        .count();
-    assert_eq!(open, 1, "toolbar-more should open the folded actions menu");
+    assert!(cx.debug_bounds("status-actions-more").is_none());
 }
 
 fn wait_for_search_matches(cx: &mut VisualTestContext) {
@@ -1915,6 +2043,76 @@ fn horizontal_sidebar_peek_covers_the_full_height_once(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn acrylic_sidebar_peek_preserves_the_pane_and_retracts_from_its_current_width(
+    cx: &mut TestAppContext,
+) {
+    let (_ws, view, cx) = open_deep(cx, 1000.);
+    theme::set_mica_available(true);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.material = crate::settings::Material::Acrylic, cx);
+        });
+    });
+    view.update(cx, |v, cx| {
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
+    });
+    settle(cx);
+    assert!(theme::acrylic());
+    crate::motion::force_for_test(true);
+    let frame = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        settle(cx);
+    };
+    cx.simulate_keystrokes("ctrl-b");
+    frame(cx, 180);
+    let rail = bounds(cx, "sidebar-rail");
+    let pane = bounds(cx, "paper");
+    cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
+    frame(cx, 45);
+    frame(cx, 25);
+    let opening = bounds(cx, "sidebar-peek");
+    assert!(opening.size.width > rail.size.width);
+    assert!(opening.size.width < theme::sidebar_full_width());
+    assert_eq!(bounds(cx, "paper"), pane);
+
+    cx.simulate_mouse_move(
+        point(opening.right() + px(4.), rail.center().y),
+        None,
+        Modifiers::none(),
+    );
+    frame(cx, 65);
+    let closing = bounds(cx, "sidebar-leaving");
+    assert!(closing.size.width < theme::sidebar_full_width());
+    assert_eq!(bounds(cx, "paper"), pane);
+    frame(cx, 25);
+    assert!(bounds(cx, "sidebar-leaving").size.width < closing.size.width);
+    cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
+    frame(cx, 45);
+    let reopening = bounds(cx, "sidebar-peek").size.width;
+    assert!(reopening > rail.size.width && reopening < closing.size.width);
+    frame(cx, 175);
+    assert_eq!(
+        bounds(cx, "sidebar-peek").size.width,
+        theme::sidebar_full_width()
+    );
+    let row = bounds(cx, "row-0");
+    let in_feather = point(bounds(cx, "sidebar-peek").right() + px(4.), row.center().y);
+    assert!(row.contains(&in_feather));
+    cx.simulate_click(in_feather, Modifiers::none());
+    settle(cx);
+    assert_eq!(view.update(cx, |v, _| v.selection.len()), 1);
+    cx.simulate_mouse_move(pane.center(), None, Modifiers::none());
+    frame(cx, 65);
+    frame(cx, 175);
+    assert!(cx.debug_bounds("sidebar-leaving").is_none());
+    assert!(cx.debug_bounds("sidebar-peek").is_none());
+    assert_eq!(bounds(cx, "paper"), pane);
+    crate::motion::force_for_test(false);
+    theme::set_mica_available(false);
+    theme::set_acrylic(false);
+}
+
+#[gpui::test]
 fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1000.);
     crate::motion::force_for_test(true);
@@ -1937,8 +2135,10 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
     click_toggle(cx);
     frame(cx, 40);
     assert!(width(cx) < full && width(cx) > theme::rail_w());
+    let transitioning_icon = bounds(cx, "rail Home").center().x;
     frame(cx, 160);
     let rail = width(cx);
+    assert!(transitioning_icon > bounds(cx, "rail Home").center().x);
     let button = bounds(cx, "sidebar-toggle").center();
     cx.simulate_mouse_move(button, None, Modifiers::none());
     frame(cx, 100);
@@ -1998,11 +2198,12 @@ fn quick_look_drawer_scrolls_all_items_and_pauses_while_browsing(cx: &mut TestAp
     let stage = bounds(cx, "ql-stage");
     let position = bounds(cx, "ql-position");
     let drawer = bounds(cx, "ql-neighbors");
+    let viewport = bounds(cx, "ql-neighbor-viewport");
     assert_eq!(stage.bottom(), card.bottom());
     assert_eq!(card.right() - position.right(), theme::s_8());
     assert_eq!(card.bottom() - position.bottom(), theme::s_4());
-    assert_eq!(drawer.bottom(), position.top());
-    assert!(stage.bottom() - drawer.bottom() < theme::h_ctx());
+    assert_eq!(drawer.bottom(), stage.bottom());
+    assert_eq!(viewport.bottom(), position.top());
     assert!(cx.debug_bounds("ql-neighbor-99").is_none());
     cx.simulate_mouse_move(drawer.center(), None, Modifiers::none());
     cx.simulate_event(gpui::ScrollEvent {
@@ -2027,7 +2228,7 @@ fn quick_look_drawer_scrolls_all_items_and_pauses_while_browsing(cx: &mut TestAp
     });
     assert_eq!(picked.as_deref(), Some("file_000099.txt"));
 
-    let thumb = point(drawer.right() - px(4.), drawer.bottom() - px(10.));
+    let thumb = point(viewport.right() - px(4.), viewport.bottom() - px(10.));
     let outside = point(drawer.left() - px(20.), drawer.top() + px(45.));
     cx.simulate_mouse_move(thumb, None, Modifiers::none());
     cx.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::none());
@@ -2339,6 +2540,7 @@ fn bookmark_popover_renames_assigns_group_and_removes(cx: &mut TestAppContext) {
 fn disabled_caption_buttons_inherit_the_vertical_drag_area(cx: &mut TestAppContext) {
     use gpui::WindowControlArea::{Client, Drag};
     let (_ws, _view, cx) = open_deep(cx, 1250.);
+    place_actions_at_address(cx);
     let control = |cx: &mut VisualTestContext, selector| {
         let at = bounds(cx, selector).center();
         cx.update(|window, _| window.window_control_at_for_test(at))
@@ -2411,7 +2613,7 @@ fn new_tabs_apply_the_configured_default_icon_size(cx: &mut TestAppContext) {
         });
     });
     ws.update_in(cx, |ws, window, cx| {
-        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx);
+        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx)
     });
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(OTHER));
@@ -2515,6 +2717,7 @@ fn layout_editor_clicks_hide_and_restore_without_a_drop_target(cx: &mut TestAppC
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     settle(cx);
     click(cx, "layout-apply");
+    use crate::workspace::edit_layout::ToolbarItem;
     assert_eq!(
         &settings(cx).toolbar_order[..3],
         &[ToolbarItem::Preview, ToolbarItem::Split, ToolbarItem::Sort]
@@ -2621,22 +2824,24 @@ fn layout_editor_explains_visible_and_hidden_controls(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn layout_editor_keeps_folded_actions_in_the_overflow(cx: &mut TestAppContext) {
-    let (_, _, cx) = open_deep(cx, 620.);
-    let more = bounds(cx, "toolbar-more").size;
+    let (ws, left, cx) = open_deep(cx, 800.);
+    split(&ws, &left, cx);
+    let delete = "layout-action-item-1-5";
+    let more = bounds(cx, "status-actions-more").size;
     cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
     settle(cx);
-    assert_eq!(bounds(cx, "toolbar-more").size, more);
-    assert!(cx.debug_bounds("layout-action-item-5").is_none());
-    let at = bounds(cx, "toolbar-more").center();
+    assert_eq!(bounds(cx, "status-actions-more").size, more);
+    assert!(cx.debug_bounds(delete).is_none());
+    let at = bounds(cx, "status-actions-more").center();
     press(cx, at);
     settle(cx);
-    assert!(cx.debug_bounds("layout-action-item-5").is_some());
+    assert!(cx.debug_bounds(delete).is_some());
     press(cx, at);
     settle(cx);
-    assert!(cx.debug_bounds("layout-action-item-5").is_none());
+    assert!(cx.debug_bounds(delete).is_none());
     press(cx, at);
     settle(cx);
-    let action = bounds(cx, "layout-action-item-5");
+    let action = bounds(cx, delete);
     assert_eq!(action.size, more);
     press(cx, action.center());
     settle(cx);

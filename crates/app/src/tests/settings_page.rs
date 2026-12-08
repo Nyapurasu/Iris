@@ -334,16 +334,11 @@ fn frequent_folders_are_ranked_and_excluded_only_on_click(cx: &mut TestAppContex
     fs.insert_dir(root, vec![dir("busy"), dir("other"), dir("boundary")]);
     fs.insert_dir(r"C:\view", vec![]);
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(
-        cx,
-        std::sync::Arc::<iris_core::fake::FakeFs>::clone(&fs),
-        std::sync::Arc::<crate::tests::FakeShell>::clone(&shell),
-        r"C:\view",
-    );
+    let (ws, cx) = setup_workspace_with(cx, fs.clone(), shell.clone(), r"C:\view");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     cx.update(|_, cx| {
         GlobalSearch::init(
-            std::sync::Arc::<iris_core::fake::FakeFs>::clone(&fs),
+            fs.clone(),
             shell,
             Roots::Fixed(vec![root.to_owned()]),
             None,
@@ -747,7 +742,8 @@ fn uninstall_asked(cx: &mut VisualTestContext) -> Option<bool> {
 
 /// The first-run card stays in the bottom right while it slides in: the slide sets `left` and
 /// `top`, which on the placed box itself pinned it to the top left, as tall as the window (tests run
-/// with motion off, which hid it).
+/// The first-run wizard renders as a large centered modal over a full-window veil and stays
+/// centered across motion ticks.
 #[gpui::test]
 fn first_run_card_stays_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
     use crate::settings::SettingsStore;
@@ -765,11 +761,16 @@ fn first_run_card_stays_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
     for wait in [0, 50, 400] {
         cx.executor().advance_clock(Duration::from_millis(wait));
         cx.run_until_parked();
-        let b = cx.debug_bounds("welcome").expect("the card is drawn");
+        let veil = cx
+            .debug_bounds("welcome-veil")
+            .expect("the veil covers the window");
+        assert_eq!(veil.size, gpui::size(gpui::px(1600.), gpui::px(1000.)));
+        let b = cx.debug_bounds("welcome").expect("the modal is drawn");
         assert!(
-            b.origin.x > gpui::px(1000.)
-                && b.origin.y > gpui::px(100.)
-                && b.size.height < gpui::px(900.),
+            b.size.width >= gpui::px(700.)
+                && b.size.height >= gpui::px(420.)
+                && (b.center().x - gpui::px(800.)).abs() < gpui::px(24.)
+                && (b.center().y - gpui::px(500.)).abs() < gpui::px(24.),
             "after {wait} ms: {b:?}"
         );
     }

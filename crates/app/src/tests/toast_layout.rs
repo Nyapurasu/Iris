@@ -35,6 +35,7 @@ fn a_long_error_gets_the_whole_width_and_a_short_notice_stays_on_one_line(cx: &m
 
     let notice = bounds(cx, "toast-notice-text");
     let notice_close = bounds(cx, "toast-notice-action-0");
+    assert!(bounds(cx, "toast-error-action-1").bottom() < bounds(cx, "status-row").top());
     assert!(
         notice_close.left() >= notice.right() && notice_close.top() < notice.bottom(),
         "Close beside the notice: {notice:?} / {notice_close:?}"

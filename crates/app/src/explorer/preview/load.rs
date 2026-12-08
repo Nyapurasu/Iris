@@ -471,10 +471,15 @@ pub(super) fn load(
             // libarchive opens the file itself, so it can't read from a server.
             return PreviewData::Nothing;
         }
+        if iris_core::remote::is_remote(path) && !crate::archive_tools::remote_preview_ready() {
+            return PreviewData::Unreadable(
+                iris_core::archive::ArchiveError::Unavailable.to_string(),
+            );
+        }
         if archive.needs_path() {
             // RAR and compressed tars are read by Windows' libarchive, which opens the file (and
             // any further volumes) itself rather than through `Fs`.
-            return archive_preview(iris_core::archive::list_path(
+            return archive_preview(crate::archive_tools::list_path(
                 archive,
                 path,
                 ARCHIVE_ITEMS,
@@ -484,7 +489,7 @@ pub(super) fn load(
         let Ok(reader) = fs.open(path) else {
             return PreviewData::Nothing;
         };
-        return archive_preview(iris_core::archive::list(
+        return archive_preview(crate::archive_tools::list(
             archive,
             reader,
             ARCHIVE_ITEMS,
@@ -794,9 +799,12 @@ impl PreviewPane {
     /// Replace the preview and drop the old image from the GPU atlas so memory doesn't grow while
     /// browsing images.
     pub(super) fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
+        let changed = self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path);
         release_preview(self.preview.take(), cx);
+        self.text_selection.reset();
+        self.text_copy = None;
         // Different item: scroll back to the top.
-        if self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path) {
+        if changed {
             self.previewer.scroll.set_offset(point(px(0.), px(0.)));
             self.previewer.look_scroll.set_offset(point(px(0.), px(0.)));
         }

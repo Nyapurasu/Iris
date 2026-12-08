@@ -22,6 +22,10 @@ git diff --cached --stat
 
 Run `cargo fmt --all --check` and the applicable local checks before pushing. Commit the reviewed changes and land the release commit on `main`. For an RC, keep the changesets and use `cargo run --locked -q -p xtask -- release-version rc --number N` to determine the version. The tag workflow validates that value.
 
+## Archive Tools before an Iris tag
+
+Run the **Archive Tools** workflow on the verified `main` commit with `publish` enabled for the first release. It builds both Windows architectures and signs the manifests with the official update key, uploads all six assets to the `iris-components` draft, then makes that release public as a prerelease. Wait for the workflow to verify the public hashes and install the extension into an empty test store. The app release workflow also checks that the download succeeds before publishing Iris.
+
 ## 3. Wait for CI on the exact commit, then push the tag
 
 After the release commit lands on `main`, fetch `origin` and identify its full commit SHA. Look up the `ci.yml` run for that SHA on `main` from a `push` event. Confirm its conclusion is `success`. The release checks include spelling, Rust formatting, unused dependencies, strict Clippy, dependency advisories, tests with and without optional plugins, and workflow lint. GitHub CLI users can list the matching run and wait for it as follows. The Actions page shows the same information.

@@ -23,6 +23,7 @@ const HERO_DECODE: u32 = 320;
 pub(super) fn read_items(
     services: &Services,
     targets: &[(PathBuf, bool)],
+    recycled: Option<&crate::shell::RecycledItem>,
     ready: &mut dyn FnMut(&[Row], FileDetails, u64),
 ) -> Loaded {
     let shell = &services.shell;
@@ -40,10 +41,16 @@ pub(super) fn read_items(
             continue;
         }
         match services.fs.stat(path) {
-            Ok(entry) => rows.push(Row {
-                path: path.clone(),
-                entry,
-            }),
+            Ok(mut entry) => {
+                if let Some(item) = recycled {
+                    entry.name = Arc::from(item.name.as_str());
+                    entry.sort_key = Arc::from(item.name.to_lowercase());
+                }
+                rows.push(Row {
+                    path: path.clone(),
+                    entry,
+                });
+            }
             Err(err) => {
                 log::info!("properties: cannot read {}: {err}", path.display());
                 unreadable += 1;

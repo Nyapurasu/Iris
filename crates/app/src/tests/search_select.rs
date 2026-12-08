@@ -17,10 +17,13 @@ fn search<'a>(
     query: &str,
     count: usize,
 ) -> (Entity<Explorer>, &'a mut VisualTestContext) {
-    let (view, cx) = setup(cx, fs, shell, r"C:\s");
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), shell, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\s"));
+    super::search::enable_fake_index(fs, cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input(query);
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "search results", |v| {
         final_hits(v).len() == count
     });
@@ -31,19 +34,15 @@ fn search<'a>(
     (view, cx)
 }
 
-/// Four hits with different names, in three folders: by name `a\alpha_x.txt`, `b\beta_x.txt`,
-/// `b\deep\delta_x.txt`, `gamma_x.txt`.
+/// Four nested hits in the subfolders group: by name `a\alpha_x.txt`, `b\beta_x.txt`,
+/// `b\deep\delta_x.txt`, `c\gamma_x.txt`.
 fn four_hits() -> Arc<FakeFs> {
     let fs = FakeFs::new();
     fs.insert_dir(
         r"C:\s",
-        vec![
-            dir("a"),
-            dir("b"),
-            file("gamma_x.txt", 1),
-            file("other.txt", 1),
-        ],
+        vec![dir("a"), dir("b"), dir("c"), file("other.txt", 1)],
     );
+    fs.insert_dir(r"C:\s\c", vec![file("gamma_x.txt", 1)]);
     fs.insert_dir(r"C:\s\a", vec![file("alpha_x.txt", 1)]);
     fs.insert_dir(r"C:\s\b", vec![dir("deep"), file("beta_x.txt", 1)]);
     fs.insert_dir(r"C:\s\b\deep", vec![file("delta_x.txt", 1)]);
@@ -53,7 +52,7 @@ fn four_hits() -> Arc<FakeFs> {
 const ALPHA: &str = r"a\alpha_x.txt";
 const BETA: &str = r"b\beta_x.txt";
 const DELTA: &str = r"b\deep\delta_x.txt";
-const GAMMA: &str = "gamma_x.txt";
+const GAMMA: &str = r"c\gamma_x.txt";
 
 /// The same name in two folders, and one more hit: `docs\report.txt`, `notes\report.txt`,
 /// `report_top.txt`.
@@ -126,7 +125,7 @@ fn ctrl_a_selects_every_result(cx: &mut TestAppContext) {
     let cursor = view.update(cx, |v, _| v.search.cursor).expect("a hit");
     assert_eq!(selected(&view, cx), [hits[cursor].clone()]);
 
-    cx.simulate_keystrokes("down ctrl-a");
+    cx.simulate_keystrokes("ctrl-a");
     assert_eq!(selected(&view, cx), hits);
     assert_eq!(view.update(cx, |v, _| v.search_selected_count()), 3);
 
@@ -239,6 +238,10 @@ fn copy_and_delete_a_selection_from_two_folders(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(sorted(deleted), both_reports());
     assert_eq!(selected(&view, cx), ["report_top.txt"]);
+    view.update(cx, |v, cx| {
+        v.click_search_header(iris_core::SearchColumn::Name, cx)
+    });
+    assert_eq!(view.update(cx, |v, _| final_hits(v)), ["report_top.txt"]);
 
     cx.simulate_keystrokes("ctrl-z");
     wait_until(cx, &view, "undo", |v| {
@@ -309,7 +312,7 @@ fn the_menu_and_drag_take_a_selection_from_two_folders(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_shelf_takes_every_selected_result(cx: &mut TestAppContext) {
     let (view, cx) = search(cx, same_names(), Arc::default(), "report", 3);
-    cx.simulate_keystrokes("down ctrl-a ctrl-shift-a");
+    cx.simulate_keystrokes("ctrl-a ctrl-shift-a");
     let shelved: Vec<PathBuf> = cx.update(|_, cx| {
         ShelfStore::global(cx)
             .read(cx)

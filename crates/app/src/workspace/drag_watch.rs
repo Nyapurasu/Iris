@@ -193,19 +193,35 @@ fn hand_drag_to_windows(
     // Enter the Windows drag loop only after this mouse event is handled, outside GPUI's event
     // dispatch.
     cx.spawn(async move |cx| {
-        let end = match &pending.remote {
-            Some(items) => shell.drag_out_remote(items, pending.image.as_ref(), after_lost_press),
-            None => shell.drag_out(
-                &pending.paths,
-                offers,
-                pending.image.as_ref(),
+        let mut archive_error = None;
+        let end = if let Some((export, _)) = &pending.archive {
+            crate::platform::windows::drag_archive(
+                export.clone(),
                 after_lost_press,
-            ),
+                &mut archive_error,
+            )
+        } else {
+            match &pending.remote {
+                Some(items) => {
+                    shell.drag_out_remote(items, pending.image.as_ref(), after_lost_press)
+                }
+                None => shell.drag_out(
+                    &pending.paths,
+                    offers,
+                    pending.image.as_ref(),
+                    after_lost_press,
+                ),
+            }
         };
         if let Err(err) = &end {
             log::warn!("drag out to another program failed: {err}");
         }
         let _ = cx.update_window(handle, |_, window, cx| {
+            if let Some((_, drag)) = &pending.archive
+                && let Some(error) = archive_error.take()
+            {
+                drag.failed(error, window, cx);
+            }
             if cx.has_global::<crate::explorer::DraggingOutside>() {
                 cx.remove_global::<crate::explorer::DraggingOutside>();
             }

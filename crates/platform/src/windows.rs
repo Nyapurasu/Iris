@@ -5,6 +5,7 @@
 pub mod app_id;
 pub(crate) mod bin_evict;
 pub(crate) mod bin_usage;
+pub mod bitlocker;
 pub mod cloud;
 pub mod devnotify;
 pub mod dll;
@@ -165,6 +166,20 @@ pub enum ElevateError {
 pub fn run_elevated(exe: &Path, args: &str) -> Result<u32, ElevateError> {
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    let process = launch_elevated(exe, args)?;
+    // SAFETY: process is a valid process handle, open until it drops.
+    let waited = unsafe { WaitForSingleObject(*process, 120_000) };
+    let mut code = 1u32;
+    // SAFETY: as above; code is a valid out pointer.
+    let ok =
+        waited == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(*process, &raw mut code) }.is_ok();
+    ok.then_some(code).ok_or(ElevateError::TimedOut)
+}
+
+fn launch_elevated(
+    exe: &Path,
+    args: &str,
+) -> Result<windows::core::Owned<windows::Win32::Foundation::HANDLE>, ElevateError> {
     use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     use windows::core::Owned;
@@ -196,13 +211,7 @@ pub fn run_elevated(exe: &Path, args: &str) -> Result<u32, ElevateError> {
     if process.is_invalid() {
         return Err(ElevateError::NoProcess);
     }
-    // SAFETY: process is a valid process handle, open until it drops.
-    let waited = unsafe { WaitForSingleObject(*process, 120_000) };
-    let mut code = 1u32;
-    // SAFETY: as above; code is a valid out pointer.
-    let ok =
-        waited == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(*process, &raw mut code) }.is_ok();
-    ok.then_some(code).ok_or(ElevateError::TimedOut)
+    Ok(process)
 }
 
 /// The system double-click time (Settings > Bluetooth & devices > Mouse); 500 ms by default.
@@ -722,49 +731,6 @@ pub fn read_reg_string(
     Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.is_empty())
 }
 
-/// Returns the value names under an openable registry subkey.
-pub(super) fn reg_value_names(
-    root: windows::Win32::System::Registry::HKEY,
-    key: &str,
-) -> Vec<String> {
-    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegEnumValueW, RegOpenKeyExW};
-    use windows::core::Owned;
-    let name = wide(key);
-    let mut handle = HKEY::default();
-    // SAFETY: name is NUL-terminated; the handle is closed by the Owned below.
-    let opened =
-        unsafe { RegOpenKeyExW(root, PCWSTR(name.as_ptr()), None, KEY_READ, &raw mut handle) };
-    if opened.is_err() {
-        return Vec::new();
-    }
-    // SAFETY: RegOpenKeyExW just opened this key for us; Owned closes it once, when it drops.
-    let handle = unsafe { Owned::new(handle) };
-    let mut out = Vec::new();
-    // Value names are at most 16383 characters.
-    let mut buf = vec![0u16; 16_384];
-    for index in 0.. {
-        let mut len = buf.len() as u32;
-        // SAFETY: buf holds len UTF-16 units; the type and data are not asked for.
-        let result = unsafe {
-            RegEnumValueW(
-                *handle,
-                index,
-                Some(windows::core::PWSTR(buf.as_mut_ptr())),
-                &raw mut len,
-                None,
-                None,
-                None,
-                None,
-            )
-        };
-        if result.is_err() {
-            break;
-        }
-        out.push(String::from_utf16_lossy(&buf[..len as usize]));
-    }
-    out
-}
-
 #[cfg(test)]
 mod locale_tests {
     use super::{display_locale_for, locale_for, text_locale};
@@ -859,4 +825,47 @@ mod locale_tests {
             assert_eq!(locale_for(en), "en", "{en}");
         }
     }
+}
+
+/// Returns the value names under an openable registry subkey.
+pub(super) fn reg_value_names(
+    root: windows::Win32::System::Registry::HKEY,
+    key: &str,
+) -> Vec<String> {
+    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegEnumValueW, RegOpenKeyExW};
+    use windows::core::Owned;
+    let name = wide(key);
+    let mut handle = HKEY::default();
+    // SAFETY: name is NUL-terminated; the handle is closed by the Owned below.
+    let opened =
+        unsafe { RegOpenKeyExW(root, PCWSTR(name.as_ptr()), None, KEY_READ, &raw mut handle) };
+    if opened.is_err() {
+        return Vec::new();
+    }
+    // SAFETY: RegOpenKeyExW just opened this key for us; Owned closes it once, when it drops.
+    let handle = unsafe { Owned::new(handle) };
+    let mut out = Vec::new();
+    // Value names are at most 16383 characters.
+    let mut buf = vec![0u16; 16_384];
+    for index in 0.. {
+        let mut len = buf.len() as u32;
+        // SAFETY: buf holds len UTF-16 units; the type and data are not asked for.
+        let result = unsafe {
+            RegEnumValueW(
+                *handle,
+                index,
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &raw mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if result.is_err() {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    out
 }

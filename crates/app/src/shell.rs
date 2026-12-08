@@ -25,10 +25,11 @@ pub(crate) use crate::platform::disc::DiscMedia;
 #[cfg(test)]
 pub(crate) use crate::platform::types::Holder;
 pub(crate) use crate::platform::types::{
-    Access, ClipboardFiles, CloudScan, DragImage, DragImageRequest, DragOffers, FileDetails,
-    FileOp, FolderVisit, Found, ItemFailure, Landing, NetConnect, OpOutcome, OpProgress, OsError,
-    PdfRender, PickRequest, Placed, PutBack, RecycledItem, Seen, SettledOp, ShellMenu,
-    ShellMenuEntry, ShellNewAction, ShellNewItem, Undo, VolumeInfo, WindowRef, tidy_separators,
+    Access, ClipboardFiles, CloudItem, CloudItems, CloudScan, DragImage, DragImageRequest,
+    DragOffers, FileDetails, FileOp, FolderVisit, Found, ItemFailure, Landing, NetConnect,
+    OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack, RecycledItem, Seen,
+    SettledOp, ShellMenu, ShellMenuEntry, ShellNewAction, ShellNewItem, Undo, VolumeInfo,
+    WindowRef, tidy_separators,
 };
 
 /// The system window GPUI draws `window` in, where the platform has one.
@@ -564,6 +565,7 @@ pub(crate) enum PlaceKind {
     /// `space` is (free, total) bytes, queried only for fixed local disks.
     Drive {
         remote: bool,
+        locked: bool,
         space: Option<(u64, u64)>,
     },
     /// A WSL distro (`\\wsl.localhost\<name>`). WSL only starts when it is opened.
@@ -709,6 +711,8 @@ pub(crate) fn run_menu_verb(
     Ok(true)
 }
 
+pub(crate) type BitLockerSession<'a> = Box<dyn FnMut(&str) -> Result<bool, ShellError> + 'a>;
+
 pub(crate) trait Shell: Send + Sync + 'static {
     /// Last access time and space on disk of an item. Reads attributes only: a cloud file that is
     /// not on this device is never downloaded. Background thread.
@@ -771,6 +775,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// `sort` is the order of the folder view it is opened from: viewers that step through the folder (Photos'
     /// previous and next) follow it, as when opened from File Explorer. `None` outside a folder view.
     fn open(&self, path: &Path, sort: Option<iris_core::SortSpec>) -> Result<(), ShellError>;
+    /// Opens a private archive copy, keeping the editor's process when Windows provides one.
+    fn open_tracked(
+        &self,
+        path: &Path,
+    ) -> Result<Option<std::os::windows::io::OwnedHandle>, ShellError> {
+        self.open(path, None).map(|()| None)
+    }
     /// Opens several files with their default programs, handing the files that share a program to
     /// it in one call, as File Explorer does for Enter on a selection (#747): a player gets them
     /// as one playlist in one window instead of one window each. Returns the files that failed,
@@ -1233,6 +1244,24 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError>;
     /// Opens in Windows Explorer, selecting the item when `select` is set. Background thread.
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError>;
+
+    /// Whether this local path is on a locked BitLocker drive. Background thread.
+    fn bitlocker_locked(&self, path: &Path) -> bool {
+        let _ = path;
+        false
+    }
+
+    /// Requests administrator permission before the password is entered. None means declined.
+    fn bitlocker_authorize(&self, path: &Path) -> Result<Option<BitLockerSession<'_>>, ShellError> {
+        let _ = path;
+        Err(iris_platform::error::PlatformError::Unsupported.into())
+    }
+
+    /// Shows the system password dialog and reports whether the drive opened. Background thread.
+    fn bitlocker_unlock(&self, path: &Path, owner: Option<WindowRef>) -> Result<bool, ShellError> {
+        let _ = (path, owner);
+        Ok(false)
+    }
     /// Hands the drive at `root` to File Explorer (a blank disc to burn, #470): while File
     /// Explorer keeps opening folders on it, "Open folders in Iris" leaves them to it.
     fn hand_drive_to_explorer(&self, root: &Path) {
@@ -1459,14 +1488,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = dir;
         (plain, Vec::new())
     }
-    /// Of `items` in `dir` (inside a sync root; the flag is whether the item is a folder), the
-    /// ones the shell shows with sync arrows because they are uploading or hold something
-    /// uploading: a folder's own Cloud Files state says in sync meanwhile, and a file the sync
-    /// client hasn't taken over has none (#619). One property read per item; one that can't be
-    /// read is left out. Background thread.
-    fn cloud_pending_items(&self, dir: &Path, items: &[(Arc<str>, bool)]) -> Vec<Arc<str>> {
-        let _ = (dir, items);
-        Vec::new()
+    /// Reads the shell status for visible items in `dir`. The Cloud Files property store finds
+    /// pending uploads (#619); Google Drive overlay handlers also report availability and
+    /// sync errors in streamed and mirrored folders. Background thread.
+    fn cloud_visible_items(
+        &self,
+        dir: &Path,
+        items: &[CloudItem],
+        native: bool,
+        google: bool,
+    ) -> CloudItems {
+        let _ = (dir, items, native, google);
+        CloudItems::default()
     }
     /// Tells the shell that the pane `slot` shows `visit.dir`, a folder inside a cloud sync root,
     /// the way File Explorer announces every folder it opens: some sync clients only fill a folder

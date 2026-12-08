@@ -32,10 +32,28 @@ pub(crate) fn open(
     targets: Vec<(PathBuf, bool)>,
     cx: &mut App,
 ) -> Option<WindowHandle<Properties>> {
+    open_window(services, targets, None, cx)
+}
+
+pub(crate) fn open_recycled(
+    services: Services,
+    item: crate::shell::RecycledItem,
+    cx: &mut App,
+) -> Option<WindowHandle<Properties>> {
+    let targets = vec![(PathBuf::from(&item.now), item.is_dir)];
+    open_window(services, targets, Some(item), cx)
+}
+
+fn open_window(
+    services: Services,
+    targets: Vec<(PathBuf, bool)>,
+    recycled: Option<crate::shell::RecycledItem>,
+    cx: &mut App,
+) -> Option<WindowHandle<Properties>> {
     if targets.is_empty() {
         return None;
     }
-    let title = window_title(&targets);
+    let title = window_title(&targets, recycled.as_ref());
     // The window this one was opened from: the Properties window goes on its monitor.
     let source = cx.active_window().and_then(|handle| {
         handle
@@ -73,7 +91,7 @@ pub(crate) fn open(
             if let Some(hwnd) = crate::shell::window_ref(window) {
                 crate::platform::sys::label_app_window(hwnd);
             }
-            cx.new(|cx| Properties::new(services, targets, window, cx))
+            cx.new(|cx| Properties::new(services, targets, recycled, window, cx))
         },
     );
     match opened {
@@ -184,9 +202,12 @@ pub(crate) fn place_window(
     Some(Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h))))
 }
 
-pub(super) fn window_title(targets: &[(PathBuf, bool)]) -> String {
+pub(super) fn window_title(
+    targets: &[(PathBuf, bool)],
+    recycled: Option<&crate::shell::RecycledItem>,
+) -> String {
     let what = match targets {
-        [(path, _)] => leaf(path),
+        [(path, _)] => recycled.map_or_else(|| leaf(path), |item| item.name.clone()),
         many => tn!("props.items", many.len()).into_owned(),
     };
     format!("{what} - {}", t!("menu.properties"))

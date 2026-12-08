@@ -20,14 +20,16 @@ use iris_core::{
     SearchResults, SearchService, Selection, SortSpec, TypeAhead,
 };
 
-mod menu;
+pub(crate) mod menu;
 #[cfg(test)]
 pub(crate) use menu::{
     ContextMenu as ContextMenuForTest, MenuCommand, MenuEntry as MenuEntryForTest,
 };
 mod batch_rename;
 pub(crate) use batch_rename::BatchOptions;
-mod checks;
+mod archive;
+pub(crate) use archive::ArchiveFolderState;
+pub(crate) mod checks;
 mod cloud;
 mod columns;
 mod compare;
@@ -36,8 +38,11 @@ mod conflict_dialog;
 mod conflicts;
 mod details;
 mod dnd;
+pub(crate) use dnd::hold_temp_drop;
+pub(crate) use dnd::{archive_drop_hint, report_archive_drop};
 // The shared drop policy: every place that takes drops asks it (through `dnd.rs`).
 mod address;
+mod bitlocker;
 pub(crate) mod drop_policy;
 pub(crate) mod elevate;
 mod events;
@@ -48,10 +53,10 @@ mod frame;
 mod gestures;
 pub(crate) mod groups;
 mod icons;
-mod layout;
+pub(crate) mod layout;
 mod localized_names;
 mod markdown_view;
-mod marquee;
+pub(crate) mod marquee;
 mod navigation;
 mod op_view;
 pub(crate) mod ops;
@@ -121,6 +126,7 @@ pub(crate) use ops::{
 };
 #[cfg(test)]
 pub(crate) use ops::{changes_share_list, typing_problem};
+pub(crate) use path_bar::{address_field, breadcrumb_chip};
 pub(crate) use view::buttons::{
     caption_buttons, caption_buttons_with_inset, ghost_button, icon_ink,
 };
@@ -311,12 +317,21 @@ pub(crate) enum ErrorAction {
     Retry(PathBuf),
     /// Log in to the share containing this location, then open it.
     Login(PathBuf),
+    /// Ask for a BitLocker password and then continue navigation.
+    UnlockDrive(BitLockerRequest),
     /// Run this file operation again: the items of a failed one that are worth retrying (a
     /// program had them open, say).
     RetryOp(Box<crate::shell::FileOp>),
     /// Open this archive with the app Windows has for it: Iris can't read how it is compressed
     /// (#341).
     OpenDefault(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BitLockerRequest {
+    path: PathBuf,
+    kind: NavKind,
+    select: Vec<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -342,6 +357,7 @@ pub(crate) enum AppEvent {
         path: PathBuf,
         error: crate::shell::ShellError,
     },
+    RecycleListChanged,
     ClipboardSet {
         result: Result<u32, crate::shell::ShellError>,
         cut: bool,
@@ -362,6 +378,7 @@ pub(crate) enum AppEvent {
     Notice(Result<String, String>),
     /// Open this folder in Iris (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
+    OpenArchive(PathBuf),
     /// Go to the item's folder and select it ("Open file location" on a shortcut).
     RevealPath(PathBuf),
     /// Progress of the extraction or compression with this progress center id.
@@ -452,12 +469,12 @@ pub(crate) enum AppEvent {
     },
     /// The shell hints that the items of this folder changed (`explorer/cloud.rs`).
     CloudFolderHint(PathBuf),
-    /// Which of the items `checked` of `dir` (the flag: a folder) are still uploading, or hold
-    /// something uploading (#619, `explorer/cloud.rs`).
+    /// Cloud provider states of the visible items read during this folder visit.
     CloudItems {
         dir: PathBuf,
-        checked: Vec<(Arc<str>, bool)>,
-        pending: Vec<Arc<str>>,
+        visit: u64,
+        checked: Vec<crate::shell::CloudItem>,
+        states: crate::shell::CloudItems,
     },
     /// Listing the folder shown as `generation` (at `version`) again finished; `changed`: items
     /// came or went.
@@ -507,6 +524,9 @@ pub(crate) enum ExplorerEvent {
         path: PathBuf,
         activate: bool,
     },
+    OpenArchive(PathBuf),
+    OpenArchiveAt(PathBuf, String),
+    OpenRecycledItem(String),
     /// A pinned tab was asked to go to another folder: it stays, and `path` opens in a new tab
     /// with `select` selected there.
     LockedNav {
@@ -773,6 +793,7 @@ pub(crate) struct Explorer {
     /// The search below this folder or across the PC (`search.rs` keeps it).
     pub(crate) search: search::Search,
     pub(crate) model: Option<DirModel>,
+    pub(crate) archive_location: Option<crate::workspace::archive_page::ArchiveLocation>,
     pending: Option<PendingNav>,
     pub(crate) history: History,
     pub(crate) back_target_name: Option<String>,
@@ -967,6 +988,7 @@ pub(crate) struct Explorer {
     pub(crate) showing_cached: bool,
     /// Changes on every navigation; auto-retry only reopens if the user hasn't gone elsewhere.
     retry_token: u64,
+    bitlocker: bitlocker::BitLockerPrompt,
     last_timing: Option<ListTiming>,
     started_at: Instant,
     pub(crate) metrics: Metrics,
@@ -1103,7 +1125,19 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (events_tx, dir_service, search, event_loop) = Self::start_services(&services, cx);
+        Self::new_listing(services, Some(start_path), bench, started_at, window, cx)
+    }
+
+    pub(crate) fn new_listing(
+        services: Services,
+        start_path: Option<PathBuf>,
+        bench: Option<Bench>,
+        started_at: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (events_tx, dir_service, search, event_loop) =
+            Self::start_services(&services, start_path.is_some(), cx);
 
         let path_input = cx.new(|cx| TextInput::new(t!("address.placeholder").to_string(), cx));
         let input_focus = path_input.read(cx).focus_handle(cx);
@@ -1171,6 +1205,7 @@ impl Explorer {
             dir_service,
             search: search::Search::new(search, parts),
             model: None,
+            archive_location: None,
             pending: None,
             history: History::default(),
             back_target_name: None,
@@ -1279,6 +1314,7 @@ impl Explorer {
             failed_keys: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             showing_cached: false,
             retry_token: 0,
+            bitlocker: bitlocker::BitLockerPrompt::default(),
             last_timing: None,
             started_at,
             metrics: Metrics::default(),
@@ -1288,13 +1324,16 @@ impl Explorer {
             _event_loop: event_loop,
             _subscriptions: subscriptions,
         };
-        this.navigate(start_path, NavKind::New, cx);
+        if let Some(path) = start_path {
+            this.navigate(path, NavKind::New, cx);
+        }
         this
     }
 
     /// Starts background services and the foreground task that receives their results.
     fn start_services(
         services: &Services,
+        load_places: bool,
         cx: &mut Context<Self>,
     ) -> (flume::Sender<AppEvent>, DirService, SearchService, Task<()>) {
         let (events_tx, events_rx) = flume::unbounded::<AppEvent>();
@@ -1333,7 +1372,7 @@ impl Explorer {
             }
         });
 
-        {
+        if load_places {
             let shell = Arc::clone(&services.shell);
             let tx = events_tx.clone();
             spawn_thread("places", move || {

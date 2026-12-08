@@ -53,7 +53,7 @@ impl Explorer {
     }
 
     /// Length of the displayed list (filter or search results).
-    pub(super) fn list_len(&self) -> usize {
+    pub(crate) fn list_len(&self) -> usize {
         if self.search.mode {
             self.search.results.as_ref().map_or(0, |r| r.hits.len())
         } else {
@@ -61,7 +61,7 @@ impl Explorer {
         }
     }
 
-    pub(super) const fn current_cursor(&self) -> Option<usize> {
+    pub(crate) const fn current_cursor(&self) -> Option<usize> {
         if self.search.mode {
             self.search.cursor
         } else {
@@ -199,7 +199,10 @@ impl Explorer {
             self.select_index(self.target(Step::Right, w), cx);
         } else if self.columns_active()
             && let Some(ix) = self.current_cursor()
-            && self.path_at(ix).is_some_and(|(_, is_dir)| is_dir)
+            && self.archive_location.as_ref().map_or_else(
+                || self.path_at(ix).is_some_and(|(_, is_dir)| is_dir),
+                |loc| loc.entries.get(ix).is_some_and(Entry::is_dir_like),
+            )
         {
             // Column view: Right enters the folder.
             self.open_index(ix, cx);
@@ -404,8 +407,9 @@ impl Explorer {
         self.extend_index(self.target(Step::Last, w), cx);
     }
 
-    pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if self.quick_look.open {
+            self.quick_look_text_key("a", cx);
             return;
         }
         if self.search.mode {
@@ -440,6 +444,16 @@ impl Explorer {
 
     /// Esc: clears the filter first, then the selection.
     pub(super) fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .archive_location
+            .as_ref()
+            .is_some_and(|archive| archive.searching)
+            && !self.view_options.is_open()
+            && self.context_menu.open.is_none()
+        {
+            cx.emit(crate::workspace::archive_page::ListAction::ClearSearch);
+            return;
+        }
         if self.batch_rename.is_some() {
             self.close_batch_rename(window, cx);
             return;
@@ -577,7 +591,11 @@ impl Explorer {
         }
     }
 
-    pub(super) fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(crate) fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.archive_location.is_some() {
+            cx.emit(crate::workspace::archive_page::ListAction::Open(ix));
+            return;
+        }
         let Some((path, is_dir)) = self.path_at(ix) else {
             return;
         };
@@ -606,6 +624,10 @@ impl Explorer {
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
         let sort = self.sort;
         spawn_thread("shell-open", move || {
+            if crate::archive_tools::can_browse(&path) {
+                let _ = tx.send(AppEvent::OpenArchive(path));
+                return;
+            }
             if shortcut && let Some((target, true)) = shell.shortcut_target(&path) {
                 let _ = tx.send(AppEvent::OpenFolder(target));
                 return;
@@ -689,6 +711,7 @@ impl Explorer {
         // already had focus (the click isn't the one bringing Iris or the list back), and the
         // press is on the name.
         if on_name
+            && self.archive_location.is_none()
             && list_was_focused
             && event.click_count == 1
             && !event.first_mouse
@@ -721,6 +744,7 @@ impl Explorer {
             && !m.alt
             && !cx.has_global::<super::RightDrag>()
             && self.marquee_allowed()
+            && !self.columns_active()
         {
             self.arm_marquee_on_item(event.position, prior_base, cx);
         }

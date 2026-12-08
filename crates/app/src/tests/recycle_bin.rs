@@ -202,8 +202,19 @@ fn a_late_recycle_bin_window_shows_in_the_page_opened_early(cx: &mut TestAppCont
     assert!(!merge(cx, &Target::Folder(PathBuf::from(r"C:\home"))));
     // Marked again (another launch), then the page closes: the mark goes with it.
     cx.update(|_, cx| ws.update(cx, |ws, cx| ws.mark_early(&Target::RecycleBin, cx)));
-    // The page has a tab of its own and nothing before it: Back closes it.
     click_drawn(cx, "back");
+    cx.run_until_parked();
+    ws.update(cx, |ws, _| {
+        assert_eq!(ws.active, 0, "Back follows the cross-tab history");
+        assert_eq!(ws.tab_views().count(), tabs);
+    });
+    assert!(merge(cx, &Target::RecycleBin), "the page is still open");
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.mark_early(&Target::RecycleBin, cx);
+            ws.close_tab(ws.active, window, cx);
+        })
+    });
     cx.run_until_parked();
     assert!(
         !merge(cx, &Target::RecycleBin),
@@ -324,9 +335,9 @@ fn recycle_bin_page_restores_and_purges(cx: &mut TestAppContext) {
         }])]
     );
 
-    // Nothing selected: restore and permanent delete do nothing.
+    // Nothing selected: the toolbar offers Empty, and Restore stays disabled.
     assert!(bin_selected(cx).is_empty());
-    assert!(!press(cx, &purge));
+    assert!(Screen::read(cx).find(&purge).is_none());
     assert!(!press(cx, &restore));
     cx.run_until_parked();
     assert_eq!(shell.purged.lock().len(), 1);
@@ -337,6 +348,194 @@ fn recycle_bin_page_restores_and_purges(cx: &mut TestAppContext) {
     answer(cx, true);
     wait_for(cx, "bin not emptied", &[]);
     assert_eq!(*shell.purged.lock(), ["mid.txt", "new.txt"]);
+}
+
+#[gpui::test]
+fn recycle_marquee_switches_the_toolbar_to_deleting_only_the_selection(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let shell = Arc::new(FakeShell::default());
+    *shell.recycled.lock() = ["a.txt", "b.txt", "c.txt", "d.txt"]
+        .into_iter()
+        .map(|name| crate::shell::RecycledItem {
+            now: format!(r"C:\$Recycle.Bin\S-1\$R{name}"),
+            name: name.to_owned(),
+            from: PathBuf::from(r"C:\o"),
+            deleted: None,
+            size: 1,
+            is_dir: false,
+        })
+        .collect();
+    let (_, cx) = open_bin_page(cx, &shell);
+    wait_screen(cx, "all four entries appear", |cx| bin_rows(cx).len() == 4);
+    let empty = t!("recycle.empty_bin");
+    let purge = t!("recycle.purge");
+    assert!(Screen::read(cx).find(&empty).is_some());
+    assert!(Screen::read(cx).find(&purge).is_none());
+
+    let drag = |cx: &mut VisualTestContext, from, to, modifiers| {
+        cx.simulate_mouse_down(from, MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+    };
+    let select_middle = |cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds("recycle-list").unwrap();
+        let first = cx.debug_bounds("recycle-row-1").unwrap();
+        let last = cx.debug_bounds("recycle-row-2").unwrap();
+        drag(
+            cx,
+            point(bounds.right() - px(1.), first.center().y),
+            last.center(),
+            Modifiers::none(),
+        );
+    };
+    select_middle(cx);
+    assert_eq!(bin_selected(cx), ["b.txt", "c.txt"]);
+    assert!(Screen::read(cx).find(&purge).is_some());
+    assert!(Screen::read(cx).find(&empty).is_none());
+
+    let last = cx.debug_bounds("recycle-row-3").unwrap().center();
+    drag(
+        cx,
+        last,
+        last + point(px(40.), px(0.)),
+        Modifiers::control(),
+    );
+    assert_eq!(bin_selected(cx), ["b.txt", "c.txt", "d.txt"]);
+    cx.simulate_keystrokes("escape");
+    assert!(bin_selected(cx).is_empty());
+    assert!(Screen::read(cx).find(&empty).is_some());
+
+    select_middle(cx);
+    assert!(press(cx, &purge));
+    assert!(
+        Screen::read(cx)
+            .find(&t!("recycle.confirm_purge_title"))
+            .is_some()
+    );
+    answer(cx, false);
+    assert!(shell.purged.lock().is_empty());
+
+    assert!(press(cx, &purge));
+    answer(cx, true);
+    wait_screen(cx, "selected items were deleted", |cx| {
+        bin_rows(cx) == ["a.txt", "d.txt"]
+    });
+    assert_eq!(*shell.purged.lock(), ["b.txt", "c.txt"]);
+    assert!(Screen::read(cx).find(&empty).is_some());
+}
+
+#[gpui::test]
+fn recycle_properties_cut_and_paste_keep_original_metadata(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let item = crate::shell::RecycledItem {
+        now: r"C:\$Recycle.Bin\S-1\$R123".to_owned(),
+        name: "report.txt".to_owned(),
+        from: PathBuf::from(r"C:\original"),
+        deleted: Some(std::time::UNIX_EPOCH),
+        size: 11,
+        is_dir: false,
+    };
+    *shell.recycled.lock() = vec![item.clone()];
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![]);
+    fs.insert_dir(r"C:\$Recycle.Bin\S-1", vec![file("$R123", 11)]);
+    fs.insert_dir(r"C:\original", vec![file("report.txt", 999)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), r"C:\o");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    read_bin(cx);
+    open_recycle(cx);
+    wait_screen(cx, "item shown", |cx| bin_rows(cx) == ["report.txt"]);
+    cx.simulate_keystrokes("down shift-f10 home down down down enter");
+    let window = cx
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<crate::properties::Properties>())
+        .expect("the standard Iris Properties window opens");
+    let mut props = VisualTestContext::from_window(window.into(), &cx.cx);
+    screen::connect(&mut props);
+    wait_screen(&mut props, "original folder in the header", |cx| {
+        Screen::read(cx)
+            .find(&format!(
+                "{} · {}",
+                t!("recycle.col_from"),
+                item.from.display()
+            ))
+            .is_some()
+    });
+    let screen = Screen::read(&mut props);
+    assert!(screen.with_role("Heading").any(|n| n.label() == item.name));
+    assert!(screen.find("report.txt - Properties").is_some());
+    assert!(screen.nodes().all(|n| !n.label().contains("$R123")));
+    assert_eq!(
+        super::properties_window::info(&mut props, "Size").as_deref(),
+        Some("11 bytes")
+    );
+    assert!(super::properties_window::info(&mut props, &t!("recycle.col_deleted")).is_some());
+    props.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-f10 home down down enter");
+    assert!(shell.undone.lock().is_empty());
+    assert_eq!(bin_rows(cx), ["report.txt"]);
+
+    cx.simulate_keystrokes("escape escape");
+    cx.simulate_keystrokes("ctrl-v");
+    wait_shell("pasted", || !shell.undone.lock().is_empty());
+    assert_eq!(
+        *shell.undone.lock(),
+        [crate::shell::Undo::PutBack(vec![crate::shell::PutBack {
+            now: item.now,
+            name: item.name,
+            parent: PathBuf::from(r"C:\o")
+        },])]
+    );
+}
+
+#[gpui::test]
+fn normal_search_opens_recycle_results_by_original_name(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", Vec::new());
+    let shell = Arc::new(FakeShell::default());
+    *shell.recycled.lock() = vec![crate::shell::RecycledItem {
+        now: r"C:\$Recycle.Bin\S-1\$R123".to_owned(),
+        name: "report.txt".to_owned(),
+        from: PathBuf::from(r"C:\original"),
+        deleted: None,
+        size: 11,
+        is_dir: false,
+    }];
+    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), r"C:\o");
+    let files = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &files, "folder loaded", loaded(r"C:\o"));
+    read_bin(cx);
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("report");
+    cx.simulate_keystrokes("enter");
+    wait_screen(cx, "recycle result", |cx| {
+        cx.debug_bounds("search-recycle-item-0").is_some()
+    });
+    click_drawn(cx, "search-recycle-item-0");
+    wait_screen(cx, "original item selected", |cx| {
+        ws.update(cx, |ws, _| ws.recycle_for_test().is_some()) && bin_selected(cx) == ["report.txt"]
+    });
+    let bin_tab = ws.update(cx, |ws, _| ws.active);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("report");
+    cx.simulate_keystrokes("ctrl-k");
+    let computer = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert_eq!(computer.update(cx, |view, _| view.query.clone()), "report");
+    ws.update_in(cx, |ws, window, cx| ws.activate(bin_tab, window, cx));
+    cx.simulate_keystrokes("down");
+    assert!(press(cx, &t!("recycle.purge")));
+    answer(cx, true);
+    wait_shell("file purged", || shell.recycled.lock().is_empty());
+    ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+    wait_screen(cx, "recycle result removed", |cx| {
+        cx.debug_bounds("search-recycle-item-0").is_none()
+    });
 }
 
 /// Emptying the bin is Iris's own operation: after Iris's confirmation it runs in the background

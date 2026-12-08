@@ -406,11 +406,13 @@ impl Properties {
                         .text_color(theme::text())
                         .child(app),
                 )
-                .child(button(
-                    "props-change-app",
-                    t!("props.change"),
-                    cx.listener(|this, _: &ClickEvent, window, _| this.change_app(window)),
-                ))
+                .when(self.recycled.is_none(), |d| {
+                    d.child(button(
+                        "props-change-app",
+                        t!("props.change"),
+                        cx.listener(|this, _: &ClickEvent, window, _| this.change_app(window)),
+                    ))
+                })
                 .into_any_element(),
             ROW_H + 4.,
         ))
@@ -433,6 +435,20 @@ impl Properties {
         bit: u32,
         cx: &mut Context<Self>,
     ) -> CardRow {
+        if self.recycled.is_some() {
+            return field(
+                label,
+                text_value(
+                    id,
+                    match self.attribute(bit) {
+                        Tri::On => t!("onboarding.on").into_owned(),
+                        Tri::Off => t!("onboarding.off").into_owned(),
+                        Tri::Mixed => "—".into(),
+                    },
+                ),
+                ROW_H,
+            );
+        }
         let this = cx.entity().downgrade();
         wide(
             check_row(id, label, self.attribute(bit), move |_, _, cx| {
@@ -520,7 +536,7 @@ impl Properties {
                 cx,
             ),
         ];
-        if self.any_folder() && !self.is_drive() {
+        if self.recycled.is_none() && self.any_folder() && !self.is_drive() {
             let state = if self.recursive { Tri::On } else { Tri::Off };
             let this = cx.entity().downgrade();
             rows.push(wide(
@@ -541,7 +557,7 @@ impl Properties {
         if let Some(e) = self.attr_error.as_ref() {
             rows.push(problem_text("props-attr-error", e));
         }
-        if self.loaded.as_ref().is_some_and(|l| l.blocked) {
+        if self.recycled.is_none() && self.loaded.as_ref().is_some_and(|l| l.blocked) {
             rows.push(field(
                 t!("props.downloaded").into_owned(),
                 button(

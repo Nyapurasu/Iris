@@ -250,6 +250,6 @@ fn check_power_confirmation(id: &str, cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes(window.into(), "escape");
     wait_for(cx, "the power confirmation to dismiss", |cx| {
-        window.read(cx).ok()?.confirm.is_none().then_some(())
+        (!window.read(cx).ok()?.confirm.is_open()).then_some(())
     });
 }

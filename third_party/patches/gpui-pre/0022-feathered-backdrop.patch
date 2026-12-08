@@ -1,0 +1,99 @@
+Fade the tint and blur together along the hover sidebar edge.
+
+diff --git a/src/scene.rs b/src/scene.rs
+index 39a480a..ac119bc 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
+ 
+ use crate::{
+     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
+-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
++    NativeViewId, Path, PathTiles, Pixels, Point, Radians, Rgba, ScaledPixels, Size, TimedTransformation,
+     bounds_tree::BoundsTree,
+ };
+ use smallvec::SmallVec;
+@@ -906,7 +906,8 @@ pub struct BackdropBlur {
+     pub content_mask: ContentMask<ScaledPixels>,
+     pub corner_radii: Corners<ScaledPixels>,
+     pub opacity: f32,
+-    pub pad: u32,
++    pub feather_right: ScaledPixels,
++    pub tint: Rgba,
+ }
+ 
+ impl From<BackdropBlur> for Primitive {
+diff --git a/src/window.rs b/src/window.rs
+index 98f3fbc..45d21c7 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -17,7 +17,7 @@ use crate::{
+     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
+     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+     Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
+-    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
++    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, Rgba, SMOOTH_SVG_SCALE_FACTOR,
+     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
+     SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+     SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+@@ -5008,10 +5008,49 @@ impl Window {
+         bounds: Bounds<Pixels>,
+         corner_radii: Corners<Pixels>,
+         blur_radius: Pixels,
++    ) {
++        self.paint_backdrop(
++            bounds,
++            corner_radii,
++            blur_radius,
++            Pixels::ZERO,
++            Rgba::default(),
++            1.,
++        );
++    }
++
++    /// Paint a tinted Gaussian backdrop whose opacity fades to zero over the last
++    /// `feather_right` pixels of `bounds`. The tint and blur share the same fade.
++    pub fn paint_frosted_backdrop(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        blur_radius: Pixels,
++        tint: Rgba,
++        feather_right: Pixels,
++        opacity: f32,
++    ) {
++        self.paint_backdrop(
++            bounds,
++            Corners::default(),
++            blur_radius,
++            feather_right,
++            tint,
++            opacity,
++        );
++    }
++
++    fn paint_backdrop(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        blur_radius: Pixels,
++        feather_right: Pixels,
++        tint: Rgba,
++        opacity: f32,
+     ) {
+         self.invalidator.debug_assert_paint();
+ 
+-        let opacity = self.element_opacity();
++        let opacity = opacity * self.element_opacity();
+         if opacity <= 0. || blur_radius.is_zero() {
+             return;
+         }
+@@ -5027,7 +5066,8 @@ impl Window {
+             content_mask: self.snapped_content_mask(),
+             corner_radii: corner_radii.scale(scale_factor),
+             opacity,
+-            pad: 0,
++            feather_right: feather_right.scale(scale_factor),
++            tint,
+         });
+     }
+ 

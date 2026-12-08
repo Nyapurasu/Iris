@@ -44,14 +44,14 @@ pub(super) fn preview_drag_max() -> gpui::Pixels {
     crate::theme::scaled_px(960.)
 }
 /// Details row padding: left and right (the last column keeps this much air before its divider).
-pub(super) fn row_pad_l() -> Pixels {
+pub(crate) fn row_pad_l() -> Pixels {
     theme::s_12()
 }
-pub(super) fn row_pad_r() -> Pixels {
+pub(crate) fn row_pad_r() -> Pixels {
     theme::s_16()
 }
 /// Gap between Details columns. A column's divider sits in the middle of the gap after it.
-pub(super) fn col_gap() -> Pixels {
+pub(crate) fn col_gap() -> Pixels {
     theme::s_12()
 }
 /// Blank strip right of the columns, even when they fill the pane or scroll: there's always empty
@@ -89,9 +89,9 @@ pub(super) fn view_column_fit_max() -> gpui::Pixels {
 /// included) and the whole row's, padding included. Rows, their selection wash and the header
 /// span exactly [`Self::row`]; the list is blank background after that.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Columns {
-    pub(super) name: Pixels,
-    pub(super) row: Pixels,
+pub(crate) struct Columns {
+    pub(crate) name: Pixels,
+    pub(crate) row: Pixels,
 }
 
 /// The Details columns in a list with `room` for rows (the pane less [`list_chrome()`]). `name` is
@@ -100,7 +100,7 @@ pub(super) struct Columns {
 /// [`theme::col_name_max()`] so it's roomy in a wide window without pushing the other columns far
 /// away. So Name gives way first when the pane narrows (the preview pane widens, a column is
 /// switched on or sized wider); only once it's at its minimum do the columns scroll.
-pub(super) fn columns(room: Pixels, name: Option<Pixels>, others: &[Pixels]) -> Columns {
+pub(crate) fn columns(room: Pixels, name: Option<Pixels>, others: &[Pixels]) -> Columns {
     let rest = others.iter().fold(px(0.), |sum, w| sum + col_gap() + *w);
     let pad = row_pad_l() + row_pad_r();
     let name =

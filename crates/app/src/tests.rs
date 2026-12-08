@@ -30,6 +30,7 @@ use crate::workspace::{CloseTab, NewTab, Workspace};
 
 mod a11y_tree;
 mod archive_password;
+mod bitlocker;
 mod blank_disc;
 mod check_over_thumbnail;
 mod click_parity;
@@ -410,6 +411,14 @@ pub(crate) struct FakeShell {
     cloud_scans: Mutex<Vec<(PathBuf, Vec<Arc<str>>)>>,
     /// Items `cloud_verify` finds to be placeholders although they listed as plain ones.
     cloud_placeholders: Mutex<Vec<Arc<str>>>,
+    google_statuses: Mutex<Vec<(Arc<str>, iris_core::entry::CloudStatus)>>,
+    bitlocker_prompt: Mutex<Option<flume::Receiver<bool>>>,
+    bitlocker_requests: Mutex<Vec<PathBuf>>,
+    bitlocker_password_requests: Mutex<Vec<(PathBuf, String)>>,
+    locked_bitlocker_path: Mutex<Option<PathBuf>>,
+    bitlocker_checks: Mutex<Vec<PathBuf>>,
+    bitlocker_authorizations: Mutex<Vec<PathBuf>>,
+    bitlocker_authorization: Mutex<Option<flume::Receiver<bool>>>,
     /// What panes told the shell they show (`None`: left), and the last visit's callbacks.
     folder_visits: Mutex<Vec<(u64, Option<PathBuf>)>>,
     /// Panes whose announced folder was shown again (F5).
@@ -969,7 +978,9 @@ impl Shell for FakeShell {
             !iris_core::fs::is_ui_thread(),
             "recycle_restore called on the UI thread"
         );
-        self.recycled.lock().retain(|kept| !items.contains(kept));
+        self.recycled
+            .lock()
+            .retain(|kept| !items.iter().any(|item| item.now == kept.now));
         self.undone.lock().push(crate::shell::Undo::PutBack(
             items
                 .iter()
@@ -1629,6 +1640,62 @@ impl Shell for FakeShell {
             .lock()
             .push((dir.to_path_buf(), items.to_vec()));
         self.cloud.lock().clone()
+    }
+
+    fn cloud_visible_items(
+        &self,
+        _: &Path,
+        items: &[crate::shell::CloudItem],
+        _: bool,
+        google: bool,
+    ) -> crate::shell::CloudItems {
+        assert!(!iris_core::fs::is_ui_thread());
+        let mut result = crate::shell::CloudItems::default();
+        if google {
+            result.google = self
+                .google_statuses
+                .lock()
+                .iter()
+                .filter(|(name, _)| items.iter().any(|(item, _, _)| name == item))
+                .cloned()
+                .collect();
+        }
+        result
+    }
+
+    fn bitlocker_unlock(&self, path: &Path, _: Option<WindowRef>) -> Result<bool, ShellError> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.bitlocker_requests.lock().push(path.to_path_buf());
+        let prompt = self.bitlocker_prompt.lock().clone();
+        Ok(prompt.is_some_and(|prompt| prompt.recv().unwrap_or(false)))
+    }
+
+    fn bitlocker_authorize(
+        &self,
+        path: &Path,
+    ) -> Result<Option<crate::shell::BitLockerSession<'_>>, ShellError> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.bitlocker_authorizations
+            .lock()
+            .push(path.to_path_buf());
+        let authorization = self.bitlocker_authorization.lock().clone();
+        if authorization.is_some_and(|answer| answer.recv() != Ok(true)) {
+            return Ok(None);
+        }
+        let path = path.to_path_buf();
+        Ok(Some(Box::new(move |password| {
+            self.bitlocker_password_requests
+                .lock()
+                .push((path.clone(), password.to_owned()));
+            let prompt = self.bitlocker_prompt.lock().clone();
+            Ok(prompt.is_some_and(|prompt| prompt.recv().unwrap_or(false)))
+        })))
+    }
+
+    fn bitlocker_locked(&self, path: &Path) -> bool {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.bitlocker_checks.lock().push(path.to_path_buf());
+        self.locked_bitlocker_path.lock().as_deref() == Some(path)
     }
 
     fn folder_visit(&self, slot: u64, visit: Option<crate::shell::FolderVisit>) {

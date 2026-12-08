@@ -93,6 +93,8 @@ features = [
     "Win32_System_Power",
     # `--bench index` reports the process's working set (GetProcessMemoryInfo)
     "Win32_System_ProcessStatus",
+    # Google Drive status needs its desktop client running.
+    "Win32_System_Diagnostics_ToolHelp",
     # The HKEY field in SHELLEXECUTEINFOW, and the registry (windows/registry.rs)
     "Win32_System_Registry",
     # Which programs hold a file that can't be deleted (Restart Manager)
@@ -104,6 +106,7 @@ features = [
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_System_Variant",
+    "Win32_System_Wmi",
     # Drive types (DRIVE_REMOTE, DRIVE_REMOVABLE) for the Send to menu's drives
     "Win32_System_WindowsProgramming",
     # Which programs have a folder open (NtQueryInformationFile, FileProcessIdsUsingFileInformation)
@@ -128,11 +131,6 @@ features = [
 tempfile.workspace = true
 # The Recycle Bin usage tests read a fake file system (FakeFs)
 iris-core = { workspace = true, features = ["test-support"] }
-
-# Tests that list a process's threads (the menu host's leftover threads)
-[target.'cfg(windows)'.dev-dependencies.windows]
-workspace = true
-features = ["Win32_System_Diagnostics_ToolHelp"]
 
 [features]
 plugin-tray = ["dep:tempfile", "windows/Win32_Security_Isolation"]

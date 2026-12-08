@@ -26,6 +26,7 @@ use crate::redraw::Stores;
 use crate::settings::{SettingsStore, TabLayout};
 use crate::theme::{self, UiFont as _};
 
+pub(crate) mod archive_page;
 mod dialogs;
 mod drag_watch;
 pub(crate) mod edit_layout;
@@ -79,7 +80,8 @@ pub(crate) use report_page::{ReportDraft, ReportNote};
 pub(crate) use settings_panel::SettingsPanel;
 pub(crate) use settings_panel::{OpenSettings, flyout_switch};
 pub(crate) use sidebar::{
-    DraggedPin, leave_drive_everywhere, reload_places_everywhere, reload_remote_everywhere,
+    DraggedPin, leave_drive_everywhere, place_icon, reload_places_everywhere,
+    reload_remote_everywhere,
 };
 pub(crate) use tabmove::MovedTab;
 // Tests check that tooltips stay hidden while a menu is open.
@@ -343,6 +345,7 @@ const MENU_KEYS: &[&str] = &[
 
 pub(crate) struct Workspace {
     layout_editor: Option<edit_layout::Editor>,
+    welcome_closing: Option<crate::motion::Leaving<welcome::ClosingGuide>>,
     services: Services,
     tabs: Vec<Tab>,
     pub(crate) active: usize,
@@ -568,6 +571,7 @@ impl Workspace {
             active: 0,
             sidebar,
             layout_editor: None,
+            welcome_closing: None,
             menu: None,
             menu_return: None,
             split_cue: (None, crate::motion::Cue::default()),

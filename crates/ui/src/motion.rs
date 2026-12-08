@@ -149,7 +149,7 @@ pub fn spring(t: f32) -> f32 {
 }
 
 /// Accelerating curve for leaving: starts gently, then goes (quadratic).
-pub(crate) fn ease_in(t: f32) -> f32 {
+pub fn ease_in(t: f32) -> f32 {
     t * t
 }
 
@@ -213,11 +213,46 @@ pub fn fade_in<E: Styled>(el: E, t: f32) -> E {
 pub fn corner_card(card: impl IntoElement) -> AnyElement {
     gpui::div()
         .absolute()
-        .bottom(crate::theme::s_16())
+        .bottom(notification_inset())
+        .left(crate::theme::s_16())
         .right(crate::theme::s_16())
-        .w(crate::theme::scaled_px(360.))
-        .child(card)
+        .flex()
+        .justify_end()
+        .child(
+            div()
+                .w(crate::theme::scaled_px(360.))
+                .max_w_full()
+                .child(card),
+        )
         .into_any_element()
+}
+
+/// Leaves room for the footer's controls and for the card to rise into place.
+fn notification_inset() -> gpui::Pixels {
+    crate::theme::h_ctl() + crate::theme::s_16()
+}
+
+/// A corner notification fades in while rising into its slot.
+pub fn notification_enter(card: impl IntoElement + 'static, id: gpui::ElementId) -> AnyElement {
+    let card = div().child(card);
+    if !enabled() {
+        return card.into_any_element();
+    }
+    let rise = f32::from(crate::theme::s_8());
+    card.with_animation(id, drawer(), move |el, t| slide_in(el, t, 0., rise))
+        .into_any_element()
+}
+
+/// An inert notification lifts slightly as its opacity eases to zero.
+pub fn notification_leave(card: impl IntoElement + 'static, id: gpui::ElementId) -> AnyElement {
+    if !enabled() {
+        return div().into_any_element();
+    }
+    let lift = crate::theme::s_6();
+    inert(div().child(card).with_animation(id, exit(), move |el, t| {
+        let fade = t * t * (3. - 2. * t);
+        el.opacity(1. - fade).top(-lift * ease_in(t))
+    }))
 }
 
 /// Element at progress `t` (0 to 1, linear): fades out while sliding (eased in) toward offset
@@ -260,7 +295,7 @@ pub fn appear_in_place<E: Styled + IntoElement + 'static>(
 /// One timeline for popup HWNDs and menus drawn inside the owner window. Offset is a
 /// fraction of the distance from rest toward the control, independent of screen DPI.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DropdownPose {
+pub(crate) struct DropdownPose {
     pub(crate) opacity: f32,
     pub(crate) offset: f32,
 }
@@ -274,22 +309,33 @@ impl DropdownPose {
         opacity: 1.,
         offset: 0.,
     };
+}
 
-    /// Keep the layout and its anchor fixed; move the painted panel and its children together.
+/// The current frame of an in-window dropdown, including a visual-only exit frame.
+pub struct DropdownFrame {
+    pose: DropdownPose,
+    open: bool,
+}
+
+impl DropdownFrame {
+    /// Keep the panel anchored and block interaction with its rows while it closes.
     pub fn panel(self, el: impl IntoElement, above: bool) -> AnyElement {
-        div()
-            .child(
-                div()
-                    .relative()
-                    .top(crate::theme::scaled_px(if above {
-                        NUDGE * self.offset
-                    } else {
-                        -NUDGE * self.offset
-                    }))
-                    .opacity(self.opacity)
-                    .child(el),
-            )
-            .into_any_element()
+        let panel = div().child(
+            div()
+                .relative()
+                .top(crate::theme::scaled_px(if above {
+                    NUDGE * self.pose.offset
+                } else {
+                    -NUDGE * self.pose.offset
+                }))
+                .opacity(self.pose.opacity)
+                .child(el),
+        );
+        if self.open {
+            panel.into_any_element()
+        } else {
+            inert(panel)
+        }
     }
 }
 
@@ -364,14 +410,25 @@ impl<K: Copy + PartialEq> DropdownMotion<K> {
     }
 
     /// Sample the current pose and schedule the next frame while it is moving.
-    pub fn frame(&self, wanted: Option<K>, window: &Window, cx: &App) -> Option<(K, DropdownPose)> {
+    pub fn frame(
+        &self,
+        wanted: Option<K>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(K, DropdownFrame)> {
         let now = cx.background_executor().now();
         let (key, transition) = self.step(wanted, now)?;
         let pose = transition.sample(now);
         if pose != transition.target() {
             window.request_animation_frame();
         }
-        Some((key, pose))
+        Some((
+            key,
+            DropdownFrame {
+                pose,
+                open: transition.open,
+            },
+        ))
     }
 
     fn step(&self, wanted: Option<K>, now: Instant) -> Option<(K, DropdownTransition)> {
@@ -538,7 +595,7 @@ impl<T: 'static> Leaving<T> {
     pub fn start<V: 'static>(
         view: &mut V,
         value: T,
-        slot: fn(&mut V) -> &mut Option<Self>,
+        slot: impl Fn(&mut V) -> &mut Option<Self> + Copy + 'static,
         cx: &mut Context<V>,
     ) {
         if !enabled() {

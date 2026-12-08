@@ -35,6 +35,7 @@ impl Explorer {
         &mut self,
         position: Point<Pixels>,
         commands: Vec<(MenuCommand, bool)>,
+        include_folded_tools: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -43,10 +44,18 @@ impl Explorer {
             .into_iter()
             .map(|(command, enabled)| {
                 let label = super::super::view::toolbar_action_label(command);
+                if command == MenuCommand::ToggleCompare && enabled {
+                    return checked_item(
+                        lab("compare", label),
+                        Some("Ctrl+Shift+D"),
+                        command,
+                        self.pane.comparing,
+                    );
+                }
                 MenuEntry::Item(action(label, command, enabled))
             })
             .collect::<Vec<_>>();
-        if self.row_fold.sort || self.row_fold.sync {
+        if include_folded_tools && (self.row_fold.sort || self.row_fold.sync) {
             if !entries.is_empty() {
                 entries.push(MenuEntry::Separator);
             }
@@ -126,7 +135,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.renaming.is_some() || self.model.is_none() {
+        if self.renaming.is_some() || (self.model.is_none() && self.archive_location.is_none()) {
             return;
         }
         if !self.search.mode {
@@ -269,7 +278,7 @@ impl Explorer {
         if let Some(early) = self.context_menu.early.take() {
             self.drop_early_menu(early);
         }
-        if !self.services.shell.shell_menu_prefetch() {
+        if self.archive_location.is_some() || !self.services.shell.shell_menu_prefetch() {
             return;
         }
         let menu = self.make_context_menu(Point::default(), shift, cx);
@@ -350,6 +359,9 @@ impl Explorer {
         extended: bool,
         cx: &mut Context<Self>,
     ) -> ContextMenu {
+        if let Some(entries) = self.archive_context_entries(cx) {
+            return ContextMenu::new(position, entries, cx.focus_handle(), Vec::new());
+        }
         self.context_menu_for(position, extended, self.menu_targets(), false, cx)
     }
 
@@ -401,6 +413,8 @@ impl Explorer {
             _ => None,
         };
         let mut entries = self.build_menu(
+            self.can_paste_files(cx),
+            crate::archive_tools::available(cx),
             &targets,
             pinned,
             (undo, redo),
@@ -517,7 +531,7 @@ impl Explorer {
 
     /// Background menu "View" submenu: the three layouts, the current one checked, as in
     /// Explorer's and Files' menus.
-    fn view_submenu(&self) -> MenuEntry {
+    pub(crate) fn view_submenu(&self) -> MenuEntry {
         use MenuCommand as C;
         let mode = self.view_mode;
         let label = t!("menu.view");
@@ -663,7 +677,7 @@ impl Explorer {
 
     /// Background menu "Sort by": the Sort button's choices (#179), so Icons and Columns, which
     /// have no headers, can be sorted from here too.
-    fn sort_submenu(&self) -> MenuEntry {
+    pub(crate) fn sort_submenu(&self) -> MenuEntry {
         use MenuCommand as C;
         let sort = self.sort;
         let mut children: Vec<MenuEntry> = crate::explorer::sortopts::SORT_COLUMNS
@@ -715,6 +729,8 @@ impl Explorer {
     )]
     fn build_menu(
         &self,
+        can_paste: bool,
+        archives: bool,
         targets: &[(PathBuf, bool)],
         pinned: bool,
         (undo, redo): (Option<String>, Option<String>),
@@ -728,7 +744,7 @@ impl Explorer {
             let mut entries = vec![
                 Self::new_submenu(new_children),
                 item_if(
-                    self.services.shell.clipboard_has_files(),
+                    can_paste,
                     lab("paste", t!("menu.paste")),
                     Some("Ctrl+V"),
                     C::Paste,
@@ -837,7 +853,7 @@ impl Explorer {
         let name = path
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
-        if single && !*is_dir && archive_kind(&name).is_some() {
+        if archives && single && !*is_dir && archive_kind(&name).is_some() {
             entries.push(MenuEntry::Separator);
             let folder = menu_name(&folder_name_for(&name));
             entries.push(item(
@@ -850,7 +866,8 @@ impl Explorer {
                 None,
                 C::ExtractHere,
             ));
-        } else if !single && targets.iter().all(|(path, dir)| !dir && is_archive(path)) {
+        } else if archives && !single && targets.iter().all(|(path, dir)| !dir && is_archive(path))
+        {
             // Several archives: each into a folder of its own, one after another (#407).
             entries.push(MenuEntry::Separator);
             entries.push(item(
@@ -885,15 +902,17 @@ impl Explorer {
         // Search results may span folders, so compress is only offered in the normal list.
         if !in_search {
             entries.push(MenuEntry::Separator);
-            let zip = menu_name(&format!(
-                "{}.zip",
-                zip_stem_for_targets(self.current_path(), targets)
-            ));
-            entries.push(item(
-                lab_with("compress", t!("menu.compress", name = zip), &zip),
-                None,
-                C::Compress,
-            ));
+            if archives {
+                let zip = menu_name(&format!(
+                    "{}.zip",
+                    zip_stem_for_targets(self.current_path(), targets)
+                ));
+                entries.push(item(
+                    lab_with("compress", t!("menu.compress", name = zip), &zip),
+                    None,
+                    C::Compress,
+                ));
+            }
             entries.push(item(
                 lab("move_new", t!("menu.move_to_new_folder")),
                 None,

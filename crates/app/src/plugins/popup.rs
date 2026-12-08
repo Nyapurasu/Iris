@@ -169,7 +169,7 @@ fn show(plugin: &str, request: Open, cx: &mut App) -> Result<Option<u64>, &'stat
             if this.closing {
                 return None;
             }
-            if this.confirm.is_some() {
+            if this.confirm.is_open() {
                 return Some(Some(this.id));
             }
             this.close(window);
@@ -392,7 +392,7 @@ struct Popup {
     monitor: Option<gpui::DisplayId>,
     geometry: Option<(gpui::Pixels, gpui::Pixels)>,
     clock: Option<Entity<clock::Clock>>,
-    confirm: Option<confirm::PowerConfirmation>,
+    confirm: crate::components::DialogSlot<confirm::PowerConfirmation>,
     input_mode: Option<input_mode::EnglishMode>,
     previous_layout: Option<input_mode::PreviousLayout>,
     visuals: Option<visuals::Visuals>,
@@ -427,7 +427,7 @@ impl Popup {
                     InputEvent::Changed => this.query(cx),
                     InputEvent::Confirm => this.choose(window, cx),
                     InputEvent::Cancel if this.menu.take().is_some() => cx.notify(),
-                    InputEvent::Cancel if this.confirm.is_none() => this.close(window),
+                    InputEvent::Cancel if !this.confirm.is_open() => this.close(window),
                     InputEvent::Cancel => {}
                 },
             ),
@@ -473,7 +473,7 @@ impl Popup {
             monitor,
             geometry: None,
             clock: None,
-            confirm: None,
+            confirm: crate::components::DialogSlot::new(),
             input_mode: None,
             previous_layout,
             visuals: None,
@@ -601,7 +601,7 @@ impl Popup {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_none()
+        if !self.confirm.is_open()
             && let Some(row) = self.rows.get(self.selected).cloned()
         {
             self.activate_row(row, window, cx);

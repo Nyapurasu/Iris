@@ -73,7 +73,7 @@ fn start_tab_drag(cx: &mut VisualTestContext, selector: &'static str) {
 /// Starts dragging list row `row` of `view`.
 fn start_row_drag(cx: &mut VisualTestContext, view: &Entity<Explorer>, row: usize) {
     view.update(cx, |v, cx| {
-        v.pick_view_mode(crate::explorer::ViewMode::Details, cx);
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
     });
     cx.run_until_parked();
     cx.set_drag_threshold(gpui::size(px(4.), px(4.)));
@@ -899,8 +899,13 @@ fn files_dropped_on_the_recycle_bin_are_recycled(cx: &mut TestAppContext) {
     move_to(cx, top + point(px(1.), px(0.)));
     assert!(cx.debug_bounds("pin-insertion-mark").is_some());
     release_at(cx, top + point(px(1.), px(0.)), Modifiers::none());
-    let pinned = cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.pinned.clone());
-    assert_eq!(pinned, [p(r"C:\f\one")]);
+    let rows = cx.update(|_, cx| {
+        SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .favorite_rows(&[])
+    });
+    assert_eq!(rows, [p(r"C:\a"), p(r"C:\f\one")]);
     assert_eq!(shell.ops().len(), 1, "nothing else deleted");
 }
 

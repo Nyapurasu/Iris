@@ -133,6 +133,7 @@ fn window_following(
         path: PathBuf::from(r"C:\"),
         kind: crate::shell::PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });

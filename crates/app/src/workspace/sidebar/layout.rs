@@ -166,10 +166,11 @@ impl Sidebar {
             .frame(self.favorite_drag.pin_dragging);
         // The current folder's highlight travels to its row (or tile) when it changes (#605).
         self.places_glide.target(current.as_ref());
-        let (mut items, favorites_start) = self.render_pins(current.as_deref(), cx);
+        let (mut items, favorites_start, favorite_counts) =
+            self.render_pins(current.as_deref(), cx);
         // The Shelf's rows, under the favorites unless they are folded (#648) or it is hidden
         // (#323).
-        if let Some(start) = favorites_start {
+        if favorites_start.is_some() {
             if !self.section_hidden_live(SidebarSection::Shelf, cx) {
                 let shelf_rows = self.render_shelf(cx);
                 items.extend(
@@ -179,7 +180,6 @@ impl Sidebar {
                         .map(|(ix, row)| self.favorite_drag.rows.item(PlaceRow::Shelf(ix), row)),
                 );
             }
-            self.drop_in(SidebarSection::Favorites, &mut items, start);
         }
         let pins_end = items.len();
         // After the favorites are drawn: whether the current folder is one of them is known.
@@ -260,6 +260,18 @@ impl Sidebar {
         // The line between the places and the tabs dragged (now, or before): the places take
         // at most that height, as far as the tabs' three rows leave room.
         let split = (!horizontal).then(|| self.places_split(cx)).flatten();
+        let favorite_fit = if cx.has_active_drag() {
+            None
+        } else {
+            self.favorite_fit.measure(
+                &self.places_scroll,
+                favorite_counts,
+                items.len(),
+                super::favorites::favorite_row_height() + theme::s_2(),
+                false,
+                cx,
+            )
+        };
         let places_area = scrolling_over(
             Some(self.places_glide.layer(self.places_scroll.clone())),
             places,
@@ -277,6 +289,7 @@ impl Sidebar {
                 .min_h(theme::h_row_side() * 2.),
         )
         .relative()
+        .children(favorite_fit)
         .when(scrolled, |d| d.child(scroll_shadow()))
         // A drag resting near the top or bottom scrolls the places.
         .children(crate::explorer::edge_scroller(

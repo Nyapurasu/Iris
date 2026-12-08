@@ -1,5 +1,389 @@
 _version: 2
 
+archive.repeat_drag:
+  en: "Password entered. Drag the files to the destination again"
+  zh-CN: "已输入密码，请再次将文件拖到目标位置"
+  zh-TW: "已輸入密碼，請再次將檔案拖到目的地"
+  ko: "암호를 입력했습니다. 파일을 대상 위치로 다시 끌어 놓으세요"
+
+archive.drag_extract:
+  en: Extract to %{dest}
+  zh-CN: 解压到 %{dest}
+  zh-TW: 解壓縮到 %{dest}
+  ja: "%{dest} に展開"
+  ko: "%{dest}(으)로 압축 풀기"
+archive.drag_compress:
+  en: Compress into %{dest}
+  zh-CN: 压缩进 %{dest}
+  zh-TW: 壓縮至 %{dest}
+  ja: "%{dest} に追加"
+  ko: "%{dest}에 압축하여 추가"
+archive.drag_move:
+  en: Move to %{dest}
+  zh-CN: 移动到 %{dest}
+  zh-TW: 移動到 %{dest}
+  ja: "%{dest} に移動"
+  ko: "%{dest}(으)로 이동"
+archive.selection_count:
+  en: "%{selected} of %{count} selected"
+  zh-CN: "已选 %{selected} 项，共 %{count} 项"
+  zh-TW: "已選取 %{selected} 項，共 %{count} 項"
+  ko: "%{count}개 중 %{selected}개 선택"
+
+archive.encoding:
+  en: "Filename encoding"
+  zh-CN: "文件名编码"
+  zh-TW: "檔名編碼"
+  ko: "파일 이름 인코딩"
+
+archive.system_encoding:
+  en: "System default"
+  zh-CN: "系统默认"
+  zh-TW: "系統預設"
+  ko: "시스템 기본값"
+
+archive.test:
+  en: "Test archive"
+  zh-CN: "测试压缩包"
+  zh-TW: "測試壓縮檔"
+  ko: "압축 파일 검사"
+
+archive.testing:
+  en: "Testing archive…"
+  zh-CN: "正在校验压缩包…"
+  zh-TW: "正在檢查壓縮檔…"
+  ko: "압축 파일 검사 중…"
+
+archive.tested:
+  en: "Verified %{count} files · %{skipped} entries skipped"
+  zh-CN: "已校验 %{count} 个文件，跳过 %{skipped} 项"
+  zh-TW: "已檢查 %{count} 個檔案，略過 %{skipped} 項"
+  ko: "파일 %{count}개 검사 완료 · 항목 %{skipped}개 건너뜀"
+
+archive.search:
+  en: Search archive
+  zh-CN: 搜索压缩包
+  zh-TW: 搜尋壓縮檔
+  ko: 압축 파일 검색
+archive.read_only_format:
+  en: This archive format supports browsing and extraction only
+  zh-CN: 此格式目前仅支持浏览和解压
+  zh-TW: 此格式目前僅支援瀏覽和解壓縮
+  ko: 이 압축 형식은 탐색과 압축 풀기만 지원합니다
+archive.read_only_encrypted:
+  en: Editing encrypted archives is unavailable
+  zh-CN: 暂不支持修改加密压缩包
+  zh-TW: 暫不支援修改加密壓縮檔
+  ko: 암호화된 압축 파일은 수정할 수 없습니다
+archive.read_only_file:
+  en: The archive is read-only or could not be checked for changes
+  zh-CN: 压缩包为只读，或无法确认原包是否发生变化
+  zh-TW: 壓縮檔為唯讀，或無法確認壓縮檔是否變更
+  ko: 압축 파일이 읽기 전용이거나 변경 여부를 확인할 수 없습니다
+archive.cannot_update:
+  en: Could not update the archive
+  zh-CN: 无法更新压缩包
+  zh-TW: 無法更新壓縮檔
+  ko: 압축 파일을 업데이트할 수 없습니다
+archive.confirm_delete:
+  en: Delete %{count} selected items from the archive?
+  zh-CN: 要从压缩包删除选中的 %{count} 个项目吗？
+  zh-TW: 要從壓縮檔刪除選取的 %{count} 個項目嗎？
+  ko: 선택한 항목 %{count}개를 압축 파일에서 삭제할까요?
+archive.confirm_delete_body:
+  en: Selected folders are deleted together with their contents
+  zh-CN: 选中的文件夹及其内容将一起删除
+  zh-TW: 選取的資料夾及其內容將一併刪除
+  ko: 선택한 폴더와 내용이 함께 삭제됩니다
+archive.read_only:
+  en: "This archive format is read-only"
+  zh-CN: "此格式仅支持读取和解压"
+  zh-TW: "此格式僅支援讀取和解壓縮"
+  ko: "읽기 전용 압축 형식입니다"
+
+archive.add:
+  en: "Add to archive"
+  zh-CN: "添加到压缩包"
+  zh-TW: "加入壓縮檔"
+  ko: "압축 파일에 추가"
+
+archive.confirm_add:
+  en: "Add %{count} selected items to %{name}?"
+  zh-CN: "将选中的 %{count} 项添加到 %{name}？"
+  zh-TW: "將選取的 %{count} 個項目加入 %{name}？"
+  ko: "선택한 항목 %{count}개를 %{name}에 추가할까요?"
+
+archive.adding:
+  en: "Adding files…"
+  zh-CN: "正在添加文件…"
+  zh-TW: "正在加入檔案…"
+  ko: "파일 추가 중…"
+
+extensions.archive_title:
+  en: "Archive Tools"
+  zh-CN: "压缩包工具"
+  zh-TW: "壓縮檔工具"
+  ko: "압축 파일 도구"
+
+extensions.archive_desc:
+  en: "Browse archives in Iris, open individual files, extract archives and create ZIP files"
+  zh-CN: "在 Iris 内浏览压缩包、打开单个文件、解压和创建 ZIP"
+  zh-TW: "在 Iris 內瀏覽壓縮檔、開啟個別檔案、解壓縮及建立 ZIP"
+  ko: "Iris에서 압축 파일 탐색, 개별 파일 열기, 압축 풀기 및 ZIP 만들기"
+
+archive.update_member:
+  en: Update %{name} in %{archive}?
+  zh-CN: 要更新 %{archive} 中的 %{name} 吗？
+  zh-TW: 要更新 %{archive} 中的 %{name} 嗎？
+  ko: "%{archive}의 %{name}을(를) 업데이트할까요?"
+archive.update_member_body:
+  en: The file you opened was modified
+  zh-CN: 打开的文件已修改
+  zh-TW: 已開啟的檔案已修改
+  ko: 열었던 파일이 변경됨
+archive.update:
+  en: Update archive
+  zh-CN: 更新压缩包
+  zh-TW: 更新壓縮檔
+  ko: 압축 파일 업데이트
+archive.discard_copy:
+  en: Discard changes
+  zh-CN: 放弃修改
+  zh-TW: 捨棄修改
+  ko: 변경 사항 버리기
+archive.edit_copy_changed:
+  en: The edited copy changed again or is still in use
+  zh-CN: 临时副本再次发生变化，或仍在被占用
+  zh-TW: 暫存副本再次變更，或仍在使用中
+  ko: 편집 사본이 다시 변경되었거나 사용 중입니다
+archive.copy_location:
+  en: "Edited copy: %{path}"
+  zh-CN: 修改后的副本位于 %{path}
+  zh-TW: 修改後的副本位於 %{path}
+  ko: "수정된 사본: %{path}"
+archive.extract_selected:
+  en: Extract selected items
+  zh-CN: 解压所选项目
+  zh-TW: 解壓縮選取的項目
+  ko: 선택한 항목 압축 풀기
+archive.extract_all:
+  en: "Extract entire archive"
+  zh-CN: "解压整个压缩包"
+  zh-TW: "解壓縮整個壓縮檔"
+  ko: "전체 압축 풀기"
+  ja: "アーカイブ全体を展開"
+  de: "Gesamtes Archiv entpacken"
+  es: "Extraer todo el archivo"
+  fr: "Extraire toute l’archive"
+  pt-BR: "Extrair o arquivo inteiro"
+  ru: "Распаковать весь архив"
+
+archive.destination:
+  en: "Destination folder"
+  zh-CN: "解压到文件夹"
+  zh-TW: "解壓縮到資料夾"
+  ko: "대상 폴더"
+  ja: "展開先のフォルダー"
+  de: "Zielordner"
+  es: "Carpeta de destino"
+  fr: "Dossier de destination"
+  pt-BR: "Pasta de destino"
+  ru: "Папка назначения"
+
+archive.rar_encryption:
+  en: "The Windows RAR reader cannot open encrypted RAR archives"
+  zh-CN: "当前 Windows 的 RAR 解码器无法打开加密 RAR 压缩包"
+  zh-TW: "目前 Windows 的 RAR 解碼器無法開啟加密 RAR 壓縮檔"
+  ko: "Windows RAR 판독기는 암호화된 RAR 파일을 열 수 없습니다"
+  de: "Windows kann verschlüsselte RAR-Archive nicht öffnen"
+  es: "El lector RAR de Windows no puede abrir archivos RAR cifrados"
+  fr: "Le lecteur RAR de Windows ne peut pas ouvrir les archives RAR chiffrées"
+  pt-BR: "O leitor de RAR do Windows não consegue abrir arquivos RAR criptografados"
+  ja: "Windows の RAR デコーダーは暗号化された RAR を開けません"
+  ru: "Декодер RAR в Windows не может открыть зашифрованные архивы RAR"
+
+archive.component_error:
+  en: "The archive component could not complete the operation"
+  zh-CN: "压缩包工具未能完成操作"
+  zh-TW: "壓縮檔工具未能完成操作"
+  ko: "압축 파일 도구가 작업을 완료하지 못했습니다"
+
+archive.member_unavailable:
+  en: "This archive item cannot be opened"
+  zh-CN: "无法打开此压缩包条目"
+  zh-TW: "無法開啟此壓縮檔項目"
+  ko: "이 압축 파일 항목을 열 수 없습니다"
+
+archive.reading_contents:
+  en: "Reading archive contents…"
+  zh-CN: "正在读取压缩包内容…"
+  zh-TW: "正在讀取壓縮檔內容…"
+  ko: "압축 파일 내용 읽는 중…"
+
+archive.opening_member:
+  en: "Opening file…"
+  zh-CN: "正在打开文件…"
+  zh-TW: "正在開啟檔案…"
+  ko: "파일 여는 중…"
+
+archive.empty_folder:
+  en: "This folder is empty"
+  zh-CN: "此文件夹为空"
+  zh-TW: "此資料夾為空"
+  ko: "이 폴더는 비어 있습니다"
+
+archive.list_truncated:
+  en: "The archive listing reached the limit of %{count} items"
+  zh-CN: "压缩包列表已达到 %{count} 项的上限"
+  zh-TW: "壓縮檔清單已達 %{count} 項的上限"
+  ko: "압축 목록이 최대 %{count}개에 도달했습니다"
+
+archive.parent:
+  en: "Up"
+  zh-CN: "上一级"
+  zh-TW: "上一層"
+  ko: "위로"
+
+archive_password.member_intro:
+  en: "Enter the password to open %{name}"
+  zh-CN: "输入密码以打开 %{name}"
+  zh-TW: "輸入密碼以開啟 %{name}"
+  ko: "%{name}을(를) 열려면 암호를 입력하세요"
+
+archive_password.member_ok:
+  en: "Open"
+  zh-CN: "打开"
+  zh-TW: "開啟"
+  ko: "열기"
+
+extensions.title:
+  en: "Extensions"
+  zh-CN: "拓展"
+  zh-TW: "擴充功能"
+  ko: "확장 기능"
+
+
+
+extensions.reading:
+  en: "Reading installation state…"
+  zh-CN: "正在读取安装状态…"
+  zh-TW: "正在讀取安裝狀態…"
+  ko: "설치 상태 확인 중…"
+
+extensions.checking:
+  en: "Checking for a release…"
+  zh-CN: "正在检查可用版本…"
+  zh-TW: "正在檢查可用版本…"
+  ko: "사용 가능한 버전 확인 중…"
+
+extensions.installing:
+  en: "Downloading and verifying…"
+  zh-CN: "正在下载并校验…"
+  zh-TW: "正在下載並驗證…"
+  ko: "다운로드 및 확인 중…"
+
+extensions.removing:
+  en: "Uninstalling…"
+  zh-CN: "正在卸载…"
+  zh-TW: "正在解除安裝…"
+  ko: "제거 중…"
+
+extensions.check:
+  en: "Check for updates"
+  zh-CN: "检查可用版本"
+  zh-TW: "檢查可用版本"
+  ko: "사용 가능한 버전 확인"
+
+extensions.install:
+  en: "Install (%{size})"
+  zh-CN: "安装（%{size}）"
+  zh-TW: "安裝（%{size}）"
+  ko: "설치 (%{size})"
+
+extensions.update:
+  en: "Update (%{size})"
+  zh-CN: "更新（%{size}）"
+  zh-TW: "更新（%{size}）"
+  ko: "업데이트 (%{size})"
+
+extensions.remove:
+  en: "Uninstall"
+  zh-CN: "卸载"
+  zh-TW: "解除安裝"
+  ko: "제거"
+
+extensions.discard_download:
+  en: "Discard download"
+  zh-CN: "清除下载"
+  zh-TW: "清除下載"
+  ko: "다운로드 삭제"
+
+extensions.installed:
+  en: "Installed · %{version} · %{size}"
+  zh-CN: "已安装 · %{version} · %{size}"
+  zh-TW: "已安裝 · %{version} · %{size}"
+  ko: "설치됨 · %{version} · %{size}"
+
+extensions.available:
+  en: "Version %{version} available"
+  zh-CN: "可安装 %{version}"
+  zh-TW: "可安裝 %{version}"
+  ko: "%{version} 버전 사용 가능"
+
+extensions.not_installed:
+  en: "Not installed"
+  zh-CN: "未安装"
+  zh-TW: "未安裝"
+  ko: "설치되지 않음"
+
+extensions.unpublished:
+  en: "No version published yet"
+  zh-CN: "暂无已发布版本"
+  zh-TW: "尚無已發行版本"
+  ko: "아직 출시된 버전이 없음"
+
+extensions.incompatible:
+  en: "Incompatible with this Iris version"
+  zh-CN: "与此 Iris 版本不兼容"
+  zh-TW: "與此 Iris 版本不相容"
+  ko: "현재 Iris 버전과 호환되지 않음"
+
+extensions.busy_elsewhere:
+  en: "Another Iris instance is changing this extension"
+  zh-CN: "另一个 Iris 实例正在更改此拓展"
+  zh-TW: "另一個 Iris 執行個體正在變更此擴充功能"
+  ko: "다른 Iris 인스턴스에서 이 확장 기능을 변경하는 중"
+
+extensions.invalid:
+  en: "Component verification failed"
+  zh-CN: "组件校验失败"
+  zh-TW: "元件驗證失敗"
+  ko: "구성 요소 확인 실패"
+
+extensions.damaged:
+  en: "Installation needs repair"
+  zh-CN: "安装文件需要修复"
+  zh-TW: "安裝檔案需要修復"
+  ko: "설치 복구 필요"
+
+extensions.newer_installed:
+  en: "A newer version is already installed"
+  zh-CN: "已安装更新版本"
+  zh-TW: "已安裝較新版本"
+  ko: "최신 버전이 이미 설치됨"
+
+extensions.cleanup_pending:
+  en: "Close Iris and reopen this page to finish cleanup"
+  zh-CN: "退出 Iris 后重新打开此页面以完成清理"
+  zh-TW: "結束 Iris 後重新開啟此頁面以完成清理"
+  ko: "Iris를 종료하고 이 페이지를 다시 열어 정리 완료"
+
+extensions.error:
+  en: "Extension operation failed (%{error})"
+  zh-CN: "拓展操作失败（%{error}）"
+  zh-TW: "擴充功能操作失敗（%{error}）"
+  ko: "확장 기능 작업 실패 (%{error})"
+
 plugins.integer_placeholder:
   de: "Ganze Zahl eingeben"
   es: "Introduce un entero"
@@ -5077,16 +5461,16 @@ settings.one_tab_per_folder:
   ru: "Одна вкладка на папку"
   ko: "폴더당 탭 1개"
 settings.new_tab:
-  en: Ctrl+T
-  zh-TW: Ctrl+T
-  zh-CN: Ctrl+T
-  de: Strg+T
-  es: Ctrl+T
-  pt-BR: Ctrl+T
-  ja: Ctrl+T
-  fr: "Ctrl+T"
-  ru: "Ctrl+T"
-  ko: "Ctrl+T를 누를 때"
+  en: When clicking New tab
+  zh-TW: 點按新增分頁時的行為
+  zh-CN: 点击新建标签页时的行为
+  de: Beim Klicken auf „Neuer Tab“
+  es: Al hacer clic en Nueva pestaña
+  pt-BR: Ao clicar em Nova guia
+  ja: 「新しいタブ」をクリックしたとき
+  fr: "Au clic sur Nouvel onglet"
+  ru: "При нажатии кнопки «Новая вкладка»"
+  ko: "새 탭 버튼을 클릭할 때"
 settings.new_tab_box:
   en: Go to folder
   zh-TW: 前往資料夾
@@ -13798,6 +14182,195 @@ settings.external_copy:
   ru: "Внешняя программа копирования"
   ko: "외부 복사 프로그램"
 
+# ─── BitLocker unlock
+bitlocker.locked:
+  en: "This drive is locked by BitLocker"
+  zh-TW: "此磁碟機已由 BitLocker 鎖定"
+  zh-CN: "此驱动器已被 BitLocker 锁定"
+  de: "Dieses Laufwerk ist durch BitLocker gesperrt"
+  es: "BitLocker ha bloqueado esta unidad"
+  pt-BR: "Esta unidade está bloqueada pelo BitLocker"
+  ja: "このドライブは BitLocker でロックされています"
+  fr: "Ce lecteur est verrouillé par BitLocker"
+  ru: "Этот диск заблокирован BitLocker"
+  ko: "이 드라이브는 BitLocker로 잠겨 있습니다"
+bitlocker.unlock:
+  en: "Unlock drive"
+  zh-TW: "解鎖磁碟機"
+  zh-CN: "解锁驱动器"
+  de: "Laufwerk entsperren"
+  es: "Desbloquear unidad"
+  pt-BR: "Desbloquear unidade"
+  ja: "ドライブのロックを解除"
+  fr: "Déverrouiller le lecteur"
+  ru: "Разблокировать диск"
+  ko: "드라이브 잠금 해제"
+bitlocker.use_explorer:
+  en: "Use File Explorer"
+  zh-TW: "使用檔案總管"
+  zh-CN: "使用文件资源管理器"
+  de: "Datei-Explorer verwenden"
+  es: "Usar el Explorador de archivos"
+  pt-BR: "Usar o Explorador de Arquivos"
+  ja: "エクスプローラーを使う"
+  fr: "Utiliser l’Explorateur de fichiers"
+  ru: "Использовать Проводник"
+  ko: "파일 탐색기 사용"
+bitlocker.unlocking:
+  en: "Waiting for Windows to unlock the drive…"
+  zh-TW: "正在等待 Windows 解鎖磁碟機…"
+  zh-CN: "正在等待 Windows 解锁驱动器…"
+  de: "Warten auf die Entsperrung durch Windows…"
+  es: "Esperando a que Windows desbloquee la unidad…"
+  pt-BR: "Aguardando o Windows desbloquear a unidade…"
+  ja: "Windows がドライブのロックを解除するのを待っています…"
+  fr: "En attente du déverrouillage par Windows…"
+  ru: "Ожидание разблокировки диска в Windows…"
+  ko: "Windows에서 드라이브를 잠금 해제하는 중…"
+bitlocker.wrong_password:
+  en: "Windows rejected the password. Try again"
+  zh-TW: "Windows 未接受此密碼，請再試一次"
+  zh-CN: "Windows 未接受此密码，请重试"
+  de: "Windows hat das Kennwort abgelehnt. Erneut versuchen"
+  es: "Windows rechazó la contraseña. Inténtalo de nuevo"
+  pt-BR: "O Windows rejeitou a senha. Tente novamente"
+  ja: "Windows がパスワードを拒否しました。もう一度入力してください"
+  fr: "Windows a refusé le mot de passe. Réessayez"
+  ru: "Windows отклонила пароль. Повторите попытку"
+  ko: "Windows에서 암호를 거부했습니다. 다시 시도하세요"
+bitlocker.setting:
+  en: "Unlock BitLocker drives in Iris"
+  zh-TW: "在 Iris 內解鎖 BitLocker 磁碟機"
+  zh-CN: "在 Iris 内解锁 BitLocker 驱动器"
+  de: "BitLocker-Laufwerke in Iris entsperren"
+  es: "Desbloquear unidades BitLocker en Iris"
+  pt-BR: "Desbloquear unidades BitLocker no Iris"
+  ja: "Iris で BitLocker ドライブのロックを解除"
+  fr: "Déverrouiller les lecteurs BitLocker dans Iris"
+  ru: "Разблокировать диски BitLocker в Iris"
+  ko: "Iris에서 BitLocker 드라이브 잠금 해제"
+bitlocker.setting_desc:
+  en: "Use the Iris password dialog after Windows grants administrator permission"
+  zh-TW: "Windows 授予系統管理員權限後，在 Iris 輸入密碼"
+  zh-CN: "Windows 授予管理员权限后，在 Iris 中输入密码"
+  de: "Nach der Windows-Administratorfreigabe das Kennwort in Iris eingeben"
+  es: "Introduce la contraseña en Iris tras conceder permisos de administrador en Windows"
+  pt-BR: "Digite a senha no Iris após conceder permissões de administrador no Windows"
+  ja: "Windows で管理者権限を許可した後、Iris でパスワードを入力"
+  fr: "Saisir le mot de passe dans Iris après l’autorisation administrateur de Windows"
+  ru: "Вводить пароль в Iris после получения прав администратора Windows"
+  ko: "Windows 관리자 권한을 허용한 후 Iris에서 암호 입력"
+bitlocker.choose_title:
+  en: "Use Iris to unlock %{device}?"
+  zh-TW: "要使用 Iris 解鎖「%{device}」嗎？"
+  zh-CN: "要使用 Iris 解锁「%{device}」吗？"
+  de: "%{device} mit Iris entsperren?"
+  es: "¿Desbloquear %{device} con Iris?"
+  pt-BR: "Desbloquear %{device} com o Iris?"
+  ja: "Iris で「%{device}」のロックを解除しますか？"
+  fr: "Déverrouiller %{device} avec Iris ?"
+  ru: "Разблокировать %{device} в Iris?"
+  ko: "Iris에서 %{device}의 잠금을 해제할까요?"
+bitlocker.choose_desc:
+  en: "BitLocker has locked this drive. Iris needs Windows administrator permission to unlock it. You can change your choice in Settings"
+  zh-TW: "此磁碟機已由 BitLocker 鎖定。使用 Iris 解鎖需要 Windows 系統管理員權限。你可以在設定中變更解鎖方式"
+  zh-CN: "此驱动器已被 BitLocker 锁定。使用 Iris 解锁需要 Windows 管理员权限。你可以在设置中更改解锁方式"
+  de: "BitLocker hat dieses Laufwerk gesperrt. Iris benötigt Windows-Administratorrechte zum Entsperren. Die Auswahl lässt sich in den Einstellungen ändern"
+  es: "BitLocker ha bloqueado esta unidad. Iris necesita permisos de administrador de Windows para desbloquearla. Puedes cambiar tu elección en Configuración"
+  pt-BR: "O BitLocker bloqueou esta unidade. O Iris precisa de permissões de administrador do Windows para desbloqueá-la. Você pode alterar sua escolha nas configurações"
+  ja: "このドライブは BitLocker でロックされています。Iris でのロック解除には Windows の管理者権限が必要です。設定で変更できます"
+  fr: "BitLocker a verrouillé ce lecteur. Iris a besoin des droits administrateur de Windows pour le déverrouiller. Vous pouvez modifier votre choix dans les paramètres"
+  ru: "Диск заблокирован BitLocker. Для разблокировки Iris нужны права администратора Windows. Способ разблокировки можно изменить в настройках"
+  ko: "BitLocker로 드라이브가 잠겨 있습니다. Iris에서 잠금을 해제하려면 Windows 관리자 권한이 필요합니다. 설정에서 선택을 변경할 수 있습니다"
+bitlocker.use_iris:
+  en: "Unlock with Iris"
+  zh-TW: "使用 Iris 解鎖"
+  zh-CN: "使用 Iris 解锁"
+  de: "Mit Iris entsperren"
+  es: "Desbloquear con Iris"
+  pt-BR: "Desbloquear com o Iris"
+  ja: "Iris でロック解除"
+  fr: "Déverrouiller avec Iris"
+  ru: "Разблокировать в Iris"
+  ko: "Iris로 잠금 해제"
+bitlocker.caps_lock:
+  en: "Caps Lock on"
+  zh-TW: "大寫鎖定"
+  zh-CN: "大写锁定"
+  de: "Feststelltaste aktiv"
+  es: "Bloq Mayús activo"
+  pt-BR: "Caps Lock ativado"
+  ja: "Caps Lock オン"
+  fr: "Verr. Maj actif"
+  ru: "Caps Lock включён"
+  ko: "Caps Lock 켜짐"
+bitlocker.show_password:
+  en: "Show password"
+  zh-TW: "顯示密碼"
+  zh-CN: "显示密码"
+  de: "Kennwort anzeigen"
+  es: "Mostrar contraseña"
+  pt-BR: "Mostrar senha"
+  ja: "パスワードを表示"
+  fr: "Afficher le mot de passe"
+  ru: "Показать пароль"
+  ko: "암호 표시"
+bitlocker.hide_password:
+  en: "Hide password"
+  zh-TW: "隱藏密碼"
+  zh-CN: "隐藏密码"
+  de: "Kennwort ausblenden"
+  es: "Ocultar contraseña"
+  pt-BR: "Ocultar senha"
+  ja: "パスワードを隠す"
+  fr: "Masquer le mot de passe"
+  ru: "Скрыть пароль"
+  ko: "암호 숨기기"
+bitlocker.authorization_failed:
+  en: "Windows could not authorize Iris. %{error}"
+  zh-TW: "Windows 無法授權 Iris。%{error}"
+  zh-CN: "Windows 无法授权 Iris。%{error}"
+  de: "Windows konnte Iris nicht autorisieren. %{error}"
+  es: "Windows no pudo autorizar a Iris. %{error}"
+  pt-BR: "O Windows não conseguiu autorizar o Iris. %{error}"
+  ja: "Windows が Iris を許可できませんでした。%{error}"
+  fr: "Windows n’a pas pu autoriser Iris. %{error}"
+  ru: "Windows не удалось предоставить Iris разрешение. %{error}"
+  ko: "Windows에서 Iris에 권한을 부여하지 못했습니다. %{error}"
+bitlocker.authorization_expired:
+  en: "Authorize Iris again to unlock this drive"
+  zh-TW: "請重新授權 Iris 解鎖此磁碟機"
+  zh-CN: "请重新授权 Iris 解锁此驱动器"
+  de: "Iris erneut zum Entsperren autorisieren"
+  es: "Vuelve a autorizar a Iris para desbloquear esta unidad"
+  pt-BR: "Autorize o Iris novamente para desbloquear esta unidade"
+  ja: "このドライブのロックを解除するには Iris を再度許可してください"
+  fr: "Autorisez de nouveau Iris à déverrouiller ce lecteur"
+  ru: "Снова предоставьте Iris права на разблокировку диска"
+  ko: "이 드라이브의 잠금을 해제하려면 Iris에 다시 권한을 부여하세요"
+bitlocker.unlock_failed:
+  en: "Windows could not unlock this drive. %{error}"
+  zh-TW: "Windows 無法解鎖此磁碟機：%{error}"
+  zh-CN: "Windows 无法解锁此驱动器：%{error}"
+  de: "Windows konnte das Laufwerk nicht entsperren. %{error}"
+  es: "Windows no pudo desbloquear la unidad. %{error}"
+  pt-BR: "O Windows não conseguiu desbloquear a unidade. %{error}"
+  ja: "Windows がこのドライブのロックを解除できませんでした。%{error}"
+  fr: "Windows n’a pas pu déverrouiller le lecteur. %{error}"
+  ru: "Windows не удалось разблокировать диск. %{error}"
+  ko: "Windows에서 드라이브를 잠금 해제할 수 없습니다. %{error}"
+bitlocker.launch_failed:
+  en: "Could not open the BitLocker unlock dialog: %{error}"
+  zh-TW: "無法開啟 BitLocker 解鎖視窗：%{error}"
+  zh-CN: "无法打开 BitLocker 解锁窗口：%{error}"
+  de: "Der BitLocker-Dialog konnte nicht geöffnet werden: %{error}"
+  es: "No se pudo abrir el cuadro de BitLocker: %{error}"
+  pt-BR: "Não foi possível abrir a janela do BitLocker: %{error}"
+  ja: "BitLocker のロック解除画面を開けませんでした: %{error}"
+  fr: "Impossible d’ouvrir la fenêtre de déverrouillage BitLocker : %{error}"
+  ru: "Не удалось открыть окно разблокировки BitLocker: %{error}"
+  ko: "BitLocker 잠금 해제 창을 열 수 없습니다: %{error}"
+
 # ─── Cloud file states (badge tooltips)
 cloud.online_only:
   en: "Online-only"
@@ -14736,38 +15309,38 @@ onboarding.step:
   ru: "Шаг %{n} из %{total}"
   ko: "%{total}단계 중 %{n}단계"
 onboarding.layout_title:
-  en: "Choose your tab layout"
-  zh-CN: "选择标签布局"
-  zh-TW: "選擇分頁版面"
-  ja: "タブの配置を選ぶ"
-  de: "Tab-Anordnung wählen"
-  es: "Elige la disposición de las pestañas"
-  pt-BR: "Escolha a disposição das guias"
-  fr: "Choisissez la disposition des onglets"
-  ru: "Выберите расположение вкладок"
-  ko: "탭 레이아웃 선택"
+  en: "Customize your layout"
+  zh-CN: "自定义你的布局"
+  zh-TW: "自訂你的版面"
+  ja: "レイアウトをカスタマイズ"
+  de: "Layout anpassen"
+  es: "Personaliza tu diseño"
+  pt-BR: "Personalize seu layout"
+  fr: "Personnalisez votre disposition"
+  ru: "Настройте свой макет"
+  ko: "레이아웃 사용자 지정"
 onboarding.layout_desc:
-  en: "Keep tabs across the top or place them in the sidebar. Try both here and change your choice anytime in Appearance"
-  zh-CN: "标签可以横排在窗口顶部，也可以竖排在侧边栏。可在这里试用两种布局，之后也能在「外观」中切换"
-  zh-TW: "分頁可以橫排在視窗頂端，也可以直排在側邊欄。你可以在這裡試用兩種版面，之後也能在「外觀」中切換"
-  ja: "タブをウィンドウ上部に横並びにするか、サイドバーに縦並びにするかを試せます。配置は「外観」でいつでも変更できます"
-  de: "Probiere Tabs am oberen Rand oder in der Seitenleiste aus. Unter Darstellung kannst du die Anordnung jederzeit ändern"
-  es: "Prueba las pestañas en la parte superior o en la barra lateral. Puedes cambiar la disposición en Apariencia en cualquier momento"
-  pt-BR: "Experimente as guias no topo ou na barra lateral. Você pode mudar a disposição a qualquer momento em Aparência"
-  fr: "Gardez les onglets en haut ou placez-les dans la barre latérale. Essayez les deux ici et modifiez votre choix à tout moment dans Apparence"
-  ru: "Расположите вкладки сверху или в боковой панели. Попробуйте оба варианта здесь — изменить выбор можно в любой момент в разделе «Внешний вид»"
-  ko: "탭을 상단이나 사이드바에 표시합니다 · 두 배치를 모두 시험해 보고 모양 설정에서 언제든 바꿀 수 있습니다"
+  en: "Choose top or sidebar tabs, or open the layout editor to arrange toolbar actions and sidebar sections."
+  zh-CN: "选择顶部或侧边栏标签，也可以打开布局编辑器自由调整工具栏按钮与侧边栏分组。"
+  zh-TW: "選擇頂端或側邊欄分頁，也可以開啟版面編輯器自由調整工具列按鈕與側邊欄分組。"
+  ja: "上部またはサイドバーのタブ配置を選べるほか、レイアウトエディターでツールバーやサイドバー項目を自由に調整できます。"
+  de: "Wähle Tabs oben oder in der Seitenleiste oder öffne den Layout-Editor, um Symbolleiste und Seitenleiste anzupassen."
+  es: "Elige pestañas arriba o en la barra lateral, o abre el editor de diseño para organizar la barra de herramientas y la barra lateral."
+  pt-BR: "Escolha guias no topo ou na barra lateral, ou abra o editor de layout para organizar a barra de ferramentas e a barra lateral."
+  fr: "Choisissez des onglets en haut ou dans la barre latérale, ou ouvrez l'éditeur de disposition pour organiser la barre d'outils et la barre latérale."
+  ru: "Выберите вкладки сверху или в боковой панели либо откройте редактор макета, чтобы настроить панель инструментов и боковую панель."
+  ko: "상단 또는 사이드바 탭을 선택하거나 레이아웃 편집기를 열어 도구 모음과 사이드바 구성을 자유롭게 조정할 수 있습니다."
 onboarding.search_title:
-  en: "Search from the address bar"
-  zh-CN: "在地址栏中搜索"
-  zh-TW: "在網址列中搜尋"
-  ja: "アドレスバーから検索"
-  de: "Über die Adressleiste suchen"
-  es: "Busca desde la barra de direcciones"
-  pt-BR: "Pesquise pela barra de endereços"
-  fr: "Rechercher depuis la barre d'adresse"
-  ru: "Поиск из адресной строки"
-  ko: "주소 표시줄에서 검색"
+  en: "Search and indexing"
+  zh-CN: "搜索和索引"
+  zh-TW: "搜尋與索引"
+  ja: "検索とインデックス"
+  de: "Suche und Indizierung"
+  es: "Búsqueda e indexación"
+  pt-BR: "Pesquisa e indexação"
+  fr: "Recherche et indexation"
+  ru: "Поиск и индексация"
+  ko: "검색 및 색인"
 onboarding.search_desc:
   en: "Click the address bar or press Ctrl+L, type a filename or keyword to see matches, then press Enter for full results. Enter a path in the same bar to go directly to it"
   zh-CN: "点击地址栏或按 Ctrl+L，输入文件名或关键词即可查看实时匹配，按 Enter 查看完整结果。也可以输入路径直接跳转"
@@ -22055,6 +22628,17 @@ settings.edit_layout_desc:
   pt-BR: Clique em um item com contorno tracejado para ocultá-lo. Para exibi-lo de novo, clique no + abaixo
   fr: Cliquez sur un élément entouré de pointillés pour le masquer. Cliquez sur son + en bas pour le réafficher
   ru: Нажмите на элемент в пунктирной рамке, чтобы скрыть его. Чтобы вернуть его, нажмите на него внизу рядом со знаком +
+settings.layout_move_file_actions:
+  en: Drag file actions between the address bar and the view controls below
+  zh-CN: 可在地址栏与右下角的视图按钮之间拖动文件操作按钮
+  zh-TW: 可在網址列與右下角的檢視按鈕之間拖曳檔案操作按鈕
+  ja: ファイル操作ボタンをアドレスバーと右下の表示ボタンの間でドラッグ
+  ko: 파일 작업 버튼을 주소 표시줄과 오른쪽 아래 보기 버튼 사이로 드래그하세요
+  de: Ziehe Dateiaktionen zwischen der Adressleiste und den Ansichtssteuerungen unten
+  es: Arrastra las acciones de archivo entre la barra de direcciones y los controles de vista inferiores
+  pt-BR: Arraste as ações de arquivo entre a barra de endereços e os controles de exibição abaixo
+  fr: Faites glisser les actions sur les fichiers entre la barre d’adresse et les commandes d’affichage en bas
+  ru: Перетаскивайте кнопки действий с файлами между адресной строкой и кнопками вида внизу
 
 settings.layout_hide:
   en: Click to hide

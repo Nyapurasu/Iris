@@ -44,7 +44,7 @@ use super::tabdrag::PlaceRow;
 use gpui::px;
 
 mod actions;
-mod favorites;
+pub(super) mod favorites;
 mod fusion;
 mod layout;
 mod menu;
@@ -187,6 +187,7 @@ pub(super) struct SidebarProps {
     pub(super) fusion_width: gpui::Pixels,
     pub(super) vertical: bool,
     pub(super) dock_offset: Option<gpui::Pixels>,
+    pub(super) dock_rail_mix: f32,
     pub(super) dock_visual: Option<(gpui::Pixels, f32)>,
     pub(super) peek_width: Option<gpui::Pixels>,
     pub(super) collapsed: bool,
@@ -300,6 +301,7 @@ pub(super) struct MoreFavoritesState {
     pub(super) hover_mask: u8,
     pub(super) serial: u64,
     pub(super) group: Option<String>,
+    pub(super) rail: bool,
     pub(super) anchor: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(super) menu_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(super) submenu_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -394,7 +396,7 @@ pub(crate) struct Sidebar {
     fusion_tabs: gpui::ScrollHandle,
     more_locations: bool,
     more_hover: Option<gpui::Task<()>>,
-    /// State of the "more" bookmark directory popover opened from the 6th favorites tile.
+    /// The menu for favorites that do not fit and for named groups.
     pub(super) more_favorites: MoreFavoritesState,
     /// The places list's scrollbar (#427): the tab list's, on the list above it.
     pub(super) places_bar: crate::scrollbar::ScrollbarDrag,
@@ -403,6 +405,9 @@ pub(crate) struct Sidebar {
     pub(super) tabs_bar: crate::scrollbar::ScrollbarDrag,
     pub(super) tabs_revealed: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
     pub(super) rail_places_scroll: gpui::ScrollHandle,
+    pub(super) rail_places_bar: crate::scrollbar::ScrollbarDrag,
+    pub(super) favorite_fit: favorites::FavoriteFit,
+    pub(super) rail_favorite_fit: favorites::FavoriteFit,
     /// The mapped drive or network place being renamed in place.
     pub(super) place_rename: Option<super::place_rename::PlaceRename>,
     /// The favorite being renamed in place (#259).
@@ -475,6 +480,9 @@ impl Sidebar {
             tabs_bar: crate::scrollbar::ScrollbarDrag::default(),
             tabs_revealed: std::cell::Cell::new(None),
             rail_places_scroll: ScrollHandle::new(),
+            rail_places_bar: crate::scrollbar::ScrollbarDrag::default(),
+            favorite_fit: favorites::FavoriteFit::default(),
+            rail_favorite_fit: favorites::FavoriteFit::default(),
             place_rename: None,
             favorite_rename: None,
             tree_auto: HashSet::new(),
@@ -706,6 +714,7 @@ pub(crate) const fn place_icon(kind: PlaceKind) -> Icon {
     match kind {
         PlaceKind::Folder(kf) => known_icon(kf),
         PlaceKind::Drive { remote: true, .. } => Icon::NetDrive,
+        PlaceKind::Drive { locked: true, .. } => Icon::Lock,
         PlaceKind::Drive { .. } => Icon::Drive,
         PlaceKind::Wsl => Icon::Terminal,
         PlaceKind::Phone => Icon::Phone,
@@ -884,6 +893,9 @@ impl Workspace {
             fusion_width: self.fusion_sidebar_width(),
             vertical: !self.tabs_horizontal(cx),
             dock_offset: self.sidebar_width_motion.map(|motion| motion.offset(cx)),
+            dock_rail_mix: self
+                .sidebar_width_motion
+                .map_or(0., |motion| motion.rail_mix(cx)),
             dock_visual: self
                 .sidebar_width_motion
                 .map(|motion| (motion.visual_width(cx), motion.floating(cx))),
@@ -933,9 +945,7 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The full sidebar in its column. Just expanded, it slides out from behind where the column of
-    /// icons was (its right edge starting at the column's) while it fades in; it is in place and
-    /// takes clicks from the first frame.
+    /// The expanded sidebar in its own column, drawer, or peek overlay.
     pub(super) fn full_sidebar_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let horizontal = !self.props.vertical;
         let body = div()
@@ -969,15 +979,51 @@ impl Render for Sidebar {
             } else {
                 theme::sidebar_full_width()
             };
-            self.full_sidebar_body(window, cx)
+            let rail_mix = self.props.dock_rail_mix;
+            let slide = theme::s_8();
+            let expanded = self
+                .full_sidebar_body(window, cx)
                 .w(width)
                 .h_full()
                 .relative()
-                .left(offset)
+                .left(offset - slide * rail_mix)
+                .opacity(1. - rail_mix);
+            let expanded = if collapsed {
+                crate::motion::inert(expanded)
+            } else {
+                expanded.into_any_element()
+            };
+            div()
+                .id("sidebar-dock-content")
+                .size_full()
+                .relative()
+                .child(expanded)
+                .when(rail_mix > 0., |d| {
+                    let rail = div()
+                        .absolute()
+                        .top_0()
+                        .left(slide * (1. - rail_mix))
+                        .h_full()
+                        .opacity(rail_mix)
+                        .child(self.render_rail(cx));
+                    d.child(if collapsed {
+                        rail.into_any_element()
+                    } else {
+                        crate::motion::inert(rail)
+                    })
+                })
                 .into_any_element()
         } else if collapsed {
-            self.render_peek(window, cx)
-                .unwrap_or_else(|| self.render_rail(cx).into_any_element())
+            match (self.peek.is_open(), self.render_peek(window, cx)) {
+                (true, Some(peek)) => peek,
+                (_, peek) => div()
+                    .id("sidebar-rail-and-peek")
+                    .size_full()
+                    .relative()
+                    .child(self.render_rail(cx))
+                    .children(peek)
+                    .into_any_element(),
+            }
         } else {
             self.full_sidebar_body(window, cx).into_any_element()
         };

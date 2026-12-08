@@ -76,7 +76,20 @@ impl Render for Workspace {
         });
         self.tab_layout.borrow_mut().clear();
         self.sync_locks(cx);
-        let gesture_overlay = plugin_dialog.is_some()
+        let archive_dialog = self.archive_dialog(cx).or_else(|| {
+            if plugin_dialog.is_some()
+                || self.dialogs.net().is_some()
+                || self.dialogs.archive_password().is_some()
+                || self.palette.open.is_some()
+                || self.layout_editor.is_some()
+                || self.menu.is_some()
+            {
+                return None;
+            }
+            self.archive_edit_dialog(window, cx)
+        });
+        let gesture_overlay = archive_dialog.is_some()
+            || plugin_dialog.is_some()
             || self.menu.is_some()
             || self.dialogs.net().is_some()
             || self.dialogs.archive_password().is_some()
@@ -129,7 +142,9 @@ impl Render for Workspace {
         } else {
             None
         };
-        if peek_width.is_some_and(|width| width < peek_full) {
+        if peek_width
+            .is_some_and(|width| width < peek_full || !self.sidebar.read(cx).peek.is_open())
+        {
             window.request_animation_frame();
         }
         props.peek_width = peek_width;
@@ -152,6 +167,7 @@ impl Render for Workspace {
             None
         } else {
             self.render_settings_page(window, cx)
+                .or_else(|| self.render_archive_page(window, cx))
                 .or_else(|| self.render_recycle_page(window, cx))
                 .or_else(|| self.render_home_page(window, cx))
                 .or_else(|| self.render_whats_new_page(window, cx))
@@ -164,10 +180,13 @@ impl Render for Workspace {
                 .flatten()
         });
         let virtual_page = virtual_page.map(|(toolbar, page)| {
-            let look = self
-                .active_view()
-                .clone()
-                .update(cx, |explorer, cx| explorer.render_page_look(window, cx));
+            let (look, bitlocker) = self.active_view().clone().update(cx, |explorer, cx| {
+                explorer.prepare_bitlocker(window, cx);
+                (
+                    explorer.render_page_look(window, cx),
+                    explorer.render_bitlocker(window, cx),
+                )
+            });
             let content = div()
                 .flex()
                 .flex_1()
@@ -175,6 +194,7 @@ impl Render for Workspace {
                 .min_h_0()
                 .child(page)
                 .children(look)
+                .children(bitlocker)
                 .into_any_element();
             (toolbar, content)
         });
@@ -210,19 +230,20 @@ impl Render for Workspace {
             .child(content)
             .into_any_element();
         let drawer = narrow && self.narrow_sidebar_open;
+        // Native material shows through a cutout in the pane. An Acrylic peek instead
+        // samples the pane itself, so its covered area needs to stay in the scene.
         let material_clip = if theme::mica() && drawer {
             self.fusion_sidebar_width()
         } else if theme::mica() {
             let docked = self.visible_sidebar_width(cx);
-            let visual = peek_width.or_else(|| {
+            let visual = peek_width.filter(|_| !theme::acrylic()).or_else(|| {
                 self.sidebar_width_motion
                     .map(|motion| motion.visual_width(cx))
             });
             (visual.unwrap_or(docked) - docked).max(px(0.))
         } else {
             px(0.)
-        }; // Mica and Acrylic are behind the window. Leave the pane's layout at its original
-        // coordinates while masking the strip the expanded sidebar covers.
+        };
         let content = if material_clip > px(0.) {
             div()
                 .relative()
@@ -381,9 +402,24 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(Self::on_key_down))
+            .capture_action(cx.listener(|this, _: &crate::explorer::FocusComputerSearch, window, cx| {
+                if this.search_computer_from_archive(cx) || this.search_computer_from_recycle(window,cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, a: &crate::explorer::FocusComputerSearch, window, cx| {
                 if !this.focus_settings_toolbar(window, cx) && !this.focus_virtual_search(window, cx) {
                     this.page_key(window, cx, |e, window, cx| e.focus_computer_search(a, window, cx));
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &crate::explorer::FocusSearch, window, cx| {
+                if this.focus_archive_search(window, cx) || this.focus_recycle_search(window,cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &crate::explorer::FocusFilter, window, cx| {
+                if this.focus_archive_search(window, cx) || this.focus_recycle_search(window,cx) {
+                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, a: &crate::explorer::FocusSearch, window, cx| {
@@ -400,7 +436,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, a: &crate::explorer::FocusPathBar, window, cx| {
                 // Home has the path bar too (#479): the key edits it there, and Home stays.
-                if this.focus_settings_toolbar(window, cx) {
+                if this.focus_settings_toolbar(window, cx) || this.focus_archive_address(window,cx) {
                     return;
                 }
                 if let Some(home) = this.page_focus(cx) {
@@ -411,7 +447,9 @@ impl Render for Workspace {
                 this.page_key(window, cx, |e, window, cx| e.focus_path_bar(a, window, cx));
             }))
             .on_action(cx.listener(|this, a: &crate::explorer::GoUp, window, cx| {
-                this.page_key(window, cx, |e, window, cx| e.go_up(a, window, cx));
+                if !this.archive_up(cx) {
+                    this.page_key(window, cx, |e, window, cx| e.go_up(a, window, cx));
+                }
             }))
             // Back and forward on a page, as the mouse buttons there: the pane steps through its
             // history, pages included.
@@ -424,13 +462,17 @@ impl Render for Workspace {
                 view.update(cx, |e, cx| e.go_forward(a, window, cx));
             }))
             .capture_action(cx.listener(|this, _: &crate::explorer::GoBack, window, cx| {
-                if Self::across_tabs(cx) {
+                if this.archive_back(window, cx) {
+                    cx.stop_propagation();
+                } else if Self::across_tabs(cx) {
                     cx.stop_propagation();
                     this.step_timeline(true, window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &crate::explorer::GoForward, window, cx| {
-                if Self::across_tabs(cx) {
+                if this.archive_forward(window,cx) {
+                    cx.stop_propagation();
+                } else if Self::across_tabs(cx) {
                     cx.stop_propagation();
                     this.step_timeline(false, window, cx);
                 }
@@ -444,7 +486,9 @@ impl Render for Workspace {
                     return;
                 }
                 let back = direction == gpui::NavigationDirection::Back;
-                if Self::across_tabs(cx) {
+                if (back && this.archive_back(window, cx)) || (!back && this.archive_forward(window,cx)) {
+                    cx.stop_propagation();
+                } else if Self::across_tabs(cx) {
                     cx.stop_propagation();
                     this.step_timeline(back, window, cx);
                 }
@@ -493,13 +537,36 @@ impl Render for Workspace {
                         .child(zone)
                 }))
             })
+            .children(crate::explorer::archive_drop_hint(window,cx,true).map(|hint| {
+                let cursor=window.mouse_position();
+                gpui::deferred(gpui::anchored().position(cursor+gpui::point(theme::s_12(),theme::s_12()))
+                    .snap_to_window_with_margin(theme::s_8())
+                    .child(hint.px(theme::s_8()).py(theme::s_4()).bg(theme::overlay()).rounded(theme::r_8()).shadow(theme::elev_float())))
+                    .with_priority(4)
+            }))
             .children(self.render_drag_out_watch(cx))
             .children(Self::render_drag_end_watch(cx))
             .children(self.render_tab_drop_watch(cx))
             .children(sidebar_menu)
             .children(welcome::welcome_card(window, cx))
+            .children(
+                self.welcome_closing
+                    .as_ref()
+                    .filter(|_| !welcome::welcome_due(cx) && crate::motion::enabled())
+                    .map(|ghost| {
+                        (
+                            ghost.value,
+                            ghost.id("welcome-leave-veil"),
+                            ghost.id("welcome-leave-modal"),
+                        )
+                    })
+                    .map(|(snapshot, veil_id, modal_id)| {
+                        welcome::render_closing(snapshot, veil_id, modal_id, window, cx)
+                    }),
+            )
             .children(update_page::update_notice(cx))
             .children(self.dialogs.net())
+            .children(archive_dialog)
             .children(self.dialogs.archive_password())
             .children(plugin_notice)
             .children(plugin_dialog)
@@ -710,6 +777,21 @@ impl Workspace {
     ) {
         use crate::explorer::preview::LookPage;
         let key = &event.keystroke;
+        if key.modifiers
+            == (gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            })
+            && matches!(key.key.as_str(), "a" | "c" | "v" | "x")
+            && self
+                .active_view()
+                .clone()
+                .update(cx, |view, cx| view.quick_look_text_key(&key.key, cx))
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if key.modifiers != gpui::Modifiers::default()
             || !matches!(key.key.as_str(), "space" | "escape" | "up" | "down")
         {
@@ -787,7 +869,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !horizontal && self.page_shown() && self.layout_editor.is_none() {
+        if !horizontal
+            && !self.tabs[self.active].is_split()
+            && self.page_shown()
+            && self.layout_editor.is_none()
+        {
             return None;
         }
         let mut caption = div()

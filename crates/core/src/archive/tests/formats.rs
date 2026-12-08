@@ -31,6 +31,9 @@ fn extract_with(
 ) -> Result<ExtractSummary, ArchiveError> {
     let cancel = AtomicBool::new(false);
     let options = ExtractOptions {
+        test_only: false,
+        selection: None,
+        member: None,
         password,
         ..opts(&cancel, &|_| {})
     };

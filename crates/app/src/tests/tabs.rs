@@ -2317,6 +2317,7 @@ fn the_collapsed_sidebar_has_pins_and_drives(cx: &mut TestAppContext) {
         path: p(r"C:\"),
         kind: crate::shell::PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });
@@ -2524,6 +2525,7 @@ fn sidebar_with_tabs(
             path: PathBuf::from(format!(r"{}:\", letter as char)),
             kind: crate::shell::PlaceKind::Drive {
                 remote: false,
+                locked: false,
                 space: None,
             },
         }));

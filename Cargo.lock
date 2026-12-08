@@ -3539,6 +3539,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-archive-component"
+version = "0.1.2"
+dependencies = [
+ "iris-core",
+ "rust-i18n",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "iris-core"
 version = "0.1.2"
 dependencies = [

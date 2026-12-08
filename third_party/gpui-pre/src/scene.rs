@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
+    NativeViewId, Path, PathTiles, Pixels, Point, Radians, Rgba, ScaledPixels, Size, TimedTransformation,
     bounds_tree::BoundsTree,
 };
 use smallvec::SmallVec;
@@ -906,7 +906,8 @@ pub struct BackdropBlur {
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
     pub opacity: f32,
-    pub pad: u32,
+    pub feather_right: ScaledPixels,
+    pub tint: Rgba,
 }
 
 impl From<BackdropBlur> for Primitive {

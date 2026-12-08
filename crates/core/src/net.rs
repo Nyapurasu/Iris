@@ -145,8 +145,12 @@ pub fn share_entries(shares: &[Share]) -> Vec<Entry> {
 /// Kind of listing failure (decides which button the UI offers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailKind {
-    /// Any other error (not found, access denied...): no special action.
+    /// Any other error (not found, for example): no special action.
     Other,
+    /// Local access denied; the app may check whether the volume is locked.
+    AccessDenied,
+    /// Windows reported that the volume is locked by BitLocker.
+    BitLockerLocked,
     /// Server unreachable: offer "Retry".
     Offline,
     /// Needs sign-in: offer "Sign in..." (Windows credential dialog).
@@ -317,6 +321,7 @@ const fn win32_code(code: i32) -> i32 {
 pub fn describe(err: &io::Error, network: bool) -> (String, FailKind) {
     // Windows error codes (https://learn.microsoft.com/windows/win32/debug/system-error-codes)
     const ACCESS_DENIED: i32 = 5;
+    const FVE_E_LOCKED_VOLUME: i32 = 0x8031_0000_u32.cast_signed();
     const BAD_NETPATH: i32 = 53;
     const UNEXP_NET_ERR: i32 = 59;
     const NETNAME_DELETED: i32 = 64;
@@ -365,6 +370,14 @@ pub fn describe(err: &io::Error, network: bool) -> (String, FailKind) {
             (t!("io.net_account").into_owned(), FailKind::NeedsLogin)
         }
         Some(ACCESS_DENIED) if network => (t!("io.net_denied").into_owned(), FailKind::NeedsLogin),
+        Some(ACCESS_DENIED) => (
+            crate::service::describe_io_error(err),
+            FailKind::AccessDenied,
+        ),
+        Some(FVE_E_LOCKED_VOLUME) if !network => (
+            crate::service::describe_io_error(err),
+            FailKind::BitLockerLocked,
+        ),
         _ => (crate::service::describe_io_error(err), FailKind::Other),
     }
 }
@@ -524,7 +537,15 @@ mod tests {
         assert_eq!(kind(121, true), FailKind::Offline, "timeout");
         assert_eq!(kind(1326, true), FailKind::NeedsLogin, "bad credentials");
         assert_eq!(kind(5, true), FailKind::NeedsLogin, "remote access denied");
-        assert_eq!(kind(5, false), FailKind::Other, "local: no permission");
+        assert_eq!(
+            kind(5, false),
+            FailKind::AccessDenied,
+            "local: no permission"
+        );
+        assert_eq!(
+            kind(0x8031_0000_u32.cast_signed(), false),
+            FailKind::BitLockerLocked
+        );
         assert_eq!(kind(67, true), FailKind::Other, "no such share");
         assert_eq!(kind(1219, true), FailKind::Other, "other user connected");
         assert_eq!(kind(1722, true), FailKind::Offline, "share list: no RPC");

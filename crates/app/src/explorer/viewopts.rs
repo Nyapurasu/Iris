@@ -53,7 +53,7 @@ impl ViewOptions {
     pub(super) fn new() -> Self {
         Self {
             open: false,
-            motion: crate::motion::DropdownMotion::default(),
+            motion: Default::default(),
             slider_drag: Rc::default(),
         }
     }
@@ -95,7 +95,7 @@ impl Explorer {
         if mode != ViewMode::Columns {
             choices.push(Choice::Switch(ViewSwitch::GroupRows));
         }
-        if mode == ViewMode::Details {
+        if mode == ViewMode::Details && self.archive_location.is_none() {
             choices.push(Choice::Switch(ViewSwitch::DetailsTree));
         }
         choices.extend([
@@ -202,18 +202,13 @@ impl Explorer {
             .with_priority(1);
             root = root.child(scrim);
         }
-        if let Some(((), pose)) = self
+        if let Some(((), frame)) = self
             .view_options
             .motion
             .frame(open.then_some(()), window, cx)
         {
             let panel = self.view_options_panel(window, cx);
-            let panel = pose.panel(panel, true);
-            let panel = if open {
-                panel
-            } else {
-                crate::motion::inert(panel)
-            };
+            let panel = frame.panel(panel, true);
             root = root.child(Self::view_options_above(panel));
         }
         root.into_any_element()

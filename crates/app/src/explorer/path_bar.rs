@@ -382,7 +382,7 @@ impl Explorer {
     ) -> u64 {
         let request = next_request();
         if let Some(previous) = self.path_bar.popup.take() {
-            previous.popup.dismiss_dropdown(cx);
+            previous.popup.dismiss(cx);
         }
         let bar = self.path_bar.bounds.get();
         let focus = cx.focus_handle();
@@ -499,7 +499,7 @@ impl Explorer {
         }
         let mut group = true;
         for place in self.places.iter() {
-            let PlaceKind::Drive { remote, space } = place.kind else {
+            let PlaceKind::Drive { space, .. } = place.kind else {
                 continue;
             };
             let detail = space.filter(|&(_, total)| total > 0).map(|(free, total)| {
@@ -511,7 +511,7 @@ impl Explorer {
                 .into_owned()
             });
             items.push(PopupItem {
-                icon: Some(if remote { Icon::NetDrive } else { Icon::Drive }),
+                icon: Some(crate::workspace::place_icon(place.kind)),
                 detail,
                 group: std::mem::take(&mut group),
                 ..PopupItem::folder(
@@ -554,7 +554,7 @@ impl Explorer {
 
     pub(super) fn close_path_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = self.path_bar.popup.take() {
-            popup.popup.dismiss_dropdown(cx);
+            popup.popup.dismiss(cx);
             self.path_bar_done(window, cx);
             cx.notify();
         }
@@ -947,23 +947,8 @@ impl Explorer {
         // Always a field, as the search box is (#646): one box with the same fill, set apart from
         // the buttons around it. Its line is there in every state, clear at rest, so nothing
         // moves when it shows.
-        let (fill, line) = path_field(self.path_bar.editing);
-        let bar = div()
-            .id("path-bar")
+        let bar = address_field("path-bar", self.path_bar.editing)
             .debug_selector(|| "path-bar".to_owned())
-            .a11y(gpui::Role::Toolbar, t!("a11y.address"))
-            .window_control_area(gpui::WindowControlArea::Client)
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h(theme::h_ctl())
-            .flex()
-            .items_center()
-            .px(theme::s_4())
-            .rounded(theme::r_8())
-            .border_1()
-            .bg(fill)
-            .border_color(line)
             .child(capture);
         if self.path_bar.editing {
             return bar
@@ -2380,25 +2365,34 @@ fn home_crumb(label: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn crumb_piece(
-    i: usize,
-    label: String,
-    target: PathBuf,
-    is_last: bool,
-    cx: &mut Context<Explorer>,
-) -> AnyElement {
-    // Takes drops into its folder, and a drag resting on it opens it (all but the last, which is
-    // open), as the drop policy says.
-    let place = DropPlace::folder(
-        target.as_path(),
-        Role::Crumb { current: is_last },
-        Explorer::drop_tab(cx),
-    )
-    .key(format!("crumb:{}", target.display()));
-    let spring_bar = place.spring_bar(cx);
+/// Shared address field used by folder panes and virtual directory sources.
+pub(crate) fn address_field(id: &'static str, editing: bool) -> gpui::Stateful<gpui::Div> {
+    let (fill, line) = path_field(editing);
     div()
-        .id(("crumb", i))
-        .a11y_lazy(gpui::Role::Link, || label.clone())
+        .id(id)
+        .a11y(gpui::Role::Toolbar, t!("a11y.address"))
+        .window_control_area(gpui::WindowControlArea::Client)
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(theme::h_ctl())
+        .flex()
+        .items_center()
+        .px(theme::s_4())
+        .rounded(theme::r_8())
+        .border_1()
+        .bg(fill)
+        .border_color(line)
+}
+
+pub(crate) fn breadcrumb_chip(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    is_last: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .a11y_lazy(gpui::Role::Link, || label.to_owned())
         .relative()
         .px(theme::s_6())
         .py(theme::s_2())
@@ -2415,6 +2409,25 @@ fn crumb_piece(
         })
         .when(!is_last, |d| d.text_color(theme::text_muted()))
         .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+}
+
+fn crumb_piece(
+    i: usize,
+    label: String,
+    target: PathBuf,
+    is_last: bool,
+    cx: &mut Context<Explorer>,
+) -> AnyElement {
+    // Takes drops into its folder, and a drag resting on it opens it (all but the last, which is
+    // open), as the drop policy says.
+    let place = DropPlace::folder(
+        target.as_path(),
+        Role::Crumb { current: is_last },
+        Explorer::drop_tab(cx),
+    )
+    .key(format!("crumb:{}", target.display()));
+    let spring_bar = place.spring_bar(cx);
+    breadcrumb_chip(("crumb", i), &label, is_last)
         .drop_target(place)
         .child(label)
         .children(spring_bar)

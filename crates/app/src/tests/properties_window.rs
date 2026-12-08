@@ -42,7 +42,7 @@ pub(super) fn props<'a>(
         .iter()
         .map(|(p, dir)| (PathBuf::from(p), *dir))
         .collect();
-    cx.add_window_view(move |window, cx| Properties::new(services, targets, window, cx))
+    cx.add_window_view(move |window, cx| Properties::new(services, targets, None, window, cx))
 }
 
 pub(super) fn wait_for(

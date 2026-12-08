@@ -40,6 +40,7 @@ icons![
     ArrowLeft => "arrow-left",
     ArrowRight => "arrow-right",
     ArrowUp => "arrow-up",
+    CapsLock => "caps-lock",
     Refresh => "refresh",
     Bolt => "bolt",
     ChevronRight => "chevron-right",
@@ -161,6 +162,9 @@ icons![
     // is a glyph drawn small inside a file page and shrinks to a dot on its own.
     OpenWith => "open-with",
     Zip => "zip",
+    Extract => "extract",
+    ExtractFolder => "extract-folder",
+    Eye => "eye",
     EyeOff => "eye-off",
     FileExt => "file-ext",
     Image => "image",

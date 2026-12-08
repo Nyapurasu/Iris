@@ -175,6 +175,10 @@ pub(crate) struct Dragged {
 /// window.
 pub(crate) struct PendingDragOut {
     pub(crate) paths: Vec<PathBuf>,
+    pub(crate) archive: Option<(
+        crate::workspace::archive_page::Export,
+        crate::workspace::archive_page::ArchiveDrag,
+    )>,
     /// Remote items, handed over as virtual files (#529), listed already.
     pub(crate) remote: Option<Arc<crate::remote_shell::RemoteItems>>,
     /// Image that follows the cursor, once the background job finishes.
@@ -187,6 +191,20 @@ pub(crate) struct PendingDragOut {
 }
 
 impl PendingDragOut {
+    pub(crate) fn archive(
+        export: crate::workspace::archive_page::Export,
+        drag: crate::workspace::archive_page::ArchiveDrag,
+        cx: &mut App,
+    ) {
+        cx.set_global(Self {
+            paths: Vec::new(),
+            archive: Some((export, drag)),
+            remote: None,
+            image: None,
+            shelf: false,
+            id: DRAG_ID.fetch_add(1, Ordering::Relaxed) + 1,
+        });
+    }
     /// What the program the drag ends in may do with the files: the drop policy's answer for a
     /// drag leaving the window with `modifiers` held.
     pub(crate) fn offers(&self, modifiers: Modifiers) -> Option<Allowed> {
@@ -362,6 +380,7 @@ impl DragPreview {
         } else {
             cx.set_global(PendingDragOut {
                 paths,
+                archive: None,
                 remote: None,
                 image: None,
                 shelf,
@@ -417,6 +436,7 @@ impl DragPreview {
                 Ok(Ok(())) if cx.has_active_drag() && DRAG_ID.load(Ordering::Relaxed) == id => {
                     cx.set_global(PendingDragOut {
                         paths,
+                        archive: None,
                         remote: Some(items),
                         image: None,
                         shelf,
@@ -513,6 +533,9 @@ impl DragPreview {
     /// policy's answer for the place under it, naming its folder), and the keys that change that,
     /// where they do. Over no place that answered, it says to drag onto a folder.
     fn action_lines(window: &Window, cx: &App) -> (gpui::Div, Option<gpui::Div>) {
+        if let Some(hint) = archive_drop_hint(window, cx, false) {
+            return (hint, None);
+        }
         let place = hovered_at(window.mouse_position(), cx);
         let decision = place.map(|p| p.decision);
         let dest = place.and_then(|p| p.dest.as_deref());
@@ -609,6 +632,9 @@ impl gpui::Global for DropHover {}
 
 /// The drag is over, however it ended: forgets the place its card last named.
 pub(crate) fn clear_drop_hover(cx: &mut App) {
+    if cx.has_global::<ArchiveDropHint>() {
+        cx.remove_global::<ArchiveDropHint>();
+    }
     if cx.has_global::<DropHover>() {
         cx.remove_global::<DropHover>();
     }
@@ -620,6 +646,74 @@ pub(crate) fn hovered_at(at: Point<Pixels>, cx: &App) -> Option<&HoveredPlace> {
     cx.try_global::<DropHover>()
         .filter(|h| near(h.at, at))
         .and_then(|h| h.place.as_ref())
+}
+
+struct ArchiveDropHint {
+    window: gpui::WindowId,
+    at: Point<Pixels>,
+    area: f32,
+    text: SharedString,
+    icon: Icon,
+    external: bool,
+}
+
+impl gpui::Global for ArchiveDropHint {}
+
+pub(crate) fn report_archive_drop<T: 'static>(
+    event: &DragMoveEvent<T>,
+    window: &Window,
+    text: SharedString,
+    icon: Icon,
+    external: bool,
+    cx: &mut App,
+) {
+    let at = event.event.position;
+    if !event.bounds.contains(&at) {
+        return;
+    }
+    let area = f32::from(event.bounds.size.width) * f32::from(event.bounds.size.height);
+    let window = window.window_handle().window_id();
+    if cx
+        .try_global::<ArchiveDropHint>()
+        .is_some_and(|hint| hint.window == window && hint.at == at && hint.area < area)
+    {
+        return;
+    }
+    cx.set_global(ArchiveDropHint {
+        window,
+        at,
+        area,
+        text,
+        icon,
+        external,
+    });
+}
+
+pub(crate) fn archive_drop_hint(window: &Window, cx: &App, external: bool) -> Option<gpui::Div> {
+    let hint = cx.try_global::<ArchiveDropHint>()?;
+    // GPUI temporarily takes the active drag while drawing its preview.
+    if (external && !cx.has_active_drag())
+        || hint.external != external
+        || hint.window != window.window_handle().window_id()
+        || !near(hint.at, window.mouse_position())
+    {
+        return None;
+    }
+    Some(
+        div()
+            .debug_selector(|| "archive-drop-hint".to_owned())
+            .flex()
+            .items_center()
+            .gap(theme::s_6())
+            .text_size(theme::fs_12())
+            .text_color(theme::text())
+            .child(crate::assets::tinted(
+                hint.icon,
+                theme::icon_sm(),
+                theme::text(),
+            ))
+            .child(hint.text.clone()),
+    )
 }
 
 fn near(a: Point<Pixels>, b: Point<Pixels>) -> bool {
@@ -673,6 +767,14 @@ fn report<T: 'static>(
     }
     if TypeId::of::<T>() == TypeId::of::<ExternalPaths>() {
         let effect = hover.place.as_ref().and_then(|p| p.decision.ole_effect);
+        let effect = if cx
+            .try_global::<ArchiveDropHint>()
+            .is_some_and(|hint| hint.external && hint.at == pos)
+        {
+            Some(crate::platform::DropEffect::Copy)
+        } else {
+            effect
+        };
         crate::platform::sys::show_drop_effect(effect);
     }
 }
@@ -1279,10 +1381,35 @@ pub(crate) trait TakesDrops: InteractiveElement + Sized {
     /// takes drops, where it stays a favorite.
     fn drop_target(self, place: DropPlace) -> Self {
         let place = Rc::new(place);
+        let self_with_archive = if let (Target::Folder(_), Some(dest)) =
+            (place.target, place.dest.clone())
+        {
+            let destination = dest.file_name().map_or_else(
+                || dest.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let label: SharedString = t!("archive.drag_extract", dest = destination)
+                .into_owned()
+                .into();
+            self.on_drag_move::<crate::workspace::archive_page::ArchiveDrag>(
+                move |e, window, cx| {
+                    report_archive_drop(e, window, label.clone(), Icon::Extract, false, cx);
+                },
+            )
+            .drag_over::<crate::workspace::archive_page::ArchiveDrag>(|s, _, _, _| into_style(s))
+            .on_drop(
+                move |drag: &crate::workspace::archive_page::ArchiveDrag, window, cx| {
+                    drag.drop_into(dest.to_path_buf(), window, cx);
+                    cx.stop_propagation();
+                },
+            )
+        } else {
+            self
+        };
         let asked = Rc::clone(&place);
         // GPUI asks this for every drop on the element: drags that carry no files (a favorite, a
         // tab) are for the element's own drops to take or not.
-        let d = self.can_drop(move |value, window, cx| {
+        let d = self_with_archive.can_drop(move |value, window, cx| {
             let decision = FileDrag::of(value, cx).map(|drag| asked.decide(&drag, window, cx));
             if let Look::Told(told) = &asked.look {
                 told.set(decision.is_some_and(|d| d.highlight == Highlight::Into));
@@ -2356,6 +2483,7 @@ mod tests {
         let out = |shelf: bool, shift: bool| {
             PendingDragOut {
                 paths: Vec::new(),
+                archive: None,
                 remote: None,
                 image: None,
                 shelf,

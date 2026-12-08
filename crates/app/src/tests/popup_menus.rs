@@ -637,6 +637,7 @@ fn the_path_bar_lists_the_drives_before_the_first_segment(cx: &mut TestAppContex
             path: std::path::PathBuf::from(r"C:\"),
             kind: PlaceKind::Drive {
                 remote: false,
+                locked: false,
                 space: Some((10 << 30, 100 << 30)),
             },
         },
@@ -645,6 +646,7 @@ fn the_path_bar_lists_the_drives_before_the_first_segment(cx: &mut TestAppContex
             path: std::path::PathBuf::from(r"D:\"),
             kind: PlaceKind::Drive {
                 remote: false,
+                locked: false,
                 space: None,
             },
         },

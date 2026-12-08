@@ -342,6 +342,34 @@ impl Workspace {
             self.open_child_tab(self.active, path.clone(), *activate, window, cx);
             return;
         }
+        let target = match event {
+            HomeEvent::OpenFolder(path) => Some(path.as_path()),
+            HomeEvent::Reveal(path) => path.parent(),
+            _ => None,
+        };
+        if let Some(path) = target {
+            let event = event.clone();
+            if self.unlock_before_open(
+                path,
+                move |this, window, cx| {
+                    if this.home_open() {
+                        this.run_home_event_ready(&event, window, cx);
+                    }
+                },
+                cx,
+            ) {
+                return;
+            }
+        }
+        self.run_home_event_ready(event, window, cx);
+    }
+
+    fn run_home_event_ready(
+        &mut self,
+        event: &HomeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.home_opens_elsewhere(event, window, cx) {
             return;
         }

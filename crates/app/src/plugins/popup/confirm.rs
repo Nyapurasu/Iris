@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::{Button, Dialog, DialogButtons};
+use crate::components::{Button, Dialog, DialogButtons, DialogSlot};
 use gpui::{FocusHandle, KeyDownEvent};
 
 pub(super) struct PowerConfirmation {
@@ -19,7 +19,7 @@ impl Popup {
         let cancel = cx.focus_handle();
         window.focus(&cancel, cx);
         self.menu = None;
-        self.confirm = Some(PowerConfirmation {
+        self.confirm.show(PowerConfirmation {
             row,
             confirm,
             cancel,
@@ -33,14 +33,13 @@ impl Popup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = self.confirm.take() else {
-            return;
-        };
         if approved {
-            self.execute_target(&dialog.row, window, cx);
+            if let Some(dialog) = self.confirm.take() {
+                self.execute_target(&dialog.row, window, cx);
+            }
         } else {
-            window.focus(&self.input.read(cx).focus_handle(cx), cx);
-            cx.notify();
+            let focus = self.input.read(cx).focus_handle(cx);
+            DialogSlot::dismiss(self, |this| &mut this.confirm, Some((&focus, window)), cx);
         }
     }
 
@@ -50,7 +49,7 @@ impl Popup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = &self.confirm else {
+        let Some(dialog) = self.confirm.as_ref() else {
             return;
         };
         let confirm = dialog.confirm.is_focused(window);
@@ -78,7 +77,12 @@ impl Popup {
     }
 
     pub(super) fn confirm_overlay(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
-        let dialog = self.confirm.as_ref()?;
+        self.confirm
+            .render(|dialog, _| self.power_confirmation(dialog, cx))
+            .map(IntoElement::into_any_element)
+    }
+
+    fn power_confirmation(&self, dialog: &PowerConfirmation, cx: &Context<Self>) -> Option<Dialog> {
         let Target::System(action) = &dialog.row.target else {
             return None;
         };
@@ -97,8 +101,7 @@ impl Popup {
                 .debug_selector(|| "plugin-power-dialog".into())
                 .on_key_down(cx.listener(Self::confirmation_key))
                 .on_dismiss(cx.listener(|this, _, w, cx| this.finish_confirmation(false, w, cx)))
-                .buttons(DialogButtons::new(cancel, confirm).danger(danger))
-                .into_any_element(),
+                .buttons(DialogButtons::new(cancel, confirm).danger(danger)),
         )
     }
 }

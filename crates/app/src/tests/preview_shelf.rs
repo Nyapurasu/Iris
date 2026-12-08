@@ -74,7 +74,7 @@ fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
             .preview
             .read(cx)
             .shown()
-            .map(|p| std::sync::Arc::clone(&p.entry.name)))
+            .map(|p| p.entry.name.clone()))
             .as_deref(),
         Some("b.txt")
     );
@@ -143,7 +143,7 @@ fn cloud_states_come_from_the_scan(cx: &mut TestAppContext) {
     *shell.cloud.lock() = crate::shell::CloudScan {
         sync_root: true,
         syncing: vec![Arc::from("busy.txt")],
-        not_synced: Vec::new(),
+        ..Default::default()
     };
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\sync");
     wait_until(cx, &view, "load", loaded(r"C:\sync"));
@@ -173,6 +173,28 @@ fn cloud_states_come_from_the_scan(cx: &mut TestAppContext) {
     wait_shell("second scan", || shell.cloud_scans.lock().len() == 2);
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| v.cloud.sync_of("x.txt")), None);
+}
+
+#[gpui::test]
+fn google_status_is_shown_outside_windows_cloud_files_roots(cx: &mut TestAppContext) {
+    use iris_core::entry::CloudStatus;
+    let fs = FakeFs::new();
+    let root = r"C:\mirror";
+    fs.insert_dir(root, vec![file("pinned.txt", 1), file("plain.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    shell.cloud.lock().google_overlays = true;
+    shell
+        .google_statuses
+        .lock()
+        .push((Arc::from("pinned.txt"), CloudStatus::Pinned));
+    let (view, cx) = setup(cx, fs, shell, root);
+    wait_until(cx, &view, "Google Drive state", |v| {
+        v.cloud.google_status("pinned.txt") == Some(CloudStatus::Pinned)
+    });
+    view.update(cx, |v, _| {
+        assert_eq!(v.cloud.google_status("plain.txt"), None);
+        assert!(!v.in_cloud(Path::new(root)));
+    });
 }
 
 /// A folder inside a sync root is announced to the shell while the pane shows it (some sync

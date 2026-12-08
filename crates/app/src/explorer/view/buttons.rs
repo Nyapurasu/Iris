@@ -75,6 +75,7 @@ fn ghost_button_inked(
 ) -> impl IntoElement {
     let tip = SharedString::from(tip.to_string());
     crate::components::IconButton::new(id, icon, tip.clone())
+        .size(crate::components::IconButtonSize::Medium)
         .disabled(!enabled)
         .caption_passthrough(!enabled)
         .turn(turn)

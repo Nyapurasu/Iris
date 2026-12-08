@@ -158,7 +158,7 @@ pub(crate) enum VideoShown {
     Failed,
 }
 
-/// The volume and mute the next video starts with: what the last one was left at, in this
+/// The volume and mute state of Quick Look's video player, in this
 /// window.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sound {
@@ -170,7 +170,7 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             volume: 1.,
-            muted: false,
+            muted: true,
         }
     }
 }
@@ -284,16 +284,15 @@ impl PreviewPane {
             self.previewer.video = Some(view(Status::Unavailable, None, None, None));
             return;
         };
-        // File Explorer's and Photos' way: it plays at once, with sound.
+        // Every new clip starts muted. Keep the chosen volume for when the user unmutes it.
+        self.previewer.sound.muted = true;
         let sound = self.previewer.sound;
         if sound.volume < 1. {
             session.send(Command::Volume {
                 level: sound.volume,
             });
         }
-        if sound.muted {
-            session.send(Command::Mute { muted: true });
-        }
+        session.send(Command::Mute { muted: true });
         session.send(Command::Play);
         let (id, reports) = (session.id, session.reports.clone());
         let reports = cx.spawn_in(window, async move |this, cx| {
@@ -751,12 +750,24 @@ impl PreviewPane {
         self.ready_video(preview).is_some()
     }
 
+    /// The slider canvases use window-level mouse handlers. Respect the drawer above them when
+    /// starting a drag, while still tracking a drag that started on the exposed part of a slider.
+    fn video_track_covered(&self, point: gpui::Point<Pixels>) -> bool {
+        self.neighbors_visible
+            && !self.video_fullscreen()
+            && self
+                .neighbor_bounds
+                .get()
+                .is_some_and(|bounds| bounds.contains(&point))
+    }
+
     /// The stage while the video plays: its frame, letterboxed in black, and the controls over
     /// its bottom. `None` before the first frame and when it isn't played, so the poster frame
     /// shows.
     pub(super) fn video_player(
         &self,
         preview: &Preview,
+        buttons_right: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (view, play) = self.ready_video(preview)?;
@@ -781,7 +792,7 @@ impl PreviewPane {
                 .into_any_element()
         };
         let controls = (view.controls.shown || view.controls.fading)
-            .then(|| self.video_controls(view, play, cx))
+            .then(|| self.video_controls(view, play, buttons_right, cx))
             .map(|bar| {
                 if view.controls.shown {
                     bar.into_any_element()
@@ -809,18 +820,20 @@ impl PreviewPane {
                         this.video_toggle_fullscreen(cx);
                     }
                 }))
-                .child(div().absolute().left_0().right_0().bottom_0()
-                    .h(video_controls_height()).children(controls))
+                .child(
+                    div().absolute().left_0().right_0().bottom_0()
+                        .h(video_controls_height()).children(controls),
+                )
                 .into_any_element(),
         )
     }
 
-    /// The controls over the bottom of the picture: the seek bar, then play or pause, the time,
-    /// the sound and fullscreen, light on a scrim that fades up into the picture.
+    /// The seek bar above playback, sound and time, on a scrim over the picture.
     fn video_controls(
         &self,
         view: &VideoView,
         play: &Playback,
+        buttons_right: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let playing = play.state == PlayState::Playing;
@@ -836,16 +849,11 @@ impl PreviewPane {
             Some(duration) => format!("{} / {}", clock(play.position), clock(duration)),
             None => clock(play.position),
         };
-        let full = self.previewer.full.wanted;
-        let (full_icon, full_tip) = if full {
-            (Icon::FullscreenExit, t!("preview.video_exit_fullscreen"))
-        } else {
-            (Icon::Fullscreen, t!("preview.video_fullscreen"))
-        };
         let buttons = div()
             .flex()
             .items_center()
             .gap(theme::s_4())
+            .pr(buttons_right)
             .child(player_button(
                 "ql-video-play",
                 icon,
@@ -854,25 +862,15 @@ impl PreviewPane {
                     this.video_toggle_play(cx);
                 }),
             ))
+            .children(play.has_audio.then(|| self.video_sound(view, this, cx)))
             .child(
                 div()
                     .debug_selector(|| "ql-video-time".into())
-                    .ml(theme::s_4())
+                    .min_w_0()
+                    .truncate()
                     .text_color(theme::video_ink_muted())
                     .child(time),
-            )
-            .child(div().flex_1())
-            .children(play.has_audio.then(|| self.video_sound(view, this, cx)))
-            .children((!play.audio_only).then(|| {
-                player_button(
-                    "ql-video-fullscreen",
-                    full_icon,
-                    format!("{full_tip} (F)"),
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.video_toggle_fullscreen(cx);
-                    }),
-                )
-            }));
+            );
         div()
             .id("ql-video-controls")
             .debug_selector(|| "ql-video-controls".into())
@@ -932,6 +930,7 @@ impl PreviewPane {
         div()
             .id("ql-video-sound")
             .flex()
+            .flex_none()
             .items_center()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if let Some(view) = this.previewer.video.as_mut()
@@ -1161,6 +1160,9 @@ fn track(
                 if phase != DispatchPhase::Bubble
                     || e.button != MouseButton::Left
                     || !reach.contains(&e.position)
+                    || this_down
+                        .read_with(cx, |view, _| view.video_track_covered(e.position))
+                        .unwrap_or(false)
                 {
                     return;
                 }
@@ -1177,8 +1179,13 @@ fn track(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                let hover = reach.contains(&e.position).then(|| at(e.position.x));
                 let dragging = s.dragging.get() && e.pressed_button == Some(MouseButton::Left);
+                let hover = (reach.contains(&e.position)
+                    && (dragging
+                        || !this_move
+                            .read_with(cx, |view, _| view.video_track_covered(e.position))
+                            .unwrap_or(false)))
+                .then(|| at(e.position.x));
                 if s.dragging.get() && !dragging {
                     s.dragging.set(false);
                 }

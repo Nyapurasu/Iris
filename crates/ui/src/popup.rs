@@ -978,12 +978,16 @@ impl Single {
         self.open_once(anchor, slot, content, false, close, window, cx);
     }
 
-    /// Freeze the last presented scene so closing never rebuilds rows against the next selection.
-    pub fn dismiss_dropdown(&self, cx: &mut App) {
-        let Some(state) = self.state.as_ref() else {
+    /// Close the menu. Dropdowns fade the last presented scene so closing never rebuilds rows
+    /// against the next selection. Consuming the slot also removes its dismissal subscriptions.
+    pub fn dismiss(self, cx: &mut App) {
+        let Some(state) = self.state else {
             return;
         };
-        if !crate::motion::enabled() || state.visibility.get() != PopupVisibility::Visible {
+        if !matches!(state.anchor, Anchor::Below { .. })
+            || !crate::motion::enabled()
+            || state.visibility.get() != PopupVisibility::Visible
+        {
             state.finish(cx);
             return;
         }
@@ -1007,7 +1011,7 @@ impl Single {
             if let Some(previous) = cx
                 .default_global::<ClosingDropdowns>()
                 .0
-                .insert(state.main, Rc::downgrade(state))
+                .insert(state.main, Rc::downgrade(&state))
                 .and_then(|p| p.upgrade())
             {
                 previous.finish(cx);

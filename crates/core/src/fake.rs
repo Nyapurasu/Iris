@@ -23,6 +23,7 @@ struct State {
     delays: HashMap<PathBuf, Duration>,
     hung: HashSet<PathBuf>,
     crashing: HashSet<PathBuf>,
+    listing_errors: HashMap<PathBuf, i32>,
     contents: HashMap<PathBuf, Vec<u8>>,
     links: HashMap<PathBuf, PathBuf>,
     watchers: Vec<(PathBuf, Weak<WatchCallback>)>,
@@ -67,6 +68,16 @@ impl FakeFs {
             cur = parent;
         }
         state.dirs.entry(path).or_default().extend(entries);
+    }
+
+    /// Makes a listing return a system error until the test clears it.
+    pub fn fail_listing(&self, path: &Path, error: Option<i32>) {
+        let mut state = self.state.lock();
+        if let Some(error) = error {
+            state.listing_errors.insert(path.to_path_buf(), error);
+        } else {
+            state.listing_errors.remove(path);
+        }
     }
 
     /// Makes `link` read back as a link to `target` ([`Fs::read_link`]). The listing entry itself
@@ -263,7 +274,13 @@ impl Fs for FakeFs {
         Self::guard("read_dir", path);
         self.read_dir_calls.fetch_add(1, Ordering::SeqCst);
         self.block_on(path);
-        let listed = self.state.lock().dirs.get(path).cloned();
+        let listed = {
+            let state = self.state.lock();
+            if let Some(&error) = state.listing_errors.get(path) {
+                return Err(io::Error::from_raw_os_error(error));
+            }
+            state.dirs.get(path).cloned()
+        };
         if let Some(entries) = listed {
             return Ok(Box::new(entries.into_iter().map(Ok)));
         }

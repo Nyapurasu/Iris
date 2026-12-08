@@ -35,19 +35,40 @@ impl Workspace {
         use iris_core::takeover::Target;
         match target {
             Target::Folder(path) => {
-                if let Some((tab, pane)) = self.tab_showing(&path, cx) {
-                    self.activate_pane(tab, pane, window, cx);
-                    self.active_view()
-                        .update(cx, |e, cx| e.select_in_folder(&path, select, cx));
-                } else {
-                    let at = self.tabs.len();
-                    self.open_tab(path, at, true, window, cx);
-                    self.active_view()
-                        .update(cx, |e, _| e.select_on_arrival(select));
+                let target = path.clone();
+                let selected = select.clone();
+                if self.unlock_before_open(
+                    &path,
+                    move |this, window, cx| {
+                        this.open_external_folder(target, selected, window, cx);
+                    },
+                    cx,
+                ) {
+                    return;
                 }
+                self.open_external_folder(path, select, window, cx);
             }
             Target::RecycleBin => self.open_recycle(true, window, cx),
             Target::Home => self.open_home(true, window, cx),
+        }
+    }
+
+    fn open_external_folder(
+        &mut self,
+        path: PathBuf,
+        select: Vec<Arc<str>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((tab, pane)) = self.tab_showing(&path, cx) {
+            self.activate_pane(tab, pane, window, cx);
+            self.active_view()
+                .update(cx, |e, cx| e.select_in_folder(&path, select, cx));
+        } else {
+            let at = self.tabs.len();
+            self.open_tab(path, at, true, window, cx);
+            self.active_view()
+                .update(cx, |e, _| e.select_on_arrival(select));
         }
     }
 

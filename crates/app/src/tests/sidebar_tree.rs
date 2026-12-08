@@ -48,6 +48,7 @@ fn window_following<'a>(
         path: PathBuf::from(r"C:\"),
         kind: PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });
@@ -644,6 +645,7 @@ fn a_drives_usage_bar_stays_inside_its_row(cx: &mut TestAppContext) {
         path: PathBuf::from(r"C:\"),
         kind: PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: Some((40, 100)),
         },
     });

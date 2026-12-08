@@ -285,7 +285,8 @@ impl Sidebar {
         out: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        let expanded = !favorite && self.tree.is_open(path, favorite);
+        let locked_drive = icon == Some(Icon::Lock);
+        let expanded = !favorite && !locked_drive && self.tree.is_open(path, favorite);
         // Just toggled: animate the chevron and the rows that appear.
         let cue = self
             .tree
@@ -303,6 +304,7 @@ impl Sidebar {
         // No chevron when the node was listed with no children, or a background check found no subfolders,
         // so users do not expand a folder only to find it empty.
         let leaf = favorite
+            || locked_drive
             || matches!(&children, Some(Some(list)) if list.is_empty())
             || self.tree.is_leaf(path);
         // An expanded folder can draw hundreds of rows on every frame: the row's handlers share
@@ -345,7 +347,7 @@ impl Sidebar {
                 .when(here, |d| d.aria_selected(true))
                 .when(!leaf, |d| d.aria_expanded(expanded))
                 .relative()
-                .h(theme::h_row_side())
+                .h(if favorite { super::favorites::favorite_row_height() } else { theme::h_row_side() })
                 .flex()
                 .flex_none()
                 .items_center()
@@ -804,9 +806,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         let (icon, space) = match place.kind {
-            PlaceKind::Drive { remote, space } => {
-                (if remote { Icon::NetDrive } else { Icon::Drive }, space)
-            }
+            PlaceKind::Drive { space, .. } => (super::place_icon(place.kind), space),
             PlaceKind::Folder(kf) => (known_icon(kf), None),
             PlaceKind::Wsl => (Icon::Terminal, None),
             PlaceKind::Phone => (Icon::Phone, None),
@@ -1294,6 +1294,7 @@ mod tests {
             path,
             PlaceKind::Drive {
                 remote,
+                locked: false,
                 space: None,
             },
         )

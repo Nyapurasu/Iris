@@ -238,11 +238,8 @@ fn notices_fade_out_when_they_go_away(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     };
-    let ghost = |cx: &mut VisualTestContext| {
-        view.update(cx, |v, _| {
-            v.notice.toast.closing.as_ref().map(|g| g.value.0.clone())
-        })
-    };
+    let ghost =
+        |cx: &mut VisualTestContext| view.update(cx, |v, _| v.notice.toast.closing_notice());
     set(cx, Some("Copied 3 items"));
     assert_eq!(ghost(cx), None);
     set(cx, None);
@@ -287,7 +284,7 @@ fn cancelled_confirmation_fades_out(cx: &mut TestAppContext) {
         view.update(cx, |v, _| {
             (
                 v.confirm_title().is_some(),
-                v.confirm_dialog.closing.is_some(),
+                v.confirm_dialog.dialog.is_dismissing(),
             )
         })
     };
@@ -295,6 +292,19 @@ fn cancelled_confirmation_fades_out(cx: &mut TestAppContext) {
     assert_eq!(state(cx), (true, false));
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (false, true), "cancelled, fading out");
+    cx.simulate_keystrokes("shift-delete");
+    assert_eq!(
+        state(cx),
+        (true, false),
+        "reopening discards the previous dismissal"
+    );
+    after_exit(cx);
+    assert_eq!(
+        state(cx),
+        (true, false),
+        "old timer leaves the new dialog open"
+    );
+    cx.simulate_keystrokes("escape");
     after_exit(cx);
     assert_eq!(state(cx), (false, false));
     cx.simulate_keystrokes("shift-delete enter");
@@ -311,6 +321,8 @@ fn reduced_motion_leaves_no_ghosts(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\r"));
     cx.simulate_keystrokes("home shift-f10 escape");
     assert_eq!(menu_state(&view, cx), (false, false));
+    cx.simulate_keystrokes("home shift-delete escape");
+    assert!(view.update(cx, |v, _| !v.confirm_dialog.dialog.is_dismissing()));
     cx.simulate_keystrokes("space escape");
     assert!(view.update(cx, |v, _| v.quick_look.closing.is_none()));
     cx.simulate_keystrokes("ctrl-shift-2");
@@ -386,7 +398,7 @@ fn batch_rename_template_drawer_can_reverse_midway(cx: &mut TestAppContext) {
     let _motion = Motion::on();
     run_command(&view, cx, MenuCommand::BatchRename);
     let panel_top = |cx: &mut VisualTestContext| {
-        cx.update(gpui::Window::simulate_next_frame);
+        cx.update(|w, cx| w.simulate_next_frame(cx));
         cx.run_until_parked();
         cx.debug_bounds("batch-rename-dialog").unwrap().origin.y
     };
@@ -397,7 +409,7 @@ fn batch_rename_template_drawer_can_reverse_midway(cx: &mut TestAppContext) {
     let resting = panel_top(cx);
     assert!(entering > halfway && halfway > resting);
     let preview_top = |cx: &mut VisualTestContext| {
-        cx.update(gpui::Window::simulate_next_frame);
+        cx.update(|w, cx| w.simulate_next_frame(cx));
         cx.run_until_parked();
         cx.debug_bounds("br-preview-pane").unwrap().origin.y
             - cx.debug_bounds("br-presets").unwrap().origin.y
@@ -449,7 +461,7 @@ fn batch_rename_mode_indicator_and_pages_travel_together(cx: &mut TestAppContext
     run_command(&view, cx, MenuCommand::BatchRename);
     let advance = |cx: &mut VisualTestContext, ms| {
         cx.executor().advance_clock(Duration::from_millis(ms));
-        cx.update(gpui::Window::simulate_next_frame);
+        cx.update(|w, cx| w.simulate_next_frame(cx));
         cx.run_until_parked();
     };
     advance(cx, 300);

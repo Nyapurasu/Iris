@@ -30,6 +30,7 @@ use iris_core::text::TextEncoding;
 use iris_core::text_lines::{LineIndex, read_lines};
 
 use super::super::{AppEvent, spawn_thread};
+use super::selection::{TextPoint, TextSelection, join_lines, selected_bytes};
 use super::{CodeLine, lines_with_marks};
 use crate::shell::Shell;
 use crate::theme;
@@ -241,6 +242,78 @@ impl TextDoc {
             };
         }
         self.head.get(ix).map(copy)
+    }
+
+    /// Copies the selected range without decoding off-screen text on the UI thread.
+    pub(super) fn copy_range(
+        &self,
+        range: Range<TextPoint>,
+        cx: &mut gpui::Context<super::pane::PreviewPane>,
+    ) -> Option<gpui::Task<()>> {
+        let rows = range.start.row..range.end.row.saturating_add(1);
+        if range.end.row < self.head_whole || !matches!(&*self.file.borrow(), FileState::Indexed(_))
+        {
+            let text = join_lines(rows.filter_map(|row| {
+                let text = &self.head.get(row)?.text;
+                selected_bytes(row, text, &range).map(|part| &text[part])
+            }));
+            if !text.is_empty() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            return None;
+        }
+        let (source, reader) = self.source.as_ref().zip(self.reader.as_ref())?;
+        let index = match &*self.file.borrow() {
+            FileState::Indexed(file) => Arc::clone(&file.index),
+            _ => return None,
+        };
+        let (path, fs, shell) = (
+            source.path.clone(),
+            Arc::clone(&reader.fs),
+            Arc::clone(&reader.shell),
+        );
+        let (tx, rx) = flume::bounded(1);
+        spawn_thread("copy-preview-text", move || {
+            let text = fs.open(&path).ok().and_then(|mut file| {
+                let legacy = |bytes: &[u8]| shell.decode_ansi(bytes);
+                // Bound the temporary allocations per read. The final buffer is the clipboard payload.
+                let mut result = String::new();
+                let mut first = true;
+                for start in (rows.start..rows.end).step_by(BLOCK) {
+                    if tx.is_disconnected() {
+                        return None;
+                    }
+                    let lines = read_lines(
+                        &mut *file,
+                        &index,
+                        start..(start + BLOCK).min(rows.end),
+                        LINE_MAX,
+                        &legacy,
+                    )
+                    .ok()?;
+                    for (offset, line) in lines.iter().enumerate() {
+                        if let Some(part) = selected_bytes(start + offset, line, &range) {
+                            if !first {
+                                result.push('\n');
+                            }
+                            first = false;
+                            result.push_str(&line[part]);
+                        }
+                    }
+                }
+                Some(result)
+            });
+            let _ = tx.send(text);
+        });
+        Some(cx.spawn(async move |this, cx| {
+            if let Ok(Some(text)) = rx.recv_async().await
+                && !text.is_empty()
+            {
+                let _ = this.update(cx, |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+                });
+            }
+        }))
     }
 
     /// The view lays out `lines`: read the blocks it lacks, and index the file once the view
@@ -791,6 +864,7 @@ fn line_row(
     look: RowLook,
     layout: &Rc<RefCell<TextLayout>>,
     (model_rows, est): (u32, u32),
+    selection: Option<&TextSelection>,
 ) -> AnyElement {
     #[cfg(test)]
     BUILT.with(|built| built.set(built.get() + 1));
@@ -815,7 +889,14 @@ fn line_row(
                 },
             )
         });
-        text = text.child(gpui::StyledText::new(line).with_highlights(marks));
+        let styled = gpui::StyledText::new(line.clone()).with_highlights(marks);
+        let face = if let Some(selection) = selection {
+            let geometry = styled.layout().clone();
+            selection.track(Some(ix), line, geometry, styled.into_any_element())
+        } else {
+            styled.into_any_element()
+        };
+        text = text.child(face);
         if !look.wrap {
             text = text.child(widest_probe(Rc::clone(layout)));
         }
@@ -897,6 +978,7 @@ pub(super) fn code_view(
     zoom: Option<f32>,
     wrap: bool,
     scroll: &ScrollHandle,
+    selection: Option<&TextSelection>,
 ) -> AnyElement {
     let large = zoom.is_some();
     let zoom = zoom.unwrap_or(1.);
@@ -928,7 +1010,7 @@ pub(super) fn code_view(
         lines
             .map(|ix| {
                 let size = sizes[ix - plan.start];
-                line_row(ix, doc.line(ix), look, &layout, size)
+                line_row(ix, doc.line(ix), look, &layout, size, selection)
             })
             .collect()
     };

@@ -283,6 +283,7 @@ mod tests {
             path: PathBuf::from(r"Z:\"),
             kind: PlaceKind::Drive {
                 remote: true,
+                locked: false,
                 space: None,
             },
         };

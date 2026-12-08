@@ -644,11 +644,11 @@ fn item_checkboxes_add_to_the_selection(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\k"));
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.show_checkboxes = Some(true), cx);
+            s.update(|st| st.show_checkboxes = Some(true), cx)
         });
     });
     view.update(cx, |v, cx| {
-        v.pick_view_mode(crate::explorer::ViewMode::Details, cx);
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();

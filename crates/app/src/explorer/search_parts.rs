@@ -65,6 +65,8 @@ pub(super) enum PartRow {
     Header(Partition),
     Hit(usize),
     More(Partition),
+    RecycleHeader,
+    RecycleItem(usize),
 }
 
 pub(super) struct SearchParts {
@@ -79,6 +81,12 @@ pub(super) struct SearchParts {
     below: SearchService,
     sections: [Section; 3],
     len: usize,
+    recycled: Vec<crate::shell::RecycledItem>,
+    recycle_header: Option<usize>,
+    recycle_more: bool,
+    recycle_limit: usize,
+    recycle_watch: Option<gpui::Subscription>,
+    recycle_task: Option<gpui::Task<()>>,
 }
 
 impl SearchParts {
@@ -112,6 +120,12 @@ impl SearchParts {
             ),
             sections: std::array::from_fn(|_| Section::default()),
             len: 0,
+            recycled: Vec::new(),
+            recycle_header: None,
+            recycle_more: false,
+            recycle_limit: INITIAL,
+            recycle_watch: None,
+            recycle_task: None,
         }
     }
 
@@ -125,6 +139,10 @@ impl SearchParts {
 
         self.sections = std::array::from_fn(|_| Section::default());
         self.len = 0;
+        self.recycled.clear();
+        self.recycle_header = None;
+        self.recycle_watch = None;
+        self.recycle_task = None;
     }
 
     fn section(&self, part: Partition) -> &Section {
@@ -158,6 +176,19 @@ impl SearchParts {
     pub(super) fn part_row(&self, row: usize) -> Option<PartRow> {
         if !self.has_section_headers() {
             return (row < self.len).then_some(PartRow::Hit(row));
+        }
+        if let Some(header) = self.recycle_header
+            && row >= header
+        {
+            return if row == header {
+                Some(PartRow::RecycleHeader)
+            } else if row < header + 1 + self.recycle_limit.min(self.recycled.len()) {
+                Some(PartRow::RecycleItem(row - header - 1))
+            } else if self.recycle_more && row + 1 == self.len {
+                Some(PartRow::RecycleItem(self.recycle_limit))
+            } else {
+                None
+            };
         }
         for part in Partition::ALL {
             let section = self.section(part);
@@ -193,6 +224,9 @@ impl SearchParts {
     }
 
     pub(super) fn sticky_at(&self, offset: usize) -> Option<Partition> {
+        if self.recycle_header.is_some_and(|header| offset > header) {
+            return None;
+        }
         Partition::ALL
             .into_iter()
             .rev()
@@ -252,7 +286,38 @@ impl Explorer {
         self.search.results = None;
         self.search.cursor = None;
         self.search.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.search.parts.recycle_limit = INITIAL;
+        self.search.parts.recycled.clear();
         self.refresh_combined_index(cx);
+        let catalog = crate::recycle_bin::RecycleCatalog::request(self.services.shell.clone(), cx);
+        if self.search.parts.recycle_watch.is_none() {
+            self.search.parts.recycle_watch = Some(cx.observe(&catalog, |this, catalog, cx| {
+                this.refresh_recycle_matches(&catalog, cx)
+            }));
+        }
+        self.refresh_recycle_matches(&catalog, cx);
+    }
+
+    fn refresh_recycle_matches(
+        &mut self,
+        catalog: &gpui::Entity<crate::recycle_bin::RecycleCatalog>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search.parts.active {
+            return;
+        }
+        let query = self.query.clone();
+        let items = catalog.read(cx).items.clone();
+        let matches = cx
+            .background_executor()
+            .spawn(async move { crate::recycle_bin::recycled_matches(&items, &query) });
+        self.search.parts.recycle_task = Some(cx.spawn(async move |view, cx| {
+            let items = matches.await;
+            let _ = view.update(cx, |this, cx| {
+                this.search.parts.recycled = items;
+                this.publish_parts(cx);
+            });
+        }));
     }
 
     pub(super) fn refresh_combined_index(&mut self, cx: &mut Context<Self>) {
@@ -322,6 +387,16 @@ impl Explorer {
         self.publish_parts(cx);
     }
 
+    pub(super) fn forget_partition_hits(&mut self, cx: &mut Context<Self>) {
+        for part in Partition::ALL {
+            if let Some(result) = self.search.parts.section_mut(part).result.take() {
+                let kept = self.without_gone(result);
+                self.search.parts.section_mut(part).result = Some(kept);
+            }
+        }
+        self.reorder_search_parts(cx);
+    }
+
     pub(super) fn reorder_search_parts(&mut self, cx: &mut Context<Self>) {
         let sort = self.search.sort;
         for section in &mut self.search.parts.sections {
@@ -372,12 +447,18 @@ impl Explorer {
                 }
             }
         }
+        let listed = parts.recycled.len().min(parts.recycle_limit);
+        parts.recycle_more = listed < parts.recycled.len();
+        parts.recycle_header = (listed > 0).then_some(rows);
+        if listed > 0 {
+            rows += 1 + listed + usize::from(parts.recycle_more);
+        }
         parts.len = rows;
         let results = SearchResults {
             generation: self.search.service.current_gen(),
             root: parts.root.clone().unwrap_or_default(),
             hits: Arc::new(hits),
-            matched,
+            matched: matched.saturating_add(parts.recycled.len() as u32),
             scanned,
             errors,
             searching,
@@ -389,6 +470,73 @@ impl Explorer {
         };
         self.show_search_results(results);
         cx.notify();
+    }
+
+    pub(in crate::explorer) fn recycle_search_row(
+        &self,
+        index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parts = &self.search.parts;
+        let row = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(self.row_height())
+            .gap(theme::s_8())
+            .px(theme::s_8());
+        let Some(index) = index else {
+            return row
+                .text_color(theme::text_muted())
+                .child(
+                    t!(
+                        "scope.part_header",
+                        name = t!("recycle.title"),
+                        count = iris_core::format::format_count(parts.recycled.len())
+                    )
+                    .into_owned(),
+                )
+                .into_any_element();
+        };
+        if index == parts.recycle_limit {
+            let label = t!(
+                "scope.part_more",
+                count = iris_core::format::format_count(parts.recycled.len())
+            )
+            .into_owned();
+            return row
+                .id("search-recycle-more")
+                .a11y_button(label.clone())
+                .key_stop()
+                .child(label)
+                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    view.search.parts.recycle_limit += PAGE;
+                    view.publish_parts(cx);
+                }))
+                .into_any_element();
+        }
+        let item = &parts.recycled[index];
+        let id = item.now.clone();
+        let name = item.name.clone();
+        let location = t!("recycle.title").into_owned();
+        let from = item.from.display().to_string();
+        row.id(("search-recycle-item", index))
+            .debug_selector(move || format!("search-recycle-item-{index}"))
+            .a11y_button(crate::a11y::item_label(&name, &[&location, &from]))
+            .key_stop()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            .child(crate::assets::tinted(
+                Icon::Trash,
+                theme::icon_sm(),
+                theme::text_muted(),
+            ))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(div().text_color(theme::text_muted()).child(location))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(super::ExplorerEvent::OpenRecycledItem(id.clone()))
+            }))
+            .into_any_element()
     }
 
     pub(in crate::explorer) fn part_control(

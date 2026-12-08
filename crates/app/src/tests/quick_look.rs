@@ -63,6 +63,30 @@ fn ctrl() -> Modifiers {
     }
 }
 
+#[gpui::test]
+fn quick_look_copies_dragged_text_and_select_all(cx: &mut TestAppContext) {
+    let (view, cx) = long_text(cx);
+    let start = cx.debug_bounds("quick-look-text-0").unwrap();
+    let end = cx.debug_bounds("quick-look-text-2").unwrap();
+    // Start in the first glyph and drag to the end of the third line.
+    let left = start.left() + px(1.);
+    let from = point(left, start.center().y);
+    let to = point(left + px(50.), end.center().y);
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-c");
+    let clip = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    assert!(clip(cx).is_some_and(|text| text.contains("\nline 1\n")));
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    assert!(
+        clip(cx).is_some_and(|text| text.starts_with("line 0\n") && text.ends_with("line 399"))
+    );
+    assert!(view.update(cx, |v, _| v.quick_look.open));
+}
+
 /// The wheel over a text file scrolls it, and only it: the list behind stays put.
 #[gpui::test]
 fn wheel_scrolls_text_in_quick_look(cx: &mut TestAppContext) {

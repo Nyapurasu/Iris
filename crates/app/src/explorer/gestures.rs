@@ -894,6 +894,9 @@ impl Explorer {
     }
 
     fn swipe_can_navigate(&self, back: bool) -> bool {
+        if let Some(archive) = &self.archive_location {
+            return back || archive.forward;
+        }
         self.global_nav.filter(|_| !self.pane.split).map_or_else(
             || self.can_go(back),
             |(prev, next)| if back { prev } else { next },

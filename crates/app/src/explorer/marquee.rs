@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, UniformListScrollHandle, canvas, div, point, prelude::*, px,
+    MouseUpEvent, Pixels, Point, ScrollHandle, Size, UniformListScrollHandle, canvas, div, point,
+    prelude::*, px,
 };
 
 use super::{Explorer, ViewMode};
@@ -22,21 +23,111 @@ use crate::theme;
 /// Scroll per mouse move when dragged past the edge, as a fraction of the overshoot
 const EDGE_SCROLL: f32 = 0.5;
 
-pub(crate) struct Marquee {
+pub(crate) struct Marquee<T = Arc<str>> {
     /// Start point (content coordinates)
     start: Point<Pixels>,
     /// Current cursor (window coordinates)
     current: Point<Pixels>,
     /// Selection before the drag (kept with Ctrl)
-    base: Vec<Arc<str>>,
+    pub(crate) base: Vec<T>,
     /// Which mouse button drives this marquee (left, or right when mouse gestures are off)
     pub(super) button: MouseButton,
     /// Past the threshold: only then draw the box and change the selection
-    pub(super) dragging: bool,
+    pub(crate) dragging: bool,
 }
 
 /// Visible list bounds (for marquee and auto-scroll)
 pub(crate) type ListBounds = Rc<Cell<Bounds<Pixels>>>;
+
+impl<T> Marquee<T> {
+    pub(crate) fn new(
+        button: MouseButton,
+        position: Point<Pixels>,
+        offset: Point<Pixels>,
+        base: Vec<T>,
+    ) -> Self {
+        Self {
+            start: position - offset,
+            current: position,
+            base,
+            button,
+            dragging: false,
+        }
+    }
+
+    pub(crate) fn move_to(
+        &mut self,
+        position: Point<Pixels>,
+        view: Bounds<Pixels>,
+        handle: &ScrollHandle,
+        threshold: Size<Pixels>,
+    ) -> bool {
+        let offset = handle.offset();
+        self.current = position;
+        let moved = (position - (self.start + offset)).map(|v| v.abs());
+        if !self.dragging && moved.x < threshold.width && moved.y < threshold.height {
+            return false;
+        }
+        self.dragging = true;
+        // Dragged outside the list: scroll that way.
+        let over = position.y - position.y.clamp(view.top(), view.bottom());
+        if over != px(0.) {
+            let max = handle.max_offset().y;
+            let y = (offset.y - over * EDGE_SCROLL).min(px(0.)).max(-max);
+            handle.set_offset(point(offset.x, y));
+        }
+        true
+    }
+
+    pub(crate) fn area(
+        &self,
+        view: Bounds<Pixels>,
+        offset: Point<Pixels>,
+        clamp_horizontal: bool,
+    ) -> Bounds<Pixels> {
+        // Content coordinates, with the origin at the list's top-left when scrolled to the top.
+        let mut current = self.current;
+        if clamp_horizontal {
+            current.x = current.x.clamp(view.left(), view.right());
+        }
+        drag_bounds(self.start - view.origin, current - view.origin - offset)
+    }
+
+    pub(crate) fn outline(
+        &self,
+        view: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        offset: Point<Pixels>,
+    ) -> Option<AnyElement> {
+        self.dragging.then(|| {
+            let clip = |p: Point<Pixels>| {
+                point(
+                    p.x.clamp(view.left(), view.right()),
+                    p.y.clamp(view.top(), view.bottom()),
+                ) - origin
+            };
+            let area = drag_bounds(clip(self.start + offset), clip(self.current));
+            div()
+                .absolute()
+                .left(area.left())
+                .top(area.top())
+                .w(area.size.width)
+                .h(area.size.height)
+                .rounded(theme::r_4())
+                .bg(theme::signal_wash())
+                .border_1()
+                .border_color(theme::signal_line())
+                .into_any_element()
+        })
+    }
+}
+
+fn drag_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(
+        point(a.x.min(b.x), a.y.min(b.y)),
+        point(a.x.max(b.x), a.y.max(b.y)),
+    )
+}
 
 impl Explorer {
     /// The list the marquee is over: the search results, or the folder's.
@@ -52,9 +143,23 @@ impl Explorer {
         self.marquee_list().0.borrow().base_handle.offset()
     }
 
-    /// Marquee works in the plain list or grid and in search results, not in the column view.
+    /// In Columns only the current-folder list participates.
     pub(super) fn marquee_allowed(&self) -> bool {
-        self.model.is_some() && !self.columns_active() && self.renaming.is_none()
+        (self.model.is_some() || self.archive_location.is_some()) && self.renaming.is_none()
+    }
+
+    pub(super) fn marquee_bounds(&self) -> Bounds<Pixels> {
+        let mut bounds = self.list_bounds.get();
+        if self.columns_active() {
+            let inset = point(
+                self.parent_column_drawn().min(bounds.size.width),
+                theme::s_4(),
+            );
+            bounds.origin += inset;
+            bounds.size.width -= inset.x;
+            bounds.size.height = (bounds.size.height - inset.y).max(px(0.));
+        }
+        bounds
     }
 
     pub(super) fn arm_marquee_on_item(
@@ -63,14 +168,12 @@ impl Explorer {
         base: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
-        let offset = self.scroll_offset();
-        self.marquee = Some(Marquee {
-            start: position - offset,
-            current: position,
+        self.marquee = Some(Marquee::new(
+            MouseButton::Left,
+            position,
+            self.scroll_offset(),
             base,
-            button: MouseButton::Left,
-            dragging: false,
-        });
+        ));
         cx.notify();
     }
 
@@ -90,14 +193,7 @@ impl Explorer {
             }
             self.selection.names().cloned().collect()
         };
-        let offset = self.scroll_offset();
-        self.marquee = Some(Marquee {
-            start: position - offset,
-            current: position,
-            base,
-            button,
-            dragging: false,
-        });
+        self.marquee = Some(Marquee::new(button, position, self.scroll_offset(), base));
         cx.notify();
     }
 
@@ -106,6 +202,7 @@ impl Explorer {
         if std::mem::take(&mut self.press.row)
             || cx.has_global::<super::RightDrag>()
             || !self.marquee_allowed()
+            || !self.marquee_bounds().contains(&event.position)
         {
             return;
         }
@@ -124,7 +221,7 @@ impl Explorer {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.marquee_allowed() {
+        if !self.marquee_allowed() || !self.marquee_bounds().contains(&event.position) {
             return false;
         }
         self.start_list_marquee(
@@ -139,30 +236,13 @@ impl Explorer {
     fn marquee_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         // Read from the list before the marquee is borrowed.
         let handle = self.marquee_list().0.borrow().base_handle.clone();
-        let offset = handle.offset();
-        let view = self.list_bounds.get();
-        let Some(marquee) = self.marquee.as_mut() else {
+        let view = self.marquee_bounds();
+        if !self
+            .marquee
+            .as_mut()
+            .is_some_and(|marquee| marquee.move_to(position, view, &handle, cx.drag_threshold()))
+        {
             return;
-        };
-        marquee.current = position;
-        let moved = (position - (marquee.start + offset)).map(|v| v.abs());
-        let threshold = cx.drag_threshold();
-        if !marquee.dragging && moved.x < threshold.width && moved.y < threshold.height {
-            return;
-        }
-        marquee.dragging = true;
-        // Dragged outside the list: scroll that way.
-        let over = if position.y > view.bottom() {
-            position.y - view.bottom()
-        } else if position.y < view.top() {
-            position.y - view.top()
-        } else {
-            px(0.)
-        };
-        if over != px(0.) {
-            let max = handle.max_offset().y;
-            let y = (offset.y - over * EDGE_SCROLL).min(px(0.)).max(-max);
-            handle.set_offset(point(offset.x, y));
         }
         self.apply_marquee();
         cx.notify();
@@ -179,15 +259,10 @@ impl Explorer {
         let Some(marquee) = &self.marquee else {
             return;
         };
-        let offset = self.scroll_offset();
-        let bounds = self.list_bounds.get();
-        // Convert to list content coordinates (origin at the list's top-left when scrolled to top).
-        let to_content = |p: Point<Pixels>| p - bounds.origin;
-        let a = to_content(marquee.start + offset) - offset;
-        let b = to_content(marquee.current) - offset;
-        let area = Bounds::from_corners(
-            point(a.x.min(b.x), a.y.min(b.y)),
-            point(a.x.max(b.x), a.y.max(b.y)),
+        let area = marquee.area(
+            self.marquee_bounds(),
+            self.scroll_offset(),
+            self.columns_active(),
         );
         let base = marquee.base.clone();
         if self.search.mode {
@@ -374,26 +449,13 @@ impl Explorer {
         .size_full()
         .into_any_element();
         let mut out = vec![capture];
-        if let Some(marquee) = self.marquee.as_ref().filter(|m| m.dragging) {
-            let origin = self.list_bounds.get().origin;
-            let start = marquee.start + self.scroll_offset() - origin;
-            let end = marquee.current - origin;
-            let (x0, y0) = (start.x.min(end.x), start.y.min(end.y));
-            let (w, h) = ((start.x - end.x).abs(), (start.y - end.y).abs());
-            out.push(
-                div()
-                    .absolute()
-                    .left(x0)
-                    .top(y0)
-                    .w(w)
-                    .h(h)
-                    .rounded(theme::r_4())
-                    .bg(theme::signal_wash())
-                    .border_1()
-                    .border_color(theme::signal_line())
-                    .into_any_element(),
-            );
-        }
+        out.extend(self.marquee.as_ref().and_then(|marquee| {
+            marquee.outline(
+                self.marquee_bounds(),
+                self.list_bounds.get().origin,
+                self.scroll_offset(),
+            )
+        }));
         out
     }
 }

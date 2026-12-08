@@ -201,6 +201,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         path: PathBuf::from(r"C:\"),
         kind: crate::shell::PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });

@@ -17,7 +17,7 @@ use crate::{
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
-    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, Rgba, SMOOTH_SVG_SCALE_FACTOR,
     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
     SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
     SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
@@ -5009,9 +5009,48 @@ impl Window {
         corner_radii: Corners<Pixels>,
         blur_radius: Pixels,
     ) {
+        self.paint_backdrop(
+            bounds,
+            corner_radii,
+            blur_radius,
+            Pixels::ZERO,
+            Rgba::default(),
+            1.,
+        );
+    }
+
+    /// Paint a tinted Gaussian backdrop whose opacity fades to zero over the last
+    /// `feather_right` pixels of `bounds`. The tint and blur share the same fade.
+    pub fn paint_frosted_backdrop(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        blur_radius: Pixels,
+        tint: Rgba,
+        feather_right: Pixels,
+        opacity: f32,
+    ) {
+        self.paint_backdrop(
+            bounds,
+            Corners::default(),
+            blur_radius,
+            feather_right,
+            tint,
+            opacity,
+        );
+    }
+
+    fn paint_backdrop(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+        feather_right: Pixels,
+        tint: Rgba,
+        opacity: f32,
+    ) {
         self.invalidator.debug_assert_paint();
 
-        let opacity = self.element_opacity();
+        let opacity = opacity * self.element_opacity();
         if opacity <= 0. || blur_radius.is_zero() {
             return;
         }
@@ -5027,7 +5066,8 @@ impl Window {
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor),
             opacity,
-            pad: 0,
+            feather_right: feather_right.scale(scale_factor),
+            tint,
         });
     }
 

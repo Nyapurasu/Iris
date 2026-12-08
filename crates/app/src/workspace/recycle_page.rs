@@ -76,6 +76,38 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn focus_recycle_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self
+            .pages
+            .recycle
+            .as_ref()
+            .filter(|page| self.shows(&page.owner))
+        else {
+            return false;
+        };
+        page.view.update(cx, |bin, cx| bin.focus_search(window, cx));
+        true
+    }
+
+    pub(super) fn search_computer_from_recycle(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(page) = self
+            .pages
+            .recycle
+            .as_ref()
+            .filter(|page| self.shows(&page.owner))
+        else {
+            return false;
+        };
+        if let Some(query) = page.view.read(cx).computer_search_query(cx) {
+            self.open_file_search_tab(self.current_dir(cx), query, window, cx);
+        }
+        true
+    }
+
     pub(super) fn recycle_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         use gpui::Focusable as _;
         self.pages.recycle.as_ref().map(|p| p.view.focus_handle(cx))
@@ -97,6 +129,13 @@ impl Workspace {
         match event {
             RecycleEvent::Close => self.close_recycle(window, cx),
             RecycleEvent::Changed => self.refresh_disk_space(cx),
+            RecycleEvent::Properties(item) => {
+                let services = self.services.clone();
+                let item = item.clone();
+                cx.defer(move |cx| {
+                    crate::properties::open_recycled(services, item, cx);
+                });
+            }
             RecycleEvent::OpenFolder(path) => {
                 self.close_recycle(window, cx);
                 let path = path.clone();
@@ -120,6 +159,7 @@ impl Workspace {
     /// Reloads on window activation; another program may have changed the bin. A listing still
     /// running goes on rather than starting over (#660).
     pub(super) fn recycle_refresh(&self, cx: &mut App) {
+        crate::recycle_bin::RecycleCatalog::refresh_if_present(self.services.shell.clone(), cx);
         if let Some(page) = &self.pages.recycle {
             page.view.update(cx, RecycleBin::refresh);
         }
@@ -146,6 +186,11 @@ impl Workspace {
             .recycle
             .as_ref()
             .filter(|p| self.shows(&p.owner))?;
+        let search = page
+            .view
+            .read(cx)
+            .visible_search_box()
+            .map(|search| search.into_any_element());
         let pinned = SettingsStore::global(cx).read(cx).settings.recycle_pinned;
         let focus = self.recycle_focus(cx)?;
         let refresh = {
@@ -160,7 +205,7 @@ impl Workspace {
             .into_any_element()
         };
         let path = self.active_view().clone().update(cx, |view, cx| {
-            view.render_virtual_path_row(focus, "recycle.title", Some(refresh), window, cx)
+            view.render_virtual_path_row(focus, "recycle.title", Some(refresh), search, window, cx)
         });
         let pin = (!pinned).then(|| {
             crate::explorer::ghost_button(

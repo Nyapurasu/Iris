@@ -30,7 +30,7 @@ use rust_i18n::t;
 
 use crate::explorer::{Services, spawn_thread};
 use crate::settings::SettingsStore;
-use crate::shell::{FileDetails, FileOp, Place};
+use crate::shell::{FileDetails, FileOp, Place, RecycledItem};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 
@@ -47,9 +47,9 @@ use count::{Fast, coalesce, count_space, service_profiles, table_reader};
 use read::read_items;
 
 pub(crate) use read::on_disk_of;
-pub(crate) use window::open;
 #[cfg(test)]
 pub(crate) use window::{Saved, place_window, start_bounds};
+pub(crate) use window::{open, open_recycled};
 
 actions!(
     properties,
@@ -188,6 +188,7 @@ pub(crate) struct Properties {
     focus: FocusHandle,
     /// The items asked about, with whether each is a folder.
     targets: Vec<(PathBuf, bool)>,
+    recycled: Option<RecycledItem>,
     loaded: Option<Loaded>,
     name_input: Entity<TextInput>,
     /// The name as it is on disk (what the box goes back to on Esc).
@@ -262,6 +263,7 @@ impl Properties {
     pub(crate) fn new(
         services: Services,
         targets: Vec<(PathBuf, bool)>,
+        recycled: Option<RecycledItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -269,7 +271,9 @@ impl Properties {
         crate::workspace::apply_theme(window, cx);
         let (tx, rx) = flume::unbounded::<Msg>();
         let name = match targets.as_slice() {
-            [(path, _)] => leaf(path),
+            [(path, _)] => recycled
+                .as_ref()
+                .map_or_else(|| leaf(path), |item| item.name.clone()),
             _ => String::new(),
         };
         let name_input = cx.new(|cx| {
@@ -325,6 +329,7 @@ impl Properties {
                 .clone(),
             focus,
             targets,
+            recycled,
             loaded: None,
             name_input,
             name,
@@ -375,6 +380,7 @@ impl Properties {
         let index = self.index.clone();
         let table_times = self.table_times.clone();
         let targets = self.targets.clone();
+        let recycled = self.recycled.clone();
         let tx = self.tx.clone();
         let cancel = Arc::clone(&self.cancel);
         // The count needs the rows, the details and the cluster size, nothing else: it starts the
@@ -408,9 +414,14 @@ impl Properties {
             );
         });
         spawn_thread("properties-load", move || {
-            let loaded = read_items(&services, &targets, &mut |rows, details, cluster| {
-                let _ = ready_tx.send((rows.to_vec(), details, cluster));
-            });
+            let loaded = read_items(
+                &services,
+                &targets,
+                recycled.as_ref(),
+                &mut |rows, details, cluster| {
+                    let _ = ready_tx.send((rows.to_vec(), details, cluster));
+                },
+            );
             let _ = tx.send(Msg::Loaded(Box::new(loaded)));
         });
     }

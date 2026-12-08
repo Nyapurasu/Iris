@@ -39,7 +39,7 @@ pub(crate) fn verify(
     verify_with(&KEYS, data, signature, asset, version)
 }
 
-fn verify_with(
+pub(crate) fn verify_with(
     keys: &[&str],
     data: &[u8],
     signature: &str,

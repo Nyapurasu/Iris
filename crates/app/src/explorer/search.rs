@@ -295,6 +295,10 @@ impl Explorer {
             return;
         }
         self.search.gone.extend(removed.iter().cloned());
+        if self.search.parts.active {
+            self.forget_partition_hits(cx);
+            return;
+        }
         if let Some(results) = self.search.results.take() {
             let results = self.without_gone(results);
             // The relevance order loses them too.

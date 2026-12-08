@@ -118,7 +118,7 @@ impl Explorer {
     /// as wide: Type gives way there only when the columns don't leave Name its minimum, so a
     /// wide screen's panes show it as the setting says and a narrow one's don't (the other
     /// columns keep to their sizes and scroll).
-    pub(super) fn detail_columns(&self) -> impl Iterator<Item = Col> + use<> {
+    pub(crate) fn detail_columns(&self) -> impl Iterator<Item = Col> + use<> {
         let order = crate::prefs::order();
         let drop_type = self.pane.split && {
             let others = order
@@ -630,7 +630,7 @@ impl Explorer {
         // "Similar results" is a row of its own (`explorer/similar.rs`), not a hit.
         let similar = self.similar_row().map(|(at, _)| at);
         for row in self.rows_on_screen(&self.search.scroll) {
-            let Some(ix) = super::similar::hit_at_row(row, similar) else {
+            let Some(ix) = self.search_hit_at_row(row, similar) else {
                 continue;
             };
             let Some(hit) = results.hits.get(ix) else {

@@ -72,7 +72,7 @@ fn playing(cx: &mut VisualTestContext, view: &Entity<Explorer>, shell: &FakeShel
     });
 }
 
-/// Quick Look on a video plays it at once, with sound: the player replaces the poster frame, the
+/// Quick Look starts playback muted: the player replaces the poster frame, the
 /// control bar is drawn, and nothing warns.
 #[gpui::test]
 fn opening_a_video_shows_the_player(cx: &mut TestAppContext) {
@@ -81,15 +81,16 @@ fn opening_a_video_shows_the_player(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("ql-video").is_some(), "the player is drawn");
     assert!(cx.debug_bounds("ql-video-controls").is_some());
-    assert!(cx.debug_bounds("ql-video-play").is_some());
-    assert!(cx.debug_bounds("ql-video-mute").is_some(), "it has sound");
+    let play = cx.debug_bounds("ql-video-play").unwrap();
+    let sound = cx.debug_bounds("ql-video-mute").unwrap();
+    let time = cx.debug_bounds("ql-video-time").unwrap();
+    assert_eq!(play.center().y, sound.center().y);
+    assert_eq!(sound.left() - play.right(), crate::theme::s_4());
+    assert!(sound.right() <= time.left());
+    assert!(cx.debug_bounds("ql-video-fullscreen").is_none());
     assert!(cx.debug_bounds("ql-video-note").is_none());
     let first = commands_of(&shell, 1);
-    assert_eq!(first.first(), Some(&Command::Play), "it starts playing");
-    assert!(
-        !first.contains(&Command::Mute { muted: true }),
-        "with sound"
-    );
+    assert_eq!(&first[..2], &[Command::Mute { muted: true }, Command::Play]);
 }
 
 #[gpui::test]
@@ -114,10 +115,21 @@ fn quick_look_drawer_fades_without_moving_video_seek(cx: &mut TestAppContext) {
     advance(cx, 200);
     let seek = stage_bounds(cx, "ql-video-seek").expect("visible seek bar");
     let picture = stage_bounds(cx, "ql-video").unwrap();
+    let controls = stage_bounds(cx, "ql-video-controls").unwrap();
     let drawer = stage_bounds(cx, "ql-neighbors").unwrap();
     let position = stage_bounds(cx, "ql-position").unwrap();
-    assert_eq!(drawer.bottom(), position.top());
-    assert!(position.bottom() <= seek.top());
+    let viewport = stage_bounds(cx, "ql-neighbor-viewport").unwrap();
+    assert_eq!(drawer.top(), picture.top());
+    assert_eq!(drawer.bottom(), picture.bottom());
+    assert_eq!(viewport.bottom(), position.top());
+    assert_eq!(controls.left(), picture.left());
+    assert_eq!(controls.right(), picture.right());
+    assert_eq!(controls.bottom(), picture.bottom());
+    assert!(seek.right() > drawer.left());
+    assert!((seek.right() - controls.right() + crate::theme::s_16()).abs() <= px(1.));
+    assert!(stage_bounds(cx, "ql-video-mute").unwrap().right() <= drawer.left());
+    let row = stage_bounds(cx, "ql-neighbor-0").unwrap();
+    assert!(row.size.width >= drawer.size.width - px(2.));
 
     advance(cx, 1550);
     assert!(cx.debug_bounds("ql-neighbors").is_none());
@@ -132,6 +144,15 @@ fn quick_look_drawer_fades_without_moving_video_seek(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(stage_bounds(cx, "ql-neighbors"), Some(drawer));
     assert!(cx.debug_bounds("ql-neighbors-fading").is_none());
+    let seek_on_screen = cx.debug_bounds("ql-video-seek").unwrap();
+    let under_drawer = gpui::point(seek_on_screen.right() - px(2.), seek_on_screen.center().y);
+    cx.simulate_click(under_drawer, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        !commands_of(&shell, 1)
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Seek { .. }))
+    );
     let video_center = cx.debug_bounds("ql-video").unwrap().center();
     cx.simulate_mouse_move(video_center, None, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -147,6 +168,68 @@ fn quick_look_drawer_fades_without_moving_video_seek(cx: &mut TestAppContext) {
     }));
     assert_eq!(stage_bounds(cx, "ql-video-seek"), Some(seek));
     assert_eq!(stage_bounds(cx, "ql-video"), Some(picture));
+    let seek_on_screen = cx.debug_bounds("ql-video-seek").unwrap();
+    let right_end = gpui::point(seek_on_screen.right() - px(2.), seek_on_screen.center().y);
+    cx.simulate_mouse_move(right_end, None, gpui::Modifiers::none());
+    cx.simulate_click(right_end, gpui::Modifiers::none());
+    wait_until(cx, &view, "seek through the uncovered end", |_| {
+        commands_of(&shell, 1)
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Seek { seconds } if *seconds > 59.))
+    });
+    assert!(cx.debug_bounds("ql-neighbors").is_none());
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn quick_look_keeps_scrolled_rows_in_place_across_media_types(cx: &mut TestAppContext) {
+    crate::motion::force_for_test(true);
+    let names: Vec<_> = (0..50)
+        .map(|i| {
+            let ext = if i == 21 { "txt" } else { "mp4" };
+            format!("clip-{i:02}.{ext}")
+        })
+        .collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let (view, shell, cx) = look_at_videos(cx, &names);
+    playing(cx, &view, &shell, 1);
+    let advance = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    advance(cx);
+    let drawer = cx.debug_bounds("ql-neighbors").unwrap();
+    let height = cx.debug_bounds("ql-neighbor-0").unwrap().size.height;
+    cx.simulate_mouse_move(drawer.center(), None, gpui::Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: drawer.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), height * -17.5)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let scrolled_drawer = cx.debug_bounds("ql-neighbors").unwrap();
+    let video = cx.debug_bounds("ql-neighbor-20").unwrap();
+    let text = cx.debug_bounds("ql-neighbor-21").unwrap();
+    let stable_rows = |cx: &mut VisualTestContext| {
+        assert_eq!(cx.debug_bounds("ql-neighbors"), Some(scrolled_drawer));
+        assert_eq!(cx.debug_bounds("ql-neighbor-20"), Some(video));
+        assert_eq!(cx.debug_bounds("ql-neighbor-21"), Some(text));
+    };
+
+    cx.simulate_click(video.center(), gpui::Modifiers::none());
+    playing(cx, &view, &shell, 2);
+    advance(cx);
+    stable_rows(cx);
+    cx.simulate_click(text.center(), gpui::Modifiers::none());
+    wait_for_command(cx, &view, &shell, (2, &Command::Close, 1));
+    advance(cx);
+    assert!(cx.debug_bounds("ql-video").is_none());
+    stable_rows(cx);
+    cx.simulate_click(video.center(), gpui::Modifiers::none());
+    playing(cx, &view, &shell, 3);
+    advance(cx);
+    stable_rows(cx);
     crate::motion::force_for_test(false);
 }
 
@@ -246,7 +329,10 @@ fn switching_items_closes_the_video(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     wait_for_command(cx, &view, &shell, (1, &Command::Close, 1));
     playing(cx, &view, &shell, 2);
-    assert_eq!(commands_of(&shell, 2).first(), Some(&Command::Play));
+    assert_eq!(
+        &commands_of(&shell, 2)[..2],
+        &[Command::Mute { muted: true }, Command::Play]
+    );
     assert_eq!(
         view.update(cx, |v, cx| v
             .preview
@@ -369,11 +455,11 @@ fn f_and_esc_go_in_and_out_of_fullscreen(cx: &mut TestAppContext) {
     );
 }
 
-/// A double click on the picture and the fullscreen button do what F does (the double click's
-/// first click doesn't leave it paused); moving to another item or closing Quick Look leaves
+/// A double click on the picture does what F does (the first click doesn't leave it paused);
+/// moving to another item or closing Quick Look leaves
 /// fullscreen.
 #[gpui::test]
-fn double_click_and_the_button_toggle_fullscreen(cx: &mut TestAppContext) {
+fn double_click_toggles_fullscreen(cx: &mut TestAppContext) {
     let (view, shell, cx) = look_at_videos(cx, &["a.mp4", "b.mp4"]);
     playing(cx, &view, &shell, 1);
     cx.run_until_parked();
@@ -383,13 +469,11 @@ fn double_click_and_the_button_toggle_fullscreen(cx: &mut TestAppContext) {
     wait_for_command(cx, &view, &shell, (1, &Command::Play, 2));
     assert_eq!(shown(&view, cx), Some(VideoShown::Playing), "still playing");
 
-    let button = cx
-        .debug_bounds("ql-video-fullscreen")
-        .expect("the fullscreen button")
-        .center();
-    cx.simulate_click(button, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("ql-video-fullscreen").is_none());
+    let picture = cx.debug_bounds("ql-video").unwrap().center();
+    double_click(cx, picture);
     cx.run_until_parked();
-    assert!(!fullscreen(cx), "the button leaves it");
+    assert!(!fullscreen(cx), "a second double click leaves it");
 
     cx.simulate_keystrokes("f");
     cx.run_until_parked();

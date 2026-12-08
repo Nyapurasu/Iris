@@ -136,8 +136,10 @@ pub(crate) struct PreviewPane {
     pub(super) neighbor_scroll: gpui::UniformListScrollHandle,
     pub(super) neighbor_drag: ScrollbarDrag,
     pub(super) neighbor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(super) neighbor_center: Option<usize>,
+    pub(super) neighbor_reveal: Option<(usize, gpui::ScrollStrategy)>,
     pub(super) neighbor_scroll_motion: Option<(std::time::Instant, Pixels, Pixels)>,
+    pub(super) text_selection: super::selection::TextSelection,
+    pub(super) text_copy: Option<gpui::Task<()>>,
     /// The file system and the shell, which the reads go through.
     pub(super) services: Services,
     /// Where background reads send their results: the pane's channel, whose events the pane hands
@@ -173,8 +175,10 @@ impl PreviewPane {
             neighbor_scroll: gpui::UniformListScrollHandle::new(),
             neighbor_drag: ScrollbarDrag::default(),
             neighbor_bounds: Rc::default(),
-            neighbor_center: None,
+            neighbor_reveal: None,
             neighbor_scroll_motion: None,
+            text_selection: super::selection::TextSelection::default(),
+            text_copy: None,
             services,
             events_tx,
             preview: None,
@@ -187,20 +191,24 @@ impl PreviewPane {
     /// The pane's state the preview draws from changed, or may have: redraws only if it did.
     pub(in crate::explorer) fn set_props(&mut self, props: PreviewProps, cx: &mut Context<Self>) {
         if self.props != props {
-            let reveal = props.look_open
-                && (!self.props.look_open
-                    || self.props.position.0 != props.position.0
-                    || self.props.page_offset != props.page_offset);
+            let center = !self.props.look_open || self.props.page_offset != props.page_offset;
+            let reveal = props.look_open && (center || self.props.position.0 != props.position.0);
             self.props = props;
             if reveal {
-                self.neighbor_center = self.props.position.0;
+                let strategy = if center {
+                    gpui::ScrollStrategy::Center
+                } else {
+                    gpui::ScrollStrategy::Nearest
+                };
+                self.neighbor_reveal = self.props.position.0.map(|index| (index, strategy));
                 self.reveal_neighbors(cx);
             } else if !self.props.look_open {
+                self.text_selection.reset();
                 self.neighbors_visible = false;
                 self.neighbors_hovered = false;
                 self.neighbor_fade = None;
                 self.neighbors_timeout = None;
-                self.neighbor_center = None;
+                self.neighbor_reveal = None;
                 self.neighbor_scroll_motion = None;
                 self.neighbor_bounds.set(None);
             }
@@ -924,7 +932,7 @@ impl PreviewPane {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             PreviewBody::Text { doc, .. } => {
-                super::text::code_view(doc, None, !Self::is_table_text(preview), scroll)
+                super::text::code_view(doc, None, !Self::is_table_text(preview), scroll, None)
             }
             PreviewBody::Archive(listing) => Self::archive_list(listing, scroll),
             PreviewBody::Gzip(inner) => div()

@@ -1879,7 +1879,7 @@ impl HomePage {
         let home = cx.entity().downgrade();
         let key = drag.path.clone();
         let size = Rc::new(Cell::new(gpui::Size::default()));
-        let measured = std::rc::Rc::clone(&size);
+        let measured = size.clone();
         // The cell holds still while its card slides (only the card's drawing moves): drag moves
         // are read against where the cells are, never against a card midway through a slide
         // (which threw reorders off).
@@ -1963,6 +1963,7 @@ impl HomePage {
         });
         let visual = menu_path
             .as_ref()
+            .filter(|_| icon != Icon::Lock)
             .and_then(|path| self.favorite_images.get(path))
             .cloned()
             .map_or_else(
@@ -2365,7 +2366,9 @@ impl Render for HomePage {
         let mut drives: Vec<AnyElement> = places
             .iter()
             .filter_map(|p| match p.kind {
-                PlaceKind::Drive { remote, space } if !remote || network_hidden => Some((p, space)),
+                PlaceKind::Drive { remote, space, .. } if !remote || network_hidden => {
+                    Some((p, space))
+                }
                 _ => None,
             })
             .enumerate()
@@ -2374,7 +2377,7 @@ impl Render for HomePage {
                 let path = p.path.clone();
                 let card = self.place_card(
                     id,
-                    Icon::Drive,
+                    crate::workspace::place_icon(p.kind),
                     CardName::Text(p.label.clone()),
                     None,
                     space,
@@ -2448,7 +2451,7 @@ impl Render for HomePage {
         }
         let folders = div()
             .debug_selector(|| "home-folders-column".to_owned())
-            .when(side_by_side, gpui::Styled::flex_1)
+            .when(side_by_side, |d| d.flex_1())
             .when(!side_by_side, |d| d.w_full().flex_none())
             .min_w_0()
             .max_w_full()
@@ -2532,10 +2535,9 @@ impl Render for HomePage {
                 let width = self
                     .recent_resize
                     .as_ref()
-                    .map_or_else(
-                        || theme::scaled_px(preferred_width as f32),
-                        |resize| resize.width,
-                    )
+                    .map_or(theme::scaled_px(preferred_width as f32), |resize| {
+                        resize.width
+                    })
                     .clamp(min_recent, max_recent);
                 section = section
                     .w(width)
@@ -2545,7 +2547,7 @@ impl Render for HomePage {
             }
             section
         });
-        let content_width = std::rc::Rc::clone(&self.content_width);
+        let content_width = self.content_width.clone();
         let measure = canvas(
             move |bounds, window, _| {
                 if content_width.replace(bounds.size.width) != bounds.size.width {
@@ -2588,7 +2590,7 @@ impl Render for HomePage {
                             .max_w(page_max_w())
                             .relative()
                             .flex()
-                            .when(!side_by_side, gpui::Styled::flex_col)
+                            .when(!side_by_side, |d| d.flex_col())
                             .items_start()
                             .gap_x(theme::s_24())
                             .child(measure)
@@ -2746,6 +2748,7 @@ mod tests {
                 r"C:\",
                 PlaceKind::Drive {
                     remote: false,
+                    locked: false,
                     space: None,
                 },
             ),

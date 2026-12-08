@@ -63,6 +63,11 @@ impl Properties {
 
     /// Bytes of the single file, or of everything counted so far.
     fn size_bytes(&self) -> Option<u64> {
+        if self.single().is_none()
+            && let Some(item) = &self.recycled
+        {
+            return Some(item.size);
+        }
         match self.single() {
             Some(row) if !row.entry.is_dir_like() => Some(row.entry.size),
             _ => self.usage().map(|u| u.bytes),
@@ -76,6 +81,13 @@ impl Properties {
         };
         let dot = " · ";
         let mut lines = Vec::new();
+        if let Some(item) = &self.recycled {
+            lines.push(format!(
+                "{} · {}",
+                t!("recycle.col_from"),
+                item.from.display()
+            ));
+        }
         if let Some(drive) = loaded.drive.as_ref() {
             let mut parts = Vec::new();
             if !drive.file_system.is_empty() {
@@ -132,7 +144,13 @@ impl Properties {
         let single = self.single();
         // Where: the shared folder of the items.
         let parents: Vec<&Path> = loaded.rows.iter().filter_map(|r| r.path.parent()).collect();
-        if let Some(first) = parents.first()
+        if self.recycled.is_some() {
+            out.push(InfoRow::plain(
+                "props-location",
+                t!("col.location"),
+                t!("recycle.title").into_owned(),
+            ));
+        } else if let Some(first) = parents.first()
             && parents.iter().all(|p| p == first)
             && parents.len() == loaded.rows.len()
         {
@@ -204,6 +222,13 @@ impl Properties {
             if let Some(text) = time(loaded.details.accessed) {
                 out.push(InfoRow::time("props-accessed", t!("props.accessed"), text));
             }
+        }
+        if let Some(deleted) = self.recycled.as_ref().and_then(|item| item.deleted) {
+            out.push(InfoRow::time(
+                "props-deleted",
+                t!("recycle.col_deleted"),
+                shell.format_time(deleted),
+            ));
         }
         if loaded.unreadable > 0 {
             out.push(InfoRow::plain(

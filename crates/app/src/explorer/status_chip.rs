@@ -20,6 +20,7 @@ use rust_i18n::t;
 use super::Explorer;
 use crate::a11y::A11yExt as _;
 use crate::theme;
+use crate::workspace::edit_layout::ActionZone;
 
 impl Explorer {
     /// What the row says: the folder's or the search's info ("6 items"), and with a selection
@@ -126,7 +127,10 @@ impl Explorer {
                         .child(selection)
                 }))
                 .child(div().flex_1())
-                .child(self.render_view_switcher(window, cx))
+                .child(div().relative().flex().flex_none().items_center().gap(theme::s_4())
+                    .child(self.render_file_actions(ActionZone::Status, self.measured.pane_width, window, cx))
+                    .child(div().relative().flex_none().child(self.render_view_switcher(window, cx))
+                        .children(self.pane.layout_edit.as_ref().and_then(|edit| edit.action_target(ActionZone::Status)))))
                 .into_any_element(),
         )
     }

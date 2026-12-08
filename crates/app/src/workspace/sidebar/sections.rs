@@ -152,6 +152,9 @@ impl Sidebar {
     /// Collapses a section or expands it again (remembered). This PC expanded again catches up
     /// with the current folder.
     pub(super) fn toggle_section(&mut self, section: SidebarSection, cx: &mut Context<Self>) {
+        if section == SidebarSection::Favorites && self.more_favorites.is_open() {
+            self.close_more_favorites(false, true, cx);
+        }
         self.section_cue.0 = Some(section);
         self.section_cue.1.fire();
         SettingsStore::global(cx).update(cx, |s, cx| {

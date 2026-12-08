@@ -18,6 +18,10 @@ fn pane_min() -> gpui::Pixels {
 }
 
 impl Workspace {
+    fn can_split_tab(&self, ix: usize) -> bool {
+        self.tabs.get(ix).is_some_and(|tab| !tab.is_split())
+    }
+
     /// Splits a tab into two panes, opening `path` on the right as the active side.
     pub(crate) fn split(
         &mut self,
@@ -26,7 +30,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tabs.get(tab_ix).is_none_or(Tab::is_split) {
+        if !self.can_split_tab(tab_ix) {
             return;
         }
         let pane = self.make_pane(path, None, Instant::now(), window, cx);
@@ -69,12 +73,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if from == into
-            || from >= self.tabs.len()
-            || into >= self.tabs.len()
-            || self.tabs[from].is_split()
-            || self.tabs[into].is_split()
-        {
+        if from == into || !self.can_split_tab(from) || !self.can_split_tab(into) {
             return;
         }
         let moved = self.tabs.remove(from);
@@ -107,12 +106,18 @@ impl Workspace {
                 .iter()
                 .any(|pane| pane.view.read(cx).gesture_input_blocked(window, cx));
         let split = tab.is_split();
+        let has_archive = tab
+            .panes
+            .iter()
+            .any(|pane| self.archive_tab(pane.view.entity_id()).is_some());
         // Split view shows one preview at the tab's right edge, following the active side.
         let active = tab.view().read(cx);
         let preview_factor = active
             .preview_motion
             .factor_at(cx.background_executor().now(), active.display.preview_pane);
-        let shared = if split && (active.display.preview_pane || active.preview_motion.is_closing())
+        let shared = if split
+            && !has_archive
+            && (active.display.preview_pane || active.preview_motion.is_closing())
         {
             let mins = [0, 1].map(|i| tab.panes[i].view.read(cx).bare_list_width());
             crate::explorer::shared_preview(
@@ -130,7 +135,12 @@ impl Workspace {
         let paths: Vec<Option<PathBuf>> = tab
             .panes
             .iter()
-            .map(|p| p.view.read(cx).current_path().map(Path::to_path_buf))
+            .map(|p| {
+                self.archive_tab(p.view.entity_id())
+                    .is_none()
+                    .then(|| p.view.read(cx).current_path().map(Path::to_path_buf))
+                    .flatten()
+            })
             .collect();
         let last = tab.panes.len() - 1;
         let toolbar_at_top = !split
@@ -151,8 +161,8 @@ impl Workspace {
                 } else {
                     None
                 },
-                synced: split && tab.synced && !tab.pinned,
-                comparing: split && tab.compare.is_some(),
+                synced: split && !has_archive && tab.synced && !tab.pinned,
+                comparing: split && !has_archive && tab.compare.is_some(),
                 pair_toggles: split && i == last,
                 share: match (split, i) {
                     (false, _) => 1.,
@@ -278,19 +288,39 @@ impl Workspace {
                     .h_full()
                     .w((self.panes_width_hint(cx) - reserve) * tab.ratio)
                     .flex_none()
-                    .child(tab.panes[0].view.clone()),
+                    .child(self.render_split_pane(
+                        tab,
+                        0,
+                        (self.panes_width_hint(cx) - reserve) * tab.ratio,
+                        cx,
+                    )),
             )
             .child(gutter)
-            .child(self.render_split_right(tab, window))
+            .child(self.render_split_right(
+                tab,
+                window,
+                (self.panes_width_hint(cx) - reserve) * (1. - tab.ratio),
+                cx,
+            ))
             .children(shared)
             .into_any_element()
     }
 
     /// The right pane of a split tab. Just split, it slides in from the right as it fades in,
     /// already laid out (the left pane has its new width at once) and taking clicks.
-    fn render_split_right(&self, tab: &Tab, window: &Window) -> gpui::Div {
+    fn render_split_right(
+        &self,
+        tab: &Tab,
+        window: &Window,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let right = &tab.panes[1].view;
-        let pane = div().h_full().flex_1().min_w_0().child(right.clone());
+        let pane = div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(self.render_split_pane(tab, 1, width, cx));
         if self.split_cue.0 == Some(right.entity_id()) {
             let ease = crate::motion::ease_out;
             self.split_cue
@@ -301,14 +331,37 @@ impl Workspace {
         }
     }
 
+    fn render_split_pane(
+        &self,
+        tab: &Tab,
+        index: usize,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = &tab.panes[index].view;
+        let Some((toolbar, page)) = self.render_archive_pane(view, width, cx) else {
+            return view.clone().into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .capture_any_mouse_down(cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
+                if ws.tabs[ws.active].active_pane != index {
+                    ws.activate_pane(ws.active, index, window, cx);
+                }
+            }))
+            .child(toolbar)
+            .child(page)
+            .into_any_element()
+    }
+
     /// While dragging a tab over the content area, the right half is a drop zone for split view (Arc's split gesture).
     pub(super) fn render_split_drop_zone(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let from = self.tab_drag.tab?;
         let into = self.active;
-        if from == into
-            || self.tabs.get(from).is_none_or(Tab::is_split)
-            || self.tabs[into].is_split()
-        {
+        if from == into || !self.can_split_tab(from) || !self.can_split_tab(into) {
             return None;
         }
         let title = self.tabs[from].view().read(cx).tab_title();

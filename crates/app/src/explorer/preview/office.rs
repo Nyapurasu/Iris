@@ -27,6 +27,7 @@ use rust_i18n::t;
 use super::super::{AppEvent, kind_icon, spawn_thread};
 use super::pane::{PANE_IMAGE_RATIO, PreviewPane};
 use super::quick_look::{pdf_pad, pdf_pad_bottom};
+use super::selection::{TextPoint, TextSelection, selected_bytes};
 use super::zoom::fit_rect;
 use super::{IMAGE_SIDE, PageTurn, PreviewBody, PreviewData};
 use crate::a11y::A11yExt as _;
@@ -57,6 +58,33 @@ impl WorkbookView {
             widths: Arc::new(widths),
             pending: None,
         }
+    }
+
+    pub(super) fn last_cell(&self) -> Option<usize> {
+        (self.widths.len() * self.book.sheet.rows.len()).checked_sub(1)
+    }
+
+    pub(super) fn selected_text(&self, range: &std::ops::Range<TextPoint>) -> String {
+        let columns = self.widths.len();
+        if columns == 0 {
+            return String::new();
+        }
+        let mut text = String::new();
+        for ix in range.start.row..=range.end.row {
+            let row = ix / columns;
+            let col = ix % columns;
+            let Some(cells) = self.book.sheet.rows.get(row) else {
+                break;
+            };
+            let value = cells.get(col).map_or("", |cell| cell.text.as_str());
+            if let Some(bytes) = selected_bytes(ix, value, range) {
+                if ix != range.start.row {
+                    text.push(if col == 0 { '\n' } else { '\t' });
+                }
+                text.push_str(&value[bytes]);
+            }
+        }
+        text
     }
 }
 
@@ -196,6 +224,7 @@ impl PreviewPane {
         match data {
             PreviewData::Workbook(book) => {
                 *view = WorkbookView::new(book);
+                self.text_selection.reset();
                 self.previewer.scroll.set_offset(point(px(0.), px(0.)));
                 self.previewer.look_scroll.set_offset(point(px(0.), px(0.)));
             }
@@ -242,6 +271,7 @@ impl PreviewPane {
         let page = u32::try_from(view.page).unwrap_or(0);
         if let Some(next) = super::turned(page, pages, turn) {
             view.page = next as usize;
+            self.text_selection.reset();
             self.previewer.look_scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         }
@@ -258,6 +288,7 @@ impl PreviewPane {
                 std::rc::Rc::clone(&self.previewer.look_scrollbar),
                 std::rc::Rc::clone(&self.previewer.look_hscrollbar),
             )),
+            Some(&self.text_selection),
         );
         if view.book.names.len() < 2 {
             return grid;
@@ -317,6 +348,7 @@ impl PreviewPane {
             true,
             self.doc_zoom(),
             &self.previewer.look_scroll,
+            Some(&self.text_selection),
         );
         // Zoomed text can outgrow the card, which then scrolls.
         let card = div()
@@ -366,7 +398,7 @@ pub(super) fn document_body(
     large: bool,
     scroll: &gpui::ScrollHandle,
 ) -> AnyElement {
-    document_at(doc, large.then_some(1.), scroll)
+    document_at(doc, large.then_some(1.), scroll, None)
 }
 
 /// [`document_body`]; `zoom` is Quick Look's text scale (`None` in the pane).
@@ -374,6 +406,7 @@ pub(super) fn document_at(
     doc: &Document,
     zoom: Option<f32>,
     scroll: &gpui::ScrollHandle,
+    selection: Option<&TextSelection>,
 ) -> AnyElement {
     let large = zoom.is_some();
     let zoom = zoom.unwrap_or(1.);
@@ -397,13 +430,18 @@ pub(super) fn document_at(
                             .map(theme::preview_sheet)
                             .rounded(theme::r_12())
                     })
-                    .child(document_view(doc, large, zoom)),
+                    .child(document_view(doc, large, zoom, selection)),
             ),
         )
         .into_any_element()
 }
 
-fn document_view(doc: &Document, large: bool, zoom: f32) -> AnyElement {
+fn document_view(
+    doc: &Document,
+    large: bool,
+    zoom: f32,
+    selection: Option<&TextSelection>,
+) -> AnyElement {
     let body = if large {
         theme::fs_15()
     } else {
@@ -419,10 +457,10 @@ fn document_view(doc: &Document, large: bool, zoom: f32) -> AnyElement {
                 _ => body,
             })
             .font_weight(theme::FW_STRONG)
-            .child(rich(spans))
+            .child(rich(spans, selection))
             .into_any_element(),
         Block::Paragraph(spans) if spans.is_empty() => div().h(theme::s_4()).into_any_element(),
-        Block::Paragraph(spans) => div().child(rich(spans)).into_any_element(),
+        Block::Paragraph(spans) => div().child(rich(spans, selection)).into_any_element(),
         Block::ListItem { depth, spans } => div()
             .flex()
             .gap(theme::s_6())
@@ -433,9 +471,9 @@ fn document_view(doc: &Document, large: bool, zoom: f32) -> AnyElement {
                     .text_color(theme::text_subtle())
                     .child("•"),
             )
-            .child(div().flex_1().min_w_0().child(rich(spans)))
+            .child(div().flex_1().min_w_0().child(rich(spans, selection)))
             .into_any_element(),
-        Block::Table(rows) => table_view(rows, small),
+        Block::Table(rows) => table_view(rows, small, selection),
         Block::PageBreak => div()
             .my(theme::s_8())
             .h(px(1.))
@@ -475,7 +513,7 @@ fn document_view(doc: &Document, large: bool, zoom: f32) -> AnyElement {
 }
 
 /// Text runs with their bold and italic ranges.
-fn rich(spans: &[Span]) -> StyledText {
+fn rich(spans: &[Span], selection: Option<&TextSelection>) -> AnyElement {
     let mut text = String::new();
     let mut marks = Vec::new();
     for span in spans {
@@ -492,11 +530,17 @@ fn rich(spans: &[Span]) -> StyledText {
             ));
         }
     }
-    StyledText::new(SharedString::from(text)).with_highlights(marks)
+    let text = SharedString::from(text);
+    let face = StyledText::new(text.clone()).with_highlights(marks);
+    if let Some(selection) = selection {
+        selection.styled(text, face)
+    } else {
+        face.into_any_element()
+    }
 }
 
 /// A table as an even grid with hairlines.
-fn table_view(rows: &[Vec<String>], text: Pixels) -> AnyElement {
+fn table_view(rows: &[Vec<String>], text: Pixels, selection: Option<&TextSelection>) -> AnyElement {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     div()
         .my(theme::s_4())
@@ -517,10 +561,19 @@ fn table_view(rows: &[Vec<String>], text: Pixels) -> AnyElement {
                         .px(theme::s_6())
                         .py(theme::s_4())
                         .when(c > 0, |d| d.border_l_1().border_color(theme::line()))
-                        .child(row.get(c).cloned().unwrap_or_default())
+                        .children(row.get(c).map(|value| selectable(value, selection)))
                 }))
         }))
         .into_any_element()
+}
+
+fn selectable(text: &str, selection: Option<&TextSelection>) -> AnyElement {
+    let text = SharedString::from(text.to_owned());
+    if let Some(selection) = selection {
+        selection.styled(text.clone(), StyledText::new(text))
+    } else {
+        text.into_any_element()
+    }
 }
 
 fn truncated_note() -> AnyElement {
@@ -548,7 +601,7 @@ pub(super) fn sheet_grid(
     scroll: &gpui::ScrollHandle,
     bars: Option<SheetBars>,
 ) -> AnyElement {
-    sheet_grid_at(view, large.then_some(1.), scroll, bars)
+    sheet_grid_at(view, large.then_some(1.), scroll, bars, None)
 }
 
 /// [`sheet_grid`]; `zoom` is Quick Look's text scale (`None` in the pane). Rows and columns grow
@@ -562,6 +615,7 @@ fn sheet_grid_at(
     zoom: Option<f32>,
     scroll: &gpui::ScrollHandle,
     bars: Option<SheetBars>,
+    selection: Option<&TextSelection>,
 ) -> AnyElement {
     let large = zoom.is_some();
     let sheet = &view.book.sheet;
@@ -677,33 +731,49 @@ fn sheet_grid_at(
         .top(row_y(first))
         .flex()
         .flex_col()
-        .children(sheet.rows[first..last].iter().map(|row| {
-            div()
-                .h(cell_h)
-                .flex()
-                .flex_none()
-                .children(widths.iter().enumerate().map(|(c, w)| {
-                    let cell = row.get(c);
-                    hairline(
-                        div()
-                            .w(*w)
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(theme::s_6())
-                            .border_r_1()
-                            .border_b_1(),
-                    )
-                    .when(cell.is_some_and(|c| c.numeric), Styled::justify_end)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(cell.map_or_default(|c| c.text.clone()))),
-                    )
-                }))
-        }));
+        .children(
+            sheet.rows[first..last]
+                .iter()
+                .enumerate()
+                .map(|(row_offset, row)| {
+                    div()
+                        .h(cell_h)
+                        .flex()
+                        .flex_none()
+                        .children(widths.iter().enumerate().map(|(c, w)| {
+                            let cell = row.get(c);
+                            hairline(
+                                div()
+                                    .w(*w)
+                                    .h_full()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .px(theme::s_6())
+                                    .border_r_1()
+                                    .border_b_1(),
+                            )
+                            .when(cell.is_some_and(|c| c.numeric), Styled::justify_end)
+                            .child(div().min_w_0().truncate().child({
+                                let text =
+                                    SharedString::from(cell.map_or_default(|c| c.text.clone()));
+                                if let Some(selection) = selection {
+                                    let styled = StyledText::new(text.clone());
+                                    let geometry = styled.layout().clone();
+                                    let ix = (first + row_offset) * widths.len() + c;
+                                    selection.track(
+                                        Some(ix),
+                                        text,
+                                        geometry,
+                                        styled.into_any_element(),
+                                    )
+                                } else {
+                                    text.into_any_element()
+                                }
+                            }))
+                        }))
+                }),
+        );
     // Both axes scroll, so the plain wheel goes up and down and Shift+wheel (or a sideways swipe)
     // goes along the columns. The bars sit over the cells, not over the header or the note.
     let body = div()
@@ -804,7 +874,7 @@ fn slide_card(
     large: bool,
     scroll: &gpui::ScrollHandle,
 ) -> AnyElement {
-    slide_card_at(slide, size, large, 1., scroll)
+    slide_card_at(slide, size, large, 1., scroll, None)
 }
 
 /// [`slide_card`] with its text scaled by `zoom` (Quick Look's Ctrl+wheel); the card keeps its
@@ -815,6 +885,7 @@ fn slide_card_at(
     large: bool,
     zoom: f32,
     scroll: &gpui::ScrollHandle,
+    selection: Option<&TextSelection>,
 ) -> AnyElement {
     let (title_size, line_size) = if large {
         (theme::fs_24() * zoom, theme::fs_15() * zoom)
@@ -857,20 +928,26 @@ fn slide_card_at(
                 .flex_none()
                 .text_size(title_size)
                 .font_weight(theme::FW_STRONG)
-                .child(slide.title.clone()),
+                .child(selectable(&slide.title, selection)),
         )
     })
     .children(
         slide
             .lines
             .iter()
-            .map(|(depth, text)| bullet(*depth, text, indent, line_size)),
+            .map(|(depth, text)| bullet(*depth, text, indent, line_size, selection)),
     )
     .into_any_element()
 }
 
 /// One of a slide's text lines, indented by its level.
-fn bullet(depth: u8, text: &str, indent: Pixels, size: Pixels) -> gpui::Div {
+fn bullet(
+    depth: u8,
+    text: &str,
+    indent: Pixels,
+    size: Pixels,
+    selection: Option<&TextSelection>,
+) -> gpui::Div {
     div()
         .flex()
         .flex_none()
@@ -884,7 +961,7 @@ fn bullet(depth: u8, text: &str, indent: Pixels, size: Pixels) -> gpui::Div {
                 .text_color(theme::text_subtle())
                 .child("•"),
         )
-        .child(div().flex_1().min_w_0().child(text.to_owned()))
+        .child(div().flex_1().min_w_0().child(selectable(text, selection)))
 }
 
 /// The pane on a presentation with several slides: each slide under its number, the embedded
@@ -981,7 +1058,7 @@ fn slide_text(slide: &Slide) -> AnyElement {
         slide
             .lines
             .iter()
-            .map(|(depth, text)| bullet(*depth, text, theme::s_12(), theme::fs_11())),
+            .map(|(depth, text)| bullet(*depth, text, theme::s_12(), theme::fs_11(), None)),
     )
     .into_any_element()
 }

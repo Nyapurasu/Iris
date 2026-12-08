@@ -1624,17 +1624,35 @@ impl Shell for RemoteShell {
         }
         self.inner.cloud_scan(dir, items)
     }
+    fn bitlocker_locked(&self, path: &Path) -> bool {
+        remote(path).is_none() && self.inner.bitlocker_locked(path)
+    }
+    fn bitlocker_authorize(
+        &self,
+        path: &Path,
+    ) -> Result<Option<crate::shell::BitLockerSession<'_>>, ShellError> {
+        self.inner.bitlocker_authorize(path)
+    }
+    fn bitlocker_unlock(&self, path: &Path, owner: Option<WindowRef>) -> Result<bool, ShellError> {
+        self.inner.bitlocker_unlock(path, owner)
+    }
     fn cloud_verify(&self, dir: &Path, plain: Vec<Arc<str>>) -> (Vec<Arc<str>>, Vec<Arc<str>>) {
         if remote(dir).is_some() {
             return (plain, Vec::new());
         }
         self.inner.cloud_verify(dir, plain)
     }
-    fn cloud_pending_items(&self, dir: &Path, items: &[(Arc<str>, bool)]) -> Vec<Arc<str>> {
+    fn cloud_visible_items(
+        &self,
+        dir: &Path,
+        items: &[crate::shell::CloudItem],
+        native: bool,
+        google: bool,
+    ) -> crate::shell::CloudItems {
         if remote(dir).is_some() {
-            return Vec::new();
+            return crate::shell::CloudItems::default();
         }
-        self.inner.cloud_pending_items(dir, items)
+        self.inner.cloud_visible_items(dir, items, native, google)
     }
     fn folder_visit(&self, slot: u64, visit: Option<crate::shell::FolderVisit>) {
         if visit.as_ref().is_some_and(|v| remote(&v.dir).is_some()) {

@@ -405,8 +405,6 @@ pub(crate) struct Running {
     submitted: usize,
 }
 
-type ToastProgress<'a> = (&'a Arc<OpProgress>, &'static str, Option<(usize, usize)>);
-
 impl Running {
     /// How many are running.
     pub(crate) const fn count(&self) -> usize {
@@ -428,7 +426,9 @@ impl Running {
     }
 
     /// Prefer work that has already left the queue, in submission order.
-    pub(crate) fn toast_progress(&self) -> Option<ToastProgress<'_>> {
+    pub(crate) fn toast_progress(
+        &self,
+    ) -> Option<(&Arc<OpProgress>, &'static str, Option<(usize, usize)>)> {
         if let Some((_, progress, verb)) = self
             .listed
             .iter()
@@ -1284,10 +1284,16 @@ impl Explorer {
     // ───────────────────────── Clipboard ─────────────────────────
 
     pub(super) fn copy_files(&mut self, _: &CopyFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_look_text_key("c", cx) {
+            return;
+        }
         self.put_on_clipboard(false, cx);
     }
 
     pub(super) fn cut_files(&mut self, _: &CutFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_look_text_key("x", cx) {
+            return;
+        }
         self.put_on_clipboard(true, cx);
     }
 
@@ -1390,11 +1396,25 @@ impl Explorer {
             .collect()
     }
 
+    pub(in crate::explorer) fn can_paste_files(&self, cx: &App) -> bool {
+        self.services.shell.clipboard_has_files()
+            || self
+                .current_path()
+                .is_some_and(|path| !iris_core::remote::is_remote(path))
+                && crate::recycle_bin::can_paste_cut_items(self.services.shell.as_ref(), cx)
+    }
+
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_look_text_key("v", cx) {
+            return;
+        }
         let Some(dest) = self.current_path().map(PathBuf::from) else {
             return;
         };
         let shell = Arc::clone(&self.services.shell);
+        let recycled = (!iris_core::remote::is_remote(&dest))
+            .then(|| crate::recycle_bin::take_cut_items(shell.as_ref(), cx))
+            .flatten();
         let env = self.job_env(true, cx);
         let tx = self.events_tx.clone();
         self.running.start();
@@ -1406,73 +1426,91 @@ impl Explorer {
                 ..OpFollowUp::default()
             };
             let mut verb = "op.paste";
-            let result = match shell.clipboard_files() {
-                Err(e) => Err(e),
-                // No files on disk: it may still hold virtual ones (a Remote Desktop copy, an
-                // Outlook attachment), which are saved here like a drop (#221).
-                Ok(None) => {
-                    // The clipboard's data object may be a proxy to the program that copied
-                    // the files, so OLE stays up on this thread until they are written.
-                    let _ole = crate::platform::sys::clipboard_thread();
-                    match shell.clipboard_virtual_files() {
-                        Err(e) => Err(e),
-                        Ok(None) => Err(crate::shell::ShellError::ClipboardEmpty),
-                        Ok(Some(drop)) => {
-                            verb = "op.copy";
-                            follow.subject = drop.subject();
-                            stage_and_move_virtual(drop, dest, &env, &progress, &mut follow)
+            let result = if let Some((mut items, seq)) = recycled {
+                verb = "op.move";
+                follow.subject = items.first().map(|item| (item.name.clone(), items.len()));
+                follow.select = items
+                    .iter()
+                    .map(|item| Arc::from(item.name.as_str()))
+                    .collect();
+                for item in &mut items {
+                    item.from.clone_from(&dest);
+                }
+                let result = shell.recycle_restore(&items, env.owner);
+                if matches!(result, Ok(OpOutcome::Done)) {
+                    shell.clear_clipboard_if(seq);
+                }
+                let _ = tx.send(AppEvent::RecycleListChanged);
+                result
+            } else {
+                match shell.clipboard_files() {
+                    Err(e) => Err(e),
+                    // No files on disk: it may still hold virtual ones (a Remote Desktop copy, an
+                    // Outlook attachment), which are saved here like a drop (#221).
+                    Ok(None) => {
+                        // The clipboard's data object may be a proxy to the program that copied
+                        // the files, so OLE stays up on this thread until they are written.
+                        let _ole = crate::platform::sys::clipboard_thread();
+                        match shell.clipboard_virtual_files() {
+                            Err(e) => Err(e),
+                            Ok(None) => Err(crate::shell::ShellError::ClipboardEmpty),
+                            Ok(Some(drop)) => {
+                                verb = "op.copy";
+                                follow.subject = drop.subject();
+                                stage_and_move_virtual(drop, dest, &env, &progress, &mut follow)
+                            }
                         }
                     }
-                }
-                Ok(Some((files, seq))) => {
-                    follow.select = files
-                        .paths
-                        .iter()
-                        .filter_map(|p| p.file_name())
-                        .map(|n| Arc::from(n.to_string_lossy().as_ref()))
-                        .collect();
-                    let cut = files.cut;
-                    follow.subject = files
-                        .paths
-                        .first()
-                        .and_then(|p| p.file_name())
-                        .map(|n| (n.to_string_lossy().into_owned(), files.paths.len()));
-                    let same_folder = cut
-                        && files
+                    Ok(Some((files, seq))) => {
+                        follow.select = files
                             .paths
                             .iter()
-                            .all(|path| path.parent() == Some(dest.as_path()));
-                    let op = if cut {
-                        FileOp::Move {
-                            sources: files.paths,
-                            dest,
+                            .filter_map(|p| p.file_name())
+                            .map(|n| Arc::from(n.to_string_lossy().as_ref()))
+                            .collect();
+                        let cut = files.cut;
+                        follow.subject = files
+                            .paths
+                            .first()
+                            .and_then(|p| p.file_name())
+                            .map(|n| (n.to_string_lossy().into_owned(), files.paths.len()));
+                        let same_folder = cut
+                            && files
+                                .paths
+                                .iter()
+                                .all(|path| path.parent() == Some(dest.as_path()));
+                        let op = if cut {
+                            FileOp::Move {
+                                sources: files.paths,
+                                dest,
+                            }
+                        } else {
+                            FileOp::Copy {
+                                sources: files.paths,
+                                dest,
+                            }
+                        };
+                        verb = op.verb();
+                        let (result, undo, handed_off, landed, lossy) = if same_folder {
+                            note_transfer(&op, &progress);
+                            follow.select.clear();
+                            (Ok(OpOutcome::Done), None, false, None, None)
+                        } else {
+                            env.run(&op, &progress)
+                        };
+                        if let Some(names) = landed {
+                            follow.select = names;
                         }
-                    } else {
-                        FileOp::Copy {
-                            sources: files.paths,
-                            dest,
+                        follow.undo = undo;
+                        follow.lossy = lossy;
+                        follow.op = Some(Box::new(op));
+                        follow.handed_off = handed_off;
+                        // Like Explorer, cut items leave the clipboard once pasted.
+                        if cut && !same_folder && matches!(result, Ok(OpOutcome::Done)) {
+                            shell.clear_clipboard_if(seq);
                         }
-                    };
-                    verb = op.verb();
-                    let (result, undo, handed_off, landed, lossy) = if same_folder {
-                        note_transfer(&op, &progress);
-                        follow.select.clear();
-                        (Ok(OpOutcome::Done), None, false, None, None)
-                    } else {
-                        env.run(&op, &progress)
-                    };
-                    if let Some(names) = landed {
-                        follow.select = names;
+                        result
                     }
-                    follow.undo = undo;
-                    follow.lossy = lossy;
-                    follow.op = Some(Box::new(op));
-                    follow.handed_off = handed_off;
-                    // Like Explorer, cut items leave the clipboard once pasted.
-                    if cut && !same_folder && matches!(result, Ok(OpOutcome::Done)) {
-                        shell.clear_clipboard_if(seq);
-                    }
-                    result
                 }
             };
             let _ = tx.send(AppEvent::OpFinished {
@@ -2457,6 +2495,9 @@ impl Explorer {
         let follow = OpFollowUp { job, ..follow };
         spawn_thread("undo", move || {
             let result = env.undo(&entry.undo, &progress);
+            if matches!(entry.undo, Undo::PutBack(_)) {
+                let _ = tx.send(AppEvent::RecycleListChanged);
+            }
             let _ = tx.send(AppEvent::OpFinished {
                 verb: "op.undo",
                 result,
@@ -2913,6 +2954,13 @@ impl Explorer {
         if follow.elevated && follow.job.is_none() {
             self.admin_dialog_answered(false);
         }
+        if matches!(
+            follow.op.as_deref(),
+            Some(FileOp::Delete { recycle: true, .. })
+        ) {
+            crate::recycle_bin::RecycleCatalog::refresh_if_present(self.services.shell.clone(), cx);
+            crate::recycle_bin::notify_changed(cx);
+        }
         // Delete, copy and move change free space, so refresh the sidebar capacity bars.
         self.refresh_disk_space();
         // Shelf items may have been moved or deleted.
@@ -3097,10 +3145,12 @@ fn split_by_recycle_bin(
     })
 }
 
+/// First name and item count of an undo, for the progress center title.
 /// Publishes the clipboard or command's filenames before a transfer waits on a drive.
 fn note_transfer(op: &FileOp, progress: &OpProgress) {
-    let (FileOp::Copy { sources, .. } | FileOp::Move { sources, .. }) = op else {
-        return;
+    let sources = match op {
+        FileOp::Copy { sources, .. } | FileOp::Move { sources, .. } => sources,
+        _ => return,
     };
     progress.transfer_items.get_or_init(|| {
         sources
@@ -3115,7 +3165,6 @@ fn note_transfer(op: &FileOp, progress: &OpProgress) {
     });
 }
 
-/// First name and item count of an undo, for the progress center title.
 fn undo_subject(undo: &Undo) -> Option<(String, usize)> {
     let first = match undo {
         Undo::PutBack(items) => items.first().map(|i| i.name.clone()),

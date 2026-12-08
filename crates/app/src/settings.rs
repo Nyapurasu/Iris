@@ -188,9 +188,9 @@ fn downgrade_material(value: &mut serde_json::Value) {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TabLayout {
     /// Tabs in the sidebar (Arc).
-    #[default]
     Vertical,
     /// Tabs on top (browsers, Windows 11 Explorer).
+    #[default]
     Horizontal,
 }
 
@@ -369,7 +369,6 @@ pub(crate) enum Material {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StartLocation {
     /// User profile folder.
-    #[default]
     Home,
     /// The last folder visited.
     LastFolder,
@@ -377,6 +376,7 @@ pub(crate) enum StartLocation {
     /// window is already open, new windows open Home.
     LastSession,
     /// Home page (recent files, drives, network locations).
+    #[default]
     HomePage,
 }
 
@@ -1220,6 +1220,9 @@ pub(crate) struct Settings {
     pub(crate) tab_layout: TabLayout,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
     pub(crate) one_tab_per_folder: bool,
+    /// None until the user chooses how to open a locked drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bitlocker_in_iris: Option<bool>,
     /// What Ctrl+T does (#90).
     #[serde(deserialize_with = "lenient::new_tab")]
     pub(crate) new_tab: NewTabAction,
@@ -1311,6 +1314,8 @@ pub(crate) struct Settings {
     pub(crate) sidebar_section_order: Vec<SidebarSection>,
     pub(crate) toolbar_order: Vec<crate::workspace::edit_layout::ToolbarItem>,
     pub(crate) toolbar_hidden: Vec<crate::workspace::edit_layout::ToolbarItem>,
+    /// File actions moved from the status bar to the address bar in the layout editor.
+    pub(crate) toolbar_address_actions: Vec<crate::workspace::edit_layout::ToolbarItem>,
     #[serde(deserialize_with = "lenient::accent")]
     pub(crate) accent: Accent,
     #[serde(deserialize_with = "lenient::tint")]
@@ -1591,9 +1596,10 @@ impl Default for Settings {
             recent: Vec::new(),
             home_pinned_files: Vec::new(),
             home_recent_width: crate::home::RECENT_WIDTH_DEFAULT,
-            batch_rename_templates: std::collections::BTreeMap::default(),
+            batch_rename_templates: Default::default(),
             tab_layout: TabLayout::default(),
             one_tab_per_folder: true,
+            bitlocker_in_iris: None,
             new_tab: NewTabAction::default(),
             last_tab: LastTabAction::default(),
             density: Density::default(),
@@ -1639,6 +1645,7 @@ impl Default for Settings {
             sidebar_section_order: Vec::new(),
             toolbar_order: Vec::new(),
             toolbar_hidden: Vec::new(),
+            toolbar_address_actions: Vec::new(),
             font: String::new(),
             background_image: None,
             background_opacity: 20,
@@ -1712,7 +1719,7 @@ impl Default for Settings {
             tray_icon: true,
             menu_hidden: Vec::new(),
             expand_more_options: false,
-            more_options_rows: std::collections::BTreeMap::default(),
+            more_options_rows: Default::default(),
             menu_order: Vec::new(),
             menu_pinned: Vec::new(),
             menu_pin_owners: std::collections::BTreeMap::new(),
@@ -3766,7 +3773,8 @@ mod tests {
         std::fs::write(&path, br#"{"pinned":["D:\\x"]}"#).unwrap();
         let old = load(&path).unwrap();
         assert_eq!(old.pinned, [PathBuf::from(r"D:\x")]);
-        assert_eq!(old.tab_layout, TabLayout::Vertical);
+        assert_eq!(old.tab_layout, TabLayout::Horizontal);
+        assert_eq!(old.start_location, StartLocation::HomePage);
         assert!(
             old.show_extensions
                 && old.show_thumbnails

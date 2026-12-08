@@ -876,11 +876,25 @@ pub struct PdfRender {
 pub struct CloudScan {
     /// The folder is inside a Cloud Files sync root (any provider, listed in the sidebar or not).
     pub sync_root: bool,
+    /// Google Drive for desktop is running with Explorer overlay handlers registered.
+    pub google_overlays: bool,
     /// Items the sync client reports as not in sync.
     pub syncing: Vec<Arc<str>>,
     /// Plain files the sync client hasn't taken over (filled in by the explorer from the
     /// attributes it already has).
     pub not_synced: Vec<Arc<str>>,
+}
+
+/// Metadata for one visible item whose provider status is being read.
+pub type CloudItem = (Arc<str>, bool, u32);
+
+/// Status returned by a provider for the visible items in a folder.
+#[derive(Default)]
+pub struct CloudItems {
+    /// Cloud Files items reported as uploading by the shell property store.
+    pub pending: Vec<Arc<str>>,
+    /// Status reported by a Google Drive overlay handler.
+    pub google: Vec<(Arc<str>, iris_core::entry::CloudStatus)>,
 }
 
 /// What a file dialog asks for (Settings' Browse buttons).

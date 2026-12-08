@@ -148,10 +148,8 @@ impl Confirm {
 /// The confirmation dialog's own state: the one open and a cancelled one fading out. Only this
 /// module changes it; tests see the fading one.
 pub(crate) struct ConfirmDialog {
-    /// Open confirmation dialog (before delete, extension change).
-    open: Option<Confirm>,
-    /// A cancelled confirmation fading out.
-    pub(crate) closing: Option<crate::motion::Leaving<Confirm>>,
+    /// Confirmation before a delete, extension change, or other file operation.
+    pub(crate) dialog: crate::components::DialogSlot<Confirm>,
     /// The name conflict dialog of copies and moves, open or waiting to ask.
     pub(super) conflicts: super::conflict_dialog::Asks,
 }
@@ -159,15 +157,14 @@ pub(crate) struct ConfirmDialog {
 impl ConfirmDialog {
     pub(super) const fn new() -> Self {
         Self {
-            open: None,
-            closing: None,
+            dialog: crate::components::DialogSlot::new(),
             conflicts: super::conflict_dialog::Asks::new(),
         }
     }
 
     /// A dialog is open (not one fading out): a confirmation or the name conflict dialog.
     pub(crate) const fn is_open(&self) -> bool {
-        self.open.is_some() || self.conflicts.is_open()
+        self.dialog.is_open() || self.conflicts.is_open()
     }
 }
 
@@ -192,7 +189,7 @@ impl Explorer {
             },
             cx,
         );
-        self.confirm_dialog.open = Some(Confirm {
+        self.confirm_dialog.dialog.show(Confirm {
             title: title.into(),
             body: body.into(),
             ok: ok.into(),
@@ -414,11 +411,11 @@ impl Explorer {
     /// it as administrator, or not. Closes the dialog once that has run. Called during render,
     /// since the dialog takes focus, and only once no other dialog is open.
     pub(super) fn poll_admin_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(confirm) = &self.confirm_dialog.open
+        if let Some(confirm) = self.confirm_dialog.dialog.as_ref()
             && let ConfirmAction::Elevate(dialog) = &confirm.action
             && dialog.wait == AdminWait::Finished
         {
-            self.confirm_dialog.open = None;
+            self.confirm_dialog.dialog.take();
             window.focus(&self.list_focus, cx);
             cx.notify();
         }
@@ -482,7 +479,7 @@ impl Explorer {
     /// buttons back; anything else closes it (on the next frame, which has the window to give
     /// the keyboard back to the list).
     pub(super) fn admin_dialog_answered(&mut self, refused: bool) {
-        if let Some(confirm) = self.confirm_dialog.open.as_mut()
+        if let Some(confirm) = self.confirm_dialog.dialog.as_mut()
             && let ConfirmAction::Elevate(dialog) = &mut confirm.action
             && dialog.wait == AdminWait::Approving
         {
@@ -497,7 +494,7 @@ impl Explorer {
     /// The dialog asking for administrator permission waits on the system's prompt: its buttons,
     /// Enter and Esc do nothing meanwhile.
     pub(super) fn admin_dialog_waiting(&self) -> bool {
-        self.confirm_dialog.open.as_ref().is_some_and(
+        self.confirm_dialog.dialog.as_ref().is_some_and(
             |c| matches!(&c.action, ConfirmAction::Elevate(d) if d.wait != AdminWait::Asking),
         )
     }
@@ -505,7 +502,7 @@ impl Explorer {
     /// Runs the open dialog's action.
     fn confirm_ok(&mut self, _: &ConfirmOk, window: &mut Window, cx: &mut Context<Self>) {
         // Run as administrator: the dialog stays up, waiting on the system's prompt.
-        if let Some(confirm) = self.confirm_dialog.open.as_mut()
+        if let Some(confirm) = self.confirm_dialog.dialog.as_mut()
             && let ConfirmAction::Elevate(dialog) = &mut confirm.action
         {
             if dialog.wait == AdminWait::Asking {
@@ -516,13 +513,13 @@ impl Explorer {
             cx.notify();
             return;
         }
-        let Some(confirm) = self.confirm_dialog.open.take() else {
+        let Some(confirm) = self.confirm_dialog.dialog.take() else {
             return;
         };
         window.focus(&self.list_focus, cx);
         match confirm.action {
             ConfirmAction::DeleteBatchPreset { name, .. } => {
-                self.delete_batch_preset(&name, window, cx);
+                self.delete_batch_preset(&name, window, cx)
             }
             ConfirmAction::Op(op, follow) => self.run_op(op, follow, cx),
             ConfirmAction::NoBin {
@@ -580,7 +577,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(confirm) = self.confirm_dialog.open.as_mut() else {
+        let Some(confirm) = self.confirm_dialog.dialog.as_mut() else {
             return;
         };
         let plain = !event.keystroke.modifiers.modified();
@@ -611,7 +608,7 @@ impl Explorer {
 
     /// Lets a held Space go without pressing anything.
     fn let_space_go(&mut self, cx: &mut Context<Self>) {
-        if let Some(confirm) = self.confirm_dialog.open.as_mut()
+        if let Some(confirm) = self.confirm_dialog.dialog.as_mut()
             && confirm.space_down.take().is_some()
         {
             cx.notify();
@@ -623,7 +620,7 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn confirm_pressed_for_test(&self) -> bool {
         self.confirm_dialog
-            .open
+            .dialog
             .as_ref()
             .is_some_and(|c| c.space_down.is_some())
     }
@@ -639,7 +636,7 @@ impl Explorer {
         if event.keystroke.key != "space" {
             return;
         }
-        let Some(confirm) = self.confirm_dialog.open.as_mut() else {
+        let Some(confirm) = self.confirm_dialog.dialog.as_mut() else {
             return;
         };
         let Some(pressed) = confirm.space_down.take() else {
@@ -660,7 +657,7 @@ impl Explorer {
         if self.admin_dialog_waiting() {
             return;
         }
-        if let Some(mut confirm) = self.confirm_dialog.open.take() {
+        if let Some(mut confirm) = self.confirm_dialog.dialog.take() {
             #[cfg(feature = "plugins")]
             if let ConfirmAction::Op(_, follow) = &confirm.action {
                 follow.cancel_plugin(cx);
@@ -676,10 +673,10 @@ impl Explorer {
                 | ConfirmAction::NoBin { .. }
                 | ConfirmAction::Elevate(_) => None,
             };
-            crate::motion::Leaving::start(
+            crate::components::DialogSlot::fade_out(
                 self,
+                |this| &mut this.confirm_dialog.dialog,
                 confirm,
-                |this| &mut this.confirm_dialog.closing,
                 cx,
             );
             window.focus(&return_focus, cx);
@@ -694,7 +691,7 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn confirm_title(&self) -> Option<String> {
         self.confirm_dialog
-            .open
+            .dialog
             .as_ref()
             .map(|c| c.title.to_string())
     }
@@ -703,7 +700,7 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn confirm_body(&self) -> Option<String> {
         self.confirm_dialog
-            .open
+            .dialog
             .as_ref()
             .map(|c| c.body.to_string())
     }
@@ -711,7 +708,10 @@ impl Explorer {
     /// The open confirmation's confirm button (tests).
     #[cfg(test)]
     pub(crate) fn confirm_ok_label(&self) -> Option<String> {
-        self.confirm_dialog.open.as_ref().map(|c| c.ok.to_string())
+        self.confirm_dialog
+            .dialog
+            .as_ref()
+            .map(|c| c.ok.to_string())
     }
 
     pub(super) fn render_confirm(
@@ -720,27 +720,26 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let viewport = window.viewport_size();
-        if let Some(confirm) = &self.confirm_dialog.open {
-            return Some(Self::confirm_dialog(confirm, None, viewport, cx));
-        }
-        // A cancelled dialog fading out. Its buttons and veil act on the open dialog, which is
-        // already gone, so they do nothing meanwhile.
-        let ghost = self.confirm_dialog.closing.as_ref()?;
-        Some(Self::confirm_dialog(
-            &ghost.value,
-            Some(ghost.id("confirm-leave")),
-            viewport,
-            cx,
-        ))
+        let mut priority = 2;
+        let dialog = self.confirm_dialog.dialog.render(|confirm, _| {
+            if matches!(confirm.action, ConfirmAction::DeleteBatchPreset { .. }) {
+                priority = 4;
+            }
+            Some(Self::confirm_dialog(confirm, viewport, cx))
+        })?;
+        Some(
+            deferred(anchored().position(point(px(0.), px(0.))).child(dialog))
+                .with_priority(priority)
+                .into_any_element(),
+        )
     }
 
-    /// The veil and the dialog: entering, or (`leaving`: the ghost's animation id) fading out.
+    /// The content and actions for the confirmation.
     fn confirm_dialog(
         confirm: &Confirm,
-        leaving: Option<gpui::ElementId>,
         viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> crate::components::Dialog {
         use crate::components::{Button, Dialog, DialogButtons};
         // Space is held on a button: it shows pressed, as under the mouse.
         let pressed = if confirm.danger {
@@ -759,69 +758,56 @@ impl Explorer {
             _ => None,
         };
         let waiting = admin.is_some_and(|d| d.wait != AdminWait::Asking);
-        deferred(
-            anchored().position(point(px(0.), px(0.))).child(
-                Dialog::new("confirm", confirm.title.clone())
-                    .alert(true)
-                    .when(admin.is_none(), |d| d.message(confirm.body.clone()))
-                    .children(admin.map(|dialog| admin_item(dialog, waiting)))
-                    .viewport(viewport)
-                    .leaving(leaving)
-                    .key_context(CONTEXT)
-                    .focus_scope(&confirm.focus)
-                    .on_action(cx.listener(Self::confirm_ok))
-                    .on_action(cx.listener(Self::confirm_cancel))
-                    // A key bound to moving the focus reaches the dialog as its action, not as a
-                    // key: it lets a held Space go too, and the focus still moves.
-                    .capture_action(cx.listener(|this, _: &DialogNext, _, cx| {
-                        this.let_space_go(cx);
-                    }))
-                    .capture_action(cx.listener(|this, _: &DialogPrev, _, cx| {
-                        this.let_space_go(cx);
-                    }))
-                    .capture_key_down(cx.listener(Self::confirm_key_down))
-                    .capture_key_up(cx.listener(Self::confirm_key_up))
-                    .when(admin.is_none(), |d| {
-                        d.on_dismiss(cx.listener(
-                            |this, _: &gpui::MouseDownEvent, window, cx| {
-                                this.confirm_cancel(&ConfirmCancel, window, cx);
-                            },
-                        ))
-                    })
-                    .buttons(
-                        DialogButtons::new(
-                            Button::new("confirm-cancel", confirm.action.cancel_label())
-                                .disabled(waiting)
-                                .track_focus(&confirm.cancel_focus)
-                                .when(confirm.space_down == Some(ConfirmButton::Cancel), |b| {
-                                    b.bg(theme::wash_strong())
-                                })
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.confirm_cancel(&ConfirmCancel, window, cx);
-                                })),
-                            Button::new("confirm-ok", confirm.ok.clone())
-                                .when(admin.is_some(), Button::uac_shield)
-                                .disabled(waiting)
-                                .track_focus(&confirm.ok_focus)
-                                .when(confirm.space_down == Some(ConfirmButton::Ok), |b| {
-                                    b.bg(pressed)
-                                })
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.confirm_ok(&ConfirmOk, window, cx);
-                                })),
-                        )
-                        .danger(confirm.danger),
-                    ),
-            ),
-        )
-        .with_priority(
-            if matches!(confirm.action, ConfirmAction::DeleteBatchPreset { .. }) {
-                4
-            } else {
-                2
-            },
-        )
-        .into_any_element()
+        Dialog::new("confirm", confirm.title.clone())
+            .alert(true)
+            .when(admin.is_none(), |d| d.message(confirm.body.clone()))
+            .children(admin.map(|dialog| admin_item(dialog, waiting)))
+            .viewport(viewport)
+            .key_context(CONTEXT)
+            .focus_scope(&confirm.focus)
+            .on_action(cx.listener(Self::confirm_ok))
+            .on_action(cx.listener(Self::confirm_cancel))
+            // A key bound to moving the focus reaches the dialog as its action, not as a
+            // key: it lets a held Space go too, and the focus still moves.
+            .capture_action(cx.listener(|this, _: &DialogNext, _, cx| {
+                this.let_space_go(cx);
+            }))
+            .capture_action(cx.listener(|this, _: &DialogPrev, _, cx| {
+                this.let_space_go(cx);
+            }))
+            .capture_key_down(cx.listener(Self::confirm_key_down))
+            .capture_key_up(cx.listener(Self::confirm_key_up))
+            .when(admin.is_none(), |d| {
+                d.on_dismiss(cx.listener(
+                    |this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.confirm_cancel(&ConfirmCancel, window, cx);
+                    },
+                ))
+            })
+            .buttons(
+                DialogButtons::new(
+                    Button::new("confirm-cancel", confirm.action.cancel_label())
+                        .disabled(waiting)
+                        .track_focus(&confirm.cancel_focus)
+                        .when(confirm.space_down == Some(ConfirmButton::Cancel), |b| {
+                            b.bg(theme::wash_strong())
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.confirm_cancel(&ConfirmCancel, window, cx);
+                        })),
+                    Button::new("confirm-ok", confirm.ok.clone())
+                        .when(admin.is_some(), Button::uac_shield)
+                        .disabled(waiting)
+                        .track_focus(&confirm.ok_focus)
+                        .when(confirm.space_down == Some(ConfirmButton::Ok), |b| {
+                            b.bg(pressed)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.confirm_ok(&ConfirmOk, window, cx);
+                        })),
+                )
+                .danger(confirm.danger),
+            )
     }
 }
 

@@ -77,7 +77,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     wait_until(cx, &view, "load", loaded(r"C:\w"));
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
     change(cx, |st| {
-        st.tab_layout = crate::settings::TabLayout::Horizontal;
+        st.tab_layout = crate::settings::TabLayout::Horizontal
     });
     refresh(cx);
     (ws, cx)
@@ -113,7 +113,7 @@ fn favorites_collapse_and_still_take_a_drop(cx: &mut TestAppContext) {
     // Drag the folder p00 from the list onto the collapsed heading: it goes first in the list.
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     view.update(cx, |v, cx| {
-        v.pick_view_mode(crate::explorer::ViewMode::Details, cx);
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
     });
     refresh(cx);
     cx.set_drag_threshold(gpui::size(px(4.), px(4.)));
@@ -284,6 +284,7 @@ fn a_click_during_the_drop_in_still_lands(cx: &mut TestAppContext) {
         path: PathBuf::from(r"C:\"),
         kind: crate::shell::PlaceKind::Drive {
             remote: false,
+            locked: false,
             space: None,
         },
     });
@@ -613,12 +614,12 @@ fn favorites_hides_the_tiles_and_the_list_together(cx: &mut TestAppContext) {
 }
 
 /// The Recycle Bin, once removed from the favorites, comes back from the menu of the sidebar's
-/// empty space, the favorites with it when they were hidden (#308).
+/// section heading, the favorites with it when they were hidden (#308).
 #[gpui::test]
 fn the_recycle_bin_comes_back_from_the_sidebars_menu(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx);
     let add = t!("sidebar.add_recycle").into_owned();
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "this-pc-header").center();
     right_click(cx, at);
     let rows = menu(&ws, cx).expect("a menu");
     assert!(!rows.contains(&add), "it is there already: {rows:?}");
@@ -627,7 +628,7 @@ fn the_recycle_bin_comes_back_from_the_sidebars_menu(cx: &mut TestAppContext) {
     pick(&ws, cx, &t!("sidebar.remove_favorite"));
     change(cx, |st| st.set_hidden(SidebarSection::Favorites, true));
     refresh(cx);
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "this-pc-header").center();
     right_click(cx, at);
     let rows = menu(&ws, cx).expect("a menu");
     assert_eq!(rows.last(), Some(&add));

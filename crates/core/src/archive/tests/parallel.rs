@@ -60,6 +60,9 @@ fn tree(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
 fn extract_on(zip: &Path, dest: &Path, workers: usize) -> Result<ExtractSummary, ArchiveError> {
     let cancel = AtomicBool::new(false);
     let options = ExtractOptions {
+        test_only: false,
+        selection: None,
+        member: None,
         workers,
         ..opts(&cancel, &|_| {})
     };
@@ -95,6 +98,9 @@ fn many_small_files_extract_to_the_same_tree_on_several_threads() {
     let cancel = AtomicBool::new(false);
     let record = |p: ExtractProgress| progress.lock().push(p);
     let options = ExtractOptions {
+        test_only: false,
+        selection: None,
+        member: None,
         workers: 4,
         ..opts(&cancel, &record)
     };
@@ -158,6 +164,9 @@ fn cancelling_on_several_threads_leaves_only_whole_files() {
         }
     };
     let options = ExtractOptions {
+        test_only: false,
+        selection: None,
+        member: None,
         workers: 4,
         ..opts(&cancel, &progress)
     };

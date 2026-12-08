@@ -1,15 +1,15 @@
-//! The setup guide introduces the Iris workspace and search before optional migration.
+//! The setup guide introduces the Iris workspace, search/indexing, and launcher before optional migration.
 //!
-//! The first steps cover tab layout, address bar search, the launcher and appearance. The remaining
-//! steps keep the optional file manager presets, Windows integration and Quick access import.
+//! Shown as a centered, Windows-OOBE-inspired modal wizard on first launch (or when reopened from
+//! Settings › About / the command palette): a compact step rail on the left tracks progress across
+//! all seven steps at a consistent modal size, while the carded right pane walks through each choice.
 //!
 //! Tab layout and appearance apply as picked, like in Settings. Index preparation, presets,
-//! folder handling and pins apply when their step is confirmed. The card doesn't block the
-//! window. Skip closes it for good (`onboarding_done`); it opens again from Settings › About,
-//! the command palette, and
+//! folder handling and pins apply when their step is confirmed. Skip closes it for good
+//! (`onboarding_done`); it opens again from Settings › About, the command palette, and
 //! for someone who updated, from What's new.
 //!
-//! From the keyboard (#322): the card takes the focus when it shows, so a screen reader reads it
+//! From the keyboard (#322): the dialog takes the focus when it shows, so a screen reader reads it
 //! out; Tab and Shift+Tab go round its controls, Esc is Skip, and closing it puts the focus back
 //! where it was (the button that opened it, else the list or page shown). F6 still leaves it.
 
@@ -17,10 +17,11 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, Context, FocusHandle, Global,
-    KeyBinding, SharedString, Window, actions, div, prelude::*, px, svg,
+    KeyBinding, ScrollHandle, SharedString, Window, actions, div, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -30,7 +31,10 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
 use crate::onboarding::{Connect, Source, Takeover};
-use crate::settings::{Density, Material, Settings, SettingsStore, TabLayout};
+use crate::settings::{
+    Density, IndexScheduleMode, IndexUpdates, LauncherResults, Material, Settings, SettingsStore,
+    TabLayout,
+};
 use crate::theme;
 
 actions!(workspace, [GuideNextStop, GuidePrevStop, GuideSkip]);
@@ -100,8 +104,10 @@ enum Pins {
 #[derive(Clone, Copy)]
 enum Group {
     Layout,
+    IndexSchedule,
     Source,
     Theme,
+    Accent,
     Material,
     Density,
     Takeover,
@@ -119,14 +125,40 @@ enum GuideRequest {
     Dismissed,
 }
 
+static NEXT_OPEN_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+fn next_open_serial() -> u64 {
+    NEXT_OPEN_SERIAL.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Snapshot kept while the guide fades out after closing or pausing for the layout editor.
+#[derive(Clone, Copy)]
+pub(crate) struct ClosingGuide {
+    step: Step,
+    completed: [bool; Step::ALL.len()],
+}
+
 /// The guide's state, shared by every window but shown in one.
 #[derive(Default)]
 pub(crate) struct Guide {
     request: GuideRequest,
     step: Step,
+    /// Steps confirmed via Next (only finished steps can be jumped back to from the rail).
+    completed: [bool; Step::ALL.len()],
+    /// Temporarily hidden while the user customizes the layout in the interactive layout editor.
+    paused: bool,
+    /// Replay key for the dialog & veil entrance animation when opened or resumed.
+    open_serial: u64,
+    /// Gliding highlight behind the active step row in the left rail.
+    rail_glide: crate::motion::Glide<usize>,
+    rail_bounds: ScrollHandle,
     /// The index startup preference, if changed on the Search step.
     index_at_startup: Option<bool>,
+    /// Staged index update preferences on the Search & indexing step.
+    index_updates: Option<IndexUpdates>,
     launcher_enabled: Option<bool>,
+    /// Staged launcher result sources and input behavior on the Launcher step.
+    launcher_results: Option<LauncherResults>,
     /// The migration preset picked, applied by its Next.
     source: Option<Source>,
     /// The Windows integration choices; `None` until changed (the settings' values).
@@ -151,6 +183,9 @@ impl Global for Guide {}
 /// Whether to show the guide at startup or when opened by hand.
 pub(crate) fn welcome_due(cx: &App) -> bool {
     if let Some(guide) = cx.try_global::<Guide>() {
+        if guide.paused {
+            return false;
+        }
         match guide.request {
             GuideRequest::OpenedByUser => return true,
             GuideRequest::Dismissed => return false,
@@ -188,11 +223,25 @@ mod startup_tests {
 pub(crate) fn open_guide(back: Option<FocusHandle>, window: &Window, cx: &mut App) {
     cx.set_global(Guide {
         request: GuideRequest::OpenedByUser,
+        open_serial: next_open_serial(),
         window: Some(window.window_handle()),
         back,
         ..Guide::default()
     });
     cx.refresh_windows();
+}
+
+/// Resumes the guide after leaving the layout editor if it was opened from Step 1.
+pub(super) fn resume_after_layout_editor(cx: &mut App) -> bool {
+    if !cx.try_global::<Guide>().is_some_and(|g| g.paused) {
+        return false;
+    }
+    let guide = guide(cx);
+    guide.paused = false;
+    guide.shown = false;
+    guide.open_serial = next_open_serial();
+    cx.refresh_windows();
+    true
 }
 
 /// Closes the guide for good, applying nothing that wasn't confirmed.
@@ -253,13 +302,39 @@ fn change_connect(cx: &mut App, f: impl FnOnce(&mut Connect)) {
 }
 
 impl Workspace {
+    /// Temporarily hides the setup guide so the user can edit toolbars & sidebar, then resumes.
+    fn open_layout_editor_from_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = {
+            let g = guide(cx);
+            g.paused = true;
+            g.shown = false;
+            ClosingGuide {
+                step: g.step,
+                completed: g.completed,
+            }
+        };
+        crate::motion::Leaving::start(self, snapshot, |ws| &mut ws.welcome_closing, cx);
+        self.open_layout_editor(window, cx);
+        cx.refresh_windows();
+    }
+
     /// Skip, Esc, or Done: closes the guide for good (see [`close_guide`]). The focus goes back
     /// where it was before the guide took it, if it is still in the guide.
     fn leave_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let card = guide(cx).card.clone();
+        let (card, back, snapshot) = {
+            let g = guide(cx);
+            (
+                g.card.clone(),
+                g.back.take(),
+                ClosingGuide {
+                    step: g.step,
+                    completed: g.completed,
+                },
+            )
+        };
         let inside = card.is_some_and(|card| card.contains_focused(window, cx));
-        let back = guide(cx).back.take();
         close_guide(cx);
+        crate::motion::Leaving::start(self, snapshot, |ws| &mut ws.welcome_closing, cx);
         if inside {
             match back {
                 Some(back) => window.focus(&back, cx),
@@ -270,24 +345,42 @@ impl Workspace {
 
     /// Confirms the step shown and moves on (or, after the last, closes the guide).
     fn guide_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (step, index_at_startup, source) = {
+        let (step, index_at_startup, index_updates, launcher_results, source) = {
             let g = guide(cx);
+            g.completed[g.step.index()] = true;
             (
                 g.step,
                 g.index_at_startup.take_if(|_| g.step == Step::Search),
+                g.index_updates.take_if(|_| g.step == Step::Search),
+                g.launcher_results.take_if(|_| g.step == Step::Launcher),
                 g.source,
             )
         };
         match step {
             Step::Layout | Step::Look => {}
             Step::Search => {
-                if let Some(on) = index_at_startup {
-                    set(cx, |s| s.global_search = on);
+                if index_at_startup.is_some() || index_updates.is_some() {
+                    set(cx, |s| {
+                        if let Some(on) = index_at_startup {
+                            s.global_search = on;
+                        }
+                        if let Some(updates) = index_updates {
+                            s.search_index_updates = updates;
+                        }
+                    });
                 }
             }
             Step::Launcher => {
-                if let Some(on) = guide(cx).launcher_enabled.take() {
-                    set(cx, |s| s.launcher_enabled = on);
+                let enabled = guide(cx).launcher_enabled.take();
+                if enabled.is_some() || launcher_results.is_some() {
+                    set(cx, |s| {
+                        if let Some(on) = enabled {
+                            s.launcher_enabled = on;
+                        }
+                        if let Some(results) = launcher_results {
+                            s.launcher_results = results;
+                        }
+                    });
                 }
             }
             Step::Source => {
@@ -359,7 +452,7 @@ impl Workspace {
     }
 }
 
-/// The guide's card, or `None` when it isn't showing here.
+/// The guide's centered modal wizard, or `None` when it isn't showing here.
 pub(super) fn welcome_card(window: &Window, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     if !welcome_due(cx) {
         return None;
@@ -389,70 +482,258 @@ pub(super) fn welcome_card(window: &Window, cx: &mut Context<Workspace>) -> Opti
     }
     let card_focus = g.card.clone()?;
     let first = !std::mem::replace(&mut g.shown, true);
-    let (step, transition, backwards) = (g.step, g.transition, g.backwards);
+    if g.open_serial == 0 {
+        g.open_serial = next_open_serial();
+    }
+    let (step, completed, transition, backwards, open_serial) = (
+        g.step,
+        g.completed,
+        g.transition,
+        g.backwards,
+        g.open_serial,
+    );
     // It takes the focus once, when it first shows, so a screen reader reads it out and the
-    // keyboard can reach it (#322). After this frame, once the card is drawn.
+    // keyboard can reach it (#322). After this frame, once the dialog is drawn.
     if first {
         let focus = card_focus.clone();
         cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
     }
-    let body = match step {
+    let body = step_body(step, window, cx);
+    let step_panel = {
+        let content = div().flex().flex_col().gap(theme::s_12()).child(body);
+        if transition > 0 && crate::motion::enabled() {
+            content
+                .with_animation(
+                    ("welcome-step", transition),
+                    crate::motion::drawer(),
+                    move |el, t| {
+                        crate::motion::slide_in(el, t, if backwards { -20. } else { 20. }, 0.)
+                    },
+                )
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        }
+    };
+    Some(welcome_dialog(
+        step,
+        completed,
+        transition,
+        backwards,
+        open_serial,
+        step_panel,
+        &card_focus,
+        window,
+        cx,
+    ))
+}
+
+fn step_body(step: Step, window: &Window, cx: &mut Context<Workspace>) -> AnyElement {
+    match step {
         Step::Layout => layout_step(window, cx),
-        Step::Search => search_step(cx),
+        Step::Search => search_step(window, cx),
         Step::Launcher => launcher_step(cx),
         Step::Source => source_step(window, cx),
         Step::Look => look_step(window, cx),
         Step::Connect => connect_step(window, cx),
         Step::Pins => pins_step(cx),
-    };
+    }
+}
+
+fn dialog_dimensions(window: &Window) -> (bool, gpui::Pixels, gpui::Pixels) {
     let viewport = window.viewport_size();
-    let width = theme::scaled_px(448.).min(viewport.width - theme::s_32());
-    // Room for the header and buttons; the step scrolls when the window is short.
-    let body_max = (viewport.height - theme::scaled_px(196.)).max(theme::scaled_px(96.));
-    let card = div()
+    let wide = viewport.width >= theme::scaled_px(760.);
+    let max_w = (viewport.width - theme::scaled_px(48.)).max(theme::scaled_px(320.));
+    let max_h = (viewport.height - theme::scaled_px(48.)).max(theme::scaled_px(320.));
+    let width = theme::scaled_px(if wide { 860. } else { 520. }).min(max_w);
+    let height = theme::scaled_px(if wide { 680. } else { 540. }).min(max_h);
+    (wide, width, height)
+}
+
+/// Centered modal backdrop and uniform-size Acrylic OOBE split container framing the active step.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "gathers active step, rail completion state, transition state, and window handles"
+)]
+fn welcome_dialog(
+    step: Step,
+    completed: [bool; Step::ALL.len()],
+    transition: usize,
+    backwards: bool,
+    open_serial: u64,
+    step_panel: AnyElement,
+    card_focus: &FocusHandle,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let (wide, width, height) = dialog_dimensions(window);
+
+    let main_pane = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(guide_header(step, wide, transition, backwards))
+        .child(
+            div()
+                .id("welcome-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(theme::s_24())
+                .py(theme::s_8())
+                .child(div().overflow_hidden().child(step_panel)),
+        );
+
+    let rail_glide = cx
+        .try_global::<Guide>()
+        .map(|g| (&g.rail_glide, g.rail_bounds.clone()));
+    let split_area = div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .when(wide, |d| d.child(guide_stage(step, completed, rail_glide)))
+        .child(main_pane);
+
+    let dialog = div()
         .id("welcome")
         .debug_selector(|| "welcome".to_owned())
         .a11y(gpui::Role::Dialog, t!("onboarding.welcome"))
         .when(crate::a11y::active(), |d| d.aria_description(step_text(step)))
         // The new step is read out after Next or Back, as the focus stays on the button.
         .a11y_announce(|| (transition > 0).then(|| step_text(step)))
-        .map(|card| card_keys(card, &card_focus, cx))
+        .map(|card| card_keys(card, card_focus, cx))
         .occlude()
-        .w_full()
-        .p(theme::s_16())
+        .w(width)
+        .h(height)
+        .map(theme::acrylic_modal_surface)
+        .overflow_hidden()
+        .text_size(theme::fs_13())
         .flex()
         .flex_col()
-        .gap(theme::s_12())
-        .rounded(theme::r_12())
-        .bg(theme::overlay())
-        .shadow(theme::elev_float())
-        .text_size(theme::fs_13())
-        .child(div().overflow_hidden().child({
-            let content = div()
-                .flex().flex_col().gap(theme::s_12())
-                .child(header(step))
-                .child(div().id("welcome-body").max_h(body_max).overflow_y_scroll().child(body));
-            if transition > 0 && crate::motion::enabled() {
-                content.with_animation(("welcome-step", transition), crate::motion::drawer(), move |el, t| {
-                    crate::motion::slide_in(el, t, if backwards { -12. } else { 12. }, 0.)
-                }).into_any_element()
-            } else {
-                content.into_any_element()
-            }
-        }))
+        .child(split_area)
         .child(footer(step, cx))
-        .with_animation("welcome-appear", crate::motion::enter(), |el, t| {
-            crate::motion::slide_in(el, t, 0., crate::motion::SLIDE)
-        });
-    Some(
-        div()
-            .absolute()
-            .bottom(theme::s_16())
-            .right(theme::s_16())
-            .w(width)
-            .child(card)
-            .into_any_element(),
-    )
+        .with_animation(
+            ("welcome-appear", open_serial),
+            crate::motion::enter(),
+            |el, t| crate::motion::slide_in(el, t, 0., crate::motion::SLIDE),
+        );
+
+    div()
+        .id("welcome-veil")
+        .debug_selector(|| "welcome-veil".to_owned())
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(theme::scrim())
+                .with_animation(
+                    ("welcome-veil-enter", open_serial),
+                    crate::motion::enter(),
+                    crate::motion::fade_in,
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .p(theme::s_24())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dialog),
+        )
+        .into_any_element()
+}
+
+/// Inert exit ghost drawn while the guide fades and nudges out after closing or pausing.
+pub(super) fn render_closing(
+    snapshot: ClosingGuide,
+    veil_id: gpui::ElementId,
+    modal_id: gpui::ElementId,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let ClosingGuide { step, completed } = snapshot;
+    let (wide, width, height) = dialog_dimensions(window);
+    let main_pane = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(guide_header(step, wide, 0, false))
+        .child(
+            div()
+                .id("welcome-leaving-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .px(theme::s_24())
+                .py(theme::s_8())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_12())
+                        .child(step_body(step, window, cx)),
+                ),
+        );
+    let split_area = div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .when(wide, |d| d.child(guide_stage(step, completed, None)))
+        .child(main_pane);
+    let modal = div()
+        .debug_selector(|| "welcome-leaving".to_owned())
+        .w(width)
+        .h(height)
+        .map(theme::acrylic_modal_surface)
+        .overflow_hidden()
+        .text_size(theme::fs_13())
+        .flex()
+        .flex_col()
+        .child(split_area)
+        .child(static_footer(step));
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(theme::scrim())
+                .with_animation(veil_id, crate::motion::exit(), |el, t| {
+                    let t = t.clamp(0., 1.);
+                    el.opacity(1. - t * t * (3. - 2. * t))
+                }),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .p(theme::s_24())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .relative()
+                        .child(crate::motion::inert(modal))
+                        .with_animation(modal_id, crate::motion::exit(), |el, t| {
+                            let t = t.clamp(0., 1.);
+                            let fade = t * t * (3. - 2. * t);
+                            el.opacity(1. - fade).top(px(crate::motion::SLIDE * t * t))
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 /// The card's keys: Tab and Shift+Tab go round its controls, Esc is Skip.
@@ -503,15 +784,234 @@ fn step_text(step: Step) -> String {
     format!("{at}. {title}. {desc}")
 }
 
-/// The step's title and line, the progress, and which step it is.
-fn header(step: Step) -> AnyElement {
+/// Icon representing a wizard step in the left roadmap.
+const fn step_icon(step: Step) -> Icon {
+    match step {
+        Step::Layout => Icon::TabsTop,
+        Step::Search => Icon::Search,
+        Step::Launcher => Icon::Bolt,
+        Step::Look => Icon::Theme,
+        Step::Source => Icon::Restore,
+        Step::Connect => Icon::Settings,
+        Step::Pins => Icon::Pin,
+    }
+}
+
+/// Compact Windows-OOBE-style left sidebar: Iris brand header and 7-step progress rail.
+fn guide_stage(
+    step: Step,
+    completed: [bool; Step::ALL.len()],
+    rail_motion: Option<(&crate::motion::Glide<usize>, ScrollHandle)>,
+) -> AnyElement {
+    div()
+        .id("welcome-stage")
+        .debug_selector(|| "welcome-stage".to_owned())
+        .w(theme::scaled_px(236.))
+        .flex_none()
+        .p(theme::s_24())
+        .flex()
+        .flex_col()
+        .gap(theme::s_20())
+        .bg(theme::acrylic_pane_bg())
+        .border_r_1()
+        .border_color(theme::acrylic_border())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s_12())
+                .child(crate::brand::guide_mark())
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            theme::type_window_title(div())
+                                .line_height(gpui::relative(theme::LH_TIGHT))
+                                .child("Iris"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::fs_12())
+                                .text_color(theme::text_muted())
+                                .truncate()
+                                .child(t!("onboarding.welcome").into_owned()),
+                        ),
+                ),
+        )
+        .child(step_rail(step, completed, rail_motion))
+        .into_any_element()
+}
+
+/// 7-step progress roadmap in the left OOBE rail; only completed steps can be clicked to jump back.
+fn step_rail(
+    active: Step,
+    completed: [bool; Step::ALL.len()],
+    rail_motion: Option<(&crate::motion::Glide<usize>, ScrollHandle)>,
+) -> AnyElement {
+    let at = active.index();
+    let (glide, bounds) = match rail_motion {
+        Some((g, b)) => {
+            g.target(Some(&at));
+            (Some(g), Some(b))
+        }
+        None => (None, None),
+    };
+    let moving = glide.is_some_and(crate::motion::Glide::moving);
+    let active_look = crate::motion::Look {
+        fill: theme::signal_wash(),
+        line: Some(theme::signal_line()),
+        radius: theme::r_8(),
+    };
+    let mut rail = div()
+        .id("welcome-step-rail")
+        .flex_1()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(theme::s_6());
+    if let (Some(g), Some(b)) = (glide, bounds) {
+        rail = rail.track_scroll(&b).child(g.layer(b));
+    }
+    rail.children(
+        Step::ALL
+            .iter()
+            .enumerate()
+            .map(|(ix, &s)| step_rail_item(ix, s, at, completed[ix], glide, moving, active_look)),
+    )
+    .into_any_element()
+}
+
+/// Single row in the 7-step progress roadmap, clickable only after completion.
+fn step_rail_item(
+    ix: usize,
+    s: Step,
+    at: usize,
+    done: bool,
+    glide: Option<&crate::motion::Glide<usize>>,
+    moving: bool,
+    active_look: crate::motion::Look,
+) -> AnyElement {
+    let current = ix == at;
+    let clickable = done && !current;
+    let (title, _) = step_title(s);
+    let spoken = title.to_string();
+    let badge = if done {
+        div()
+            .size(theme::scaled_px(20.))
+            .flex_none()
+            .rounded(theme::R_FULL)
+            .bg(theme::signal())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .path(Icon::Check.path())
+                    .size(theme::icon_sm())
+                    .text_color(theme::pure_white()),
+            )
+    } else {
+        div()
+            .size(theme::scaled_px(20.))
+            .flex_none()
+            .rounded(theme::R_FULL)
+            .bg(if current {
+                theme::signal_wash()
+            } else {
+                theme::wash()
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .path(step_icon(s).path())
+                    .size(theme::icon_sm())
+                    .text_color(if current {
+                        theme::signal()
+                    } else {
+                        theme::text_subtle()
+                    }),
+            )
+    };
+    div()
+        .id(("welcome-rail-step", ix))
+        .debug_selector(move || format!("welcome-step-{ix}"))
+        .when(clickable, |d| {
+            d.a11y_button(spoken)
+                .cursor_pointer()
+                .hover(|h| h.bg(theme::wash()).border_color(theme::line()))
+                .on_click(move |_, _, cx| go_to_step(s, cx))
+        })
+        .relative()
+        .px(theme::s_8())
+        .py(theme::s_6())
+        .rounded(theme::r_8())
+        .flex()
+        .items_center()
+        .gap(theme::s_8())
+        .when(current && !moving, |d| {
+            d.bg(active_look.fill)
+                .border_1()
+                .border_color(active_look.line.unwrap_or_else(theme::clear))
+        })
+        .when(!current || moving, |d| {
+            d.border_1().border_color(theme::clear())
+        })
+        .when(current, |d| d.children(glide.map(|g| g.mark(active_look))))
+        .child(badge)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(theme::fs_12())
+                .when(current, |d| {
+                    d.font_weight(theme::FW_STRONG).text_color(theme::text())
+                })
+                .when(clickable, |d| d.text_color(theme::text_muted()))
+                .when(!current && !done, |d| d.text_color(theme::text_subtle()))
+                .child(title.into_owned()),
+        )
+        .into_any_element()
+}
+
+/// Top header of the right interactive pane: step progress bar, large title, and description.
+fn guide_header(step: Step, wide: bool, transition: usize, backwards: bool) -> AnyElement {
     let (title, desc) = step_title(step);
     let at = step.index();
     let count = Step::ALL.len();
-    div()
+    let heading = div()
         .flex()
         .flex_col()
         .gap(theme::s_4())
+        .child(theme::type_window_title(div()).child(title.into_owned()))
+        .child(
+            div()
+                .text_size(theme::fs_13())
+                .text_color(theme::text_muted())
+                .child(desc.into_owned()),
+        );
+    let heading = if transition > 0 && crate::motion::enabled() {
+        heading
+            .with_animation(
+                ("welcome-header", transition),
+                crate::motion::drawer(),
+                move |el, t| crate::motion::slide_in(el, t, if backwards { -10. } else { 10. }, 0.),
+            )
+            .into_any_element()
+    } else {
+        heading.into_any_element()
+    };
+    div()
+        .px(theme::s_24())
+        .pt(theme::s_20())
+        .pb(theme::s_8())
+        .flex()
+        .flex_col()
+        .gap(theme::s_6())
         .child(
             div()
                 .flex()
@@ -519,20 +1019,20 @@ fn header(step: Step) -> AnyElement {
                 .gap(theme::s_8())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
-                .child(
-                    svg()
-                        .path(Icon::Bolt.path())
-                        .flex_none()
-                        .size(theme::icon_sm())
-                        .text_color(theme::signal()),
-                )
+                .when(!wide, |d| {
+                    d.child(crate::brand::guide_mark()).child(
+                        div()
+                            .font_weight(theme::FW_STRONG)
+                            .text_color(theme::text())
+                            .child(t!("onboarding.welcome").into_owned()),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(t!("onboarding.welcome").into_owned()),
-                )
-                .child(t!("onboarding.step", n = at + 1, total = count).into_owned()),
+                        .child(t!("onboarding.step", n = at + 1, total = count).into_owned()),
+                ),
         )
         // Progress: one segment per step, filled up to this one.
         .child(
@@ -542,7 +1042,7 @@ fn header(step: Step) -> AnyElement {
                 .children((0..count).map(|ix| {
                     div()
                         .flex_1()
-                        .h(theme::s_2())
+                        .h(px(3.))
                         .rounded(theme::R_FULL)
                         .bg(if ix <= at {
                             theme::signal()
@@ -551,22 +1051,11 @@ fn header(step: Step) -> AnyElement {
                         })
                 })),
         )
-        .child(
-            div()
-                .pt(theme::s_4())
-                .text_size(theme::fs_14())
-                .font_weight(theme::FW_STRONG)
-                .child(title.into_owned()),
-        )
-        .child(
-            div()
-                .text_color(theme::text_muted())
-                .child(desc.into_owned()),
-        )
+        .child(div().pt(theme::s_4()).overflow_hidden().child(heading))
         .into_any_element()
 }
 
-/// Skip on the left; Back and Next (Done on the last step) on the right.
+/// Skip anchored bottom-left; Back and Next (Done on the last step) on the bottom-right.
 fn footer(step: Step, cx: &mut Context<Workspace>) -> AnyElement {
     let last = step.next().is_none();
     let next_label = if last {
@@ -575,25 +1064,73 @@ fn footer(step: Step, cx: &mut Context<Workspace>) -> AnyElement {
         t!("onboarding.next")
     };
     div()
+        .px(theme::s_24())
+        .py(theme::s_16())
+        .border_t_1()
+        .border_color(theme::acrylic_border())
+        .bg(theme::acrylic_pane_bg())
         .flex()
         .items_center()
-        .gap(theme::s_8())
-        .child(div().flex_1().min_w_0().child(
+        .justify_between()
+        .gap(theme::s_12())
+        .child(div().flex_none().child(
             button("welcome-skip", t!("onboarding.skip"), Look::Quiet).on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.leave_guide(window, cx)),
             ),
         ))
-        .children(step.prev().map(|prev| {
-            button("welcome-back", t!("onboarding.back"), Look::Outline).on_click(
-                move |_, _, cx| {
-                    go_to_step(prev, cx);
-                },
-            )
-        }))
         .child(
-            button("welcome-next", next_label, Look::Primary).on_click(
-                cx.listener(|this, _: &ClickEvent, window, cx| this.guide_next(window, cx)),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s_8())
+                .children(step.prev().map(|prev| {
+                    button("welcome-back", t!("onboarding.back"), Look::Outline).on_click(
+                        move |_, _, cx| {
+                            go_to_step(prev, cx);
+                        },
+                    )
+                }))
+                .child(button("welcome-next", next_label, Look::Primary).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.guide_next(window, cx)),
+                )),
+        )
+        .into_any_element()
+}
+
+/// Non-interactive footer chrome used in the closing animation ghost.
+fn static_footer(step: Step) -> AnyElement {
+    let last = step.next().is_none();
+    let next_label = if last {
+        t!("onboarding.done")
+    } else {
+        t!("onboarding.next")
+    };
+    div()
+        .px(theme::s_24())
+        .py(theme::s_16())
+        .border_t_1()
+        .border_color(theme::acrylic_border())
+        .bg(theme::acrylic_pane_bg())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(theme::s_12())
+        .child(button(
+            "welcome-leave-skip",
+            t!("onboarding.skip"),
+            Look::Quiet,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s_8())
+                .children(
+                    step.prev().map(|_| {
+                        button("welcome-leave-back", t!("onboarding.back"), Look::Outline)
+                    }),
+                )
+                .child(button("welcome-leave-next", next_label, Look::Primary)),
         )
         .into_any_element()
 }
@@ -642,7 +1179,7 @@ fn section(label: std::borrow::Cow<'static, str>, tiles: impl IntoElement) -> gp
     div()
         .flex()
         .flex_col()
-        .gap(theme::s_8())
+        .gap(theme::s_6())
         .child(
             div()
                 .text_size(theme::fs_12())
@@ -665,18 +1202,65 @@ fn picks<T: Copy + 'static>(options: &[T], pick: impl Fn(T, &mut App) + 'static)
         .collect()
 }
 
-/// Source tiles: preview width and height.
-const SOURCE_TILE: (f32, f32) = (200., 76.);
-/// Theme tiles in the guide (four across).
-const THEME_TILE: (f32, f32) = (96., 60.);
-/// Material (four across) and density (three across) tiles.
-const SMALL_TILE: (f32, f32) = (130., 44.);
+/// Card wrapper used inside wizard steps to group related choices visually.
+fn option_box(content: impl IntoElement) -> gpui::Div {
+    div()
+        .p(theme::s_12())
+        .rounded(theme::r_8())
+        .bg(theme::card())
+        .border_1()
+        .border_color(theme::line())
+        .flex()
+        .flex_col()
+        .gap(theme::s_8())
+        .child(content)
+}
 
-fn layout_step(window: &Window, cx: &App) -> AnyElement {
+/// Tab layout tiles: generous side-by-side preview size.
+const LAYOUT_TILE: (f32, f32) = (256., 124.);
+/// Source tiles: preview width and height.
+const SOURCE_TILE: (f32, f32) = (256., 82.);
+/// Theme tiles in the guide (four across).
+const THEME_TILE: (f32, f32) = (122., 64.);
+/// Material and density tiles in the guide.
+const MATERIAL_TILE: (f32, f32) = (122., 44.);
+const DENSITY_TILE: (f32, f32) = (166., 46.);
+
+fn index_updates_now(cx: &App) -> IndexUpdates {
+    cx.try_global::<Guide>()
+        .and_then(|g| g.index_updates)
+        .unwrap_or_else(|| {
+            current(cx).map_or_else(IndexUpdates::default, |s| s.search_index_updates)
+        })
+}
+
+fn change_index_updates(cx: &mut App, f: impl FnOnce(&mut IndexUpdates)) {
+    let mut updates = index_updates_now(cx);
+    f(&mut updates);
+    guide(cx).index_updates = Some(updates);
+    cx.refresh_windows();
+}
+
+fn launcher_results_now(cx: &App) -> LauncherResults {
+    cx.try_global::<Guide>()
+        .and_then(|g| g.launcher_results)
+        .unwrap_or_else(|| {
+            current(cx).map_or_else(LauncherResults::default, |s| s.launcher_results)
+        })
+}
+
+fn change_launcher_results(cx: &mut App, f: impl FnOnce(&mut LauncherResults)) {
+    let mut results = launcher_results_now(cx);
+    f(&mut results);
+    guide(cx).launcher_results = Some(results);
+    cx.refresh_windows();
+}
+
+fn layout_step(window: &Window, cx: &mut Context<Workspace>) -> AnyElement {
     let Some(s) = current(cx) else {
         return div().into_any_element();
     };
-    live_tiles(
+    let tiles = live_tiles_sized(
         (
             "welcome-layout",
             Group::Layout,
@@ -685,17 +1269,176 @@ fn layout_step(window: &Window, cx: &App) -> AnyElement {
         &[TabLayout::Horizontal, TabLayout::Vertical],
         &[t!("settings.tabs_top"), t!("settings.tabs_side")],
         s.tab_layout,
+        LAYOUT_TILE,
         |layout, s| s.tab_layout = layout,
         layout_preview,
         (window, cx),
-    )
+    );
+    let editor_card = option_box(
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_12())
+                    .child(
+                        svg()
+                            .path(Icon::Sidebar.path())
+                            .size(theme::icon())
+                            .text_color(theme::signal())
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(theme::s_2())
+                            .child(
+                                div()
+                                    .font_weight(theme::FW_STRONG)
+                                    .child(t!("settings.edit_layout").into_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme::fs_12())
+                                    .text_color(theme::text_muted())
+                                    .child(t!("settings.edit_layout_desc").into_owned()),
+                            ),
+                    )
+                    .child(
+                        button(
+                            "welcome-edit-layout",
+                            t!("settings.edit_layout"),
+                            Look::Outline,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.open_layout_editor_from_guide(window, cx);
+                            },
+                        )),
+                    ),
+            )
+            .child(layout_editor_preview()),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::s_12())
+        .child(tiles)
+        .child(editor_card)
+        .into_any_element()
 }
 
-fn search_step(cx: &App) -> AnyElement {
+/// Schematic preview highlighting the dashed, customizable zones along the top bar.
+fn layout_editor_preview() -> AnyElement {
+    let c = colors();
+    let dashed_group = |icons: &[Icon], emphasized: bool| {
+        div()
+            .px(theme::s_6())
+            .py(theme::s_4())
+            .rounded(theme::r_4())
+            .border_1()
+            .border_dashed()
+            .border_color(if emphasized {
+                theme::signal()
+            } else {
+                theme::signal_line()
+            })
+            .bg(theme::signal_wash())
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .children(icons.iter().map(|icon| {
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon_sm())
+                    .text_color(if emphasized {
+                        theme::signal()
+                    } else {
+                        theme::text()
+                    })
+            }))
+    };
+    let address_bar = div()
+        .flex_1()
+        .min_w_0()
+        .h(theme::scaled_px(24.))
+        .px(theme::s_8())
+        .rounded(theme::r_4())
+        .bg(c.paper)
+        .border_1()
+        .border_color(theme::line())
+        .flex()
+        .items_center()
+        .gap(theme::s_6())
+        .child(bar(22., c.faint))
+        .child(bar(34., c.ink))
+        .child(div().flex_1())
+        .child(
+            svg()
+                .path(Icon::Search.path())
+                .size(theme::icon_sm())
+                .text_color(theme::text_subtle()),
+        );
+    let top_toolbar = div()
+        .flex()
+        .items_center()
+        .gap(theme::s_6())
+        .child(dashed_group(
+            &[Icon::ArrowLeft, Icon::ArrowUp, Icon::Refresh],
+            false,
+        ))
+        .child(address_bar)
+        .child(dashed_group(&[Icon::FolderPlus, Icon::Copy], true))
+        .child(dashed_group(
+            &[Icon::Sort, Icon::Preview, Icon::Split],
+            false,
+        ));
+    let body_context = div()
+        .h(theme::scaled_px(28.))
+        .flex()
+        .gap(theme::s_6())
+        .opacity(0.65)
+        .child(
+            div()
+                .w(theme::scaled_px(64.))
+                .rounded(theme::r_4())
+                .bg(c.paper)
+                .p(theme::s_4())
+                .flex()
+                .flex_col()
+                .gap(theme::s_4())
+                .child(bar(36., c.faint))
+                .child(bar(28., c.faint)),
+        )
+        .child(paper(c).children((0..2).map(|row| list_row(&[36., 18.], row == 0, c))));
+    div()
+        .debug_selector(|| "welcome-layout-diagram".to_owned())
+        .w_full()
+        .p(theme::s_8())
+        .rounded(theme::r_8())
+        .border_1()
+        .border_color(theme::line())
+        .bg(c.frame)
+        .flex()
+        .flex_col()
+        .gap(theme::s_6())
+        .child(top_toolbar)
+        .child(body_context)
+        .into_any_element()
+}
+
+fn search_step(window: &Window, cx: &App) -> AnyElement {
     let on = cx
         .try_global::<Guide>()
         .and_then(|g| g.index_at_startup)
         .unwrap_or_else(|| current(cx).is_some_and(|s| s.global_search));
+    let updates = index_updates_now(cx);
     div()
         .flex()
         .flex_col()
@@ -705,7 +1448,7 @@ fn search_step(cx: &App) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap(theme::s_8())
-                .p(theme::s_8())
+                .p(theme::s_12())
                 .rounded(theme::r_8())
                 .border_1()
                 .border_color(theme::line())
@@ -713,7 +1456,8 @@ fn search_step(cx: &App) -> AnyElement {
                 .child(
                     svg()
                         .path(Icon::Search.path())
-                        .size(theme::icon_sm())
+                        .size(theme::icon())
+                        .text_color(theme::signal())
                         .flex_none(),
                 )
                 .child(
@@ -722,15 +1466,11 @@ fn search_step(cx: &App) -> AnyElement {
                         .min_w_0()
                         .child(t!("onboarding.search_example").into_owned()),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_muted())
-                        .child(t!("onboarding.search_shortcut").into_owned()),
-                ),
+                .child(crate::components::Keycap::new(
+                    t!("onboarding.search_shortcut").into_owned(),
+                )),
         )
-        .child(
+        .child(option_box(
             div()
                 .flex()
                 .flex_col()
@@ -746,11 +1486,160 @@ fn search_step(cx: &App) -> AnyElement {
                 ))
                 .child(
                     div()
+                        .pl(theme::icon() + theme::s_8())
                         .text_size(theme::fs_12())
                         .text_color(theme::text_muted())
                         .child(t!("onboarding.search_index_hint").into_owned()),
                 ),
+        ))
+        .child(search_index_updates_box(window, cx, on, updates))
+        .into_any_element()
+}
+
+/// Staged index update options: real-time USN monitoring and scheduled rescan cadence.
+fn search_index_updates_box(
+    window: &Window,
+    cx: &App,
+    index_on: bool,
+    updates: IndexUpdates,
+) -> AnyElement {
+    let modes = [
+        IndexScheduleMode::Calendar,
+        IndexScheduleMode::Interval,
+        IndexScheduleMode::Never,
+    ];
+    let labels = [
+        t!("settings.index_calendar"),
+        t!("settings.index_scheduled"),
+        t!("settings.index_never"),
+    ];
+    let (focus, (focused, keys)) = held(Group::IndexSchedule, window, cx);
+    let on_pick = picks(&modes, |mode, cx| {
+        change_index_updates(cx, |u| u.schedule = mode);
+    });
+    let at = modes.iter().position(|m| *m == updates.schedule);
+    let choices = modes
+        .iter()
+        .zip(labels)
+        .enumerate()
+        .map(|(ix, (&mode, label))| {
+            let selected = updates.schedule == mode;
+            schedule_choice_item(
+                ix,
+                label.into_owned(),
+                selected,
+                (focused && selected, keys && selected),
+                Rc::clone(&on_pick[ix]),
+            )
+        })
+        .collect();
+    let schedule_group = panel::radio_group_with(
+        "welcome-index-schedule",
+        t!("settings.index_policy"),
+        &focus,
+        on_pick,
+        at,
+        choices,
+    );
+    option_box(
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .when(!index_on, |d| d.opacity(0.55))
+            .child(
+                div()
+                    .text_size(theme::fs_12())
+                    .font_weight(theme::FW_STRONG)
+                    .text_color(theme::text_muted())
+                    .child(t!("settings.index_policy_group").into_owned()),
+            )
+            .child(super::report_page::check_row(
+                "welcome-index-monitor",
+                t!("settings.index_monitor"),
+                updates.realtime,
+                |cx| change_index_updates(cx, |u| u.realtime = !u.realtime),
+            ))
+            .child(
+                div()
+                    .pl(theme::icon() + theme::s_8())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(t!("settings.index_monitor_desc").into_owned()),
+            )
+            .child(
+                div()
+                    .pt(theme::s_4())
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_6())
+                    .child(
+                        div()
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_muted())
+                            .child(t!("settings.index_policy").into_owned()),
+                    )
+                    .child(schedule_group),
+            ),
+    )
+    .into_any_element()
+}
+
+/// Compact selectable radio item for the index schedule mode.
+fn schedule_choice_item(
+    ix: usize,
+    label: String,
+    selected: bool,
+    (claim, ring): (bool, bool),
+    on_pick: OnPick,
+) -> AnyElement {
+    let spoken = label.clone();
+    let item = div()
+        .id(("welcome-index-schedule", ix))
+        .debug_selector(move || format!("welcome-index-schedule-{ix}"))
+        .a11y_lazy(gpui::Role::RadioButton, move || spoken)
+        .aria_toggled(crate::a11y::toggled(selected))
+        .when(
+            claim,
+            gpui::StatefulInteractiveElement::aria_active_descendant,
         )
+        .w_full()
+        .px(theme::s_12())
+        .py(theme::s_8())
+        .rounded(theme::r_8())
+        .border_2()
+        .when(selected, |d| {
+            d.bg(theme::signal_wash()).border_color(theme::signal())
+        })
+        .when(!selected, |d| {
+            d.bg(theme::surface())
+                .border_color(theme::line())
+                .hover(|s| s.border_color(theme::line_strong()))
+        })
+        .cursor_pointer()
+        .text_size(theme::fs_12())
+        .when(selected, |d| d.font_weight(theme::FW_STRONG))
+        .child(label)
+        .on_click(move |_, _, cx| on_pick(cx));
+    let room = px(4.);
+    div()
+        .flex_1()
+        .min_w(theme::scaled_px(136.))
+        .relative()
+        .child(item)
+        .when(ring, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(-room)
+                    .left(-room)
+                    .right(-room)
+                    .bottom(-room)
+                    .rounded(theme::r_8() + room)
+                    .border_2()
+                    .border_color(theme::text()),
+            )
+        })
         .into_any_element()
 }
 
@@ -762,25 +1651,278 @@ fn launcher_step(cx: &App) -> AnyElement {
         .try_global::<Guide>()
         .and_then(|g| g.launcher_enabled)
         .unwrap_or(settings.launcher_enabled);
+    let results = launcher_results_now(cx);
     let shortcut = crate::commands::display(settings.launcher_key());
     div()
         .flex()
         .flex_col()
         .gap(theme::s_8())
-        .child(super::report_page::check_row(
-            "welcome-launcher-enabled",
-            t!("launcher.enabled"),
-            on,
-            move |cx| {
-                guide(cx).launcher_enabled = Some(!on);
-                cx.refresh_windows();
-            },
+        .child(launcher_preview_banner(on, &shortcut))
+        .child(option_box(
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::s_4())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s_8())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(super::report_page::check_row(
+                                    "welcome-launcher-enabled",
+                                    t!("launcher.enabled"),
+                                    on,
+                                    move |cx| {
+                                        guide(cx).launcher_enabled = Some(!on);
+                                        cx.refresh_windows();
+                                    },
+                                )),
+                        )
+                        .child(crate::components::Keycap::new(shortcut.clone())),
+                )
+                .child(
+                    div()
+                        .pl(theme::icon() + theme::s_8())
+                        .text_size(theme::fs_12())
+                        .text_color(theme::text_muted())
+                        .child(t!("launcher.enabled_desc").into_owned()),
+                )
+                .child(super::report_page::check_row(
+                    "welcome-launcher-english",
+                    t!("launcher.english_input"),
+                    results.english_input,
+                    |cx| change_launcher_results(cx, |r| r.english_input = !r.english_input),
+                ))
+                .child(
+                    div()
+                        .pl(theme::icon() + theme::s_8())
+                        .text_size(theme::fs_12())
+                        .text_color(theme::text_muted())
+                        .child(t!("launcher.english_input_hint").into_owned()),
+                ),
         ))
+        .child(launcher_sources_box(on, results))
+        .into_any_element()
+}
+
+/// Spotlight-style mockup and shortcut guide inside the Launcher step.
+fn launcher_preview_banner(enabled: bool, shortcut: &str) -> AnyElement {
+    let c = colors();
+    div()
+        .p(theme::s_8())
+        .rounded(theme::r_8())
+        .border_1()
+        .border_color(if enabled {
+            theme::signal_line()
+        } else {
+            theme::line()
+        })
+        .bg(theme::surface())
+        .flex()
+        .items_center()
+        .gap(theme::s_12())
+        .when(!enabled, |d| d.opacity(0.6))
         .child(
             div()
+                .w(px(196.))
+                .h(px(74.))
+                .flex_none()
+                .p(px(6.))
+                .rounded(theme::r_8())
+                .border_1()
+                .border_color(if enabled { c.accent } else { theme::line() })
+                .bg(c.paper)
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .pb(px(4.))
+                        .border_b_1()
+                        .border_color(theme::line())
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            svg()
+                                .path(Icon::Bolt.path())
+                                .size(px(11.))
+                                .text_color(c.accent),
+                        )
+                        .child(bar(68., c.ink))
+                        .child(div().flex_1())
+                        .child(crate::components::Keycap::new(shortcut.to_owned())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(list_row(&[44.], true, c))
+                                .child(list_row(&[36.], false, c))
+                                .child(list_row(&[40.], false, c)),
+                        )
+                        .child(
+                            div()
+                                .w(px(52.))
+                                .p(px(4.))
+                                .rounded(px(4.))
+                                .bg(c.frame)
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.))
+                                .child(div().size(px(18.)).rounded(px(4.)).bg(c.accent))
+                                .child(bar(28., c.ink)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
                 .child(t!("onboarding.launcher_use", shortcut = shortcut).into_owned()),
         )
+        .into_any_element()
+}
+
+/// Interactive 2x2 grid letting first-time users choose which result types appear in the Launcher.
+fn launcher_sources_box(enabled: bool, results: LauncherResults) -> AnyElement {
+    let row = |a: AnyElement, b: AnyElement| div().flex().gap(theme::s_8()).child(a).child(b);
+    option_box(
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_6())
+            .when(!enabled, |d| d.opacity(0.55))
+            .child(
+                div()
+                    .text_size(theme::fs_12())
+                    .font_weight(theme::FW_STRONG)
+                    .text_color(theme::text_muted())
+                    .child(t!("launcher.sources").into_owned()),
+            )
+            .child(row(
+                launcher_source_item(
+                    "welcome-launcher-src-files",
+                    Icon::FileExt,
+                    t!("settings.files").into_owned(),
+                    t!("launcher.file_hint").into_owned(),
+                    results.files,
+                    |cx| change_launcher_results(cx, |r| r.files = !r.files),
+                ),
+                launcher_source_item(
+                    "welcome-launcher-src-apps",
+                    Icon::WindowStart,
+                    t!("launcher.app").into_owned(),
+                    t!("launcher.shortcut").into_owned(),
+                    results.apps,
+                    |cx| change_launcher_results(cx, |r| r.apps = !r.apps),
+                ),
+            ))
+            .child(row(
+                launcher_source_item(
+                    "welcome-launcher-src-settings",
+                    Icon::Settings,
+                    t!("launcher.settings").into_owned(),
+                    t!("launcher.tools_hint").into_owned(),
+                    results.settings,
+                    |cx| change_launcher_results(cx, |r| r.settings = !r.settings),
+                ),
+                launcher_source_item(
+                    "welcome-launcher-src-actions",
+                    Icon::Power,
+                    t!("launcher.actions").into_owned(),
+                    t!("launcher.action_hint").into_owned(),
+                    results.actions,
+                    |cx| change_launcher_results(cx, |r| r.actions = !r.actions),
+                ),
+            )),
+    )
+    .into_any_element()
+}
+
+/// Selectable source box for the Launcher onboarding step.
+fn launcher_source_item(
+    id: &'static str,
+    icon: Icon,
+    title: String,
+    desc: String,
+    active: bool,
+    on_toggle: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    let spoken = title.clone();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .a11y_lazy(gpui::Role::CheckBox, move || spoken)
+        .aria_toggled(crate::a11y::toggled(active))
+        .flex_1()
+        .min_w_0()
+        .p(theme::s_6())
+        .rounded(theme::r_8())
+        .border_1()
+        .when(active, |d| {
+            d.bg(theme::signal_wash())
+                .border_color(theme::signal_line())
+        })
+        .when(!active, |d| {
+            d.bg(theme::surface())
+                .border_color(theme::line())
+                .hover(|s| s.border_color(theme::line_strong()))
+        })
+        .cursor_pointer()
+        .flex()
+        .items_start()
+        .gap(theme::s_8())
+        .child(
+            svg()
+                .path(icon.path())
+                .flex_none()
+                .mt(theme::s_2())
+                .size(theme::icon())
+                .text_color(if active {
+                    theme::signal()
+                } else {
+                    theme::text_muted()
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(theme::s_2())
+                .child(
+                    div()
+                        .text_size(theme::fs_12())
+                        .when(active, |d| d.font_weight(theme::FW_STRONG))
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(theme::fs_11())
+                        .text_color(theme::text_muted())
+                        .truncate()
+                        .child(desc),
+                ),
+        )
+        .on_click(move |_, _, cx| on_toggle(cx))
         .into_any_element()
 }
 
@@ -850,7 +1992,9 @@ fn changes(picked: Option<Source>, settings: &Settings) -> AnyElement {
         .flex_col()
         .gap(theme::s_4())
         .rounded(theme::r_8())
-        .bg(theme::wash())
+        .bg(theme::card())
+        .border_1()
+        .border_color(theme::line())
         .text_size(theme::fs_12())
         .child(
             div()
@@ -884,10 +2028,19 @@ fn look_step(window: &Window, cx: &App) -> AnyElement {
         return div().into_any_element();
     };
     let (theme_focus, theme_held) = held(Group::Theme, window, cx);
-    let mut body = div().flex().flex_col().gap(theme::s_16()).child(section(
-        t!("settings.theme"),
-        panel::theme_tiles(s, &theme_focus, theme_held, THEME_TILE),
-    ));
+    let (accent_focus, accent_held) = held(Group::Accent, window, cx);
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap(theme::s_12())
+        .child(section(
+            t!("settings.theme"),
+            panel::theme_tiles(s, &theme_focus, theme_held, THEME_TILE),
+        ))
+        .child(section(
+            t!("settings.accent"),
+            panel::accent_swatches(s, &accent_focus, accent_held),
+        ));
     if theme::mica_available() {
         let options = [
             Material::Mica,
@@ -903,11 +2056,12 @@ fn look_step(window: &Window, cx: &App) -> AnyElement {
         ];
         body = body.child(section(
             t!("settings.material"),
-            live_tiles(
+            live_tiles_sized(
                 ("welcome-material", Group::Material, t!("settings.material")),
                 &options,
                 &labels,
                 s.material,
+                MATERIAL_TILE,
                 |m, s| s.material = m,
                 material_preview,
                 (window, cx),
@@ -922,7 +2076,7 @@ fn look_step(window: &Window, cx: &App) -> AnyElement {
     ];
     body.child(section(
         t!("settings.list_density"),
-        live_tiles(
+        live_tiles_sized(
             (
                 "welcome-density",
                 Group::Density,
@@ -931,6 +2085,7 @@ fn look_step(window: &Window, cx: &App) -> AnyElement {
             &options,
             &labels,
             s.density,
+            DENSITY_TILE,
             |d, s| s.density = d,
             density_preview,
             (window, cx),
@@ -939,12 +2094,13 @@ fn look_step(window: &Window, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-/// Tiles of a setting that applies as it is picked (material, density), as in Settings.
-fn live_tiles<T: Copy + PartialEq + 'static>(
+/// Tiles of a setting that applies as it is picked, sized with `tile_size`.
+fn live_tiles_sized<T: Copy + PartialEq + 'static>(
     (id, group, label): (&'static str, Group, std::borrow::Cow<'static, str>),
     options: &[T],
     labels: &[std::borrow::Cow<'static, str>],
     current: T,
+    tile_size: (f32, f32),
     write: fn(T, &mut Settings),
     preview: fn(T, (f32, f32)) -> gpui::Div,
     (window, cx): (&Window, &App),
@@ -961,8 +2117,8 @@ fn live_tiles<T: Copy + PartialEq + 'static>(
                 (id, ix),
                 label.to_string(),
                 selected,
-                SMALL_TILE,
-                preview(value, SMALL_TILE).into_any_element(),
+                tile_size,
+                preview(value, tile_size).into_any_element(),
                 (focused && selected, keys && selected),
                 Rc::clone(&on_pick[ix]),
             )
@@ -1010,10 +2166,16 @@ fn connect_step(window: &Window, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(theme::s_12())
+        .gap(theme::s_8())
         .child(group)
         .child(
             div()
+                .px(theme::s_12())
+                .py(theme::s_8())
+                .rounded(theme::r_8())
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::line())
                 .flex()
                 .items_start()
                 .gap(theme::s_8())
@@ -1025,7 +2187,7 @@ fn connect_step(window: &Window, cx: &App) -> AnyElement {
                         .flex_none()
                         .mt(theme::s_2())
                         .size(theme::icon_sm())
-                        .text_color(theme::text_muted()),
+                        .text_color(theme::signal()),
                 )
                 .child(div().flex_1().min_w_0().child(note.into_owned())),
         )
@@ -1036,35 +2198,32 @@ fn connect_step(window: &Window, cx: &App) -> AnyElement {
 /// Keep running, the Start menu shortcut and starting with Windows.
 fn connect_checks(connect: Connect) -> AnyElement {
     let needed = connect.takeover.needs_background();
-    let mut rows = div().flex().flex_col().gap(theme::s_8());
-    rows = rows.child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme::s_2())
-            .child(super::report_page::check_row(
-                "welcome-keep-running",
-                t!("settings.keep_running"),
-                connect.background(),
-                move |cx| {
-                    // Opening folders in Iris needs it running: the box stays ticked.
-                    if !needed {
-                        change_connect(cx, |c| c.keep_running = !c.keep_running);
-                    }
-                },
-            ))
-            .when(needed, |d| {
-                d.child(
-                    div()
-                        .pl(theme::icon() + theme::s_8())
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(t!("onboarding.background_needed").into_owned()),
-                )
-            }),
-    );
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(theme::s_4())
+        .child(super::report_page::check_row(
+            "welcome-keep-running",
+            t!("settings.keep_running"),
+            connect.background(),
+            move |cx| {
+                // Opening folders in Iris needs it running: the box stays ticked.
+                if !needed {
+                    change_connect(cx, |c| c.keep_running = !c.keep_running);
+                }
+            },
+        ))
+        .when(needed, |d| {
+            d.child(
+                div()
+                    .pl(theme::icon() + theme::s_8())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_subtle())
+                    .child(t!("onboarding.background_needed").into_owned()),
+            )
+        });
     if let Some(start_menu) = connect.start_menu {
-        rows = rows.child(super::report_page::check_row(
+        list = list.child(super::report_page::check_row(
             "welcome-start-menu",
             t!("settings.start_menu"),
             start_menu,
@@ -1073,19 +2232,20 @@ fn connect_checks(connect: Connect) -> AnyElement {
             },
         ));
     }
-    rows.child(super::report_page::check_row(
-        "welcome-autostart",
-        t!("settings.autostart"),
-        connect.autostart,
-        |cx| change_connect(cx, |c| c.autostart = !c.autostart),
-    ))
-    .child(
-        div()
-            .text_size(theme::fs_12())
-            .text_color(theme::text_subtle())
-            .child(t!("welcome.later_hint").into_owned()),
-    )
-    .into_any_element()
+    list = list
+        .child(super::report_page::check_row(
+            "welcome-autostart",
+            t!("settings.autostart"),
+            connect.autostart,
+            |cx| change_connect(cx, |c| c.autostart = !c.autostart),
+        ))
+        .child(
+            div()
+                .text_size(theme::fs_12())
+                .text_color(theme::text_subtle())
+                .child(t!("welcome.later_hint").into_owned()),
+        );
+    option_box(list).into_any_element()
 }
 
 /// A folder handling choice: a small picture, its name and what it does, the whole row picked
@@ -1122,26 +2282,30 @@ fn option_row(
             gpui::StatefulInteractiveElement::aria_active_descendant,
         )
         .w_full()
-        .p(theme::s_6())
+        .px(theme::s_8())
+        .py(theme::s_6())
         .flex()
         .items_center()
         .gap(theme::s_12())
         .rounded(theme::r_8())
         .border_2()
         .cursor_pointer()
-        .when(selected, |d| d.border_color(theme::signal()))
+        .when(selected, |d| {
+            d.bg(theme::signal_wash()).border_color(theme::signal())
+        })
         .when(!selected, |d| {
-            d.border_color(theme::line())
+            d.bg(theme::card())
+                .border_color(theme::line())
                 .hover(|s| s.border_color(theme::line_strong()))
         })
         .child(
             div()
-                .w(px(84.))
+                .w(px(88.))
                 .h(px(44.))
                 .flex_none()
                 .rounded(theme::r_4())
                 .overflow_hidden()
-                .child(takeover_preview(takeover, (84., 44.))),
+                .child(takeover_preview(takeover, (88., 44.))),
         )
         .child(
             div()
@@ -1192,12 +2356,14 @@ fn pins_step(cx: &App) -> AnyElement {
         .try_global::<Guide>()
         .map_or(Pins::NotRead, |g| g.pins.clone());
     let note = |id: &'static str, text: std::borrow::Cow<'static, str>| {
-        div()
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .text_color(theme::text_muted())
-            .child(text.into_owned())
-            .into_any_element()
+        option_box(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .text_color(theme::text_muted())
+                .child(text.into_owned()),
+        )
+        .into_any_element()
     };
     match pins {
         Pins::NotRead | Pins::Reading => {
@@ -1236,6 +2402,19 @@ fn pin_row(ix: usize, path: &std::path::Path, on: bool) -> AnyElement {
         .flex()
         .items_center()
         .gap(theme::s_8())
+        .px(theme::s_12())
+        .py(theme::s_8())
+        .rounded(theme::r_8())
+        .border_1()
+        .when(on, |d| {
+            d.bg(theme::signal_wash())
+                .border_color(theme::signal_line())
+        })
+        .when(!on, |d| {
+            d.bg(theme::card())
+                .border_color(theme::line())
+                .hover(|s| s.border_color(theme::line_strong()))
+        })
         .cursor_pointer()
         .child(
             div()

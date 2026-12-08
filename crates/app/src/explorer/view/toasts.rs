@@ -140,7 +140,7 @@ impl Explorer {
         verb: &'static str,
         cx: &mut Context<V>,
     ) -> AnyElement {
-        Self::op_toast_with_queue(progress, verb, None, cx)
+        Self::op_toast_with_queue(progress, verb, None, cx).element
     }
 
     fn op_toast_with_queue<V: 'static>(
@@ -148,7 +148,7 @@ impl Explorer {
         verb: &'static str,
         queue: Option<(usize, usize)>,
         cx: &mut Context<V>,
-    ) -> AnyElement {
+    ) -> ToastCard {
         use std::sync::atomic::Ordering;
         let done = progress.done.load(Ordering::Relaxed);
         let total = progress.work_total.load(Ordering::Relaxed);
@@ -234,7 +234,7 @@ impl Explorer {
     }
 
     /// Short message with Close, plus Undo when it reports an operation that can still be undone.
-    fn notice_toast(&self, notice: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn notice_toast(&self, notice: &str, cx: &mut Context<Self>) -> ToastCard {
         let mut actions: Vec<(_, Listener)> = Vec::new();
         if let Some((_, id)) = self
             .notice
@@ -286,8 +286,8 @@ impl Explorer {
         clippy::too_many_lines,
         reason = "each toast and its actions, in order"
     )]
-    fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut toasts: Vec<AnyElement> = Vec::new();
+    pub(crate) fn render_toast_stack(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut toasts = ToastStack::default();
         let view = cx.entity_id();
         // Progress toasts wait: short jobs are only in the operation center.
         if let Some(job) = self
@@ -360,9 +360,9 @@ impl Explorer {
             if ask.phase == AdminPhase::Approving
                 && progress.approved.load(std::sync::atomic::Ordering::Relaxed)
             {
-                toasts.push(Self::op_toast(&progress, verb, cx));
+                toasts.push(Self::op_toast_with_queue(&progress, verb, None, cx));
             } else {
-                toasts.push(admin_card(id, &ask, cx));
+                toasts.elements.push(admin_card(id, &ask, cx));
             }
         }
         if let Some(error) = &self.error {
@@ -370,6 +370,7 @@ impl Explorer {
                 let label = match a {
                     ErrorAction::Retry(_) | ErrorAction::RetryOp(_) => t!("toast.retry"),
                     ErrorAction::Login(_) => t!("toast.login"),
+                    ErrorAction::UnlockDrive(_) => t!("bitlocker.unlock"),
                     ErrorAction::OpenDefault(_) => t!("toast.open_default"),
                 };
                 let listener: Listener =
@@ -399,7 +400,7 @@ impl Explorer {
                 (label, listener)
             });
             if let Some(list) = failures.filter(|list| list.open) {
-                toasts.push(failure_list_card(&list.lines));
+                toasts.elements.push(failure_list_card(&list.lines));
             }
             // Errors stay until dismissed (or the folder changes), so they can always be closed.
             let close: Listener = Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -411,9 +412,23 @@ impl Explorer {
                 handles: self.error_buttons(),
                 about: error.clone(),
             };
-            toasts.push(
+            let toast = toast_keyed(
+                "toast-error",
+                Icon::Close,
+                error.clone(),
+                Tone::Danger,
+                Progress::None,
+                details
+                    .into_iter()
+                    .chain(action)
+                    .chain(std::iter::once((t!("toast.close"), close)))
+                    .collect(),
+                Some(&keys),
+            );
+            toasts.push(ToastCard {
+                face: toast.face,
                 // The keys of the toast's buttons (see `ErrorKeys`).
-                div()
+                element: div()
                     .key_context(TOAST_CONTEXT)
                     .on_action(cx.listener(|this, _: &ToastNext, window, cx| {
                         this.step_error_toast(true, window, cx);
@@ -425,82 +440,15 @@ impl Explorer {
                         window.focus(&this.list_focus, cx);
                         cx.notify();
                     }))
-                    .child(toast_keyed(
-                        "toast-error",
-                        Icon::Close,
-                        error.clone(),
-                        Tone::Danger,
-                        Progress::None,
-                        details
-                            .into_iter()
-                            .chain(action)
-                            .chain(std::iter::once((t!("toast.close"), close)))
-                            .collect(),
-                        Some(&keys),
-                    ))
+                    .child(toast.element)
                     .into_any_element(),
-            );
+            });
         }
-        if toasts.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .absolute()
-                .left(theme::s_16())
-                .right(theme::s_16())
-                .bottom(theme::s_16())
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .w(theme::scaled_px(360.))
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(theme::s_8())
-                        .children(toasts),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The notice toast as drawn now: its text and whether it offers Undo. Only shown while no
-    /// operation runs (the progress toast takes its place).
-    fn shown_notice(&self, cx: &App) -> Option<(String, bool)> {
-        let notice = self
-            .notice
-            .text
-            .as_ref()
-            .filter(|_| self.running.count() == 0)?;
-        let undo =
-            self.notice.undo.as_ref().is_some_and(|(text, id)| {
-                text == notice && super::super::UndoHistory::has(cx, *id)
-            }) || self
-                .notice
-                .action
-                .as_ref()
-                .is_some_and(|a| &a.text == notice);
-        Some((notice.clone(), undo))
-    }
-
-    /// A notice that just went away (timed out, closed, replaced by nothing) fades out. Notices are
-    /// cleared from many places, so this compares what is shown with the last frame instead.
-    pub(super) fn track_notice_exit(&mut self, cx: &mut Context<Self>) {
-        let shown = self.shown_notice(cx);
-        if shown == self.notice.toast.shown {
-            return;
-        }
-        let gone = std::mem::replace(&mut self.notice.toast.shown, shown);
-        if self.notice.toast.shown.is_some() {
-            self.notice.toast.closing = None;
-        } else if let Some(gone) = gone {
-            crate::motion::Leaving::start(self, gone, |this| &mut this.notice.toast.closing, cx);
-        }
+        toasts.finish(self, cx)
     }
 
     /// Starts the delay of the progress toasts when a job begins and forgets it when the job ends.
-    pub(super) fn track_progress_toasts(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn track_progress_toasts(&mut self, cx: &mut Context<Self>) {
         ToastDelays::track(cx, OPS_TOAST, self.running.count() > 0);
         ToastDelays::track(cx, EXTRACT_TOAST, !self.archives.jobs.is_empty());
     }
@@ -599,54 +547,97 @@ impl Explorer {
             self.focus_error_toast(window, cx);
         }
     }
+}
 
-    /// The toasts up now, or else a notice that is fading out.
-    pub(super) fn render_toast_stack(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_toasts(cx)
-            .or_else(|| self.render_leaving_notice())
-    }
+type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-    /// The faded-out notice, where it was. Drawn only when no other toast is up, so it never
-    /// overlaps one. Its buttons are drawn (inert) so the text wraps, and the buttons sit beside
-    /// or below it, as they did.
-    fn render_leaving_notice(&self) -> Option<AnyElement> {
-        let ghost = self.notice.toast.closing.as_ref()?;
-        let (text, undo) = &ghost.value;
-        let noop = || -> Listener { Box::new(|_, _, _| {}) };
-        let mut actions: Vec<(std::borrow::Cow<'static, str>, Listener)> = Vec::new();
-        if *undo {
-            actions.push((t!("toast.undo"), noop()));
-        }
-        actions.push((t!("toast.close"), noop()));
-        let toast = toast_body(
-            "toast-notice",
-            Icon::ArrowRight,
-            text.clone(),
-            Tone::Normal,
-            Progress::None,
-            actions,
-            None,
-        );
-        Some(
-            div()
-                .absolute()
-                .right(theme::s_16())
-                .bottom(theme::s_16())
-                .w(crate::theme::scaled_px(360.))
-                .flex()
-                .flex_col()
-                .child(crate::motion::leave(
-                    div().child(toast),
-                    ghost.id("toast-leave"),
-                    0.,
-                    crate::motion::NUDGE,
-                ))
-                .into_any_element(),
+struct ToastFace {
+    id: &'static str,
+    icon: Icon,
+    text: String,
+    tone: Tone,
+    progress: Progress,
+    labels: Vec<std::borrow::Cow<'static, str>>,
+}
+
+impl ToastFace {
+    fn leaving(&self, id: gpui::ElementId) -> AnyElement {
+        let actions = self
+            .labels
+            .iter()
+            .cloned()
+            .map(|label| {
+                let noop: Listener = Box::new(|_, _, _| {});
+                (label, noop)
+            })
+            .collect();
+        crate::motion::notification_leave(
+            toast_body(
+                self.id,
+                self.icon,
+                self.text.clone(),
+                self.tone,
+                self.progress,
+                actions,
+                None,
+            ),
+            id,
         )
     }
 }
 
-type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+struct ToastCard {
+    element: AnyElement,
+    face: Option<ToastFace>,
+}
+
+#[derive(Default)]
+struct ToastStack {
+    elements: Vec<AnyElement>,
+    faces: Vec<(usize, ToastFace)>,
+}
+
+impl ToastStack {
+    fn push(&mut self, card: ToastCard) {
+        if let Some(face) = card.face {
+            self.faces.push((self.elements.len(), face));
+        }
+        self.elements.push(card.element);
+    }
+
+    fn finish(mut self, explorer: &mut Explorer, cx: &mut Context<Explorer>) -> Option<AnyElement> {
+        let last = std::mem::take(&mut explorer.notice.toast.shown);
+        let has = |face: &ToastFace| self.faces.iter().any(|(_, live)| live.id == face.id);
+        let gone: Vec<_> = last.into_iter().filter(|(_, face)| !has(face)).collect();
+        if !gone.is_empty() {
+            crate::motion::Leaving::start(
+                explorer,
+                gone,
+                |view| &mut view.notice.toast.closing,
+                cx,
+            );
+        }
+        if let Some(ghost) = &mut explorer.notice.toast.closing {
+            ghost.value.retain(|(_, face)| !has(face));
+            for (ix, face) in &ghost.value {
+                self.elements.insert(
+                    (*ix).min(self.elements.len()),
+                    face.leaving(ghost.id(face.id)),
+                );
+            }
+        }
+        explorer.notice.toast.shown = self.faces;
+        (!self.elements.is_empty()).then(|| {
+            crate::motion::corner_card(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_8())
+                    .children(self.elements),
+            )
+        })
+    }
+}
 
 /// Toast progress bar
 #[derive(Clone, Copy)]
@@ -679,6 +670,7 @@ pub(crate) fn error_toast_keyed(
         vec![(t!("toast.close"), Box::new(on_close) as Listener)],
         Some(&keys),
     )
+    .element
 }
 
 /// An operation's card asking to run items as administrator (#586): what was its progress toast,
@@ -721,9 +713,7 @@ fn admin_card(id: u64, ask: &AdminAsk, cx: &mut Context<Explorer>) -> AnyElement
         .a11y_live(gpui::Role::Status, format!("{sentence} {status}"))
         .px(theme::s_16())
         .py(theme::s_12())
-        .rounded(theme::r_12())
-        .bg(theme::overlay())
-        .shadow(theme::elev_float())
+        .map(|el| theme::notification_surface(el, theme::overlay()))
         .flex()
         .gap(theme::s_8())
         .child(div().pt(theme::s_2()).child(uac_shield(theme::icon())))
@@ -775,11 +765,9 @@ fn admin_card(id: u64, ask: &AdminAsk, cx: &mut Context<Explorer>) -> AnyElement
                         .children(answers),
                 ),
         );
-    crate::motion::appear(
-        div().child(body),
+    crate::motion::notification_enter(
+        body,
         gpui::ElementId::Name(format!("{ID}-{id}-appear").into()),
-        0.,
-        crate::motion::NUDGE,
     )
 }
 
@@ -833,6 +821,7 @@ pub(crate) fn plugin_notification_toast(
         Progress::None,
         vec![(t!("toast.close"), Box::new(on_close))],
     )
+    .element
 }
 
 /// A toast that rises in when it first shows up.
@@ -859,6 +848,7 @@ pub(crate) fn comparison_toast(
         progress,
         actions,
     )
+    .element
 }
 
 fn toast(
@@ -868,7 +858,7 @@ fn toast(
     tone: Tone,
     progress: Progress,
     actions: Vec<(std::borrow::Cow<'static, str>, Listener)>,
-) -> AnyElement {
+) -> ToastCard {
     toast_keyed(id, icon, text, tone, progress, actions, None)
 }
 
@@ -881,13 +871,20 @@ fn toast_keyed(
     progress: Progress,
     actions: Vec<(std::borrow::Cow<'static, str>, Listener)>,
     keys: Option<&ToastKeys>,
-) -> AnyElement {
-    crate::motion::appear(
-        div().child(toast_body(id, icon, text, tone, progress, actions, keys)),
+) -> ToastCard {
+    let face = crate::motion::enabled().then(|| ToastFace {
+        id,
+        icon,
+        text: text.clone(),
+        tone,
+        progress,
+        labels: actions.iter().map(|(label, _)| label.clone()).collect(),
+    });
+    let element = crate::motion::notification_enter(
+        toast_body(id, icon, text, tone, progress, actions, keys),
         gpui::ElementId::Name(format!("{id}-appear").into()),
-        0.,
-        crate::motion::NUDGE,
-    )
+    );
+    ToastCard { element, face }
 }
 
 /// Every item an error summarized, name and reason each, scrolling when there are many (#575).
@@ -902,9 +899,7 @@ fn failure_list_card(lines: &std::sync::Arc<[String]>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(theme::s_4())
-        .rounded(theme::r_12())
-        .bg(theme::overlay())
-        .shadow(theme::elev_float())
+        .map(|el| theme::notification_surface(el, theme::overlay()))
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
         .children(lines.iter().map(|line| div().child(line.clone())))
@@ -953,13 +948,14 @@ fn toast_body(
         .gap(theme::s_8())
         .px(theme::s_16())
         .py(theme::s_12())
-        .rounded(theme::r_12())
-        .bg(if danger {
-            theme::danger_surface()
-        } else {
-            theme::overlay()
+        .map(|el| {
+            let fill = if danger {
+                theme::danger_surface()
+            } else {
+                theme::overlay()
+            };
+            theme::notification_surface(el, fill)
         })
-        .shadow(theme::elev_float())
         .child(toast_row(
             id,
             glyph.size(theme::icon()).flex_none(),
@@ -1118,23 +1114,31 @@ impl Notice {
     }
 }
 
-/// The notice toast's own state: the timer that closes it, what was drawn last frame and the
-/// toast fading out. Only this module changes it; tests read the fading toast.
+/// Notice timeout and the rendered cards that may still need to fade out.
 pub(crate) struct NoticeToast {
     /// The notice counting down to close, and its timer.
     timer: Option<(String, gpui::Task<()>)>,
-    /// The toast drawn last frame (text, offers Undo), to notice it going away.
-    shown: Option<(String, bool)>,
-    /// A toast that just went away, fading out.
-    pub(crate) closing: Option<crate::motion::Leaving<(String, bool)>>,
+    /// Cards drawn last frame, and those retaining their layout while fading out.
+    shown: Vec<(usize, ToastFace)>,
+    closing: Option<crate::motion::Leaving<Vec<(usize, ToastFace)>>>,
 }
 
 impl NoticeToast {
     pub(super) const fn new() -> Self {
         Self {
             timer: None,
-            shown: None,
+            shown: Vec::new(),
             closing: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn closing_notice(&self) -> Option<String> {
+        self.closing
+            .as_ref()?
+            .value
+            .iter()
+            .find(|(_, face)| face.id == "toast-notice")
+            .map(|(_, face)| face.text.clone())
     }
 }
