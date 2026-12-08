@@ -7,7 +7,7 @@
 <sub>本项目受到 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 与 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> 的启发。</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="最新版本"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="最新版本"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 与 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## 安装与便携模式
 
-前往 [Releases](https://github.com/Nyapurasu/Iris/releases) 下载（便携版与安装版功能完全一致；标准模式配置保存在 `%APPDATA%\Iris`，缓存、索引与插件保存在 `%LOCALAPPDATA%\Iris`）：
+前往 [Releases](https://github.com/Nyapurasu/Iris/releases/latest) 下载（便携版与安装版功能完全一致；标准模式配置保存在 `%APPDATA%\Iris`，缓存、索引与插件保存在 `%LOCALAPPDATA%\Iris`）：
 
 - **便携单文件版** `iris-<版本>.exe`（ARM64 请选 `iris-<版本>-arm64.exe`）：无需安装，随处可运行。在 `iris.exe` 同级目录放置空的 `portable.txt` 即可启用严格便携模式，所有数据保存在同目录 `data\` 文件夹中。
 - **安装版** `iris-<版本>-setup.exe`（ARM64 为 `iris-<版本>-arm64-setup.exe`）：默认安装至当前用户（无需管理员权限），也支持安装到所有用户的 `Program Files` 并注册开始菜单与系统卸载入口。

@@ -7,7 +7,7 @@
 <sub>靈感來自 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 與 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>。</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="最新版本"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="最新版本"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 與 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## 安裝與可攜模式
 
-請至 [Releases](https://github.com/Nyapurasu/Iris/releases) 下載。可攜版與安裝版具備完全相同的功能，並預設將設定儲存於 `%APPDATA%\Iris`（快取、索引與外掛則儲存於 `%LOCALAPPDATA%\Iris`）：
+請至 [Releases](https://github.com/Nyapurasu/Iris/releases/latest) 下載。可攜版與安裝版具備完全相同的功能，並預設將設定儲存於 `%APPDATA%\Iris`（快取、索引與外掛則儲存於 `%LOCALAPPDATA%\Iris`）：
 
 - **可攜單一執行檔** `iris-<version>.exe`（ARM64 請選用 `iris-<version>-arm64.exe`）：免安裝即可隨處執行。在 `iris.exe` 同層目錄放置一個空的 `portable.txt`，即可將所有設定、索引與外掛儲存於相鄰的 `data\` 資料夾中。
 - **安裝程式** `iris-<version>-setup.exe`（ARM64 為 `iris-<version>-arm64-setup.exe`）：預設為目前使用者安裝（無須 UAC 權限），亦可選擇為所有使用者安裝至 `Program Files`，並整合至「開始」功能表與 Windows「設定 › 應用程式」。

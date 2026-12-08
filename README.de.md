@@ -7,7 +7,7 @@ Entwickelt in Rust &amp; GPUI – bietet neben der Dateiverwaltung zahlreiche ef
 <sub>Inspiriert von <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> und <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="Aktuelle Version"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="Aktuelle Version"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 und 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## Installation & Portabler Modus
 
-Laden Sie Iris unter [Releases](https://github.com/Nyapurasu/Iris/releases) herunter. Portable Builds und Installationsbuilds teilen exakt dieselben Funktionen und speichern die Konfiguration in `%APPDATA%\Iris` (Caches/Indizes/Plugins in `%LOCALAPPDATA%\Iris`):
+Laden Sie Iris unter [Releases](https://github.com/Nyapurasu/Iris/releases/latest) herunter. Portable Builds und Installationsbuilds teilen exakt dieselben Funktionen und speichern die Konfiguration in `%APPDATA%\Iris` (Caches/Indizes/Plugins in `%LOCALAPPDATA%\Iris`):
 
 - **Portable Einzeldatei** `iris-<version>.exe` (`iris-<version>-arm64.exe` für ARM64): überall ohne Installation ausführbar. Legen Sie eine leere `portable.txt` neben `iris.exe` ab, um alle Einstellungen, Indizes und Plugins in einem benachbarten `data\`-Ordner zu speichern.
 - **Installationsprogramm** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` für ARM64): standardmäßig Installation pro Benutzer (keine UAC-Abfrage erforderlich) oder für alle Benutzer in `Program Files` mit Integration in Startmenü und Windows-Einstellungen › Apps.

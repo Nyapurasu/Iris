@@ -7,7 +7,7 @@ Rust と GPUI で構築され、ファイル管理にとどまらず日々の作
 <sub><a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a>、<a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> に着想を得て開発されました。</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="最新リリース"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="最新リリース"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 および 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## インストールとポータブルモード
 
-[Releases](https://github.com/Nyapurasu/Iris/releases) からダウンロードできます。ポータブル版とインストーラー版の機能は完全に同一で、設定は `%APPDATA%\Iris` に、キャッシュ・インデックス・プラグインは `%LOCALAPPDATA%\Iris` に保存されます。
+[Releases](https://github.com/Nyapurasu/Iris/releases/latest) からダウンロードできます。ポータブル版とインストーラー版の機能は完全に同一で、設定は `%APPDATA%\Iris` に、キャッシュ・インデックス・プラグインは `%LOCALAPPDATA%\Iris` に保存されます。
 
 - **ポータブル単一実行ファイル** `iris-<version>.exe`（ARM64 版は `iris-<version>-arm64.exe`）：インストール不要でどこでも実行できます。`iris.exe` と同じフォルダーに空の `portable.txt` を配置すると、すべての設定・インデックス・プラグインが隣接する `data\` フォルダーに保存されます。
 - **インストーラー** `iris-<version>-setup.exe`（ARM64 版は `iris-<version>-arm64-setup.exe`）：既定ではユーザー単位のインストール（UAC 不要）を行い、全ユーザー向けに `Program Files` へインストールしてスタートメニューや Windows の「設定 › アプリ」と統合することもできます。

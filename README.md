@@ -7,7 +7,7 @@ Built with Rust &amp; GPUI, offering a rich set of productivity tools beyond fil
 <sub>Inspired by <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a>, and <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="Latest release"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="Latest release"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 and 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## Install & Portable Mode
 
-Download from [Releases](https://github.com/Nyapurasu/Iris/releases). Portable and installer builds share the exact same features and store configuration in `%APPDATA%\Iris` (caches/indexes/plugins in `%LOCALAPPDATA%\Iris`):
+Download from [Releases](https://github.com/Nyapurasu/Iris/releases/latest). Portable and installer builds share the exact same features and store configuration in `%APPDATA%\Iris` (caches/indexes/plugins in `%LOCALAPPDATA%\Iris`):
 
 - **Portable single executable** `iris-<version>.exe` (`iris-<version>-arm64.exe` for ARM64): run anywhere without installation. Place an empty `portable.txt` beside `iris.exe` to store all settings, indexes, and plugins in an adjacent `data\` folder.
 - **Installer** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` for ARM64): per-user install by default (no UAC needed), or all-users into `Program Files` with Start Menu and Windows Settings › Apps integration.

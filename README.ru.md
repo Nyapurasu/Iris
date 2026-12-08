@@ -7,7 +7,7 @@
 <sub>Вдохновлён проектами <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> и <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="Последний релиз"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="Последний релиз"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 и 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## Установка и портативный режим
 
-Скачайте сборку со страницы [Releases](https://github.com/Nyapurasu/Iris/releases). Портативная и устанавливаемая сборки обладают абсолютно одинаковыми возможностями и хранят конфигурацию в `%APPDATA%\Iris` (кэш, индексы и плагины — в `%LOCALAPPDATA%\Iris`):
+Скачайте сборку со страницы [Releases](https://github.com/Nyapurasu/Iris/releases/latest). Портативная и устанавливаемая сборки обладают абсолютно одинаковыми возможностями и хранят конфигурацию в `%APPDATA%\Iris` (кэш, индексы и плагины — в `%LOCALAPPDATA%\Iris`):
 
 - **Портативный единый исполняемый файл** `iris-<version>.exe` (`iris-<version>-arm64.exe` для ARM64): запускается где угодно без установки. Поместите пустой файл `portable.txt` рядом с `iris.exe`, чтобы хранить все настройки, индексы и плагины в соседней папке `data\`.
 - **Установщик** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` для ARM64): по умолчанию устанавливается для текущего пользователя (UAC не требуется) или для всех пользователей в `Program Files` с интеграцией в меню «Пуск» и «Параметры Windows › Приложения».

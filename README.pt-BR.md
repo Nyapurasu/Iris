@@ -7,7 +7,7 @@ Construído em Rust e GPUI, reúne diversos recursos de produtividade além do g
 <sub>Inspirado por <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> e <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="Último lançamento"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="Último lançamento"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 e 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## Instalação e modo portátil
 
-Baixe em [Releases](https://github.com/Nyapurasu/Iris/releases). As compilações portátil e instalável compartilham exatamente os mesmos recursos e armazenam as configurações em `%APPDATA%\Iris` (caches/índices/plugins em `%LOCALAPPDATA%\Iris`):
+Baixe em [Releases](https://github.com/Nyapurasu/Iris/releases/latest). As compilações portátil e instalável compartilham exatamente os mesmos recursos e armazenam as configurações em `%APPDATA%\Iris` (caches/índices/plugins em `%LOCALAPPDATA%\Iris`):
 
 - **Executável único portátil** `iris-<version>.exe` (`iris-<version>-arm64.exe` para ARM64): execute em qualquer lugar sem instalação. Coloque um arquivo vazio `portable.txt` ao lado de `iris.exe` para armazenar todas as configurações, índices e plugins em uma pasta adjacente `data\`.
 - **Instalador** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` para ARM64): instalação por usuário por padrão (sem exigir UAC) ou para todos os usuários em `Program Files` com integração ao Menu Iniciar e Configurações do Windows › Aplicativos.

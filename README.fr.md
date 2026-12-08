@@ -7,7 +7,7 @@ Développé en Rust &amp; GPUI, il propose bien au-delà de la gestion de fichie
 <sub>Inspiré par <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> et <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src=".github/assets/download.svg" alt="Dernière version"></a>
+  <a href="https://github.com/Nyapurasu/Iris/releases/latest"><img src="https://img.shields.io/github/v/release/Nyapurasu/Iris?label=download" alt="Dernière version"></a>
   <a href="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml"><img src="https://github.com/Nyapurasu/Iris/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 et 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 ## Installation et mode portable
 
-Téléchargez depuis [Releases](https://github.com/Nyapurasu/Iris/releases). Les versions portable et installable partagent exactement les mêmes fonctionnalités et stockent la configuration dans `%APPDATA%\Iris` (caches/index/plugins dans `%LOCALAPPDATA%\Iris`) :
+Téléchargez depuis [Releases](https://github.com/Nyapurasu/Iris/releases/latest). Les versions portable et installable partagent exactement les mêmes fonctionnalités et stockent la configuration dans `%APPDATA%\Iris` (caches/index/plugins dans `%LOCALAPPDATA%\Iris`) :
 
 - **Exécutable unique portable** `iris-<version>.exe` (`iris-<version>-arm64.exe` pour ARM64) : s'exécute n'importe où sans installation. Placez un fichier vide `portable.txt` à côté de `iris.exe` pour stocker tous les paramètres, index et plugins dans un dossier `data\` adjacent.
 - **Installateur** `iris-<version>-setup.exe` (`iris-<version>-arm64-setup.exe` pour ARM64) : installation par utilisateur par défaut (sans UAC requis), ou pour tous les utilisateurs dans `Program Files` avec intégration au menu Démarrer et à Paramètres Windows › Applications.
