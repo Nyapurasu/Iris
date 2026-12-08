@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::SeekFrom;
+use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -48,7 +49,6 @@ fn error(message: impl ToString) -> ArchiveError {
 }
 
 fn module() -> Result<Arc<Module>, ArchiveError> {
-    use std::os::windows::ffi::OsStrExt as _;
     let mut cache = MODULE.lock();
     let path = Component::ArchiveTools.payload().map_err(error)?;
     let Some(path) = path else {
@@ -58,10 +58,20 @@ fn module() -> Result<Arc<Module>, ArchiveError> {
     if let Some(module) = cache.as_ref().filter(|module| module.path == path) {
         return Ok(Arc::clone(module));
     }
-    let (path, lease) = Component::ArchiveTools
-        .ready()
-        .map_err(error)?
-        .ok_or(ArchiveError::Unavailable)?;
+    let module = load_verified(false)?;
+    *cache = Some(Arc::clone(&module));
+    drop(cache);
+    Ok(module)
+}
+fn load_verified(maintenance: bool) -> Result<Arc<Module>, ArchiveError> {
+    let component = Component::ArchiveTools;
+    let (path, lease) = (if maintenance {
+        component.maintenance_payload()
+    } else {
+        component.ready()
+    })
+    .map_err(error)?
+    .ok_or(ArchiveError::Unavailable)?;
     let absolute = std::path::absolute(&path).map_err(error)?;
     let wide: Vec<u16> = absolute.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: wide owns the terminated absolute path. The verified DLL is pinned by the lease,
@@ -84,8 +94,6 @@ fn module() -> Result<Arc<Module>, ArchiveError> {
         invoke,
         _lease: lease,
     });
-    *cache = Some(Arc::clone(&module));
-    drop(cache);
     Ok(module)
 }
 
@@ -184,12 +192,12 @@ unsafe extern "C" fn seek(
         2 => SeekFrom::End(offset),
         _ => return false,
     };
-    let new_position = host
+    let position_after_seek = host
         .stream
         .lock()
         .as_mut()
         .and_then(|stream| stream.seek(offset).ok());
-    if let Some(value) = new_position {
+    if let Some(value) = position_after_seek {
         // SAFETY: The peer supplies a writable position out parameter.
         unsafe { position.write(value) };
         true
@@ -203,7 +211,46 @@ fn invoke(
     callbacks: Callbacks<'_>,
     cancel: &AtomicBool,
 ) -> Result<Reply, ArchiveError> {
-    let module = module()?;
+    let _use = super::use_cache()?;
+    let _work = crate::uninstall::busy::Work::Transfer.hold();
+    invoke_with(&module()?, operation, callbacks, cancel)
+}
+
+pub(crate) struct Editor(Arc<Module>);
+
+impl Editor {
+    pub(super) fn maintenance() -> Result<Self, ArchiveError> {
+        load_verified(true).map(Self)
+    }
+    pub(super) fn acquire() -> Result<Self, ArchiveError> {
+        module().map(Self)
+    }
+    pub(crate) fn call(
+        &self,
+        request: wire::EditRequest,
+        cancel: &AtomicBool,
+        decode: &Decode<'_>,
+    ) -> Result<wire::EditReply, ArchiveError> {
+        match invoke_with(
+            &self.0,
+            Operation::Editor(request),
+            Callbacks {
+                decode: Some(decode),
+                ..Default::default()
+            },
+            cancel,
+        )? {
+            Reply::Editor(result) => Ok(result),
+            _ => Err(invalid_reply()),
+        }
+    }
+}
+fn invoke_with(
+    module: &Arc<Module>,
+    operation: Operation,
+    callbacks: Callbacks<'_>,
+    cancel: &AtomicBool,
+) -> Result<Reply, ArchiveError> {
     let request = serde_json::to_vec(&operation).map_err(error)?;
     let locale = rust_i18n::locale();
     let host = Host {
@@ -375,33 +422,6 @@ pub(crate) fn delete_members(
 ) -> Result<(), ArchiveError> {
     match invoke(
         Operation::Delete(path_to_wire(source), roots, expected.0, expected.1),
-        Callbacks {
-            decode: Some(decode),
-            ..Default::default()
-        },
-        cancel,
-    )? {
-        Reply::Updated => Ok(()),
-        _ => Err(invalid_reply()),
-    }
-}
-
-pub(crate) fn replace_member(
-    path: &Path,
-    edited: &Path,
-    member: &str,
-    expected: (u64, std::time::SystemTime),
-    cancel: &AtomicBool,
-    decode: &(dyn Fn(&[u8]) -> String + Sync),
-) -> Result<(), ArchiveError> {
-    match invoke(
-        Operation::Replace(
-            path_to_wire(path),
-            path_to_wire(edited),
-            member.to_owned(),
-            expected.0,
-            expected.1,
-        ),
         Callbacks {
             decode: Some(decode),
             ..Default::default()

@@ -1,11 +1,25 @@
 //! Official archive component. Iris owns all UI and controls when to load this DLL.
 
+#![cfg_attr(
+    test,
+    expect(
+        clippy::unwrap_used,
+        clippy::panic,
+        reason = "a failing test should stop right there"
+    )
+)]
+
+mod edit_session;
+mod edits;
+pub mod engine;
+pub use edits::editor_operation;
+
 use std::ffi::c_void;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::time::UNIX_EPOCH;
 
 use iris_core::archive::wire::{self, Host, Operation, Reply};
-use iris_core::archive::{self, ArchiveError, CompressOptions, ExtractOptions, ExtractProgress};
+use iris_core::archive::{ArchiveError, CompressOptions, ExtractOptions, ExtractProgress};
 
 /// Invokes one archive operation. This interface is private to Iris.
 ///
@@ -91,7 +105,8 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
     // SAFETY: The caller provides a shared cancellation flag live for the operation.
     let cancel = unsafe { &*host.cancel };
     match operation {
-        Operation::List(kind, Some(path), max, password) => archive::list_path_with_password(
+        Operation::Editor(request) => editor_operation(request, cancel, &decode).map(Reply::Editor),
+        Operation::List(kind, Some(path), max, password) => engine::list_path_with_password(
             kind,
             &wire::path_from_wire(&path),
             max,
@@ -100,7 +115,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
         )
         .map(Reply::Listing),
         Operation::List(kind, None, max, _) => {
-            archive::list(kind, Stream(host), max, &decode).map(Reply::Listing)
+            engine::list(kind, Stream(host), max, &decode).map(Reply::Listing)
         }
         Operation::Extract {
             kind,
@@ -109,7 +124,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
             password,
             workers,
             member,
-        } => archive::extract(
+        } => engine::extract(
             &wire::path_from_wire(&source),
             &wire::path_from_wire(&destination),
             kind,
@@ -125,7 +140,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
             },
         )
         .map(Reply::Extracted),
-        Operation::Move(kind, source, roots, dest) => archive::move_members(
+        Operation::Move(kind, source, roots, dest) => engine::move_members(
             &wire::path_from_wire(&source),
             kind,
             &roots,
@@ -134,7 +149,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
             &decode,
         )
         .map(|()| Reply::Updated),
-        Operation::Delete(path, roots, len, modified) => archive::delete_members(
+        Operation::Delete(path, roots, len, modified) => engine::delete_members(
             &wire::path_from_wire(&path),
             &roots,
             (len, modified),
@@ -142,7 +157,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
             &decode,
         )
         .map(|()| Reply::Updated),
-        Operation::Replace(archive_path, edit, member, size, modified) => archive::replace_member(
+        Operation::Replace(archive_path, edit, member, size, modified) => engine::replace_member(
             &wire::path_from_wire(&archive_path),
             &wire::path_from_wire(&edit),
             &member,
@@ -151,7 +166,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
             &decode,
         )
         .map(|()| Reply::Updated),
-        Operation::Test(kind, source, scratch, password) => archive::extract(
+        Operation::Test(kind, source, scratch, password) => engine::extract(
             &wire::path_from_wire(&source),
             &wire::path_from_wire(&scratch),
             kind,
@@ -167,7 +182,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
             },
         )
         .map(Reply::Extracted),
-        Operation::Select(kind, source, destination, password, roots) => archive::extract(
+        Operation::Select(kind, source, destination, password, roots) => engine::extract(
             &wire::path_from_wire(&source),
             &wire::path_from_wire(&destination),
             kind,
@@ -185,7 +200,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
         .map(Reply::Extracted),
         Operation::Add(paths, dest, folder) => {
             let time_cb = host.local_time;
-            archive::add_files(
+            engine::add_files(
                 &paths
                     .iter()
                     .map(|p| wire::path_from_wire(p))
@@ -219,7 +234,7 @@ fn run(host: &Host, operation: Operation) -> Result<Reply, ArchiveError> {
                 // SAFETY: The live host callback writes into the local output array.
                 unsafe { time_cb(context as *mut c_void, seconds, &raw mut parts) }.then_some(parts)
             };
-            archive::compress(
+            engine::compress(
                 &paths
                     .iter()
                     .map(|p| wire::path_from_wire(p))
@@ -352,7 +367,9 @@ mod tests {
             workers: 1,
             member: Some("第二.txt".into()),
         });
-        assert!(matches!(reply, Reply::Extracted(summary) if summary.files == 1));
+        assert!(
+            matches!(reply, Reply::Extracted(summary) if summary.files == 1 && summary.member_digest == Some(<sha2::Sha256 as sha2::Digest>::digest(b"second").into()))
+        );
         assert_eq!(std::fs::read(output.join("第二.txt")).unwrap(), b"second");
         assert!(!output.join("first.txt").exists());
 

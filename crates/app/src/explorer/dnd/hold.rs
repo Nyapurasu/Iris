@@ -41,7 +41,10 @@ pub(crate) fn in_temp_folder<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -
 
 /// `%TEMP%\Iris drops`.
 fn drops_root(temp: &Path) -> PathBuf {
-    temp.join("Iris drops")
+    crate::paths::portable_dir().map_or_else(
+        || temp.join("Iris drops"),
+        |data| data.join("scratch").join("drops"),
+    )
 }
 
 /// A new, empty folder of Iris's own in the temp folder to hold a drop in. Clears the ones

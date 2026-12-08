@@ -15,8 +15,8 @@ fn sandbox_with_secret(tag: &str) -> (PathBuf, tempfile::TempDir) {
         .tempdir()
         .unwrap();
     let sandbox = guard.path().to_path_buf();
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\core\src\archive\tests\fixtures\aes.zip");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(r"..\archive-component\src\engine\tests\fixtures\aes.zip");
     std::fs::copy(fixture, sandbox.join("secret.zip")).unwrap();
     (sandbox, guard)
 }
@@ -672,7 +672,7 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
         assert!(Instant::now() < deadline);
         tick(cx);
     }
-    for (index, modified) in [false, true].into_iter().enumerate() {
+    for (index, modified) in [false, true, false].into_iter().enumerate() {
         double_click_archive_row(cx);
         let path = loop {
             let opened_path = shell.opened.lock().get(index).cloned();
@@ -691,6 +691,16 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
             tick(cx);
         }
         assert!(path.is_file(), "copy survives while the document is open");
+        if index == 2 {
+            ws.update_in(cx, |ws, window, cx| {
+                ws.open_tab(sandbox.clone(), 1, true, window, cx);
+                ws.close_tab(0, window, cx);
+            });
+            assert!(
+                path.exists(),
+                "closing Iris’s archive tab leaves the open document alone"
+            );
+        }
         std::fs::remove_file(marker).unwrap();
         if modified {
             loop {
@@ -703,6 +713,10 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
                 );
                 tick(cx);
             }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(Screen::read(cx).find(&t!("archive.discard_copy")).is_some());
+            assert_eq!(std::fs::read(&path).unwrap(), b"discard these edits");
             screen::click(cx, &t!("archive.discard_copy"));
         }
         while path.exists() {
@@ -850,8 +864,8 @@ fn archive_drop_confirms_before_writing_and_targets_the_folder_row(cx: &mut Test
 fn archive_browser_unlocks_7z_names_before_browsing(cx: &mut TestAppContext) {
     let (sandbox, _guard) = sandbox_with_secret("headers");
     let archive = sandbox.join("locked.7z");
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/archive/tests/fixtures/aes.7z");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../archive-component/src/engine/tests/fixtures/aes.7z");
     std::fs::copy(fixture, &archive).unwrap();
     let (_, opener, cx) = open(cx, &sandbox);
     opener.update(cx, |_, cx| {

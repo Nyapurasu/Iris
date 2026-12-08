@@ -733,6 +733,15 @@ fn register_test_plugin(
     });
 }
 
+/// Namespaces per-launch AppContainer profiles by the owning data directory.
+pub(crate) fn profile_prefix(data: &std::path::Path) -> String {
+    use sha2::{Digest as _, Sha256};
+    let hash = Sha256::digest(iris_core::path::key(data).as_bytes());
+    let mut prefix = [0; 8];
+    prefix.copy_from_slice(&hash[..8]);
+    format!("Iris.Plugin.{:016x}.", u64::from_le_bytes(prefix))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

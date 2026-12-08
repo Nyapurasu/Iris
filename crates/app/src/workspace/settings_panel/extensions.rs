@@ -33,7 +33,7 @@ fn actions(component: Component, state: &Status) -> AnyElement {
         t!(match action {
             Action::Read => "extensions.reading",
             Action::Check => "extensions.checking",
-            Action::Install(_) => "extensions.installing",
+            Action::InstallLatest | Action::Install(_) => "extensions.installing",
             Action::Remove => "extensions.removing",
         })
     } else if let Some(error) = &state.error {
@@ -61,42 +61,6 @@ fn actions(component: Component, state: &Status) -> AnyElement {
     } else {
         t!("extensions.not_installed")
     };
-    let mut controls = div().flex().flex_wrap().justify_end().gap(theme::s_8());
-    if state.busy.is_none() {
-        controls = controls.child(button(
-            component,
-            "component-check",
-            t!("extensions.check"),
-            Action::Check,
-        ));
-        if let Some(release) = state.available.as_ref().filter(|r| {
-            r.compatible(component)
-                && (local.damaged
-                    || local.installed.as_ref().is_none_or(|installed| {
-                        !installed.compatible(component) || installed.version() < r.version()
-                    }))
-        }) {
-            let label = if local.installed.is_some() {
-                t!("extensions.update", size = format_size(release.size()))
-            } else {
-                t!("extensions.install", size = format_size(release.size()))
-            };
-            controls = controls.child(button(
-                component,
-                "component-install",
-                label,
-                Action::Install(release.clone()),
-            ));
-        }
-        if local.installed.is_some() || local.damaged || local.partial_download {
-            let label = if local.installed.is_some() || local.damaged {
-                t!("extensions.remove")
-            } else {
-                t!("extensions.discard_download")
-            };
-            controls = controls.child(button(component, "component-remove", label, Action::Remove));
-        }
-    }
     div()
         .flex()
         .flex_col()
@@ -122,8 +86,62 @@ fn actions(component: Component, state: &Status) -> AnyElement {
                     .child(t!("extensions.cleanup_pending").into_owned()),
             )
         })
-        .child(controls)
+        .when_some(state.recovered.as_ref(), |d, path| {
+            d.child(
+                div().text_size(theme::fs_12()).child(
+                    t!("extensions.recovered", path = path.display().to_string()).into_owned(),
+                ),
+            )
+        })
+        .child(buttons(component, state))
         .into_any_element()
+}
+
+fn buttons(component: Component, state: &Status) -> gpui::Div {
+    let local = &state.local;
+    let mut controls = div().flex().flex_wrap().justify_end().gap(theme::s_8());
+    if state.busy.is_none() {
+        if local.installed.is_none() && !local.damaged {
+            if !local.cleanup_pending {
+                controls = controls.child(button(
+                    component,
+                    "component-install",
+                    t!("extensions.install"),
+                    Action::InstallLatest,
+                ));
+            }
+        } else {
+            controls = controls.child(button(
+                component,
+                "component-check",
+                t!("extensions.check"),
+                Action::Check,
+            ));
+            if let Some(release) = state.available.as_ref().filter(|r| {
+                r.compatible(component)
+                    && (local.damaged
+                        || local.installed.as_ref().is_some_and(|installed| {
+                            !installed.compatible(component) || installed.version() < r.version()
+                        }))
+            }) {
+                controls = controls.child(button(
+                    component,
+                    "component-update",
+                    t!("extensions.update", size = format_size(release.size())),
+                    Action::Install(release.clone()),
+                ));
+            }
+        }
+        if local.installed.is_some() || local.damaged || local.partial_download {
+            let label = if local.installed.is_some() || local.damaged {
+                t!("extensions.remove")
+            } else {
+                t!("extensions.discard_download")
+            };
+            controls = controls.child(button(component, "component-remove", label, Action::Remove));
+        }
+    }
+    controls
 }
 
 fn button(

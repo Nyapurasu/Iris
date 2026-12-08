@@ -107,6 +107,13 @@ Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 en.SelectTasksLabel2=Select the additional tasks you would like Setup to perform while installing [name], then click Install.
 
 [CustomMessages]
+en.CleanupFailed=Iris cleanup could not finish. The program has been kept so you can retry.
+#if ZhTw
+zhtw.CleanupFailed=Iris 未能完成清理，已保留程式，可重試
+#endif
+#if ZhCn
+zhcn.CleanupFailed=Iris 未能完成清理，已保留程序，可重试
+#endif
 en.KeepSettings=Keep your Iris settings, pinned folders and workspaces for next time?
 #if ZhTw
 zhtw.KeepSettings=要保留 Iris 的設定、釘選的資料夾和工作區，下次安裝時繼續使用嗎？
@@ -151,8 +158,15 @@ var
   KeepSettings: Boolean;
 
 function HasParam(Name: String): Boolean;
+var
+  I: Integer;
 begin
-  Result := Pos(Uppercase(Name), Uppercase(GetCmdTail)) > 0;
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then begin
+      Result := True;
+      Exit;
+    end;
 end;
 
 { Iris's updater passes /LAUNCH so the new version starts when the silent update is done. }
@@ -190,7 +204,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Params: String;
-  Code, I: Integer;
+  Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -199,21 +213,22 @@ begin
     else if HasParam('/REMOVESETTINGS') then
       KeepSettings := False
     else if UninstallSilent then
-      KeepSettings := True
+      KeepSettings := False
     else
       KeepSettings := MsgBox(CustomMessage('KeepSettings'), mbConfirmation, MB_YESNO) = IDYES;
     Params := '--uninstall --quiet';
+    if (not UninstallSilent) or HasParam('/FROMIRIS') then Params := Params + ' --report-failure';
+    if HasParam('/KEEPOPENEDITS') then Params := Params + ' --keep-open-edits';
+    if HasParam('/FORCEINUSE') then Params := Params + ' --force-in-use';
+    if HasParam('/DISCARDEDITS') then Params := Params + ' --discard-edits';
     if KeepSettings then
       Params := Params + ' --keep-settings';
-    Exec(ExpandConstant('{app}\iris.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
-    { Iris has quit, but Windows may hold its exe a moment longer: wait until it can go. }
-    for I := 1 to 30 do
-    begin
-      if not FileExists(ExpandConstant('{app}\iris.exe')) then
-        Break;
-      if DeleteFile(ExpandConstant('{app}\iris.exe')) then
-        Break;
-      Sleep(500);
-    end;
+    repeat
+      if Exec(ExpandConstant('{app}\iris.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+        if Code = 0 then Break;
+      Log(Format('Iris cleanup failed (%d)', [Code]));
+      if UninstallSilent and not HasParam('/FROMIRIS') then Abort;
+      if MsgBox(CustomMessage('CleanupFailed'), mbError, MB_RETRYCANCEL) <> IDRETRY then Abort;
+    until False;
   end;
 end;

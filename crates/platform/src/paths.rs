@@ -144,10 +144,18 @@ pub(crate) fn bin_usage_dir() -> Option<PathBuf> {
     local_file("bin-usage")
 }
 
+/// Scratch space for this installation mode. Portable copies keep new temporary data beside their executable.
+pub fn scratch_dir() -> PathBuf {
+    portable_dir().map_or_else(
+        || std::env::temp_dir().join(APP_DIR),
+        |data| data.join("scratch"),
+    )
+}
+
 /// `%TEMP%\Iris\remote`: where remote files are downloaded to. Always has a value (the temp
 /// folder falls back to the Windows folder).
 pub fn remote_cache_dir() -> PathBuf {
-    std::env::temp_dir().join(APP_DIR).join("remote")
+    scratch_dir().join("remote")
 }
 
 #[cfg(test)]

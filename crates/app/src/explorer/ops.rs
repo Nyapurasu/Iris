@@ -678,6 +678,24 @@ impl JobEnv {
         progress: &Arc<OpProgress>,
         transfer: impl FnOnce(&SettledOp) -> (Result<OpOutcome, ShellError>, Option<Undo>),
     ) -> JobOutcome {
+        let _work = crate::uninstall::busy::Work::Files.hold();
+        let staged = match op {
+            FileOp::Copy { sources, .. } | FileOp::Move { sources, .. } => {
+                let root = crate::paths::scratch_dir().join("archive-open");
+                sources.iter().any(|p| p.starts_with(&root))
+            }
+            _ => false,
+        };
+        let _reader = if staged {
+            crate::uninstall::busy::track_archive_work(progress);
+            match crate::extensions::Component::ArchiveTools.published_reader() {
+                Ok(guard) => guard,
+                Err(e) => return (Err(e.into()), None, false, None, None),
+            }
+        } else {
+            None
+        };
+        let _transfer = staged.then(|| crate::uninstall::busy::Work::Transfer.hold());
         note_transfer(op, progress);
         if changes_share_list(op) {
             let refused = std::io::Error::other(t!("error.share_list").into_owned());
@@ -686,7 +704,8 @@ impl JobEnv {
         // Servers (SFTP, WebDAV) are Iris's own: the external copy program and verify-after-copy
         // only see local and network-share paths.
         let remote = op_paths(op).iter().any(|p| iris_core::remote::is_remote(p));
-        if let Some(program) = &self.external_copy
+        if !staged
+            && let Some(program) = &self.external_copy
             && progress.item_results.get().is_none()
             && !remote
             && program.takes(op)
@@ -1582,6 +1601,17 @@ impl Explorer {
         is_move: bool,
         cx: &mut Context<Self>,
     ) {
+        self.run_transfer_with_lease(sources, dest, is_move, None, cx);
+    }
+
+    pub(crate) fn run_transfer_with_lease(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        is_move: bool,
+        lease: Option<std::fs::File>,
+        cx: &mut Context<Self>,
+    ) {
         let touched = Some(dest.clone());
         let names: Vec<Arc<str>> = sources
             .iter()
@@ -1598,7 +1628,11 @@ impl Explorer {
         let tx = self.events_tx.clone();
         self.running.start();
         let (job, progress) = self.track_op(op.verb(), op.subject(), true, cx);
+        let activity = lease
+            .as_ref()
+            .and_then(|_| crate::uninstall::busy::Work::Transfer.hold());
         spawn_thread("transfer", move || {
+            let _hold = (lease, activity);
             let verb = op.verb();
             let (result, undo, handed_off, landed, lossy) = env.run(&op, &progress);
             let arrive = match (landed, arrive) {

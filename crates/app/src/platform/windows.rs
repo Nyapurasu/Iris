@@ -7,6 +7,8 @@ pub(crate) mod folder_handler;
 pub(crate) mod launch_target;
 pub(crate) mod machine_class;
 pub(crate) mod pipe;
+pub(crate) mod uninstall_cleanup;
+pub(crate) use pipe::quit_for_uninstall;
 #[cfg(feature = "plugins")]
 pub(crate) mod plugin_desktop;
 pub(crate) mod popup_input;

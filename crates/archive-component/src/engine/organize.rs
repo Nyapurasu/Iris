@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{commit_update, is_reparse_point, zip_name};
-use crate::archive::{ArchiveError, ArchiveKind, archive_kind, safe_relative_path};
+use iris_core::archive::{ArchiveError, ArchiveKind, archive_kind, safe_relative_path};
 
 fn normalized(name: &str) -> String {
     name.replace('\\', "/")
@@ -94,6 +94,10 @@ impl Moves {
 }
 
 /// Move selected roots into another folder of the same ZIP or 7z archive.
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks all member moves before staging and committing the archive"
+)]
 pub fn move_members(
     path: &Path,
     kind: ArchiveKind,
@@ -118,7 +122,9 @@ pub fn move_members(
     .map_err(failure)?;
     match kind {
         ArchiveKind::Zip => {
-            let zip_error = |source| ArchiveError::Zip { source };
+            let zip_error = |source: zip::result::ZipError| ArchiveError::Zip {
+                source: Box::new(source),
+            };
             let mut archive = zip::ZipArchive::new(&mut source).map_err(zip_error)?;
             let mut names = Vec::with_capacity(archive.len());
             for i in 0..archive.len() {
@@ -155,7 +161,9 @@ pub fn move_members(
             writer.finish().map_err(zip_error)?;
         }
         ArchiveKind::SevenZip => {
-            let seven_error = |source| ArchiveError::CorruptSevenZip { source };
+            let seven_error = |source: sevenz_rust2::Error| ArchiveError::CorruptSevenZip {
+                source: Box::new(source),
+            };
             let archive =
                 sevenz_rust2::Archive::read(&mut source, &sevenz_rust2::Password::empty())
                     .map_err(seven_error)?;
@@ -351,7 +359,9 @@ fn rewrite_zip(
     cancel: &AtomicBool,
     decode: &dyn Fn(&[u8]) -> String,
 ) -> Result<(), ArchiveError> {
-    let zip_error = |source| ArchiveError::Zip { source };
+    let zip_error = |source: zip::result::ZipError| ArchiveError::Zip {
+        source: Box::new(source),
+    };
     let mut archive = zip::ZipArchive::new(source).map_err(zip_error)?;
     let mut names = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
@@ -402,7 +412,9 @@ fn rewrite_7z(
     mut edit: Rewrite<'_>,
     cancel: &AtomicBool,
 ) -> Result<(), ArchiveError> {
-    let seven_error = |source| ArchiveError::CorruptSevenZip { source };
+    let seven_error = |source: sevenz_rust2::Error| ArchiveError::CorruptSevenZip {
+        source: Box::new(source),
+    };
     let password = sevenz_rust2::Password::empty();
     let archive = sevenz_rust2::Archive::read(source, &password).map_err(seven_error)?;
     if (0..archive.files.len()).any(|index| archive.is_file_encrypted(index)) {

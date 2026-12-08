@@ -51,6 +51,7 @@ extend-exclude = [
   "crates/core/data/pinyin-more.txt",
   "third_party",
   "README.ja.md",
+  "README.ko.md",
   "README.de.md",
   "README.es.md",
   "README.pt-BR.md",

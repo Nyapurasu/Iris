@@ -338,8 +338,7 @@ pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
     };
     // What Iris registered machine-wide for this exe goes too (#451, #629): one approval prompt
     // when there is something; declined, it stays, harmless on its own.
-    machine_class::remove_for_uninstall(&handler.exe);
-    if handler.restore() {
+    if handler.restore() && machine_class::remove_for_uninstall(&handler.exe) {
         Ok(())
     } else {
         Err(RestoreError::Failed)

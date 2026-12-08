@@ -86,10 +86,20 @@ pub fn run(args: Vec<String>, prefix: Option<&'static str>) -> ExitCode {
                 Err(err) => fail(&format!("install failed: {err}")),
             }
         }
-        "uninstall" => match install::uninstall() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => fail(&format!("uninstall failed: {err}")),
-        },
+        "uninstall" => {
+            let user = match args.as_slice() {
+                [_, flag, sid] if flag == "--user" => Some(sid.clone()),
+                [_] => crate::sec::current_user_sid(),
+                _ => None,
+            };
+            let Some(user) = user else {
+                return fail("uninstall needs a user SID");
+            };
+            match install::uninstall(&user) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => fail(&format!("uninstall failed: {err}")),
+            }
+        }
         "console" => {
             env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
                 .init();

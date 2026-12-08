@@ -565,6 +565,7 @@ pub(crate) fn duration_text(d: Duration) -> String {
 
 #[derive(Default)]
 pub(crate) struct OpCenter {
+    activity: Option<std::os::windows::io::OwnedHandle>,
     /// Newest last
     jobs: Vec<Job>,
     next_id: u64,
@@ -584,7 +585,13 @@ impl OpCenter {
         subject: Option<(String, usize)>,
     ) -> (u64, Arc<OpProgress>) {
         let progress = Arc::new(OpProgress::default());
+        if matches!(verb, "op.extract" | "op.compress") {
+            crate::uninstall::busy::track_archive_work(&progress);
+        }
         let center = cx.default_global::<Self>();
+        if center.activity.is_none() {
+            center.activity = crate::uninstall::busy::Work::Files.hold();
+        }
         center.next_id += 1;
         let id = center.next_id;
         center.jobs.push(Job {
@@ -662,6 +669,9 @@ impl OpCenter {
             let failed = matches!(job.state, JobState::Failed(_));
             center.unseen = Some(center.unseen.unwrap_or(false) || failed);
             center.trim();
+            if !center.jobs.iter().any(Job::running) {
+                center.activity.take();
+            }
         });
     }
 
@@ -671,7 +681,12 @@ impl OpCenter {
         if !cx.has_global::<Self>() {
             return;
         }
-        cx.update_global::<Self, _>(|center, _| center.jobs.retain(|job| job.id != id));
+        cx.update_global::<Self, _>(|center, _| {
+            center.jobs.retain(|job| job.id != id);
+            if !center.jobs.iter().any(Job::running) {
+                center.activity.take();
+            }
+        });
     }
 
     /// The finished job can be undone with this undo history id.
@@ -761,6 +776,9 @@ impl OpCenter {
             let progress = Arc::new(OpProgress::default());
             job.progress = Arc::clone(&progress);
             job.state = JobState::Running;
+            if center.activity.is_none() {
+                center.activity = crate::uninstall::busy::Work::Files.hold();
+            }
             job.started = Instant::now();
             job.samples.clear();
             job.was_queued = false;

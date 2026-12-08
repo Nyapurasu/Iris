@@ -78,6 +78,14 @@ impl Profile {
     }
 }
 
+/// Removes a recorded Iris plugin profile during uninstallation.
+pub fn remove_profile(name: &str) -> io::Result<()> {
+    let name = iris_core::wide(name);
+    // SAFETY: name is terminated and remains live throughout the synchronous API call.
+    unsafe { DeleteAppContainerProfile(PCWSTR(name.as_ptr())) }?;
+    Ok(())
+}
+
 impl Drop for Profile {
     fn drop(&mut self) {
         // SAFETY: this is the SID returned by CreateAppContainerProfile.

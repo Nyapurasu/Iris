@@ -4,7 +4,7 @@ mod process;
 mod staged_copy;
 mod transform;
 
-pub use process::{PluginJob, constrain_helper, spawn_plugin};
+pub use process::{PluginJob, constrain_helper, remove_profile, spawn_plugin};
 pub use staged_copy::{file_identity, stage_new_copy};
 pub use transform::{TransformDestination, TransformInput, TransformOutput};
 

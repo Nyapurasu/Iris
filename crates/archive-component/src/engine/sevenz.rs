@@ -39,8 +39,12 @@ fn map_error(source: sevenz_rust2::Error, corrupt: bool, password: bool) -> Arch
         E::MaybeBadPassword(_) if password => ArchiveError::WrongPassword,
         E::PasswordRequired | E::MaybeBadPassword(_) => ArchiveError::Encrypted,
         E::UnsupportedCompressionMethod(method) => ArchiveError::UnsupportedMethod { method },
-        source if corrupt => ArchiveError::CorruptSevenZip { source },
-        source => ArchiveError::NotSevenZip { source },
+        source if corrupt => ArchiveError::CorruptSevenZip {
+            source: Box::new(source),
+        },
+        source => ArchiveError::NotSevenZip {
+            source: Box::new(source),
+        },
     }
 }
 
@@ -141,8 +145,8 @@ pub(super) fn extract(
             (opts.progress)(progress);
         };
         match write_new_file(&target, data, None, &mut on_bytes, opts) {
-            Ok(Written::Done) => {
-                summary.files += 1;
+            Ok(done @ Written::Done(_)) => {
+                done.count(&mut summary);
                 progress.files = summary.files;
             }
             // Stops at the check below.

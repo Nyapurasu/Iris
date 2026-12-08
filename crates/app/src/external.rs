@@ -633,7 +633,8 @@ fn list_bytes(sources: &[PathBuf]) -> Vec<u8> {
 /// Writes the list file in the temp folder, removing Iris's list files from earlier hand-offs.
 fn write_list(sources: &[PathBuf]) -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir();
+    let dir = crate::paths::scratch_dir().join("lists");
+    std::fs::create_dir_all(&dir)?;
     remove_old_lists(&dir);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!(

@@ -895,15 +895,12 @@ impl GlobalSearch {
         cx.notify();
         let (tx, rx) = flume::bounded::<bool>(1);
         crate::explorer::spawn_thread("index-service-setup", move || {
-            let args = if install {
-                let Some(sid) = crate::platform::sys::current_user_sid() else {
-                    let _ = tx.send(false);
-                    return;
-                };
-                format!("--indexd install --user {sid}")
-            } else {
-                "--indexd uninstall".to_string()
+            let Some(sid) = crate::platform::sys::current_user_sid() else {
+                let _ = tx.send(false);
+                return;
             };
+            let action = if install { "install" } else { "uninstall" };
+            let args = format!("--indexd {action} --user {sid}");
             let ok = match crate::platform::sys::run_elevated(&exe, &args) {
                 Ok(0) => true,
                 Ok(code) => {

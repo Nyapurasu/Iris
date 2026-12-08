@@ -96,9 +96,6 @@ pub use iris_formats::{design, epub, exif, highlight, markdown, office, text, te
 
 #[path = "archive.rs"]
 pub mod archive;
-#[cfg(feature = "archive-engine")]
-#[path = "archive/mod.rs"]
-mod archive_engine;
 pub mod collate;
 pub mod compare;
 pub mod content;
@@ -129,6 +126,8 @@ pub mod net;
 pub mod path;
 pub mod pdf_text;
 mod pinyin;
+#[cfg(windows)]
+pub mod session_cache;
 mod transliteration;
 pub use pinyin::{SearchSpelling, first_reading as pinyin_reading, spellings as pinyin_spellings};
 pub use transliteration::Transliteration;

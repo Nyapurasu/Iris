@@ -18,7 +18,7 @@ pub(crate) use store::{Error, Release};
 use store::{Snapshot, Store};
 
 // Publish the manifest, its .minisig, and the versioned payload as assets of this release.
-const ASSETS: &str = "https://github.com/Nyapurasu/Iris/releases/download/iris-components";
+const ASSETS: &str = "https://github.com/Nyapurasu/Iris/releases/download/iris-components-v2";
 const ARCH: &str = std::env::consts::ARCH;
 const MANIFEST_FORMAT: &str = "1";
 const MAX_MANIFEST: usize = 8192;
@@ -66,6 +66,29 @@ impl Component {
         Store::local(self)?.ready()
     }
 
+    #[cfg(not(test))]
+    pub(crate) fn maintenance_payload(
+        self,
+    ) -> Result<Option<(std::path::PathBuf, std::fs::File)>, Error> {
+        Store::local(self)?.maintenance_payload()
+    }
+    pub(crate) fn cache_use(self) -> Result<Option<std::fs::File>, Error> {
+        if cfg!(test) {
+            return Ok(None);
+        }
+        Store::local(self)?.cache_use().map(Some)
+    }
+
+    pub(crate) fn published_reader(self) -> std::io::Result<Option<std::fs::File>> {
+        if cfg!(test) {
+            return Ok(None);
+        }
+        Store::local(self)
+            .map_err(std::io::Error::other)?
+            .published_reader()
+            .map(Some)
+    }
+
     /// Signed active payload path. Background callers verify and pin it before first loading.
     pub(crate) fn payload(self) -> Result<Option<std::path::PathBuf>, Error> {
         Store::local(self)?.active_payload()
@@ -77,6 +100,7 @@ pub(crate) struct Status {
     pub(crate) local: Snapshot,
     pub(crate) available: Option<Release>,
     pub(crate) checked: bool,
+    pub(crate) recovered: Option<std::path::PathBuf>,
     pub(crate) busy: Option<Action>,
     pub(crate) error: Option<Arc<Error>>,
 }
@@ -85,6 +109,7 @@ pub(crate) struct Status {
 pub(crate) enum Action {
     Read,
     Check,
+    InstallLatest,
     Install(Release),
     Remove,
 }
@@ -148,15 +173,29 @@ pub(crate) fn start(component: Component, action: Action, cx: &mut App) {
 
 fn run(component: Component, action: Action, status: &mut Status) -> Result<(), Error> {
     let store = Store::local(component)?;
-    let changed = matches!(action, Action::Install(_) | Action::Remove);
+    let changed = matches!(
+        action,
+        Action::InstallLatest | Action::Install(_) | Action::Remove
+    );
     let result = match action {
         Action::Read => Ok(()),
-        Action::Check => fetch_release(component, &store).map(|release| {
-            status.checked = true;
-            status.available = release;
-        }),
+        Action::Check | Action::InstallLatest => {
+            fetch_release(component, &store).and_then(|release| {
+                status.checked = true;
+                status.available = release;
+                if matches!(action, Action::InstallLatest)
+                    && let Some(release) = status
+                        .available
+                        .as_ref()
+                        .filter(|r| r.compatible(component))
+                {
+                    install_release(component, &store, release)?;
+                }
+                Ok(())
+            })
+        }
         Action::Install(release) => install_release(component, &store, &release),
-        Action::Remove => store.remove(),
+        Action::Remove => remove_archive(&store, false).map(|path| status.recovered = path),
     };
     if changed && result.is_ok() && component == Component::ArchiveTools {
         crate::archive_tools::reset();
@@ -167,6 +206,60 @@ fn run(component: Component, action: Action, status: &mut Status) -> Result<(), 
         Err(_) => {}
     }
     result
+}
+
+/// Resume a component removal interrupted by a process exit. No polling is required.
+pub(crate) fn maintain_archive_cache() {
+    let Ok(store) = Store::local(Component::ArchiveTools) else {
+        return;
+    };
+    if store.pending_removal() {
+        if let Err(error) = remove_archive(&store, true) {
+            log::warn!("Archive cache cleanup: {error}");
+        }
+    } else if store.has_receipt() {
+        crate::archive_tools::reap_previous_logons();
+    }
+}
+
+fn remove_archive(store: &Store<'_>, resume: bool) -> Result<Option<std::path::PathBuf>, Error> {
+    let mut recovery = None;
+    let deferred = store.remove_when(
+        resume,
+        |locked| {
+            use crate::uninstall::busy::{Busy, decide};
+            decide(false, true, || {
+                let mut busy = Busy::read(false);
+                if busy == Busy::default() && locked() {
+                    busy.transfer = true;
+                }
+                busy
+            })
+        },
+        || {
+            recovery = crate::platform::windows::uninstall_cleanup::archive_cache(
+                &crate::paths::scratch_dir(),
+                false,
+            )?;
+            if let Some(path) = &recovery {
+                log::info!("Recovered archive edits: {}", path.display());
+            }
+            crate::archive_tools::reset();
+            Ok(())
+        },
+    )?;
+    if deferred && !resume {
+        crate::archive_tools::reset();
+        crate::platform::spawn_thread("archive-retire", || {
+            if let Ok(store) = Store::local(Component::ArchiveTools)
+                && store.pending_removal()
+                && let Err(error) = remove_archive(&store, true)
+            {
+                log::warn!("Deferred archive cleanup: {error}");
+            }
+        });
+    }
+    Ok(recovery)
 }
 
 fn install_release(

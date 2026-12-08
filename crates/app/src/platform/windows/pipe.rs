@@ -383,10 +383,23 @@ fn pipe_exists(name: &[u16]) -> bool {
 /// installer, uninstall), but only when it runs `exe`. The pipe is per user, not per copy: with a
 /// second copy of Iris installed, the resident one may be the other copy, which must keep running.
 pub(crate) fn quit_resident_of(exe: &Path, timeout: Duration) -> Quit {
-    quit_at(&pipe_name(), exe, timeout)
+    quit_at(&pipe_name(), exe, timeout, Request::Quit)
 }
 
-fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
+pub(crate) fn quit_for_uninstall(exe: &Path, force: bool) -> Quit {
+    quit_at(
+        &pipe_name(),
+        exe,
+        Duration::from_secs(2),
+        if force {
+            Request::Quit
+        } else {
+            Request::QuitIfIdle
+        },
+    )
+}
+
+fn quit_at(name: &[u16], exe: &Path, timeout: Duration, request: Request) -> Quit {
     if !pipe_exists(name) {
         return Quit::Gone;
     }
@@ -403,7 +416,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
                 .and_then(process_exe)
                 .filter(|server| !same_file(server, &exe));
             if other.is_none() {
-                let _ = talk(&pipe, &encode(&Request::Quit));
+                let _ = talk(&pipe, &encode(&request));
             }
             // Dropping the pipe without a message makes the other copy log one warning.
             let _ = tx.send(other);
@@ -518,19 +531,27 @@ mod tests {
         // The resident process is this test binary.
         let me = std::env::current_exe().unwrap();
         let other = Path::new(r"C:\Program Files\Iris\iris.exe");
-        match quit_at(&name, other, Duration::from_millis(100)) {
+        match quit_at(&name, other, Duration::from_millis(100), Request::Quit) {
             Quit::OtherCopy(exe) => assert!(same_file(&exe, &me), "{}", exe.display()),
             outcome => panic!("expected another copy, got {outcome:?}"),
         }
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         // Its own exe is asked; this server only records the request and keeps running.
         assert_eq!(
-            quit_at(&name, &me, Duration::from_millis(100)),
+            quit_at(&name, &me, Duration::from_millis(100), Request::Quit),
             Quit::StillRunning
         );
         // `quit_at` stops waiting for its pipe thread after `CLIENT_TIMEOUT`; on a busy CI runner
         // the request can still be on its way then.
         assert_eq!(rx.recv_timeout(CLIENT_TIMEOUT).unwrap(), Request::Quit);
+        assert_eq!(
+            quit_at(&name, &me, Duration::from_millis(100), Request::QuitIfIdle),
+            Quit::StillRunning
+        );
+        assert_eq!(
+            rx.recv_timeout(CLIENT_TIMEOUT).unwrap(),
+            Request::QuitIfIdle
+        );
     }
 
     #[test]
@@ -607,7 +628,8 @@ mod tests {
             quit_at(
                 &name,
                 Path::new(r"C:\x\iris.exe"),
-                Duration::from_millis(10)
+                Duration::from_millis(10),
+                Request::QuitIfIdle
             ),
             Quit::Gone,
             "nothing to quit"

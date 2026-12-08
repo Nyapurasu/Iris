@@ -8,7 +8,7 @@ mod mutation;
 mod navigation;
 pub(crate) use listing::{ArchiveLocation, ListAction};
 mod transfer;
-pub(crate) use transfer::{ArchiveDrag, Export};
+pub(crate) use transfer::{ArchiveDrag, Export, Staged};
 mod view;
 use crate::explorer::Explorer;
 use destination::Destination;
@@ -347,18 +347,24 @@ impl ArchivePage {
             .map_err(|e| archive_tools::password_error(kind, e));
             let _ = tx.send((result, password));
         });
+        let archive = self.path.clone();
+        let editor_shell = Arc::clone(&self.shell);
         cx.spawn_in(window, async move |this, cx| {
-            let result = rx.recv_async().await;
+            let result = rx.recv_async().await.map(|(result, password)| {
+                let result = result.map(|editable| {
+                    if let Some(copy) = editable {
+                        Self::watch_edit(copy, archive, encoding, editor_shell, this.clone(), cx);
+                    }
+                });
+                (result, password)
+            });
             let _ = this.update_in(cx, |page, window, cx| {
                 page.opening = false;
                 page.work_meter = None;
                 match result {
-                    Ok((Ok(editable), password)) => {
+                    Ok((Ok(()), password)) => {
                         if let Some(password) = password {
                             page.password = Some(password);
-                        }
-                        if let Some(copy) = editable {
-                            Self::watch_edit(copy, window, cx);
                         }
                     }
                     Ok((

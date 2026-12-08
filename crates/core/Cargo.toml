@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-tempfile = { workspace = true, optional = true }
+tempfile.workspace = true
 iris-formats.workspace = true
 log.workspace = true
 jiff.workspace = true
@@ -23,13 +23,8 @@ hashbrown.workspace = true
 parking_lot.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
-zip = { workspace = true, optional = true, features = ["deflate64", "bzip2", "lzma", "xz", "ppmd", "aes-crypto"] }
 lopdf.workspace = true
-tar = { workspace = true, optional = true }
 flate2.workspace = true
-sevenz-rust2 = { workspace = true, optional = true, features = ["compress"] }
-ruzstd = { workspace = true, optional = true }
-crc32fast = { workspace = true, optional = true }
 aho-corasick.workspace = true
 memchr.workspace = true
 thiserror.workspace = true
@@ -37,7 +32,6 @@ serde.workspace = true
 serde_json.workspace = true
 unicode-normalization = "0.1"
 
-# Loads Windows' own libarchive (archiveint.dll) for RAR and compressed tars; see archive/libarchive.rs.
 # Folder watching and the folder size walk call the file system directly; see winfs.rs
 # The saved search index is read ahead with PrefetchVirtualMemory; see index.rs
 [target.'cfg(windows)'.dependencies.windows]
@@ -65,16 +59,12 @@ workspace = true
 features = ["tz-system", "tzdb-zoneinfo"]
 
 [dev-dependencies]
-tempfile.workspace = true
 # The EXIF and Office fixtures, for thumbnail and content search tests
 iris-formats = { workspace = true, features = ["test-support"] }
-# Tests build their own 7z fixtures (with CJK names) instead of shipping binaries
-sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [lints]
 workspace = true
 
 [features]
-archive-engine = ["dep:tempfile", "dep:zip", "dep:tar", "dep:sevenz-rust2", "dep:ruzstd", "dep:crc32fast"]
 # Exposes FakeFs (and the Office fixtures) for the app's GPUI tests
 test-support = ["iris-formats/test-support"]

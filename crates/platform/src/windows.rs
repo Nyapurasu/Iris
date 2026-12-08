@@ -23,6 +23,14 @@ pub mod hotkey;
 pub mod http;
 pub mod icons;
 pub(crate) mod inuse;
+
+/// Captures a foreground process observed holding a particular file, for tracking reused editors.
+pub fn foreground_file_process(
+    path: &std::path::Path,
+) -> Option<std::os::windows::io::OwnedHandle> {
+    inuse::foreground_file_process(path)
+}
+
 pub mod jumplist;
 pub mod long_path;
 pub mod media_info;
@@ -621,6 +629,17 @@ pub fn is_network_path(path: &Path) -> bool {
 
 /// Names of a registry key's subkeys (empty if it can't be opened). Read only.
 pub fn reg_subkeys(root: windows::Win32::System::Registry::HKEY, key: &str) -> Vec<String> {
+    try_reg_subkeys(root, key).unwrap_or_default()
+}
+
+/// Enumerates subkeys, reporting access and enumeration failures to cleanup callers.
+pub fn try_reg_subkeys(
+    root: windows::Win32::System::Registry::HKEY,
+    key: &str,
+) -> std::io::Result<Vec<String>> {
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND,
+    };
     use windows::Win32::System::Registry::{HKEY, KEY_READ, RegEnumKeyExW, RegOpenKeyExW};
     use windows::core::Owned;
     let name = wide(key);
@@ -628,9 +647,10 @@ pub fn reg_subkeys(root: windows::Win32::System::Registry::HKEY, key: &str) -> V
     // SAFETY: name is NUL-terminated; the handle is closed by the Owned below.
     let opened =
         unsafe { RegOpenKeyExW(root, PCWSTR(name.as_ptr()), None, KEY_READ, &raw mut handle) };
-    if opened.is_err() {
-        return Vec::new();
+    if matches!(opened, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        return Ok(Vec::new());
     }
+    opened.ok()?;
     // SAFETY: RegOpenKeyExW just opened this key for us; Owned closes it once, when it drops.
     let handle = unsafe { Owned::new(handle) };
     let mut out = Vec::new();
@@ -650,12 +670,13 @@ pub fn reg_subkeys(root: windows::Win32::System::Registry::HKEY, key: &str) -> V
                 None,
             )
         };
-        if result.is_err() {
+        if result == ERROR_NO_MORE_ITEMS {
             break;
         }
+        result.ok()?;
         out.push(String::from_utf16_lossy(&buf[..len as usize]));
     }
-    out
+    Ok(out)
 }
 
 /// A `REG_DWORD` value, or `None`.

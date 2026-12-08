@@ -196,6 +196,8 @@ struct FailureKeys {
     take: bool,
 }
 
+type PendingSort = (Vec<Arc<Vec<RecycledItem>>>, gpui::Task<()>);
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent options may be active together"
@@ -204,7 +206,9 @@ pub(crate) struct RecycleBin {
     shell: Arc<dyn Shell>,
     focus: FocusHandle,
     owner: Option<WindowRef>,
-    items: Vec<RecycledItem>,
+    items: Arc<Vec<RecycledItem>>,
+    shown_bytes: u64,
+    pending_sort: Option<PendingSort>,
     /// A listing has finished (don't say "empty" before that)
     loaded: bool,
     /// `items` is a whole listing, not the first part of one still coming in or cut short.
@@ -392,7 +396,9 @@ impl RecycleBin {
             shell,
             focus,
             owner: Explorer::owner_from(window),
-            items: Vec::new(),
+            items: Arc::default(),
+            shown_bytes: 0,
+            pending_sort: None,
             loaded: false,
             complete: false,
             listing: None,
@@ -463,6 +469,7 @@ impl RecycleBin {
     /// or permanent delete). The items come a batch at a time: into the list at once while it
     /// shows none, otherwise gathered and swapped in whole. Selection is kept by item.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.pending_sort = None;
         if let Some(old) = self.listing.take() {
             old.stop.store(true, Ordering::Relaxed);
         }
@@ -535,7 +542,7 @@ impl RecycleBin {
         if let Some(items) = into_view.filter(|items| !items.is_empty()) {
             // Items to show: an earlier listing's error no longer stands in for them.
             self.error = None;
-            self.relist(|all| all.extend(items), cx);
+            self.relist(Some(items), false, cx);
         }
         self.select_pending_result();
         let Some(result) = done else {
@@ -548,10 +555,12 @@ impl RecycleBin {
             Ok(()) => {
                 self.error = None;
                 if let Some(items) = pending {
-                    self.relist(|all| *all = items, cx);
+                    self.relist(Some(items), true, cx);
                 }
                 self.complete = true;
-                RecycleCatalog::use_listing(&self.items, cx);
+                if self.pending_sort.is_none() {
+                    RecycleCatalog::use_listing(&self.items, cx);
+                }
             }
             Err(why) => {
                 // No reply (the thread died) is an error without text.
@@ -584,7 +593,10 @@ impl RecycleBin {
     /// Restore all and Empty are offered: nothing else runs, and the list is the whole bin (they
     /// act on all of it, as their confirmations say).
     fn whole_bin_offered(&self, cx: &App) -> bool {
-        Self::busy(cx).is_none() && self.complete && !self.items.is_empty()
+        Self::busy(cx).is_none()
+            && self.complete
+            && self.pending_sort.is_none()
+            && !self.items.is_empty()
     }
 
     /// Changes the items with `change`, then sorts them by the current order, keeping selections
@@ -592,7 +604,55 @@ impl RecycleBin {
     /// the filter has matched it (at once for a short list), so a row never stands for another
     /// item. A batch added to a sorted list costs about one pass over it (the sort finds the
     /// sorted part as a run).
-    fn relist(&mut self, change: impl FnOnce(&mut Vec<RecycledItem>), cx: &mut Context<Self>) {
+    fn relist(&mut self, batch: Option<Vec<RecycledItem>>, replace: bool, cx: &mut Context<Self>) {
+        let pending = self.pending_sort.take();
+        let mut chunks = if replace {
+            Vec::new()
+        } else {
+            pending.map_or_else(|| vec![Arc::clone(&self.items)], |(chunks, _)| chunks)
+        };
+        if let Some(items) = batch {
+            chunks.push(Arc::new(items));
+        }
+        let sort = self.sort;
+        let count: usize = chunks.iter().map(|chunk| chunk.len()).sum();
+        let order = move |mut chunks: Vec<Arc<Vec<RecycledItem>>>| {
+            let single_chunk = (chunks.len() == 1).then(|| chunks.pop()).flatten();
+            let mut items = if let Some(chunk) = single_chunk {
+                Arc::unwrap_or_clone(chunk)
+            } else {
+                chunks
+                    .iter()
+                    .flat_map(|chunk| chunk.iter().cloned())
+                    .collect()
+            };
+            Self::sort_items(&mut items, sort);
+            Arc::new(items)
+        };
+        if count < 1024 {
+            self.publish_items(order(chunks), cx);
+            return;
+        }
+        let snapshot = chunks.clone();
+        let task = cx.spawn(async move |page, cx| {
+            let sorted = cx
+                .background_executor()
+                .spawn(async move { order(chunks) })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.pending_sort = None;
+                page.publish_items(sorted, cx);
+                page.select_pending_result();
+                if page.complete {
+                    RecycleCatalog::use_listing(&page.items, cx);
+                }
+                cx.notify();
+            });
+        });
+        self.pending_sort = Some((snapshot, task));
+    }
+
+    fn publish_items(&mut self, items: Arc<Vec<RecycledItem>>, cx: &mut Context<Self>) {
         self.marquee = None;
         let chosen: BTreeSet<String> = self
             .selected
@@ -607,16 +667,18 @@ impl RecycleBin {
                 .filter_map(|&ix| self.items.get(ix).map(|item| item.now.clone()))
                 .collect()
         });
-        change(&mut self.items);
-        self.sort_items();
+        self.items = items;
         self.revision = self.revision.wrapping_add(1);
-        self.selected = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| chosen.contains(&item.now))
-            .map(|(ix, _)| ix)
-            .collect();
+        self.selected.clear();
+        if !chosen.is_empty() {
+            self.selected = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| chosen.contains(&item.now))
+                .map(|(ix, _)| ix)
+                .collect();
+        }
         self.cursor = cursor.and_then(|now| self.items.iter().position(|item| item.now == now));
         self.shown = shown.map(|shown| {
             self.items
@@ -626,12 +688,19 @@ impl RecycleBin {
                 .map(|(ix, _)| ix)
                 .collect()
         });
+        self.update_shown_bytes();
         if self.filter.is_active() {
             ItemFilter::refilter(self, cx);
         }
     }
 
     /// Rows in the list: every item, or the ones the filter shows.
+    fn update_shown_bytes(&mut self) {
+        self.shown_bytes = self
+            .shown_items()
+            .fold(0u64, |total, ix| total.saturating_add(self.items[ix].size));
+    }
+
     fn row_count(&self) -> usize {
         match &self.shown {
             Some(rows) => rows.len(),
@@ -660,11 +729,23 @@ impl RecycleBin {
         (0..self.row_count()).filter_map(|row| self.item_at(row))
     }
 
-    fn sort_items(&mut self) {
-        let (column, ascending) = self.sort;
-        self.items.sort_by(|a, b| {
+    fn sort_items(items: &mut [RecycledItem], (column, ascending): (Column, bool)) {
+        if column == Column::Name {
+            if ascending {
+                items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.name.clone()));
+            } else {
+                items.sort_by_cached_key(|item| {
+                    (
+                        std::cmp::Reverse(item.name.to_lowercase()),
+                        item.name.clone(),
+                    )
+                });
+            }
+            return;
+        }
+        items.sort_by(|a, b| {
             let order = match column {
-                Column::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                Column::Name => unreachable!(),
                 Column::From => a.from.cmp(&b.from),
                 Column::Deleted => a.deleted.cmp(&b.deleted),
                 Column::Size => a.size.cmp(&b.size),
@@ -684,7 +765,7 @@ impl RecycleBin {
         };
         self.sort = (column, ascending);
         // Keep the same items selected after re-sorting.
-        self.relist(|_| {}, cx);
+        self.relist(None, false, cx);
         cx.notify();
     }
 
@@ -1207,7 +1288,7 @@ impl RecycleBin {
             (None, None) => tn!(
                 "recycle.summary",
                 self.row_count(),
-                size = format_size(self.shown_items().map(|ix| self.items[ix].size).sum())
+                size = format_size(self.shown_bytes)
             )
             .into_owned()
             .into(),
@@ -1345,7 +1426,7 @@ impl RecycleBin {
                 )
                 .when(any, |d| {
                     d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.ask(Job::Restore, this.items.clone(), true, cx);
+                        this.ask(Job::Restore, this.items.as_ref().clone(), true, cx);
                     }))
                 }),
             )
@@ -1370,7 +1451,7 @@ impl RecycleBin {
                         if selected {
                             this.ask_purge_chosen(cx);
                         } else if this.selected.is_empty() && this.whole_bin_offered(cx) {
-                            this.ask(Job::Purge, this.items.clone(), true, cx);
+                            this.ask(Job::Purge, this.items.as_ref().clone(), true, cx);
                         }
                     }))
                 }),
@@ -1885,6 +1966,7 @@ impl FilterItems for RecycleBin {
         }
         self.marquee = None;
         self.shown = shown;
+        self.update_shown_bytes();
         self.select_pending_result();
         if self.shown.is_none() && self.search.read(cx).query(cx).is_empty() {
             self.search_open = false;

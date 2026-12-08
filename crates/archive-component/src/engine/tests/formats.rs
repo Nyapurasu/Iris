@@ -19,7 +19,7 @@ fn body() -> Vec<u8> {
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(r"src\archive\tests\fixtures")
+        .join(r"src\engine\tests\fixtures")
         .join(name)
 }
 

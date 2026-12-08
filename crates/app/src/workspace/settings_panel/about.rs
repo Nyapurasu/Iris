@@ -19,7 +19,6 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         ui,
         window,
     } = *p;
-    let portable = crate::paths::is_portable();
     let route_focused = page.route_input.focus_handle(cx).is_focused(window);
     let update = super::super::update_page::update_card(
         s,
@@ -94,11 +93,8 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         ),
         report,
     ];
-    // A portable copy has nothing to uninstall: deleting its folder removes it (#345).
-    if !portable {
-        #[cfg(windows)]
-        about.push(super::super::uninstall_page::uninstall_card(cx));
-    }
+    #[cfg(windows)]
+    about.push(super::super::uninstall_page::uninstall_card(cx));
     vec![about_header(), group(None, about)]
 }
 

@@ -7,7 +7,7 @@ design references and other third-party material are in `THIRD_PARTY_NOTICES.md`
 
 ## Overview
 
-- Apache License 2.0: 328
+- Apache License 2.0: 329
 - MIT License: 69
 - Unicode License v3: 25
 - ISC License: 22
@@ -4422,6 +4422,7 @@ Used by:
 - fastrand 2.5.0 (https://github.com/smol-rs/fastrand)
 - flate2 1.1.11 (https://github.com/rust-lang/flate2-rs)
 - form_urlencoded 1.2.3 (https://github.com/servo/rust-url)
+- futures-lite 2.6.1 (https://github.com/smol-rs/futures-lite)
 - glob 0.3.4 (https://github.com/rust-lang/glob)
 - group 0.14.0 (https://github.com/zkcrypto/group)
 - hash32 0.3.1 (https://github.com/japaric/hash32)

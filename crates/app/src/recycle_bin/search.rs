@@ -46,12 +46,14 @@ impl RecycleCatalog {
         store.update(cx, |catalog, cx| catalog.refresh(shell, cx));
     }
 
-    pub(crate) fn use_listing(items: &[RecycledItem], cx: &mut App) {
+    pub(crate) fn use_listing(items: &Arc<Vec<RecycledItem>>, cx: &mut App) {
         if let Some(store) = cx.try_global::<Catalog>().map(|g| g.0.clone()) {
             store.update(cx, |catalog, cx| {
                 catalog.task = None;
                 catalog.dirty = false;
-                catalog.set_items(items.to_vec(), cx);
+                catalog.items = Arc::clone(items);
+                catalog.updated = Some(Instant::now());
+                cx.notify();
             });
         }
     }

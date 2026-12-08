@@ -920,7 +920,7 @@ impl IDataObject_Impl for RemoteData_Impl {
 struct ArchiveData {
     store: Option<IDataObject>,
     export: crate::workspace::archive_page::Export,
-    staged: std::sync::OnceLock<Result<Vec<std::path::PathBuf>, String>>,
+    staged: std::sync::OnceLock<Result<crate::workspace::archive_page::Staged, String>>,
     failure: Arc<Mutex<Option<crate::archive_tools::ArchiveError>>>,
 }
 
@@ -952,7 +952,7 @@ impl IDataObject_Impl for ArchiveData_Impl {
             .map_err(|message| windows::core::Error::new(E_FAIL, message))?;
         // DROPFILES: offset, POINT, fNC and fWide, followed by a double-NUL UTF-16 list.
         let mut bytes = Vec::from([20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
-        for path in paths {
+        for path in &paths.paths {
             for unit in path.as_os_str().encode_wide().chain(std::iter::once(0)) {
                 bytes.extend(unit.to_le_bytes());
             }

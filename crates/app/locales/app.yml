@@ -283,10 +283,10 @@ extensions.installing:
   ko: "다운로드 및 확인 중…"
 
 extensions.removing:
-  en: "Uninstalling…"
-  zh-CN: "正在卸载…"
-  zh-TW: "正在解除安裝…"
-  ko: "제거 중…"
+  en: "Uninstalling… Waiting for active edits and transfers to finish"
+  zh-CN: "正在卸载，待当前编辑和传输结束后完成清理"
+  zh-TW: "正在解除安裝，待目前的編輯與傳輸結束後完成清理"
+  ko: "제거 중… 현재 편집 및 전송이 끝나면 정리를 완료합니다"
 
 extensions.check:
   en: "Check for updates"
@@ -295,10 +295,10 @@ extensions.check:
   ko: "사용 가능한 버전 확인"
 
 extensions.install:
-  en: "Install (%{size})"
-  zh-CN: "安装（%{size}）"
-  zh-TW: "安裝（%{size}）"
-  ko: "설치 (%{size})"
+  en: "Install"
+  zh-CN: "安装"
+  zh-TW: "安裝"
+  ko: "설치"
 
 extensions.update:
   en: "Update (%{size})"
@@ -371,6 +371,78 @@ extensions.newer_installed:
   zh-CN: "已安装更新版本"
   zh-TW: "已安裝較新版本"
   ko: "최신 버전이 이미 설치됨"
+
+remove_busy.title:
+  en: "Iris is in use"
+  zh-CN: "Iris 正被占用"
+  zh-TW: "Iris 正在使用中"
+  ko: "Iris 사용 중"
+
+remove_busy.wait:
+  en: "Wait for completion"
+  zh-CN: "等待完成"
+  zh-TW: "等待完成"
+  ko: "완료될 때까지 기다리기"
+
+remove_busy.force:
+  en: "Force uninstall"
+  zh-CN: "强制继续卸载"
+  zh-TW: "強制繼續解除安裝"
+  ko: "강제로 제거 계속"
+
+remove_busy.files:
+  en: "File operations are running or queued. Forcing Iris to close can leave a partial copy or move."
+  zh-CN: "文件操作正在进行或排队。强制关闭 Iris 可能导致复制或移动只完成一部分"
+  zh-TW: "檔案操作正在進行或排隊。強制關閉 Iris 可能導致複製或移動只完成一部分"
+  ko: "파일 작업 중이거나 대기 중입니다. Iris를 강제로 닫으면 복사 또는 이동이 일부만 완료될 수 있습니다"
+
+remove_busy.transfer:
+  en: "Archive operations or transfers are active. Forcing removal can interrupt extraction or leave a destination incomplete."
+  zh-CN: "压缩包操作或传输正在进行。强制卸载可能中断解压或使目标文件不完整"
+  zh-TW: "壓縮檔操作或傳輸正在進行。強制解除安裝可能中斷解壓縮或使目的檔案不完整"
+  ko: "압축 파일 작업 또는 전송 중입니다. 강제 제거하면 압축 해제나 대상 파일이 완성되지 않을 수 있습니다"
+
+remove_busy.clipboard:
+  en: "The clipboard refers to files from the archive. Finish pasting and replace or clear the clipboard. After forced removal those paths may no longer work."
+  zh-CN: "剪贴板中有压缩包内的文件。请先完成粘贴，再复制其他内容或清空剪贴板。强制卸载后原剪贴板路径可能失效"
+  zh-TW: "剪貼簿中有壓縮檔內的檔案。請先完成貼上，再複製其他內容或清空剪貼簿。強制解除安裝後原路徑可能失效"
+  ko: "클립보드에 압축 파일의 항목이 있습니다. 붙여넣은 뒤 다른 항목을 복사하거나 클립보드를 비우세요. 강제 제거하면 기존 경로를 사용할 수 없게 될 수 있습니다"
+
+remove_busy.editor:
+  en: "An archive document is being monitored or awaits a write-back choice. Save and close the editor and answer any write-back prompt. Forcing removal may leave changes only in the working copy."
+  zh-CN: "有压缩包文件仍在编辑、等待写回，或编辑器尚未报告关闭。请先保存并关闭编辑器，再处理写回提示。强制卸载可能使修改只保留在工作副本中"
+  zh-TW: "有壓縮檔案仍在編輯、等待寫回，或編輯器尚未回報關閉。請先儲存並關閉編輯器，再處理寫回提示。強制解除安裝可能使修改只保留在工作副本中"
+  ko: "압축 파일 문서가 편집 중이거나 변경 사항 반영을 기다리고 있습니다. 편집기를 저장하고 닫은 뒤 확인 창에 응답하세요. 강제 제거하면 변경 사항이 작업 사본에만 남을 수 있습니다"
+
+remove_busy.process:
+  en: "Another process using this Iris executable is still running. Close it normally to continue. Forcing it to exit can interrupt work and lose unsaved state."
+  zh-CN: "此 Iris 程序仍有进程在运行。可以正常退出后继续。强制结束可能中断操作并丢失未保存的状态"
+  zh-TW: "此 Iris 程式仍有處理程序正在執行。可正常結束後繼續。強制結束可能中斷操作並遺失未儲存的狀態"
+  ko: "이 Iris 실행 파일을 사용하는 프로세스가 있습니다. 정상적으로 닫으면 계속합니다. 강제로 종료하면 작업이 중단되고 저장되지 않은 상태를 잃을 수 있습니다"
+
+remove_busy.app_force:
+  en: "Uninstall continues automatically when these items are released. Force uninstall closes Iris. Other editors stay open."
+  zh-CN: "占用解除后会自动继续卸载。强制卸载会关闭 Iris，外部编辑器会保持打开"
+  zh-TW: "占用解除後會自動繼續解除安裝。強制解除安裝會關閉 Iris，外部編輯器仍保持開啟"
+  ko: "사용이 끝나면 자동으로 제거합니다. 강제 제거하면 Iris가 종료되며 외부 편집기는 계속 열려 있습니다"
+
+remove_busy.extension_force:
+  en: "Uninstall continues automatically when these items are released. Force uninstall disables Archive Tools immediately. Files still in use are cleaned up after release or on a later start."
+  zh-CN: "占用解除后会自动继续卸载。强制卸载会立即停用压缩包扩展，仍在使用的文件会在释放后或下次启动时清理"
+  zh-TW: "占用解除後會自動繼續解除安裝。強制解除安裝會立即停用壓縮檔擴充功能，仍在使用的檔案會在釋放後或下次啟動時清理"
+  ko: "사용이 끝나면 자동으로 제거합니다. 강제 제거하면 압축 도구가 즉시 비활성화되며 사용 중인 파일은 사용이 끝나거나 다음 실행 시 정리됩니다"
+
+remove_busy.declined:
+  en: "Uninstall did not continue because Iris is in use"
+  zh-CN: "Iris 仍被占用，卸载已取消"
+  zh-TW: "Iris 仍在使用中，已取消解除安裝"
+  ko: "Iris를 사용 중이어서 제거를 취소했습니다"
+
+extensions.recovered:
+  en: "Recovered edits saved in %{path}"
+  zh-CN: "已将待保留的编辑副本保存到 %{path}"
+  zh-TW: "已將待保留的編輯副本儲存至 %{path}"
+  ko: "복구된 편집 파일을 %{path}에 저장했습니다"
 
 extensions.cleanup_pending:
   en: "Close Iris and reopen this page to finish cleanup"
@@ -16003,10 +16075,54 @@ uninstall.step_jump_list:
   fr: "La liste de raccourcis de la barre des tâches"
   ru: "Список переходов на панели задач"
   ko: "작업 표시줄 점프 목록"
+uninstall.scratch:
+  en: "Temporary files and archive copies in %{path}"
+  zh-CN: "临时文件和压缩包编辑副本（%{path}）"
+  zh-TW: "暫存檔案和壓縮檔編輯副本（%{path}）"
+  de: "Temporäre Dateien und Archivkopien in %{path}"
+  es: "Archivos temporales y copias de archivos comprimidos en %{path}"
+  pt-BR: "Arquivos temporários e cópias de arquivos compactados em %{path}"
+  ja: "一時ファイルとアーカイブの編集用コピー（%{path}）"
+  fr: "Fichiers temporaires et copies des archives dans %{path}"
+  ru: "Временные файлы и копии из архивов в %{path}"
+  ko: "임시 파일 및 압축 파일 편집 사본(%{path})"
+uninstall.portable:
+  en: "Iris portable data in %{path}"
+  zh-CN: "Iris 便携版数据（%{path}）"
+  zh-TW: "Iris 可攜版資料（%{path}）"
+  de: "Portable Iris-Daten in %{path}"
+  es: "Datos portátiles de Iris en %{path}"
+  pt-BR: "Dados portáteis do Iris em %{path}"
+  ja: "Iris ポータブル版のデータ（%{path}）"
+  fr: "Données de la version portable dans %{path}"
+  ru: "Данные переносной версии Iris в %{path}"
+  ko: "Iris 포터블 데이터(%{path})"
+uninstall.profiles:
+  en: "Iris plugin sandbox profiles"
+  zh-CN: "Iris 插件沙箱配置"
+  zh-TW: "Iris 外掛沙箱設定"
+  de: "Sandboxprofile der Iris-Plugins"
+  es: "Perfiles de aislamiento de los complementos de Iris"
+  pt-BR: "Perfis isolados dos plugins do Iris"
+  ja: "Iris プラグインのサンドボックス設定"
+  fr: "Profils d’isolation des extensions Iris"
+  ru: "Профили изоляции плагинов Iris"
+  ko: "Iris 플러그인 샌드박스 프로필"
+uninstall.discard_edits:
+  en: "Delete outstanding archive edits instead of saving them to Documents"
+  zh-CN: "删除未回写的压缩包编辑副本（默认导出到文档）"
+  zh-TW: "刪除未寫回壓縮檔的編輯副本（預設匯出到文件）"
+  de: "Offene Archivänderungen löschen, statt sie in Dokumente zu sichern"
+  es: "Eliminar las copias editadas pendientes en vez de guardarlas en Documentos"
+  pt-BR: "Excluir cópias editadas pendentes em vez de salvá-las em Documentos"
+  ja: "未反映の編集用コピーをドキュメントに保存せず削除"
+  fr: "Supprimer les copies modifiées au lieu de les conserver dans Documents"
+  ru: "Удалить несохранённые в архив копии вместо переноса в Документы"
+  ko: "미반영 편집 사본을 문서에 보관하지 않고 삭제"
 uninstall.step_data:
-  en: "Search index, log and downloaded updates (%{path})"
-  zh-TW: "搜尋索引、記錄與下載的更新（%{path}）"
-  zh-CN: "搜索索引、日志和下载的更新（%{path}）"
+  en: "Plugins, extensions, index, logs and downloaded updates (%{path})"
+  zh-TW: "外掛、拓展、索引、記錄與下載的更新（%{path}）"
+  zh-CN: "插件、拓展、索引、日志和下载的更新（%{path}）"
   de: Suchindex, Protokoll und heruntergeladene Updates (%{path})
   es: Índice de búsqueda, registro y actualizaciones descargadas (%{path})
   pt-BR: Índice de pesquisa, log e atualizações baixadas (%{path})

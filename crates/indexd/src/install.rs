@@ -301,27 +301,34 @@ fn retry_in_use(mut op: impl FnMut() -> std::io::Result<()>) -> std::io::Result<
 }
 
 /// Users already allowed, read from the registered command line.
-fn allowed_users(service: &Handle) -> Vec<String> {
+pub(crate) fn allowed_users(service: SC_HANDLE) -> Result<Vec<String>, InstallError> {
     let mut needed = 0u32;
     // Ignored: without a buffer this call fails by design; it only reports the size needed, and
     // `needed` is checked below.
     // SAFETY: the first call only asks for the required size.
-    let _ = unsafe { QueryServiceConfigW(*service.0, None, 0, &raw mut needed) };
+    let _ = unsafe { QueryServiceConfigW(service, None, 0, &raw mut needed) };
     if needed == 0 || needed > 64 * 1024 {
-        return Vec::new();
+        return Err(InstallError::QueryStatus {
+            source: windows::core::Error::from_thread(),
+        });
     }
     let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     let config = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
     // SAFETY: buf holds at least `needed` bytes, is suitably aligned and valid for the call.
-    if unsafe { QueryServiceConfigW(*service.0, Some(config), needed, &raw mut needed) }.is_err() {
-        return Vec::new();
+    if unsafe { QueryServiceConfigW(service, Some(config), needed, &raw mut needed) }.is_err() {
+        return Err(InstallError::QueryStatus {
+            source: windows::core::Error::from_thread(),
+        });
     }
     // SAFETY: the call succeeded, so config points to a QUERY_SERVICE_CONFIGW in buf.
     let binary_path = unsafe { (*config).lpBinaryPathName };
     // SAFETY: the config's string pointers point into buf, which is still alive, and the
     // strings are NUL-terminated.
-    let command = unsafe { binary_path.to_string() }.unwrap_or_default();
-    parse_allowed(&command)
+    let command =
+        unsafe { binary_path.to_string() }.map_err(|source| InstallError::QueryStatus {
+            source: source.into(),
+        })?;
+    Ok(parse_allowed(&command))
 }
 
 /// The `--allow <SID>` values in a command line.
@@ -366,6 +373,38 @@ pub(crate) fn service_sddl(allowed: &[String]) -> String {
     sddl
 }
 
+fn remaining_users(mut users: Vec<String>, user: &str) -> Option<Vec<String>> {
+    if !users.iter().any(|sid| sid == user) {
+        return None;
+    }
+    users.retain(|sid| sid != user);
+    Some(users)
+}
+
+fn configure_command(
+    service: &Handle,
+    command: &[u16],
+    display: &[u16],
+) -> Result<(), InstallError> {
+    // SAFETY: the strings are NUL-terminated and valid for the call; other fields kept.
+    unsafe {
+        ChangeServiceConfigW(
+            *service.0,
+            ENUM_SERVICE_TYPE(SERVICE_WIN32_OWN_PROCESS.0),
+            SERVICE_DEMAND_START,
+            SERVICE_ERROR_NORMAL,
+            PCWSTR(command.as_ptr()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            PCWSTR(display.as_ptr()),
+        )
+    }
+    .map_err(|source| InstallError::ChangeConfig { source })
+}
+
 pub(crate) fn install(user: &str) -> Result<(), InstallError> {
     if !is_plain_sid(user) {
         return Err(InstallError::NotSid {
@@ -375,7 +414,11 @@ pub(crate) fn install(user: &str) -> Result<(), InstallError> {
     let target = install_path().ok_or(InstallError::NoProgramFiles)?;
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
     let existing = open(&manager)?;
-    let mut allowed = existing.as_ref().map_or_default(allowed_users);
+    let mut allowed = existing
+        .as_ref()
+        .map(|s| allowed_users(*s.0))
+        .transpose()?
+        .unwrap_or_default();
     if !allowed.iter().any(|s| s == user) {
         allowed.push(user.to_string());
     }
@@ -409,26 +452,8 @@ pub(crate) fn install(user: &str) -> Result<(), InstallError> {
     let name = wide(SERVICE_NAME);
     let display = wide(DISPLAY_NAME);
     let service = if let Some(service) = existing {
-        {
-            // SAFETY: the strings are NUL-terminated and valid for the call; other fields kept.
-            unsafe {
-                ChangeServiceConfigW(
-                    *service.0,
-                    ENUM_SERVICE_TYPE(SERVICE_WIN32_OWN_PROCESS.0),
-                    SERVICE_DEMAND_START,
-                    SERVICE_ERROR_NORMAL,
-                    PCWSTR(command.as_ptr()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    PCWSTR(display.as_ptr()),
-                )
-            }
-            .map_err(|source| InstallError::ChangeConfig { source })?;
-            service
-        }
+        configure_command(&service, &command, &display)?;
+        service
     } else {
         {
             // SAFETY: strings are NUL-terminated and valid for the call; no account = LocalSystem.
@@ -500,10 +525,38 @@ fn harden(service: &Handle, allowed: &[String]) -> Result<(), InstallError> {
     Ok(())
 }
 
-pub(crate) fn uninstall() -> Result<(), InstallError> {
+pub(crate) fn uninstall(user: &str) -> Result<(), InstallError> {
+    if !is_plain_sid(user) {
+        return Err(InstallError::NotSid {
+            user: user.to_owned(),
+        });
+    }
     let manager = manager(SC_MANAGER_CONNECT)?;
     if let Some(service) = open(&manager)? {
+        let Some(users) = remaining_users(allowed_users(*service.0)?, user) else {
+            return Ok(());
+        };
+        let mut status = SERVICE_STATUS::default();
+        // SAFETY: the handle has query access and status is a valid writable structure.
+        unsafe { QueryServiceStatus(*service.0, &raw mut status) }
+            .map_err(|source| InstallError::QueryStatus { source })?;
+        let restart = status.dwCurrentState != SERVICE_STOPPED;
         stop(&service)?;
+        if !users.is_empty() {
+            let target = install_path().ok_or(InstallError::NoProgramFiles)?;
+            harden(&service, &users)?;
+            configure_command(
+                &service,
+                &wide(command_line(&target, &users)),
+                &wide(DISPLAY_NAME),
+            )?;
+            if restart {
+                // SAFETY: service has start access and its configured command carries the remaining SID list.
+                unsafe { windows::Win32::System::Services::StartServiceW(*service.0, None) }
+                    .map_err(|source| InstallError::ChangeConfig { source })?;
+            }
+            return Ok(());
+        }
         // SAFETY: service has DELETE access (SERVICE_ALL_ACCESS).
         unsafe { DeleteService(*service.0) }.map_err(|source| InstallError::Delete { source })?;
     }
@@ -525,8 +578,27 @@ pub(crate) fn uninstall() -> Result<(), InstallError> {
         }
         // Remove the folder only if empty (the user may have put things there).
         if let Some(dir) = target.parent() {
-            let _ = std::fs::remove_file(dir.join("indexd.log"));
-            let _ = std::fs::remove_dir(dir);
+            let log = dir.join("indexd.log");
+            match retry_in_use(|| std::fs::remove_file(&log)) {
+                Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(InstallError::RemoveBinary { path: log, source });
+                }
+                _ => {}
+            }
+            match std::fs::remove_dir(dir) {
+                Err(source)
+                    if !matches!(
+                        source.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+                {
+                    return Err(InstallError::RemoveBinary {
+                        path: dir.to_owned(),
+                        source,
+                    });
+                }
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -535,6 +607,14 @@ pub(crate) fn uninstall() -> Result<(), InstallError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_one_user_preserves_every_other_service_owner() {
+        let users = vec!["one".to_owned(), "two".to_owned()];
+        assert_eq!(remaining_users(users.clone(), "absent"), None);
+        assert_eq!(remaining_users(users, "one"), Some(vec!["two".into()]));
+        assert_eq!(remaining_users(vec!["one".into()], "one"), Some(vec![]));
+    }
 
     /// The update copies over the service's program right after it stops; the file may stay in
     /// use for a moment.

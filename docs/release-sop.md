@@ -24,7 +24,7 @@ Run `cargo fmt --all --check` and the applicable local checks before pushing. Co
 
 ## Archive Tools before an Iris tag
 
-Run the **Archive Tools** workflow on the verified `main` commit with `publish` enabled for the first release. It builds both Windows architectures and signs the manifests with the official update key, uploads all six assets to the `iris-components` draft, then makes that release public as a prerelease. Wait for the workflow to verify the public hashes and install the extension into an empty test store. The app release workflow also checks that the download succeeds before publishing Iris.
+Run the **Archive Tools** workflow on the verified `main` commit with `publish` enabled for a new component ABI. It builds both Windows architectures and signs the manifests with the official update key, uploads all six assets to the `iris-components-v2` draft, then makes that release public as a prerelease. Wait for the workflow to verify the public hashes and install the extension into an empty test store. The app release workflow also checks that the download succeeds before publishing Iris.
 
 ## 3. Wait for CI on the exact commit, then push the tag
 

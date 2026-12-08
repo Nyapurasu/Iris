@@ -90,7 +90,12 @@ pub(crate) fn start_resident_service(
     cx.spawn(async move |cx| {
         while let Ok((request, received, ack)) = rx.recv_async().await {
             let handled = cx.update(|cx| match request {
-                Request::Quit => {
+                Request::QuitIfIdle
+                    if update_quiet::ops_running(cx) || crate::uninstall::busy::work_active() =>
+                {
+                    false
+                }
+                Request::QuitIfIdle | Request::Quit => {
                     update_quiet::quit(update_quiet::QuitReason::Other, cx);
                     true
                 }

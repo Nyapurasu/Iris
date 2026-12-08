@@ -208,8 +208,10 @@ pub(crate) fn set_for_test(status: Status, cx: &mut App) -> flume::Receiver<Job>
 
 /// Removing Iris: removes what Iris registered machine-wide for `exe` (one approval prompt when
 /// there is something). Declined, it stays (see the module's notes). Blocking.
-pub(crate) fn remove_for_uninstall(exe: &Path) {
-    let _ = run_job(&SystemMachine::new(exe.to_path_buf()), Job::Unregister);
+pub(crate) fn remove_for_uninstall(exe: &Path) -> bool {
+    let machine = SystemMachine::new(exe.to_path_buf());
+    !machine.status().wants_unregister()
+        || (machine.change(false) && !machine.status().wants_unregister())
 }
 
 /// What the elevated run is to do.

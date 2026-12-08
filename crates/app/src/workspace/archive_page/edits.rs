@@ -1,16 +1,11 @@
 //! Tracks the private copy opened by an editor and asks before writing its changes back.
-use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+use iris_core::archive::wire::{EditReply, EditRequest, path_to_wire as path};
 use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::time::{Duration, SystemTime};
 
 use gpui::{ClickEvent, Context, FocusHandle, Window, prelude::*};
 use rust_i18n::t;
-use windows::Win32::Foundation::{GENERIC_READ, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
-};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::{
@@ -25,30 +20,6 @@ pub(super) struct PendingEdit {
     previous_focus: Option<FocusHandle>,
 }
 
-fn stamp(file: &File) -> Option<(u64, SystemTime)> {
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return None;
-    }
-    Some((metadata.len(), metadata.modified().ok()?))
-}
-
-fn office_lock(path: &std::path::Path) -> bool {
-    // Office and LibreOffice keep an owner file for the document, even during a safe-save
-    // rename when the original file can be opened without sharing.
-    path.parent().is_some_and(|parent| {
-        fs::read_dir(parent)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("~$") || name.starts_with(".~lock.")
-            })
-    })
-}
-
 fn process_running(handle: &OwnedHandle) -> Option<bool> {
     // SAFETY: the process handle remains owned by the edit session during the query.
     match unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) } {
@@ -59,52 +30,121 @@ fn process_running(handle: &OwnedHandle) -> Option<bool> {
 }
 
 fn delete_copy(copy: &EditCopy, digest: [u8; 32]) -> bool {
-    if !copy.path.starts_with(&copy.root) || office_lock(&copy.path) {
-        return false;
+    matches!(
+        copy.engine.call(
+            EditRequest::Discard(path(&copy.root), path(&copy.path), digest),
+            &false.into(),
+            &|_| String::new()
+        ),
+        Ok(EditReply::Removed)
+    )
+}
+
+fn write_back(
+    edit: &EditCopy,
+    digest: [u8; 32],
+    archive: &std::path::Path,
+    archive_stamp: (u64, SystemTime),
+    encoding: archive_tools::NameEncoding,
+    shell: &dyn crate::shell::Shell,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(), archive_tools::ArchiveError> {
+    match edit.engine.call(
+        EditRequest::Commit {
+            root: path(&edit.root),
+            member: path(&edit.path),
+            archive: path(archive),
+            name: edit.member.clone(),
+            stamp: archive_stamp,
+            digest,
+        },
+        cancel,
+        &|bytes| encoding.decode(shell, bytes),
+    )? {
+        EditReply::Done => Ok(()),
+        _ => Err(archive_tools::ArchiveError::Component {
+            message: t!("archive.edit_copy_changed").into_owned(),
+            unsupported: false,
+        }),
     }
-    // Keep writes and renames out between verification and marking this exact file for deletion.
-    // Open the final component itself, so an editor-created link is never followed for deletion.
-    let Ok(file) = OpenOptions::new()
-        .access_mode(GENERIC_READ.0 | DELETE.0)
-        .share_mode(FILE_SHARE_READ.0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(&copy.path)
-    else {
-        return false;
-    };
-    if !file.metadata().is_ok_and(|meta| {
-        meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-    }) || archive_tools::digest_file(&file).ok() != Some(digest)
-    {
-        return false;
-    }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: the file was opened with DELETE access, and the buffer is valid for the call.
-    if unsafe {
-        SetFileInformationByHandle(
-            HANDLE(file.as_raw_handle()),
-            FileDispositionInfo,
-            (&raw const disposition).cast(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    }
-    .is_err()
-    {
-        return false;
-    }
-    drop(file);
-    // Prune only empty folders we created for the member's path. Leave other editor outputs alone.
-    for folder in copy
-        .path
-        .ancestors()
-        .skip(1)
-        .take_while(|folder| folder.starts_with(&copy.root))
-    {
-        if fs::remove_dir(folder).is_err() {
-            break;
+}
+
+fn delete_after_release(edit: &EditCopy, digest: [u8; 32]) -> bool {
+    for delay in [0, 100, 400, 1000] {
+        if delay != 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        if delete_copy(edit, digest) || !edit.path.try_exists().unwrap_or(true) {
+            return true;
         }
     }
-    true
+    false
+}
+
+async fn finish_after_tab_closed(
+    copy: EditCopy,
+    digest: [u8; 32],
+    archive: &std::path::Path,
+    encoding: archive_tools::NameEncoding,
+    shell: std::sync::Arc<dyn crate::shell::Shell>,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    use gpui::{PromptButton, PromptLevel};
+    let location = t!("archive.copy_location", path = copy.path.display()).into_owned();
+    let reason = if let Some(stamp) = copy.archive_stamp {
+        let question = t!(
+            "archive.update_member",
+            name = copy.member.as_str(),
+            archive = archive.display()
+        )
+        .into_owned();
+        let answer = cx
+            .prompt(
+                PromptLevel::Info,
+                &question,
+                Some(&location),
+                &[
+                    PromptButton::ok(t!("archive.update").into_owned()),
+                    PromptButton::new(t!("archive.discard_copy").into_owned()),
+                ],
+            )
+            .await;
+        let archive = archive.to_owned();
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                match answer {
+                    Ok(0) => write_back(
+                        &copy,
+                        digest,
+                        &archive,
+                        stamp,
+                        encoding,
+                        shell.as_ref(),
+                        &false.into(),
+                    )
+                    .err()
+                    .map(|e| e.to_string()),
+                    Ok(1) if !delete_after_release(&copy, digest) => {
+                        Some(t!("archive.edit_copy_changed").into_owned())
+                    }
+                    _ => None,
+                }
+            })
+            .await;
+        let Some(reason) = result else { return };
+        reason
+    } else {
+        t!("archive.cannot_update").into_owned()
+    };
+    let _ = cx
+        .prompt(
+            PromptLevel::Warning,
+            &reason,
+            Some(&location),
+            &[PromptButton::ok(t!("toast.close").into_owned())],
+        )
+        .await;
 }
 
 impl ArchivePage {
@@ -112,96 +152,164 @@ impl ArchivePage {
         clippy::too_many_lines,
         reason = "describes the operation and its completion in one place"
     )]
-    pub(super) fn watch_edit(copy: EditCopy, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |page, cx| {
+    pub(super) fn watch_edit(
+        copy: EditCopy,
+        archive: std::path::PathBuf,
+        encoding: archive_tools::NameEncoding,
+        shell: std::sync::Arc<dyn crate::shell::Shell>,
+        page: gpui::WeakEntity<Self>,
+        cx: &gpui::AsyncWindowContext,
+    ) {
+        cx.spawn(async move |cx| {
+            use std::sync::atomic::Ordering;
+            let started = cx.background_executor().now();
+            let mut saw_running_process = false;
+            let mut reused_editor = None;
+            let events = copy.watch.events.clone();
+            let mut interval = 2;
             let mut last = None;
             let mut known = copy.original_stamp;
             let mut check_after_release = false;
-            let mut saw_running_process = false;
-            let mut office_samples = 0u8;
+            let mut copy = copy;
             let mut saw_office_owner = false;
+            let mut unavailable_since = None;
             loop {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                let page_exists = page.update(cx, |_, _| ()).is_ok();
-                let process = copy.editor.as_ref().and_then(process_running);
-                saw_running_process |= process == Some(true);
-                if !page_exists && !saw_running_process && !saw_office_owner && office_samples == 0
+                // With no identifiable editor, a stable copy needs no periodic disk reads.
+                // The watcher wakes on saves. A later logon can reclaim an unobservable close.
+                let changed = if interval >= 60
+                    && copy.watch.armed()
+                    && !saw_running_process
+                    && !saw_office_owner
+                    && unavailable_since.is_none()
                 {
-                    return;
+                    events.recv_async().await.is_ok()
+                } else {
+                    let timer = cx
+                        .background_executor()
+                        .timer(Duration::from_secs(interval));
+                    futures_lite::future::race(
+                        async {
+                            timer.await;
+                            false
+                        },
+                        async { events.recv_async().await.is_ok() },
+                    )
+                    .await
+                };
+                if changed {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    while events.try_recv().is_ok() {}
+                    interval = 2;
                 }
-                let path = copy.path.clone();
+
+                if reused_editor.is_none()
+                    && (changed
+                        || cx.background_executor().now().duration_since(started)
+                            <= Duration::from_secs(12))
+                {
+                    let path = copy.path.clone();
+                    reused_editor = cx
+                        .background_executor()
+                        .spawn(
+                            async move { iris_platform::windows::foreground_file_process(&path) },
+                        )
+                        .await;
+                    saw_running_process |= reused_editor.is_some();
+                }
+                let process = reused_editor
+                    .as_ref()
+                    .or(copy.editor.as_ref())
+                    .and_then(process_running);
+                saw_running_process |= process == Some(true)
+                    && cx.background_executor().now().duration_since(started)
+                        >= Duration::from_secs(2);
                 let process_finished = saw_running_process && process == Some(false);
+                saw_office_owner |= copy.watch.owner_seen.load(Ordering::Acquire);
                 let may_finish = process_finished || saw_office_owner;
-                let (office_owner, sample) = cx
+                let req = EditRequest::Probe {
+                    root: path(&copy.root),
+                    member: path(&copy.path),
+                    original: copy.original_digest,
+                    previous: last,
+                    known,
+                    released: check_after_release,
+                    finish: may_finish,
+                };
+                let (returned, result) = cx
                     .background_executor()
                     .spawn(async move {
-                        if office_lock(&path) {
-                            return (true, None);
-                        }
-                        let sample = (|| {
-                            // Exclude writers without treating a background reader as an editor.
-                            let file = OpenOptions::new()
-                                .read(true)
-                                .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
-                                .open(path)
-                                .ok()?;
-                            let observed = stamp(&file)?;
-                            let digest = if last == Some(observed)
-                                && (may_finish || observed != known || check_after_release)
-                            {
-                                archive_tools::digest_file(&file).ok()
-                            } else {
-                                None
-                            };
-                            Some((observed, digest))
-                        })();
-                        (false, sample)
+                        let result = copy.engine.call(req, &false.into(), &|_| String::new());
+                        (copy, result)
                     })
                     .await;
-                office_samples = if office_owner {
-                    office_samples.saturating_add(1)
-                } else {
-                    0
-                };
-                saw_office_owner |= office_samples >= 2;
-                let Some((observed, digest)) = sample else {
-                    last = None;
-                    check_after_release = true;
+                copy = returned;
+                if matches!(result, Ok(EditReply::Removed)) {
+                    return;
+                }
+                let office_owner = matches!(result, Ok(EditReply::Owner));
+                saw_office_owner |= office_owner;
+                let Ok(EditReply::Sample(observed, digest)) = result else {
+                    interval = (interval * 2).min(if office_owner { 8 } else { 60 });
+                    let since = *unavailable_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= Duration::from_secs(30)
+                        && matches!(result, Ok(EditReply::Missing))
+                    {
+                        let path = copy.path.clone();
+                        let root = copy.root.clone();
+                        let gone = cx
+                            .background_executor()
+                            .spawn(async move {
+                                if matches!(path.try_exists(), Ok(false)) {
+                                    let _ = std::fs::remove_file(root.with_extension("baseline"));
+                                    for dir in path
+                                        .ancestors()
+                                        .skip(1)
+                                        .take_while(|p| p.starts_with(&root))
+                                    {
+                                        if std::fs::remove_dir(dir).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    return true;
+                                }
+                                false
+                            })
+                            .await;
+                        if gone {
+                            return;
+                        }
+                    }
+                    if office_owner || matches!(result, Ok(EditReply::Missing)) {
+                        last = None;
+                    }
+                    check_after_release = !may_finish;
                     continue;
                 };
+                unavailable_since = None;
+                let stable = last == Some(observed);
                 last = Some(observed);
+                interval = if stable && !changed && !check_after_release && !may_finish {
+                    (interval * 2).min(if process == Some(true) { 8 } else { 60 })
+                } else {
+                    2
+                };
                 let Some(digest) = digest else {
                     continue;
                 };
                 known = observed;
                 check_after_release = false;
                 if digest == copy.original_digest {
-                    // A sharing violation can be an antivirus scan or the launcher's short lock.
-                    // An unchanged copy is removed only after observing a document or editor exit.
-                    if may_finish {
-                        let removed = cx
-                            .background_executor()
-                            .spawn(async move {
-                                if !delete_copy(&copy, digest) {
-                                    return Some(copy);
-                                }
-                                None
-                            })
-                            .await;
-                        if removed.is_some() {
-                            // The editor may have reopened or replaced it after the comparison.
-                            // Keep that copy so a later opening can recover it.
-                            log::debug!("archive: could not remove the unchanged editor copy");
-                        }
-                        return;
-                    }
                     continue;
                 }
-                if process == Some(true) && !may_finish {
+                if !may_finish && process == Some(true) {
                     // A long-lived editor can save several times before it closes.
                     continue;
                 }
-                let _ = page.update_in(cx, |page, window, cx| {
+                let mut completed = Some(copy);
+                let _ = page.update(cx, |page, cx| {
+                    let Some(copy) = completed.take() else { return };
                     if copy.archive_stamp.is_some() && page.read_only_reason().is_none() {
                         page.edits.push_back(PendingEdit {
                             copy,
@@ -214,9 +322,11 @@ impl ArchivePage {
                             .unwrap_or_else(|| t!("archive.read_only_file").into_owned());
                         page.read_only_edits.push_back((reason, copy.path));
                     }
-                    let _ = window;
                     cx.notify();
                 });
+                if let Some(copy) = completed {
+                    finish_after_tab_closed(copy, digest, &archive, encoding, shell, cx).await;
+                }
                 return;
             }
         })
@@ -257,7 +367,6 @@ impl ArchivePage {
             .file_name()
             .unwrap_or_default()
             .to_string_lossy();
-        let page = cx.weak_entity();
         Some(
             Dialog::new(
                 "archive-update-member",
@@ -269,9 +378,6 @@ impl ArchivePage {
                 .into_owned(),
             )
             .focus_scope(&self.edit_focus)
-            .on_cancel(move |window, cx| {
-                let _ = page.update(cx, |page, cx| page.resolve_edit(false, window, cx));
-            })
             .child(t!("archive.update_member_body").into_owned())
             .buttons(DialogButtons::new(
                 Button::new(
@@ -284,7 +390,7 @@ impl ArchivePage {
                 Button::new("archive-confirm-update", t!("archive.update").into_owned())
                     .disabled(self.reading || self.opening || self.sorting)
                     .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
-                        page.resolve_edit(true, window, cx);
+                        page.update_archive(window, cx);
                     })),
             ))
             .into_any_element(),
@@ -302,7 +408,7 @@ impl ArchivePage {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    if delete_copy(&pending.copy, pending.digest) {
+                    if delete_after_release(&pending.copy, pending.digest) {
                         None
                     } else {
                         Some(pending.copy.path)
@@ -321,18 +427,12 @@ impl ArchivePage {
         cx.notify();
     }
 
-    fn resolve_edit(&mut self, update: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.edits.pop_front() else {
             return;
         };
         if let Some(previous) = pending.previous_focus.as_ref() {
             window.focus(previous, cx);
-        }
-        if !update {
-            self.notice =
-                Some(t!("archive.copy_location", path = pending.copy.path.display()).into_owned());
-            cx.notify();
-            return;
         }
         let Some(archive_stamp) = pending.copy.archive_stamp else {
             return;
@@ -346,35 +446,15 @@ impl ArchivePage {
         self.notice = Some(t!("archive.update").into_owned());
         crate::platform::spawn_thread("archive-replace", move || {
             let edit = pending.copy;
-            let result = (|| {
-                // Hold a read handle denying writers until the confirmed version is in the archive.
-                let checked = OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ.0)
-                    .open(&edit.path)
-                    .ok();
-                let Some(checked) = checked
-                    .filter(|file| archive_tools::digest_file(file).ok() == Some(pending.digest))
-                else {
-                    return Err(archive_tools::ArchiveError::Component {
-                        message: t!("archive.edit_copy_changed").into_owned(),
-                        unsupported: false,
-                    });
-                };
-                let result = archive_tools::replace_member(
-                    &path,
-                    &edit.path,
-                    &edit.member,
-                    archive_stamp,
-                    &meter.view.cancel,
-                    &|bytes| encoding.decode(shell.as_ref(), bytes),
-                );
-                drop(checked);
-                if result.is_ok() && !meter.cancelled() {
-                    delete_copy(&edit, pending.digest);
-                }
-                result
-            })();
+            let result = write_back(
+                &edit,
+                pending.digest,
+                &path,
+                archive_stamp,
+                encoding,
+                shell.as_ref(),
+                &meter.view.cancel,
+            );
             let _ = tx.send((result, edit.path));
         });
         cx.spawn_in(window, async move |page, cx| {

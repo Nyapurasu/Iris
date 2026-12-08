@@ -135,7 +135,7 @@ impl Shared {
             match extract_zip_entry(zip, i, info, dest, inner, &mut on_bytes) {
                 Ok(outcome) => {
                     outcome.count(&mut summary);
-                    if outcome == ZipOutcome::File(Written::Done) {
+                    if matches!(outcome, ZipOutcome::File(Written::Done(_))) {
                         self.progress.lock().files += 1;
                     }
                 }
@@ -147,6 +147,9 @@ impl Shared {
         }
         let mut total = self.summary.lock();
         total.files += summary.files;
+        if summary.member_digest.is_some() {
+            total.member_digest = summary.member_digest;
+        }
         total.dirs += summary.dirs;
         total.skipped_existing += summary.skipped_existing;
         total.skipped_unsafe += summary.skipped_unsafe;

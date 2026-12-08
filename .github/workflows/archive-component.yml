@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the first signed Archive Tools release
+        description: Publish the signed Archive Tools release for ABI 2
         type: boolean
         default: false
 
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: iris-components
+  group: iris-components-v2
   cancel-in-progress: false
 
 jobs:
@@ -70,7 +70,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = 'iris-components'
+          $tag = 'iris-components-v2'
           $assets = @(Get-ChildItem components -File | Select-Object -ExpandProperty FullName)
           if ($assets.Count -ne 6) { throw 'Expected three Archive Tools assets per architecture' }
           gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Iris extensions' --notes 'Archive Tools for Windows x64 and ARM64.' --draft --prerelease --latest=false
@@ -83,7 +83,7 @@ jobs:
         run: |
           $destination = New-Item -ItemType Directory 'public-assets'
           foreach ($asset in Get-ChildItem components -File) {
-            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/iris-components/$($asset.Name)"
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/iris-components-v2/$($asset.Name)"
             $local = Join-Path $destination.FullName $asset.Name
             curl.exe --fail --silent --show-error --location --retry 5 --retry-all-errors --max-time 60 --output $local $url
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

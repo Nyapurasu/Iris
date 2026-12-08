@@ -9,12 +9,6 @@ use std::sync::atomic::AtomicBool;
 #[path = "archive/wire.rs"]
 pub mod wire;
 
-#[cfg(feature = "archive-engine")]
-pub use crate::archive_engine::{
-    add_files, compress, delete_members, extract, list, list_path, list_path_with_password,
-    move_members, replace_member,
-};
-
 /// Archive format, detected from the file name.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveKind {
@@ -97,15 +91,17 @@ fn suffix_len(name: &str) -> Option<(usize, ArchiveKind)> {
 
 /// The `.partN` in `name.partN.rar` (the stem passed here has `.rar` removed).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RarPart {
+pub struct RarPart {
     /// Length of `.partN`.
-    pub(crate) suffix_len: usize,
+    pub suffix_len: usize,
     /// Number of digits (`part01` → 2), kept when naming the next volumes.
-    pub(crate) width: usize,
-    pub(crate) number: u32,
+    pub width: usize,
+    /// One-based volume number.
+    pub number: u32,
 }
 
-pub(crate) fn rar_part(stem: &str) -> Option<RarPart> {
+/// Parse a numbered RAR volume stem.
+pub fn rar_part(stem: &str) -> Option<RarPart> {
     let dot = stem.rfind('.')?;
     let tail = &stem[dot + 1..];
     if !tail.get(..4)?.eq_ignore_ascii_case("part") {
@@ -184,11 +180,10 @@ pub enum ArchiveError {
     },
     /// The file is not a valid zip.
     #[error("{}", t!("archive.not_zip", error = .source))]
-    #[cfg(feature = "archive-engine")]
     NotZip {
         /// Underlying error.
         #[source]
-        source: zip::result::ZipError,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// The file is not a valid tar.
     #[error("{}", t!("archive.not_tar", error = .source))]
@@ -199,11 +194,10 @@ pub enum ArchiveError {
     },
     /// A zip entry is damaged.
     #[error("{}", t!("archive.corrupt", error = .source))]
-    #[cfg(feature = "archive-engine")]
     CorruptZip {
         /// Underlying error.
         #[source]
-        source: zip::result::ZipError,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// A tar entry is damaged.
     #[error("{}", t!("archive.corrupt", error = .source))]
@@ -214,11 +208,10 @@ pub enum ArchiveError {
     },
     /// The zip writer failed while compressing.
     #[error("{}", t!("archive.zip_failed", error = .source))]
-    #[cfg(feature = "archive-engine")]
     Zip {
         /// Underlying error.
         #[source]
-        source: zip::result::ZipError,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// A source file could not be read while compressing.
     #[error("{}", t!("archive.zip_failed", error = .source))]
@@ -238,19 +231,17 @@ pub enum ArchiveError {
     },
     /// The file is not a valid 7z archive.
     #[error("{}", t!("archive.not_format", format = "7z", error = .source))]
-    #[cfg(feature = "archive-engine")]
     NotSevenZip {
         /// Underlying error.
         #[source]
-        source: sevenz_rust2::Error,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// A 7z entry is damaged (bad CRC, truncated stream...).
     #[error("{}", t!("archive.corrupt", error = .source))]
-    #[cfg(feature = "archive-engine")]
     CorruptSevenZip {
         /// Underlying error.
         #[source]
-        source: sevenz_rust2::Error,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// The archive (or an entry in it) is password-protected and no password was given.
     #[error("{}", t!("archive.encrypted"))]
@@ -371,6 +362,9 @@ pub struct ExtractProgress {
 /// Result of [`extract`].
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExtractSummary {
+    /// SHA-256 of a single member, accumulated while its bytes are written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_digest: Option<[u8; 32]>,
     /// Files extracted.
     pub files: u64,
     /// Folder entries created (or already present).
@@ -461,8 +455,7 @@ pub struct ArchiveListing {
 
 impl ArchiveListing {
     /// Counts `item` and keeps it if fewer than `max` are kept.
-    #[cfg(feature = "archive-engine")]
-    pub(crate) fn push(&mut self, item: ArchiveItem, max: usize) {
+    pub fn push(&mut self, item: ArchiveItem, max: usize) {
         if item.is_dir {
             self.dirs += 1;
         } else {
@@ -475,8 +468,7 @@ impl ArchiveListing {
     }
 
     /// Whether streaming listers should stop (the totals are then incomplete).
-    #[cfg(feature = "archive-engine")]
-    pub(crate) const fn is_full(&self, max: usize) -> bool {
+    pub const fn is_full(&self, max: usize) -> bool {
         self.files + self.dirs >= max
     }
 

@@ -1513,13 +1513,14 @@ impl HomePage {
                 media.window_icons(owner, &keys, cx)
             })
         });
+        let places = self.named_places();
         let rows = rows.into_iter().enumerate().map(|(ix, (path, used, pinned))| {
             let name = path
                 .file_name()
                 .map_or_default(|n| n.to_string_lossy().into_owned());
             let folder = path
                 .parent()
-                .map_or_default(|p| short_folder(p, &self.named_places()));
+                .map_or_default(|p| short_folder(p, &places));
             let ext = path
                 .extension()
                 .map_or_default(|e| e.to_string_lossy().to_lowercase());

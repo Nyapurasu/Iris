@@ -14,8 +14,10 @@ pub(super) struct WorkMeter {
 
 impl Default for WorkMeter {
     fn default() -> Self {
+        let view = Arc::default();
+        crate::uninstall::busy::track_archive_work(&view);
         Self {
-            view: Arc::default(),
+            view,
             started: Instant::now(),
         }
     }
@@ -105,6 +107,12 @@ pub(crate) struct Export {
     shell: Arc<dyn Shell>,
 }
 
+pub(crate) struct Staged {
+    pub(crate) paths: Vec<PathBuf>,
+    lease: Option<std::fs::File>,
+    _activity: Option<std::os::windows::io::OwnedHandle>,
+}
+
 impl Export {
     #[cfg(test)]
     pub(crate) fn zip_fixture(source: PathBuf, roots: HashSet<String>) -> Self {
@@ -118,15 +126,18 @@ impl Export {
         }
     }
 
-    pub(crate) fn stage(&self) -> Result<Vec<PathBuf>, ArchiveError> {
+    pub(crate) fn stage(&self) -> Result<Staged, ArchiveError> {
         self.stage_with(&WorkMeter::default())
     }
 
-    fn stage_with(&self, meter: &WorkMeter) -> Result<Vec<PathBuf>, ArchiveError> {
+    fn stage_with(&self, meter: &WorkMeter) -> Result<Staged, ArchiveError> {
+        let lease = archive_tools::use_cache()?;
+        let activity = crate::uninstall::busy::Work::Transfer.hold();
         let temp = archive_tools::member_directory()?;
+        let content = temp.path();
         let result = archive_tools::extract(
             &self.source,
-            temp.path(),
+            content,
             self.kind,
             &archive_tools::ExtractOptions {
                 test_only: false,
@@ -151,7 +162,7 @@ impl Export {
             .map(|root| {
                 let rel =
                     iris_core::archive::safe_relative_path(root.as_bytes(), &|_| String::new())?;
-                let path = temp.path().join(rel);
+                let path = content.join(rel);
                 path.exists().then_some(path)
             })
             .collect();
@@ -181,7 +192,11 @@ impl Export {
             }
         }
         let _ = temp.keep();
-        Ok(paths)
+        Ok(Staged {
+            paths,
+            lease,
+            _activity: activity,
+        })
     }
 }
 
@@ -456,9 +471,12 @@ impl ArchivePage {
                 }
                 Retry::Copy(mut data) => {
                     data.password = password;
-                    let paths = data.stage_with(&meter)?;
+                    let staged = data.stage_with(&meter)?;
                     shell
-                        .set_clipboard_files(&crate::shell::ClipboardFiles { paths, cut: false })
+                        .set_clipboard_files(&crate::shell::ClipboardFiles {
+                            paths: staged.paths,
+                            cut: false,
+                        })
                         .map_err(|e| ArchiveError::Component {
                             message: e.to_string(),
                             unsupported: false,
@@ -482,9 +500,16 @@ impl ArchivePage {
                 match result {
                     Ok(Ok((transfer, message))) => {
                         page.notice = message;
-                        if let Some((paths, dest)) = transfer {
-                            page.host
-                                .update(cx, |v, cx| v.transfer_paths(paths, dest, false, cx));
+                        if let Some((staged, dest)) = transfer {
+                            page.host.update(cx, |v, cx| {
+                                v.run_transfer_with_lease(
+                                    staged.paths,
+                                    dest,
+                                    false,
+                                    staged.lease,
+                                    cx,
+                                );
+                            });
                         }
                     }
                     Ok(Err(e @ (ArchiveError::Encrypted | ArchiveError::WrongPassword))) => {

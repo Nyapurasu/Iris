@@ -79,6 +79,7 @@ impl Release {
         let min = Version::parse(&manifest.iris_min);
         let max = Version::parse(&manifest.iris_max_exclusive);
         manifest.abi == component.abi()
+            && manifest.version >= [1, 4, 0]
             && min.is_some_and(|min| min <= iris)
             && max.is_some_and(|max| iris < max)
     }
@@ -185,7 +186,10 @@ impl Store<'_> {
     }
 
     fn installed(&self) -> Result<Option<Release>, Error> {
-        let file = match File::open(self.dir.join("installed.json")) {
+        self.receipt_at("installed.json")
+    }
+    fn receipt_at(&self, name: &str) -> Result<Option<Release>, Error> {
+        let file = match File::open(self.dir.join(name)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -213,6 +217,55 @@ impl Store<'_> {
         self.dir.join(format!("{}.dll", release.manifest.sha256))
     }
 
+    pub(super) fn has_receipt(&self) -> bool {
+        self.dir.join("installed.json").is_file()
+    }
+    pub(super) fn pending_removal(&self) -> bool {
+        self.dir.join("remove.request").is_file()
+    }
+
+    /// Share this OS lease while materializing or monitoring a private cached file.
+    pub(super) fn cache_use(&self) -> Result<File, Error> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .open(self.dir.join("cache.lock"))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Older installations create this file on first use. Serialize creation with removal.
+                let _registration = self.lock()?;
+                if self.pending_removal() || !self.has_receipt() {
+                    return Err(Error::Busy);
+                }
+                self.cache_lock()?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        file.try_lock_shared().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => Error::Busy,
+            fs::TryLockError::Error(e) => Error::Io(e),
+        })?;
+        if self.pending_removal() || !self.has_receipt() {
+            return Err(Error::Busy);
+        }
+        Ok(file)
+    }
+    pub(super) fn published_reader(&self) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .open(self.dir.join("cache.lock"))?;
+        file.try_lock_shared().map_err(io::Error::from)?;
+        Ok(file)
+    }
+    fn cache_lock(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join("cache.lock"))
+    }
+
     pub(super) fn snapshot(&self) -> Result<Snapshot, Error> {
         let lock = if self.dir.try_exists()? {
             match self.lock() {
@@ -225,6 +278,19 @@ impl Store<'_> {
             return Ok(Snapshot::default());
         };
         let mut local = Snapshot::default();
+        if self.pending_removal() {
+            if lock.is_some()
+                && !self.has_receipt()
+                && fs::read(self.dir.join("remove.request"))? == b"cache-cleared"
+                && !self.cleanup(None, true)?
+            {
+                remove_if_exists(self.dir.join("cache.lock"))?;
+                remove_if_exists(self.dir.join("remove.request"))?;
+            } else {
+                local.cleanup_pending = true;
+            }
+            return Ok(local);
+        }
         match self.installed() {
             Ok(release) => {
                 local.damaged = release.as_ref().is_some_and(|release| {
@@ -249,6 +315,9 @@ impl Store<'_> {
     }
 
     pub(super) fn active_payload(&self) -> Result<Option<PathBuf>, Error> {
+        if self.pending_removal() {
+            return Ok(None);
+        }
         Ok(self
             .installed()?
             .filter(|release| release.compatible(self.component))
@@ -256,7 +325,18 @@ impl Store<'_> {
     }
 
     pub(super) fn ready(&self) -> Result<Option<(PathBuf, File)>, Error> {
-        let Some(release) = self.installed()? else {
+        self.verified(self.installed()?)
+    }
+    pub(super) fn maintenance_payload(&self) -> Result<Option<(PathBuf, File)>, Error> {
+        if self.pending_removal()
+            && let Some(release) = self.receipt_at("retiring.json")?
+        {
+            return self.verified(Some(release));
+        }
+        self.ready()
+    }
+    fn verified(&self, release: Option<Release>) -> Result<Option<(PathBuf, File)>, Error> {
+        let Some(release) = release else {
             return Ok(None);
         };
         if !release.compatible(self.component) {
@@ -281,6 +361,9 @@ impl Store<'_> {
             return Err(Error::Incompatible);
         }
         let _lock = self.lock()?;
+        if self.pending_removal() {
+            return Err(Error::Busy);
+        }
         match self.installed() {
             Ok(Some(local))
                 if local.version() > release.version() && local.compatible(self.component) =>
@@ -294,6 +377,7 @@ impl Store<'_> {
         if !File::open(&path).is_ok_and(|file| verify_payload(&file, release).is_ok()) {
             self.download(release, download)?;
         }
+        self.cache_lock()?;
         let bytes = serde_json::to_vec(&release.receipt).map_err(io::Error::other)?;
         iris_core::fs::replace_file(
             &self.dir.join("installed.json"),
@@ -339,12 +423,119 @@ impl Store<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn remove(&self) -> Result<(), Error> {
+        self.remove_with(|| Ok(()))
+    }
+    #[cfg(test)]
+    pub(super) fn remove_with(&self, clean: impl FnOnce() -> io::Result<()>) -> Result<(), Error> {
+        self.remove_when(
+            false,
+            |locked| {
+                while locked() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                crate::uninstall::busy::Choice::Ready
+            },
+            clean,
+        )
+        .map(|_| ())
+    }
+    /// Returns true when the feature was retired but cleanup must finish after existing users release it.
+    pub(super) fn remove_when(
+        &self,
+        resume: bool,
+        choose: impl FnOnce(&mut dyn FnMut() -> bool) -> crate::uninstall::busy::Choice,
+        clean: impl FnOnce() -> io::Result<()>,
+    ) -> Result<bool, Error> {
+        use crate::uninstall::busy::Choice;
         let _lock = self.lock()?;
+        let marker = self.dir.join("remove.request");
+        if !marker.try_exists()? {
+            if resume {
+                return Ok(false);
+            }
+            fs::write(&marker, b"awaiting-choice")?;
+        }
+        let state = fs::read(&marker)?;
+        if resume && state == b"awaiting-choice" {
+            // Exiting the app with its prompt open never authorizes destructive cleanup.
+            remove_if_exists(marker)?;
+            return Ok(false);
+        }
+        let was_forced = state == b"forced";
+        let cache = self.cache_lock()?;
+        let mut exclusive = false;
+        let mut try_exclusive = || -> io::Result<bool> {
+            if !exclusive {
+                match cache.try_lock() {
+                    Ok(()) => exclusive = true,
+                    Err(fs::TryLockError::WouldBlock) => {}
+                    Err(fs::TryLockError::Error(e)) => return Err(e),
+                }
+            }
+            Ok(exclusive)
+        };
+        let forced = if resume {
+            cache.lock()?;
+            was_forced
+        } else {
+            let mut error = None;
+            let choice = choose(&mut || match try_exclusive() {
+                Ok(acquired) => !acquired,
+                Err(e) => {
+                    error = Some(e);
+                    false
+                }
+            });
+            if let Some(e) = error {
+                remove_if_exists(marker)?;
+                return Err(e.into());
+            }
+            if choice == Choice::Cancel {
+                remove_if_exists(marker)?;
+                return Ok(false);
+            }
+            if choice == Choice::Force {
+                fs::write(&marker, b"forced")?;
+                if self.has_receipt() {
+                    fs::rename(
+                        self.dir.join("installed.json"),
+                        self.dir.join("retiring.json"),
+                    )?;
+                }
+                crate::uninstall::busy::cancel_archive_work();
+                if !try_exclusive()? {
+                    return Ok(true);
+                }
+            } else if !try_exclusive()? {
+                // An existing clipboard reader can take a shared lease during the hand-off.
+                cache.lock()?;
+            }
+            if choice == Choice::Ready {
+                fs::write(&marker, b"approved")?;
+            }
+            choice == Choice::Force
+        };
+        if let Err(error) = clean() {
+            if forced {
+                log::warn!("Deferred archive cache cleanup: {error}");
+                return Ok(true);
+            }
+            remove_if_exists(marker)?;
+            return Err(error.into());
+        }
+        fs::write(self.dir.join("remove.request"), b"cache-cleared")?;
         remove_if_exists(self.dir.join("installed.json"))?;
         remove_if_exists(self.dir.join("installed.tmp"))?;
-        self.cleanup(None, true)?;
-        Ok(())
+        remove_if_exists(self.dir.join("retiring.json"))?;
+        let pending = self.cleanup(None, true)?;
+        drop(cache);
+        remove_if_exists(self.dir.join("cache.lock"))?;
+        if !pending {
+            remove_if_exists(self.dir.join("remove.request"))?;
+        }
+        Ok(false)
     }
 
     fn cleanup(&self, active: Option<&Release>, partials: bool) -> Result<bool, Error> {
@@ -475,7 +666,7 @@ mod tests {
             "component": store.component.id(),
             "arch": ARCH,
             "abi": store.component.abi(),
-            "version": [1, 0, version],
+            "version": [1, 4, version],
             "iris_min": "0.0.0",
             "iris_max_exclusive": "9999.0.0",
             "size": data.len(),
@@ -521,6 +712,119 @@ mod tests {
             drop(new_file);
             assert!(!store.snapshot().unwrap().cleanup_pending);
             assert!(!new_path.exists());
+        });
+    }
+
+    #[test]
+    fn removing_cache_waits_for_users_and_failed_cleanup_can_be_retried() {
+        with_store(|store, key| {
+            let release = release(store, key, 0, b"payload");
+            store
+                .install(&release, |f, _| write_all(f, b"payload"))
+                .unwrap();
+            let lease = store.cache_use().unwrap();
+            let dir = store.dir.clone();
+            let (start, wait) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let other = Store {
+                    dir,
+                    component: Component::ArchiveTools,
+                    verify: &update_sig::verify,
+                };
+                start.send(()).unwrap();
+                other.remove_with(|| Err(io::Error::other("recovery destination unavailable")))
+            });
+            wait.recv().unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !store.pending_removal() && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+            assert!(store.pending_removal() && !worker.is_finished());
+            assert!(store.cache_use().is_err());
+            drop(lease);
+            assert!(worker.join().unwrap().is_err());
+            assert!(!store.pending_removal() && store.ready().unwrap().is_some());
+            fs::write(store.dir.join("remove.request"), []).unwrap();
+            let partial = store.dir.join(format!("{}.part", "a".repeat(64)));
+            fs::write(&partial, b"incomplete").unwrap();
+            store.remove().unwrap();
+            assert!(!partial.exists() && !store.has_receipt() && !store.pending_removal());
+            assert!(!store.dir.join("cache.lock").exists());
+        });
+    }
+
+    #[test]
+    fn force_retires_receipt_and_keeps_live_files_until_release() {
+        use crate::uninstall::busy::Choice;
+        with_store(|store, key| {
+            let release = release(store, key, 0, b"installed");
+            store
+                .install(&release, |f, _| write_all(f, b"installed"))
+                .unwrap();
+            fs::write(store.dir.join("remove.request"), b"awaiting-choice").unwrap();
+            assert!(
+                !store
+                    .remove_when(true, |_| unreachable!(), || panic!("no consent"))
+                    .unwrap()
+            );
+            assert!(store.active_payload().unwrap().is_some());
+            let lease = store.cache_use().unwrap();
+            let reader = store.published_reader().unwrap();
+            let cleaned = std::cell::Cell::new(false);
+            assert!(
+                !store
+                    .remove_when(
+                        false,
+                        |locked| {
+                            assert!(locked());
+                            Choice::Cancel
+                        },
+                        || panic!("cancel must preserve cache")
+                    )
+                    .unwrap()
+            );
+            assert!(store.ready().unwrap().is_some());
+            assert!(
+                store
+                    .remove_when(
+                        false,
+                        |locked| {
+                            assert!(locked());
+                            Choice::Force
+                        },
+                        || panic!("live cache must survive")
+                    )
+                    .unwrap()
+            );
+            assert!(store.active_payload().unwrap().is_none() && !store.has_receipt());
+            assert!(store.maintenance_payload().unwrap().is_some());
+            assert!(store.cache_use().is_err());
+            assert!(store.snapshot().unwrap().cleanup_pending);
+            drop((lease, reader));
+            assert!(
+                !store
+                    .remove_when(
+                        true,
+                        |_| panic!("resume must not prompt"),
+                        || {
+                            cleaned.set(true);
+                            Ok(())
+                        }
+                    )
+                    .unwrap()
+            );
+            assert!(cleaned.get() && !store.pending_removal() && !store.payload(&release).exists());
+            store
+                .install(&release, |f, _| write_all(f, b"installed"))
+                .unwrap();
+            store
+                .remove_when(
+                    true,
+                    |_| panic!("stale worker"),
+                    || panic!("reinstalled cache"),
+                )
+                .unwrap();
+            assert!(store.ready().unwrap().is_some());
         });
     }
 

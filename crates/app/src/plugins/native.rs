@@ -292,12 +292,26 @@ fn run(
     if !matches!(stop.try_recv(), Err(flume::TryRecvError::Empty)) {
         return Ok(());
     }
-    let directory = tempfile::Builder::new().prefix("arkeplugin").tempdir()?;
+    let sessions = cache
+        .parent()
+        .ok_or_else(|| broken("missing plugin data directory"))?
+        .join("plugin-sessions");
+    std::fs::create_dir_all(&sessions)?;
+    let directory = tempfile::Builder::new()
+        .prefix("arkeplugin")
+        .tempdir_in(&sessions)?;
     let name = directory
         .path()
         .file_name()
         .ok_or_else(|| broken("invalid sandbox path"))?;
-    let profile = format!("Iris.Plugin.{}", name.to_string_lossy());
+    let plugin_data = sessions
+        .parent()
+        .ok_or_else(|| broken("invalid plugin data path"))?;
+    let profile = format!(
+        "{}{}",
+        super::profile_prefix(plugin_data),
+        name.to_string_lossy()
+    );
     let (_process, input, mut output) =
         crate::platform::plugins::spawn_plugin(&image, directory.path(), &profile)?;
     let (send, outgoing) = flume::bounded::<Frame>(2);

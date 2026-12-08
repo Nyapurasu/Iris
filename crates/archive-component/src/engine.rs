@@ -17,7 +17,7 @@
 //! File names: valid UTF-8 is used as is, otherwise the caller's legacy decoder is used (the system
 //! ANSI code page on Windows), so names in old non-UTF-8 zips stay readable.
 
-use crate::archive::{
+use iris_core::archive::{
     ArchiveError, ArchiveItem, ArchiveKind, ArchiveListing, CompressOptions, CompressSummary,
     ExtractOptions, ExtractProgress, ExtractSummary, SystemReaderError, archive_kind, rar_part,
     safe_relative_path,
@@ -80,7 +80,7 @@ pub fn extract(
     kind: ArchiveKind,
     opts: &ExtractOptions<'_>,
 ) -> Result<ExtractSummary, ArchiveError> {
-    crate::fs::debug_assert_not_ui_thread("extract", archive);
+    iris_core::fs::debug_assert_not_ui_thread("extract", archive);
     fs::create_dir_all(dest).map_err(|source| ArchiveError::Create {
         path: dest.to_path_buf(),
         source,
@@ -138,7 +138,7 @@ pub fn compress(
     dest: &Path,
     opts: &CompressOptions<'_>,
 ) -> Result<CompressSummary, ArchiveError> {
-    crate::fs::debug_assert_not_ui_thread("compress", dest);
+    iris_core::fs::debug_assert_not_ui_thread("compress", dest);
     let mut summary = CompressSummary::default();
     let mut entries = Vec::new();
     for source in sources {
@@ -272,7 +272,9 @@ pub fn add_files(
     };
     let seven_header = if seven {
         let header = sevenz_rust2::Archive::read(&mut original, &sevenz_rust2::Password::empty())
-            .map_err(|source| ArchiveError::NotSevenZip { source })?;
+            .map_err(|source: sevenz_rust2::Error| ArchiveError::NotSevenZip {
+            source: Box::new(source),
+        })?;
         for (ix, e) in header.files.iter().enumerate() {
             if header.is_file_encrypted(ix) {
                 return Err(invalid(
@@ -295,12 +297,18 @@ pub fn add_files(
             summary.cancelled = true;
             return Ok(summary);
         }
-        let zip = zip::ZipArchive::new(temp.as_file_mut())
-            .map_err(|source| ArchiveError::NotZip { source })?;
+        let zip =
+            zip::ZipArchive::new(temp.as_file_mut()).map_err(|source: zip::result::ZipError| {
+                ArchiveError::NotZip {
+                    source: Box::new(source),
+                }
+            })?;
         for i in 0..zip.len() {
             let member = zip
                 .by_index_data(i)
-                .map_err(|source| ArchiveError::Zip { source })?;
+                .map_err(|source: zip::result::ZipError| ArchiveError::Zip {
+                    source: Box::new(source),
+                })?;
             if member.encrypted() {
                 return Err(invalid(
                     "Adding unencrypted files to an encrypted archive is disabled",
@@ -337,7 +345,9 @@ pub fn add_files(
         }
     }
     if let Some(header) = seven_header {
-        let seven_error = |source| ArchiveError::CorruptSevenZip { source };
+        let seven_error = |source: sevenz_rust2::Error| ArchiveError::CorruptSevenZip {
+            source: Box::new(source),
+        };
         let mut writer =
             sevenz_rust2::ArchiveWriter::new(temp.as_file_mut()).map_err(seven_error)?;
         for i in 0..header.blocks.len() {
@@ -387,8 +397,11 @@ pub fn add_files(
         }
         writer.finish().map_err(failure)?;
     } else {
-        let writer = zip::ZipWriter::new_append(temp.as_file_mut())
-            .map_err(|source| ArchiveError::Zip { source })?;
+        let writer = zip::ZipWriter::new_append(temp.as_file_mut()).map_err(
+            |source: zip::result::ZipError| ArchiveError::Zip {
+                source: Box::new(source),
+            },
+        )?;
         write_zip(writer, &entries, total, &mut summary, opts)?;
     }
     if opts.cancel.load(Ordering::Relaxed) {
@@ -584,7 +597,9 @@ fn write_zip<W: Write + io::Seek>(
     opts: &CompressOptions<'_>,
 ) -> Result<(), ArchiveError> {
     use zip::write::SimpleFileOptions;
-    let zip_err = |source| ArchiveError::Zip { source };
+    let zip_err = |source: zip::result::ZipError| ArchiveError::Zip {
+        source: Box::new(source),
+    };
     let write_err = |source| ArchiveError::WriteZip { source };
     let base = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut done = 0u64;
@@ -715,7 +730,7 @@ pub fn list_path_with_password(
     decode_legacy: &dyn Fn(&[u8]) -> String,
     password: Option<&str>,
 ) -> Result<ArchiveListing, ArchiveError> {
-    crate::fs::debug_assert_not_ui_thread("list_path", path);
+    iris_core::fs::debug_assert_not_ui_thread("list_path", path);
     if kind.needs_path() {
         return system::list(kind, path, max, decode_legacy);
     }
@@ -742,12 +757,17 @@ pub fn list(
     let push = |listing: &mut ArchiveListing, item: ArchiveItem| listing.push(item, max);
     match kind {
         ArchiveKind::Zip => {
-            let zip =
-                zip::ZipArchive::new(reader).map_err(|source| ArchiveError::NotZip { source })?;
+            let zip = zip::ZipArchive::new(reader).map_err(|source: zip::result::ZipError| {
+                ArchiveError::NotZip {
+                    source: Box::new(source),
+                }
+            })?;
             for i in 0..zip.len() {
                 let entry = zip
                     .by_index_data(i)
-                    .map_err(|source| ArchiveError::CorruptZip { source })?;
+                    .map_err(|source: zip::result::ZipError| ArchiveError::CorruptZip {
+                        source: Box::new(source),
+                    })?;
                 listing.encrypted |= entry.encrypted();
                 let item = ArchiveItem {
                     path: zip_name(entry.name_raw(), &entry, decode_legacy),
@@ -810,7 +830,7 @@ fn cancelled(opts: &ExtractOptions<'_>) -> bool {
 /// What became of one file of an archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Written {
-    Done,
+    Done(Option<[u8; 32]>),
     /// Something by that name was there already; it is left alone.
     Exists,
     /// The job was cancelled partway; the part written is gone again.
@@ -821,7 +841,10 @@ impl Written {
     /// Counts it in `summary` (a cancelled file counts as neither).
     pub(super) const fn count(self, summary: &mut ExtractSummary) {
         match self {
-            Self::Done => summary.files += 1,
+            Self::Done(digest) => {
+                summary.files += 1;
+                summary.member_digest = digest;
+            }
             Self::Exists => summary.skipped_existing += 1,
             Self::Cancelled => {}
         }
@@ -838,15 +861,7 @@ fn write_new_file(
     opts: &ExtractOptions<'_>,
 ) -> Result<Written, ArchiveError> {
     if opts.test_only {
-        return copy_entry(io::sink(), path, &mut reader, expected, on_bytes, opts).map(
-            |complete| {
-                if complete {
-                    Written::Done
-                } else {
-                    Written::Cancelled
-                }
-            },
-        );
+        return copy_entry(io::sink(), path, &mut reader, expected, on_bytes, opts);
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| ArchiveError::Create {
@@ -866,11 +881,11 @@ fn write_new_file(
         }
     };
     match copy_entry(file, path, &mut reader, expected, on_bytes, opts) {
-        Ok(true) => Ok(Written::Done),
+        Ok(done @ Written::Done(_)) => Ok(done),
         // Cancelled partway, or the archive broke off (an old tar.exe stops at a RAR entry it
         // can't decode): the half-written file would look like the real one, so it goes (#229).
         // `create_new` above made it, so it was never the user's.
-        Ok(false) => {
+        Ok(Written::Cancelled | Written::Exists) => {
             let _ = fs::remove_file(path);
             Ok(Written::Cancelled)
         }
@@ -889,13 +904,15 @@ fn copy_entry(
     expected: Option<u64>,
     on_bytes: &mut dyn FnMut(u64),
     opts: &ExtractOptions<'_>,
-) -> Result<bool, ArchiveError> {
+) -> Result<Written, ArchiveError> {
+    use sha2::Digest as _;
+    let mut digest = (opts.member.is_some() && !opts.test_only).then(sha2::Sha256::new);
     let mut out = BufWriter::new(file);
     let mut buf = vec![0u8; 256 * 1024];
     let mut written = 0u64;
     loop {
         if cancelled(opts) {
-            return Ok(false);
+            return Ok(Written::Cancelled);
         }
         let n = reader.read(&mut buf).map_err(|source| ArchiveError::Read {
             path: path.to_path_buf(),
@@ -909,6 +926,9 @@ fn copy_entry(
                 path: path.to_path_buf(),
                 source,
             })?;
+        if let Some(hash) = &mut digest {
+            hash.update(&buf[..n]);
+        }
         written += n as u64;
         on_bytes(n as u64);
     }
@@ -923,7 +943,7 @@ fn copy_entry(
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(true)
+    Ok(Written::Done(digest.map(|hash| hash.finalize().into())))
 }
 
 /// What the first pass learns about a zip entry, from the central directory alone.
@@ -968,8 +988,12 @@ fn extract_zip(
     dest: &Path,
     opts: &ExtractOptions<'_>,
 ) -> Result<ExtractSummary, ArchiveError> {
-    let mut zip = zip::ZipArchive::new(BufReader::new(file))
-        .map_err(|source| ArchiveError::NotZip { source })?;
+    let mut zip =
+        zip::ZipArchive::new(BufReader::new(file)).map_err(|source: zip::result::ZipError| {
+            ArchiveError::NotZip {
+                source: Box::new(source),
+            }
+        })?;
     let mut progress = ExtractProgress::default();
     let entries: Vec<ZipEntryInfo> = (0..zip.len())
         .map(|i| {
@@ -1112,7 +1136,9 @@ fn zip_error(source: zip::result::ZipError, encrypted: bool, method: u16) -> Arc
         },
         // Garbage from a wrong password (see above) can also fail as the stream starts.
         ZipError::Io(_) if encrypted => ArchiveError::WrongPassword,
-        source => ArchiveError::CorruptZip { source },
+        source => ArchiveError::CorruptZip {
+            source: Box::new(source),
+        },
     }
 }
 
@@ -1241,7 +1267,7 @@ impl<R: Read> Read for CountingReader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::folder_name_for;
+    use iris_core::archive::folder_name_for;
     use parking_lot::Mutex;
     use zip::write::SimpleFileOptions;
 

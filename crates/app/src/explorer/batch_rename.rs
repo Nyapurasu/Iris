@@ -409,7 +409,7 @@ pub(super) struct PreviewRow {
     pub(super) status: PreviewStatus,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct BatchPlan {
     pub(super) rows: Vec<PreviewRow>,
     pub(super) regex_error: Option<String>,
@@ -417,12 +417,19 @@ pub(super) struct BatchPlan {
     pub(super) problem_count: usize,
 }
 
+type VisiblePreview = (
+    PreviewFilter,
+    std::rc::Rc<BatchPlan>,
+    Arc<Vec<usize>>,
+    usize,
+);
+
 /// Live state of the Batch Rename dialog on an [`Explorer`].
 pub(crate) struct BatchRenameDialog {
     dir: PathBuf,
-    items: Vec<BatchItem>,
+    items: Arc<Vec<BatchItem>>,
     /// Lowercased sibling leaf names per parent folder (for external collision checks).
-    siblings: HashMap<PathBuf, HashSet<String>>,
+    siblings: Arc<HashMap<PathBuf, HashSet<String>>>,
     search_input: Entity<TextInput>,
     replace_input: Entity<TextInput>,
     template_input: Entity<TextInput>,
@@ -448,10 +455,51 @@ pub(crate) struct BatchRenameDialog {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     scrollbar: ScrollbarDrag,
-    _meta_task: Option<Task<()>>,
+    pending: Option<(BatchOptions, Task<()>, CancelPreview)>,
+    loaded: MetaNeed,
+    visible: Option<VisiblePreview>,
     _subscriptions: Vec<Subscription>,
 }
 
+struct CancelPreview(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for CancelPreview {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MetaNeed {
+    dates: bool,
+    photo: bool,
+}
+
+impl BatchOptions {
+    fn metadata_needed(&self) -> MetaNeed {
+        let template = match self.mode {
+            BatchMode::Replace => &self.replace,
+            BatchMode::Sequential => &self.template,
+        };
+        let mut date = self.date_placement != DatePlacement::Off
+            || ["$YYYY", "$YY", "$MM", "$DD", "$hh", "$mm", "$ss"]
+                .iter()
+                .any(|code| template.contains(code));
+        let mut photo = false;
+        for part in template.split("${").skip(1) {
+            if let Some((token, _)) = part.split_once('}') {
+                match token.trim().to_ascii_lowercase().as_str() {
+                    "date" => date = true,
+                    "width" | "height" | "res" | "camera" | "lens" => photo = true,
+                    _ => {}
+                }
+            }
+        }
+        MetaNeed {
+            dates: date && self.date_source != DateSource::Now,
+            photo: photo || (date && self.date_source == DateSource::Taken),
+        }
+    }
+}
 /// The drawer's natural height changes when saved templates fill or empty a row.
 #[derive(Clone, Copy, Default)]
 struct PresetHeight {
@@ -800,7 +848,7 @@ fn expand_variables(
 }
 
 fn expand_date_codes(input: &str, date: Option<DateParts>) -> (String, bool) {
-    let Some(d) = date else {
+    let Some(d) = date.filter(|_| input.contains('$')) else {
         return (input.to_owned(), false);
     };
     let codes: [(&str, String); 7] = [
@@ -848,8 +896,9 @@ fn attach_date(name: String, item: &BatchItem, options: &BatchOptions) -> String
     }
 }
 
-fn load_item_meta(path: &Path, is_dir: bool, mut meta: ItemMeta) -> ItemMeta {
-    if (meta.created.is_none() || meta.modified.is_none())
+fn load_item_meta(path: &Path, is_dir: bool, mut meta: ItemMeta, need: MetaNeed) -> ItemMeta {
+    if need.dates
+        && (meta.created.is_none() || meta.modified.is_none())
         && let Ok(md) = std::fs::metadata(path)
     {
         meta.created = meta
@@ -859,7 +908,7 @@ fn load_item_meta(path: &Path, is_dir: bool, mut meta: ItemMeta) -> ItemMeta {
             .modified
             .or_else(|| md.modified().ok().and_then(DateParts::from_system_time));
     }
-    if is_dir || !is_photo_metadata_ext(path) {
+    if !need.photo || is_dir || !is_photo_metadata_ext(path) {
         return meta;
     }
     if let Ok(reader) = image::ImageReader::open(path)
@@ -983,11 +1032,30 @@ fn transform_sequential(item: &BatchItem, options: &BatchOptions, index: usize) 
 
 /// Computes the preview plan for all selected `items` under `options`, validating filenames and
 /// checking collisions against both the batch itself and unselected `siblings`.
+#[expect(
+    clippy::expect_used,
+    reason = "a locally owned false cancellation flag cannot cancel the plan"
+)]
 pub(super) fn build_plan(
     items: &[BatchItem],
     siblings: &HashMap<PathBuf, HashSet<String>>,
     options: &BatchOptions,
 ) -> BatchPlan {
+    build_plan_until(
+        items,
+        siblings,
+        options,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .expect("uncancelled plan")
+}
+
+fn build_plan_until(
+    items: &[BatchItem],
+    siblings: &HashMap<PathBuf, HashSet<String>>,
+    options: &BatchOptions,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<BatchPlan> {
     let compiled =
         if options.mode == BatchMode::Replace && options.use_regex && !options.search.is_empty() {
             match parse_regex(&options.search, options.case_sensitive) {
@@ -1004,12 +1072,12 @@ pub(super) fn build_plan(
                             },
                         })
                         .collect();
-                    return BatchPlan {
+                    return Some(BatchPlan {
                         rows,
                         regex_error: Some(err),
                         changed_count: 0,
                         problem_count: 0,
-                    };
+                    });
                 }
             }
         } else {
@@ -1017,11 +1085,14 @@ pub(super) fn build_plan(
         };
 
     let mut index = 0;
-    let raw_names: Vec<_> = items
+    let raw_names = items
         .iter()
         .map(|item| {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
             if !item.included {
-                return item.original.clone();
+                return Some(item.original.clone());
             }
             let mut name = transform_item(item, options, compiled.as_ref(), index);
             if !options.prefix.is_empty() || !options.suffix.is_empty() {
@@ -1034,10 +1105,10 @@ pub(super) fn build_plan(
                 name = result;
             }
             index += 1;
-            name
+            Some(name)
         })
-        .collect();
-    resolve_plan_rows(items, &raw_names, siblings)
+        .collect::<Option<Vec<_>>>()?;
+    Some(resolve_plan_rows(items, &raw_names, siblings))
 }
 
 fn transform_item(
@@ -1318,40 +1389,12 @@ impl Explorer {
             cx.subscribe_in(&suffix_input, window, Self::on_batch_input),
             cx.subscribe_in(&start_input, window, Self::on_batch_input),
         ];
-        // Load created timestamps and photo EXIF metadata asynchronously off the UI thread.
-        let probe: Vec<_> = items
-            .iter()
-            .map(|item| (item.path.clone(), item.is_dir, item.meta.clone()))
-            .collect();
-        let dialog_input = search_input.downgrade();
-        let meta_task = cx.spawn(async move |this, cx| {
-            let loaded: Vec<ItemMeta> = cx
-                .background_executor()
-                .spawn(async move {
-                    probe
-                        .into_iter()
-                        .map(|(path, is_dir, meta)| load_item_meta(&path, is_dir, meta))
-                        .collect()
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(dialog) = this.batch_rename.as_mut()
-                    && dialog.search_input.downgrade() == dialog_input
-                {
-                    dialog.preview_plan = None;
-                    for (item, extra) in dialog.items.iter_mut().zip(loaded) {
-                        item.meta = extra;
-                    }
-                    cx.notify();
-                }
-            });
-        });
         window.focus(&search_input.read(cx).focus_handle(cx), cx);
         self.batch_rename_closing = None;
         self.batch_rename = Some(BatchRenameDialog {
             dir,
-            items,
-            siblings,
+            items: Arc::new(items),
+            siblings: Arc::new(siblings),
             search_input,
             replace_input,
             template_input,
@@ -1376,7 +1419,9 @@ impl Explorer {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             scrollbar: ScrollbarDrag::default(),
-            _meta_task: Some(meta_task),
+            pending: None,
+            visible: None,
+            loaded: MetaNeed::default(),
             _subscriptions: subscriptions,
         });
         cx.notify();
@@ -1689,6 +1734,7 @@ impl Explorer {
 
     pub(super) fn close_batch_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut dialog) = self.batch_rename.take() {
+            dialog.pending = None;
             dialog.surface.set(false, cx.background_executor().now());
             crate::motion::Leaving::start(self, dialog, |this| &mut this.batch_rename_closing, cx);
             window.focus(&self.list_focus, cx);
@@ -1703,18 +1749,24 @@ impl Explorer {
         if dialog.options.mode == BatchMode::Sequential && !dialog.valid_start {
             return;
         }
-        let plan = build_plan(&dialog.items, &dialog.siblings, &dialog.options);
+        let Some((_, plan)) = dialog
+            .preview_plan
+            .as_ref()
+            .filter(|(opts, _)| opts == &dialog.options)
+        else {
+            return;
+        };
         if plan.regex_error.is_some() || plan.problem_count > 0 || plan.changed_count == 0 {
             return;
         }
         let dir = dialog.dir.clone();
         let mut items = Vec::with_capacity(plan.changed_count);
         let mut select = Vec::with_capacity(plan.changed_count);
-        for (item, row) in dialog.items.iter().zip(plan.rows) {
+        for (item, row) in dialog.items.iter().zip(&plan.rows) {
             if row.status == PreviewStatus::Changed {
                 let parent = iris_core::tree::parent(&item.entry_name);
                 select.push(iris_core::tree::join(parent, &row.new_name));
-                items.push((item.path.clone(), row.new_name));
+                items.push((item.path.clone(), row.new_name.clone()));
             }
         }
         self.close_batch_rename(window, cx);
@@ -1722,6 +1774,91 @@ impl Explorer {
         let follow = OpFollowUp::for_rename_many(dir, select);
         self.run_op(FileOp::RenameMany { items }, follow, cx);
         cx.notify();
+    }
+
+    fn batch_preview_plan(
+        dialog: &mut BatchRenameDialog,
+        cx: &mut Context<Self>,
+    ) -> std::rc::Rc<BatchPlan> {
+        if dialog
+            .pending
+            .as_ref()
+            .is_some_and(|(opts, _, _)| opts != &dialog.options)
+        {
+            dialog.pending = None;
+        }
+        if let Some((opts, plan)) = &dialog.preview_plan
+            && opts == &dialog.options
+        {
+            return std::rc::Rc::clone(plan);
+        }
+        if dialog.pending.is_none() {
+            let mut snapshot = Arc::clone(&dialog.items);
+            let siblings = Arc::clone(&dialog.siblings);
+            let opts = dialog.options.clone();
+            let need = opts.metadata_needed();
+            let missing = MetaNeed {
+                dates: need.dates && !dialog.loaded.dates,
+                photo: need.photo && !dialog.loaded.photo,
+            };
+            if !missing.photo && !missing.dates && snapshot.len() < 512 {
+                let plan = std::rc::Rc::new(build_plan(&snapshot, &siblings, &opts));
+                dialog.preview_plan = Some((opts, std::rc::Rc::clone(&plan)));
+                return plan;
+            }
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let guard = CancelPreview(Arc::clone(&stop));
+            let request = Arc::clone(&stop);
+            let task = cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(60))
+                    .await;
+                let key = opts.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if missing.dates || missing.photo {
+                            for item in Arc::make_mut(&mut snapshot) {
+                                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                    return None;
+                                }
+                                item.meta = load_item_meta(
+                                    &item.path,
+                                    item.is_dir,
+                                    std::mem::take(&mut item.meta),
+                                    missing,
+                                );
+                            }
+                        }
+                        let plan = build_plan_until(&snapshot, &siblings, &opts, &stop)?;
+                        Some((snapshot, plan))
+                    })
+                    .await;
+                if let Some((snapshot, plan)) = result {
+                    let _ = view.update(cx, |view, cx| {
+                        if let Some(dialog) = &mut view.batch_rename
+                            && dialog.options == key
+                            && dialog
+                                .pending
+                                .as_ref()
+                                .is_some_and(|(_, _, current)| Arc::ptr_eq(&current.0, &request))
+                        {
+                            dialog.items = snapshot;
+                            dialog.loaded.dates |= missing.dates;
+                            dialog.loaded.photo |= missing.photo;
+                            dialog.preview_plan = Some((key, std::rc::Rc::new(plan)));
+                            dialog.pending = None;
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            dialog.pending = Some((dialog.options.clone(), task, guard));
+        }
+        dialog
+            .preview_plan
+            .as_ref()
+            .map_or_default(|(_, plan)| std::rc::Rc::clone(plan))
     }
 
     #[expect(
@@ -1738,21 +1875,16 @@ impl Explorer {
             Some(dialog) => dialog,
             None => &mut self.batch_rename_closing.as_mut()?.value,
         };
-        if dialog
-            .preview_plan
-            .as_ref()
-            .is_some_and(|(options, _)| options != &dialog.options)
-        {
-            dialog.preview_plan = None;
-        }
-        let (_, plan) = dialog.preview_plan.get_or_insert_with(|| {
-            (
-                dialog.options.clone(),
-                std::rc::Rc::new(build_plan(&dialog.items, &dialog.siblings, &dialog.options)),
-            )
-        });
-        let plan = std::rc::Rc::clone(plan);
-        let can_apply = plan.regex_error.is_none()
+        let plan = if closing {
+            dialog
+                .preview_plan
+                .as_ref()
+                .map_or_default(|(_, plan)| std::rc::Rc::clone(plan))
+        } else {
+            Self::batch_preview_plan(dialog, cx)
+        };
+        let can_apply = dialog.pending.is_none()
+            && plan.regex_error.is_none()
             && plan.problem_count == 0
             && plan.changed_count > 0
             && (dialog.options.mode != BatchMode::Sequential || dialog.valid_start);
@@ -3167,7 +3299,7 @@ impl Explorer {
         reason = "keeps the layout and its interaction handlers together"
     )]
     fn render_batch_preview(
-        dialog: &BatchRenameDialog,
+        dialog: &mut BatchRenameDialog,
         plan: std::rc::Rc<BatchPlan>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3175,7 +3307,35 @@ impl Explorer {
 
         let view = cx.entity().downgrade();
         let check_width = theme::s_24();
-        let included = dialog.items.iter().filter(|item| item.included).count();
+        if dialog
+            .visible
+            .as_ref()
+            .is_none_or(|(filter, cached, _, _)| {
+                *filter != dialog.preview_filter || !std::rc::Rc::ptr_eq(cached, &plan)
+            })
+        {
+            let mut included = 0;
+            let visible = plan
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, row)| {
+                    included += usize::from(row.status != PreviewStatus::Skipped);
+                    dialog.preview_filter.includes(&row.status).then_some(ix)
+                })
+                .collect();
+            dialog.visible = Some((
+                dialog.preview_filter,
+                std::rc::Rc::clone(&plan),
+                Arc::new(visible),
+                included,
+            ));
+        }
+        let Some((_, _, visible, included)) = dialog.visible.as_ref() else {
+            return div().into_any_element();
+        };
+        let visible = Arc::clone(visible);
+        let included = *included;
         let check_state = if included == 0 {
             CheckState::Unchecked
         } else if included == dialog.items.len() {
@@ -3198,7 +3358,8 @@ impl Explorer {
                 let _ = view.update(cx, |this, cx| {
                     if let Some(dialog) = &mut this.batch_rename {
                         dialog.preview_plan = None;
-                        for item in &mut dialog.items {
+                        dialog.pending = None;
+                        for item in Arc::make_mut(&mut dialog.items) {
                             item.included = included;
                         }
                         if included {
@@ -3232,12 +3393,6 @@ impl Explorer {
         .text_color(theme::text_muted())
         .font_weight(theme::FW_STRONG);
 
-        let visible: Vec<_> = plan
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, row)| dialog.preview_filter.includes(&row.status).then_some(ix))
-            .collect();
         let count = visible.len();
         let list = uniform_list(
             "batch-rename-preview",
@@ -3341,10 +3496,11 @@ impl Explorer {
         .on_toggle(move |included, _, cx| {
             let _ = view.update(cx, |this, cx| {
                 if let Some(dialog) = &mut this.batch_rename
-                    && let Some(item) = dialog.items.get_mut(ix)
+                    && let Some(item) = Arc::make_mut(&mut dialog.items).get_mut(ix)
                 {
                     item.included = included;
                     dialog.preview_plan = None;
+                    dialog.pending = None;
                     cx.notify();
                 }
             });
@@ -3488,6 +3644,23 @@ mod tests {
             },
             meta: ItemMeta::default(),
         }
+    }
+
+    #[test]
+    fn numbering_needs_no_io_and_photo_fields_are_loaded_on_demand() {
+        let mut opts = BatchOptions {
+            mode: BatchMode::Sequential,
+            template: "Trip-${n}".into(),
+            ..Default::default()
+        };
+        assert!(!opts.metadata_needed().photo && !opts.metadata_needed().dates);
+        opts.replace = "${camera}".into();
+        assert!(!opts.metadata_needed().photo);
+        opts.template = "${ WiDtH }".into();
+        assert!(opts.metadata_needed().photo && !opts.metadata_needed().dates);
+        opts.template = "$YYYY".into();
+        opts.date_source = DateSource::Taken;
+        assert!(opts.metadata_needed().photo && opts.metadata_needed().dates);
     }
 
     #[test]

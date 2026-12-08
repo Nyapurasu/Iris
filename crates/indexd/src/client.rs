@@ -59,20 +59,47 @@ fn dev_pipe() -> Option<String> {
 struct Service(Owned<SC_HANDLE>);
 
 fn open_service(access: u32) -> Option<Service> {
+    query_service(access).ok()
+}
+
+fn query_service(access: u32) -> windows::core::Result<Service> {
     // SAFETY: asks for connect access only.
-    let manager = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }.ok()?;
+    let manager = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }?;
     // SAFETY: OpenSCManagerW returned a new handle that only this function holds.
     let manager = unsafe { Owned::new(manager) };
     let name = wide(proto::SERVICE_NAME);
     // SAFETY: name is NUL-terminated and valid for the call; manager is a valid handle.
-    let service = unsafe { OpenServiceW(*manager, PCWSTR(name.as_ptr()), access) }.ok()?;
+    let service = unsafe { OpenServiceW(*manager, PCWSTR(name.as_ptr()), access) }?;
     // SAFETY: OpenServiceW returned a new handle that only the returned Service holds.
-    Some(Service(unsafe { Owned::new(service) }))
+    Ok(Service(unsafe { Owned::new(service) }))
 }
 
 /// Whether the background service is installed (asks the system, doesn't connect).
 pub fn installed() -> bool {
-    open_service(SERVICE_QUERY_STATUS).is_some()
+    let Some(sid) = crate::sec::current_user_sid() else {
+        return false;
+    };
+    open_service(windows::Win32::System::Services::SERVICE_QUERY_CONFIG)
+        .and_then(|s| crate::install::allowed_users(*s.0).ok())
+        .is_some_and(|users| users.contains(&sid))
+}
+
+/// Includes an interrupted final uninstall, even when the service registration already went away.
+pub fn needs_uninstall() -> bool {
+    match query_service(windows::Win32::System::Services::SERVICE_QUERY_CONFIG) {
+        Ok(service) => crate::install::allowed_users(*service.0).map_or(true, |users| {
+            crate::sec::current_user_sid().is_none_or(|sid| users.contains(&sid))
+        }),
+        Err(e)
+            if e.code()
+                == windows::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() =>
+        {
+            crate::install::install_path()
+                .is_some_and(|p| p.exists() || p.with_file_name("indexd.log").exists())
+        }
+        // The elevated removal step can distinguish an unreadable registration from an absent one.
+        Err(_) => true,
+    }
 }
 
 /// Version of the installed service's program (`ProductVersion` of the copy in Program Files);

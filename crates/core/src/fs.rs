@@ -218,7 +218,7 @@ pub fn replace_file(path: &Path, tmp: &Path, bytes: impl AsRef<[u8]>) -> io::Res
 
 /// Panics (debug builds) on file system calls from the UI thread.
 #[track_caller]
-pub(crate) fn debug_assert_not_ui_thread(op: &str, path: &Path) {
+pub fn debug_assert_not_ui_thread(op: &str, path: &Path) {
     debug_assert!(
         !is_ui_thread(),
         "file system call on the UI thread: {op}({})",

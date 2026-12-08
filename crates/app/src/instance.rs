@@ -72,6 +72,8 @@ pub(crate) enum Request {
         items: Vec<PathBuf>,
     },
     Quit,
+    /// Uninstall requests ordinary shutdown only while no work is active.
+    QuitIfIdle,
     /// `iris.exe --search <text>`: a window searching the whole computer for the text.
     Search(String),
     /// An integration API request (`api.rs`, `iris.exe --api <json>`): the JSON text. Its reply
@@ -110,6 +112,7 @@ fn utf16(s: &str) -> Vec<u16> {
 pub(crate) fn encode(req: &Request) -> Vec<u8> {
     let mut w = Vec::new();
     match req {
+        Request::QuitIfIdle => push_field(&mut w, &utf16("quit-if-idle")),
         Request::Quit => push_field(&mut w, &utf16("quit")),
         Request::Search(text) => {
             push_field(&mut w, &utf16("search"));
@@ -176,6 +179,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Request> {
         (!f.is_empty()).then(|| PathBuf::from(crate::platform::sys::os_string_from_wide(f)))
     };
     match as_string(fields.next()?)?.as_str() {
+        "quit-if-idle" => Some(Request::QuitIfIdle),
         "quit" => Some(Request::Quit),
         "api" => Some(Request::Api(as_string(fields.next()?)?)),
         "search" => Some(Request::Search(as_string(fields.next()?)?)),
@@ -302,6 +306,7 @@ mod tests {
     fn protocol_round_trip() {
         let reqs = [
             Request::Quit,
+            Request::QuitIfIdle,
             Request::Open(OpenRequest {
                 // Non-ASCII and a space, to cover the encoding.
                 path: Some(PathBuf::from(r"C:\Users\測試\報告 2026")),

@@ -162,10 +162,12 @@ impl ProviderReads {
     /// A read of `checked` found `pending` still uploading. Returns what was asked for meanwhile,
     /// to read next.
     fn finished(&mut self, checked: &[Item], pending: &[Arc<str>]) -> Option<Vec<Item>> {
+        let pending: HashSet<_> = pending.iter().collect();
         for (name, folder, attrs) in checked {
-            self.pending.remove(name);
             if pending.contains(name) {
                 self.pending.insert(Arc::clone(name), (*folder, *attrs));
+            } else {
+                self.pending.remove(name);
             }
         }
         self.inflight = false;
@@ -646,9 +648,24 @@ impl Explorer {
         );
         let next = self.cloud.reads.finished(checked, &reported.pending);
         let google_changed = self.cloud.reads.update_google(checked, reported.google);
-        let states = with_pending(&self.cloud.scanned, &self.cloud.reads.pending);
-        if self.cloud.states != states || google_changed {
-            self.cloud.states = states;
+        let mut changed = google_changed;
+        for (name, _, _) in checked {
+            let state = if self.cloud.reads.pending.contains_key(name) {
+                Some(CloudSync::Syncing)
+            } else {
+                self.cloud.scanned.get(name).copied()
+            };
+            if self.cloud.states.get(name).copied() != state {
+                let states = Arc::make_mut(&mut self.cloud.states);
+                if let Some(state) = state {
+                    states.insert(Arc::clone(name), state);
+                } else {
+                    states.remove(name);
+                }
+                changed = true;
+            }
+        }
+        if changed {
             cx.notify();
         }
         if let Some(next) = next {

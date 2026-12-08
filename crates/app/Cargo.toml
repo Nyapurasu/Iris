@@ -24,6 +24,7 @@ plugins = ["dep:iris-plugin-api", "dep:wasmi", "dep:zip", "iris-platform/plugin-
 
 [dependencies]
 async-lock = "3.5"
+futures-lite = "2"
 iris-core.workspace = true
 iris-plugin-api = { path = "../plugin-api", optional = true }
 wasmi = { version = "1.0.9", default-features = false, features = ["std"], optional = true }
@@ -94,6 +95,7 @@ features = [
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_System_Variant",
+    "Win32_UI_Controls",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -105,13 +107,14 @@ features = [
 embed-resource = "3"
 
 [dev-dependencies]
+iris-archive-component = { path = "../archive-component" }
 # Node ids for accessibility actions in tests; the version gpui uses.
 accesskit = "0.24"
 # Signs test downloads with a throwaway key
 minisign.workspace = true
 zip.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-iris-core = { workspace = true, features = ["test-support", "archive-engine"] }
+iris-core = { workspace = true, features = ["test-support"] }
 iris-platform = { workspace = true, features = ["test-support"] }
 iris-remote = { workspace = true, features = ["test-support"] }
 iris-ui = { workspace = true, features = ["test-support"] }

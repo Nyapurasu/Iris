@@ -829,7 +829,7 @@ impl Explorer {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "keeps the layout and its interaction handlers together"
+        reason = "prepares shared visible ranges and then renders each tile row"
     )]
     pub(in crate::explorer) fn render_tile_rows(
         &mut self,

@@ -627,7 +627,10 @@ fn app_main(mut args: Args) {
                 .clone();
             let _ = std::thread::Builder::new()
                 .name("menu-icons-load".into())
-                .spawn(move || menu_pin_looks::load(&pinned));
+                .spawn(move || {
+                    menu_pin_looks::load(&pinned);
+                    extensions::maintain_archive_cache();
+                });
         }
         if !background {
             cx.activate(true);
