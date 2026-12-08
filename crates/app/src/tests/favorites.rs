@@ -50,7 +50,7 @@ fn window_and_shell(
     wait_until(cx, &view, "load", loaded(r"C:\w"));
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
     change(cx, |st| {
-        st.tab_layout = crate::settings::TabLayout::Horizontal
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
     });
     refresh(cx);
     (ws, shell, cx)

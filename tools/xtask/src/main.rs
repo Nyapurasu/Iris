@@ -439,7 +439,9 @@ fn cmd_version() -> Result<()> {
         "{current} -> {next}: updated Cargo.toml and the changelogs, used {} changesets",
         changes.len()
     );
-    println!("next: git commit, git tag v{next}, cargo xtask publish stable");
+    println!(
+        "next: update Cargo.lock and licenses, push the release commit, then tag v{next} after CI passes"
+    );
     Ok(())
 }
 
@@ -772,6 +774,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     let mut command = Command::new(&cargo);
     command.args([
         "build",
+        "--locked",
         "--profile",
         profile,
         "-p",
@@ -870,8 +873,7 @@ fn prebuilt(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     Ok((version, packaged))
 }
 
-/// Publishes to GitHub Releases: creates the v<version> release (RC and nightly marked as
-/// pre-release) and uploads each exe with its .sha256, then the license texts.
+/// Publishes the v<version> release after all signed assets have been uploaded to a draft.
 fn cmd_publish(args: &[String]) -> Result<()> {
     let repo = releases_repo();
     ensure!(
@@ -929,41 +931,79 @@ fn cmd_publish(args: &[String]) -> Result<()> {
         "name": format!("Iris {version}"),
         "body": notes,
         "prerelease": channel != "stable",
+        "draft": true,
     });
+    upload_release(&repo, &token, &body, uploads)
+        .with_context(|| format!("publishing v{version} on {repo}"))
+}
+
+fn upload_release(
+    repo: &str,
+    token: &str,
+    body: &serde_json::Value,
+    uploads: Vec<(PathBuf, String)>,
+) -> Result<()> {
+    let authorization = format!("Authorization: Bearer {token}");
+    let releases_url = format!("https://api.github.com/repos/{repo}/releases");
     let created = curl(&[
-        "-sS",
         "-X",
         "POST",
         "-H",
-        &format!("Authorization: Bearer {token}"),
+        &authorization,
         "-H",
-        "Accept: application/vnd.github+json",
-        &format!("https://api.github.com/repos/{repo}/releases"),
-        "-d",
+        "Content-Type: application/json",
+        &releases_url,
+        "--data-binary",
         &body.to_string(),
     ])
-    .with_context(|| format!("creating release v{version} on {repo}"))?;
+    .context("creating release draft")?;
     let release: serde_json::Value = serde_json::from_str(&created)
         .with_context(|| format!("parsing the GitHub response: {created}"))?;
     let id = release["id"]
         .as_u64()
-        .with_context(|| format!("creating the release failed: {created}"))?;
+        .filter(|_| release["draft"].as_bool() == Some(true))
+        .with_context(|| format!("GitHub did not create a draft: {created}"))?;
+    let draft_url = format!("{releases_url}/{id}");
     for (file, name) in uploads {
-        curl(&[
-            "-sS",
+        let expected_size = file.metadata()?.len();
+        let uploaded = curl(&[
             "-X",
             "POST",
             "-H",
-            &format!("Authorization: Bearer {token}"),
+            &authorization,
             "-H",
             "Content-Type: application/octet-stream",
             "--data-binary",
             &format!("@{}", file.display()),
             &format!("https://uploads.github.com/repos/{repo}/releases/{id}/assets?name={name}"),
         ])
-        .with_context(|| format!("uploading {}", file.display()))?;
+        .with_context(|| format!("uploading {name} to release draft {id}"))?;
+        let asset: serde_json::Value = serde_json::from_str(&uploaded)?;
+        ensure!(
+            asset["state"].as_str() == Some("uploaded")
+                && asset["name"].as_str() == Some(name.as_str())
+                && asset["size"].as_u64() == Some(expected_size),
+            "GitHub did not confirm the complete upload of {name} to release draft {id}"
+        );
         println!("uploaded {name}");
     }
+    let published = curl(&[
+        "-X",
+        "PATCH",
+        "-H",
+        &authorization,
+        "-H",
+        "Content-Type: application/json",
+        &draft_url,
+        "--data-binary",
+        r#"{"draft":false}"#,
+    ])
+    .with_context(|| format!("publishing release draft {id}"))?;
+    let release: serde_json::Value = serde_json::from_str(&published)?;
+    ensure!(
+        release["draft"].as_bool() == Some(false),
+        "release {id} is still a draft"
+    );
     println!(
         "published: {}",
         release["html_url"].as_str().unwrap_or_default()
@@ -973,13 +1013,15 @@ fn cmd_publish(args: &[String]) -> Result<()> {
 
 fn curl(args: &[&str]) -> Result<String> {
     let out = Command::new("curl.exe")
+        .args(["--silent", "--show-error", "--fail-with-body"])
         .args(args)
         .output()
         .context("curl")?;
     ensure!(
         out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr).trim_end()
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        String::from_utf8_lossy(&out.stdout).trim_end()
     );
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

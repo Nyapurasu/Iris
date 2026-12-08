@@ -123,19 +123,32 @@ the same format as changesets and knope, with the two translations added (see
 `.changeset/README.md`): Iris shows each version's notes in the user's language, from the
 changelogs built into the exe.
 
-Stable release:
+Prepare the stable release commit and push it to `main`:
 
 ```bash
-cargo xtask version            # consume changesets, bump Cargo.toml, update CHANGELOG.md
-cargo xtask licenses           # refresh THIRD_PARTY_LICENSES.md (git add it if it is new)
-git commit -am "chore(release): 0.2.0"
-git tag v0.2.0
-git push --follow-tags         # the release workflow tests, builds and publishes
+cargo xtask version
+cargo update --workspace
+cargo xtask licenses
+git add Cargo.toml Cargo.lock CHANGELOG*.md .changeset/ THIRD_PARTY_LICENSES.md
+git commit -m "chore(release): 0.2.0"
+git push origin main
 ```
 
-The release workflow fails if the tag isn't the version xtask would publish (the `Cargo.toml`
-version for stable, the next version plus `-rc.N` for an RC). Tests and the build run with a
-read-only token; only the final job, which uploads what was built, can write to the repo.
+Wait for `ci` on that exact commit to pass, then push an annotated tag for it:
+
+```bash
+git tag -a v0.2.0 <verified-commit> -m "Iris 0.2.0"
+git push origin refs/tags/v0.2.0
+```
+
+The `release` workflow checks the tag against the version xtask would publish, runs `ci` again on
+the tagged commit, and builds both architectures. Only the publish job can write to the repository.
+It verifies each draft upload before making the Release public. After it finishes, check the public
+Release for the x64 and ARM64 portable builds and installers, signatures, and checksums.
+
+If publishing fails, check the workflow and the Release page. If it left a draft for the tag, delete
+that draft before rerunning the failed job. Keep published tags and assets intact. Ship fixes to an
+already published version in a new patch release.
 
 `cargo xtask build <nightly|rc|stable>` packages locally into `dist/` (`iris-<version>.exe` for
 x64 and `iris-<version>-arm64.exe`, each with a `.sha256` used by the updater, release notes and

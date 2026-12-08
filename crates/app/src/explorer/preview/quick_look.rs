@@ -57,6 +57,10 @@ impl PreviewPane {
     /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a
     /// stage. The title bar names the item and holds its actions. File navigation is in the
     /// lower-right corner.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep preview content, dismissal and focus behavior together."
+    )]
     pub(in crate::explorer) fn render_quick_look(
         &mut self,
         window: &Window,
@@ -97,7 +101,7 @@ impl PreviewPane {
         if let Some(media) = MediaStore::existing(cx) {
             let id = cx.entity_id();
             media.update(cx, |media, cx| {
-                media.drawing(window.window_handle().window_id(), id, cx)
+                media.drawing(window.window_handle().window_id(), id, cx);
             });
         }
         // What the title bar says (type, size, pages...), read after the name.

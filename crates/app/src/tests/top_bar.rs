@@ -6,6 +6,7 @@ use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, Point, point,
 
 use super::*;
 use crate::theme;
+use crate::workspace::edit_layout::ToolbarItem;
 
 const DEEP: &str = r"C:\top1\projects\clients\acme\reports";
 const OTHER: &str = r"C:\other";
@@ -880,7 +881,6 @@ fn the_main_layout_button_cycles_and_the_arrow_opens_options(cx: &mut TestAppCon
 fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 2000.);
     // Sort alone must create a More button even when the user hides every file action.
-    use crate::workspace::edit_layout::ToolbarItem;
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(|s| s.toolbar_hidden = ToolbarItem::ACTIONS.to_vec(), cx);
@@ -2411,7 +2411,7 @@ fn new_tabs_apply_the_configured_default_icon_size(cx: &mut TestAppContext) {
         });
     });
     ws.update_in(cx, |ws, window, cx| {
-        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx)
+        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx);
     });
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(OTHER));
@@ -2515,7 +2515,6 @@ fn layout_editor_clicks_hide_and_restore_without_a_drop_target(cx: &mut TestAppC
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     settle(cx);
     click(cx, "layout-apply");
-    use crate::workspace::edit_layout::ToolbarItem;
     assert_eq!(
         &settings(cx).toolbar_order[..3],
         &[ToolbarItem::Preview, ToolbarItem::Split, ToolbarItem::Sort]

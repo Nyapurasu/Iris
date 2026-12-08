@@ -74,7 +74,7 @@ fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
             .preview
             .read(cx)
             .shown()
-            .map(|p| p.entry.name.clone()))
+            .map(|p| std::sync::Arc::clone(&p.entry.name)))
             .as_deref(),
         Some("b.txt")
     );

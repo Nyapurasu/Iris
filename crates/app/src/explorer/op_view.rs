@@ -95,6 +95,10 @@ impl RingState {
 }
 
 /// One list row, copied out of the global state so events can be attached while drawing.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The flags represent independent row states."
+)]
 struct Row {
     id: u64,
     icon: Icon,
@@ -171,6 +175,10 @@ impl Explorer {
     }
 
     /// Top bar button plus its open list; takes no space when there are no jobs.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the operations view layout with its action handlers."
+    )]
     pub(super) fn render_op_center(
         &self,
         window: &Window,
@@ -480,6 +488,10 @@ fn rule(selector: String) -> gpui::Div {
 /// One job (`ix`: its place in the list): the icon, then the title, status line and progress
 /// bar, then its button (Cancel, Retry, Undo or Redo) or a check. The icon and the button are
 /// centered on the text between them, so they sit with the job rather than on its first line.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the operations view layout with its action handlers."
+)]
 fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
     if let Some(ask) = row.admin.take() {
         return admin_row(ix, row, &ask, cx);

@@ -1106,10 +1106,10 @@ impl Sidebar {
         })
     }
     pub(super) fn peek_width(&self, _cx: &App) -> gpui::Pixels {
-        if !self.props.vertical {
-            theme::sidebar_full_width()
-        } else {
+        if self.props.vertical {
             self.props.fusion_width
+        } else {
+            theme::sidebar_full_width()
         }
     }
 

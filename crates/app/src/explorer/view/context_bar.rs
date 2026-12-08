@@ -299,7 +299,7 @@ impl Explorer {
                         split_button(
                             self.pane.split,
                             cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(ExplorerEvent::ToggleSplit)
+                                cx.emit(ExplorerEvent::ToggleSplit);
                             }),
                         ),
                     ));

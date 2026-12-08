@@ -71,7 +71,11 @@ fn only_live_journal_changes_count_toward_folder_activity() {
     );
     let journal = FakeJournal::new(7);
     {
-        let service = IndexService::start(Arc::<FakeFs>::clone(&fs), journal_opts(&cache, &journal), || {});
+        let service = IndexService::start(
+            Arc::<FakeFs>::clone(&fs),
+            journal_opts(&cache, &journal),
+            || {},
+        );
         wait("built and following", || {
             ready(&service) && service.status().live
         });

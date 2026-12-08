@@ -130,7 +130,7 @@ impl SearchPanel {
     pub(super) fn new(focus: FocusHandle) -> Self {
         Self {
             menu: None,
-            menu_motion: Default::default(),
+            menu_motion: crate::motion::DropdownMotion::default(),
             menu_cursor: 0,
             menu_keys: false,
             focus,

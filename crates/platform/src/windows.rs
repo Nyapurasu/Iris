@@ -722,6 +722,49 @@ pub fn read_reg_string(
     Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.is_empty())
 }
 
+/// Returns the value names under an openable registry subkey.
+pub(super) fn reg_value_names(
+    root: windows::Win32::System::Registry::HKEY,
+    key: &str,
+) -> Vec<String> {
+    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegEnumValueW, RegOpenKeyExW};
+    use windows::core::Owned;
+    let name = wide(key);
+    let mut handle = HKEY::default();
+    // SAFETY: name is NUL-terminated; the handle is closed by the Owned below.
+    let opened =
+        unsafe { RegOpenKeyExW(root, PCWSTR(name.as_ptr()), None, KEY_READ, &raw mut handle) };
+    if opened.is_err() {
+        return Vec::new();
+    }
+    // SAFETY: RegOpenKeyExW just opened this key for us; Owned closes it once, when it drops.
+    let handle = unsafe { Owned::new(handle) };
+    let mut out = Vec::new();
+    // Value names are at most 16383 characters.
+    let mut buf = vec![0u16; 16_384];
+    for index in 0.. {
+        let mut len = buf.len() as u32;
+        // SAFETY: buf holds len UTF-16 units; the type and data are not asked for.
+        let result = unsafe {
+            RegEnumValueW(
+                *handle,
+                index,
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &raw mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if result.is_err() {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    out
+}
+
 #[cfg(test)]
 mod locale_tests {
     use super::{display_locale_for, locale_for, text_locale};
@@ -816,47 +859,4 @@ mod locale_tests {
             assert_eq!(locale_for(en), "en", "{en}");
         }
     }
-}
-
-/// Returns the value names under an openable registry subkey.
-pub(super) fn reg_value_names(
-    root: windows::Win32::System::Registry::HKEY,
-    key: &str,
-) -> Vec<String> {
-    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegEnumValueW, RegOpenKeyExW};
-    use windows::core::Owned;
-    let name = wide(key);
-    let mut handle = HKEY::default();
-    // SAFETY: name is NUL-terminated; the handle is closed by the Owned below.
-    let opened =
-        unsafe { RegOpenKeyExW(root, PCWSTR(name.as_ptr()), None, KEY_READ, &raw mut handle) };
-    if opened.is_err() {
-        return Vec::new();
-    }
-    // SAFETY: RegOpenKeyExW just opened this key for us; Owned closes it once, when it drops.
-    let handle = unsafe { Owned::new(handle) };
-    let mut out = Vec::new();
-    // Value names are at most 16383 characters.
-    let mut buf = vec![0u16; 16_384];
-    for index in 0.. {
-        let mut len = buf.len() as u32;
-        // SAFETY: buf holds len UTF-16 units; the type and data are not asked for.
-        let result = unsafe {
-            RegEnumValueW(
-                *handle,
-                index,
-                Some(windows::core::PWSTR(buf.as_mut_ptr())),
-                &raw mut len,
-                None,
-                None,
-                None,
-                None,
-            )
-        };
-        if result.is_err() {
-            break;
-        }
-        out.push(String::from_utf16_lossy(&buf[..len as usize]));
-    }
-    out
 }

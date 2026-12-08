@@ -522,7 +522,7 @@ impl Explorer {
         window.focus(&self.list_focus, cx);
         match confirm.action {
             ConfirmAction::DeleteBatchPreset { name, .. } => {
-                self.delete_batch_preset(&name, window, cx)
+                self.delete_batch_preset(&name, window, cx);
             }
             ConfirmAction::Op(op, follow) => self.run_op(op, follow, cx),
             ConfirmAction::NoBin {

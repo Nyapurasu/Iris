@@ -2362,14 +2362,14 @@ dependencies = [
 
 [[package]]
 name = "genfiles"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "genicon"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ico",
  "image",
@@ -3499,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "iris-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "accesskit",
  "async-lock",
@@ -3540,7 +3540,7 @@ dependencies = [
 
 [[package]]
 name = "iris-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aho-corasick",
  "crc32fast",
@@ -3575,7 +3575,7 @@ dependencies = [
 
 [[package]]
 name = "iris-formats"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jiff",
  "log",
@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "iris-indexd"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "env_logger",
  "flume",
@@ -3601,7 +3601,7 @@ dependencies = [
 
 [[package]]
 name = "iris-launcher-plugin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "iris-core",
  "iris-plugin-api",
@@ -3614,11 +3614,11 @@ dependencies = [
 
 [[package]]
 name = "iris-notes"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "iris-platform"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flume",
  "image",
@@ -3638,7 +3638,7 @@ dependencies = [
 
 [[package]]
 name = "iris-plugin-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3646,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "iris-remote"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64",
  "flume",
@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "iris-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gpui-pre",
  "gpui-pre-windows",
@@ -6507,9 +6507,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap",
@@ -8707,7 +8707,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64",

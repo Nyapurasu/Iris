@@ -77,7 +77,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     wait_until(cx, &view, "load", loaded(r"C:\w"));
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
     change(cx, |st| {
-        st.tab_layout = crate::settings::TabLayout::Horizontal
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
     });
     refresh(cx);
     (ws, cx)
@@ -113,7 +113,7 @@ fn favorites_collapse_and_still_take_a_drop(cx: &mut TestAppContext) {
     // Drag the folder p00 from the list onto the collapsed heading: it goes first in the list.
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     view.update(cx, |v, cx| {
-        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx);
     });
     refresh(cx);
     cx.set_drag_threshold(gpui::size(px(4.), px(4.)));

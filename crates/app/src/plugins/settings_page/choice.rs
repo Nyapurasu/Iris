@@ -97,13 +97,13 @@ impl RenderOnce for Control {
                 )
             })
             .when_some(frame, |root, ((), pose)| {
-                let at = cursor.unwrap_or(last);
-                let list = self.menu(at, viewport.height - theme::s_16(), &state, cx);
-                let list = pose.panel(list, false);
-                let list = if cursor.is_some() {
-                    list
+                let selected = cursor.unwrap_or(last);
+                let menu = self.menu(selected, viewport.height - theme::s_16(), &state, cx);
+                let panel = pose.panel(menu, false);
+                let panel = if cursor.is_some() {
+                    panel
                 } else {
-                    crate::motion::inert(list)
+                    crate::motion::inert(panel)
                 };
                 root.child(
                     div()
@@ -115,7 +115,7 @@ impl RenderOnce for Control {
                                 anchored()
                                     .anchor(Anchor::TopRight)
                                     .snap_to_window_with_margin(theme::s_8())
-                                    .child(list),
+                                    .child(panel),
                             )
                             .with_priority(2),
                         ),

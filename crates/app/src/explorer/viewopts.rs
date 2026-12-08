@@ -53,7 +53,7 @@ impl ViewOptions {
     pub(super) fn new() -> Self {
         Self {
             open: false,
-            motion: Default::default(),
+            motion: crate::motion::DropdownMotion::default(),
             slider_drag: Rc::default(),
         }
     }

@@ -7,6 +7,7 @@ on:
   schedule:
     - cron: "0 19 * * *" # nightly run catches new advisories and records coverage
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

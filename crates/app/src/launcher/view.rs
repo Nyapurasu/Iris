@@ -758,6 +758,10 @@ impl Launcher {
     }
 }
 impl Render for Launcher {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep launcher layout with event and focus handling."
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.input.read(cx).committed_text().trim().is_empty();
         self.geometry(empty, window, cx);

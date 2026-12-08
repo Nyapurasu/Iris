@@ -136,6 +136,10 @@ impl Sidebar {
     }
 
     /// Favorites use the standard folder row as a link to open the folder.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep pinned items with their section layout and drag interactions."
+    )]
     pub(super) fn render_pins(
         &self,
         current: Option<&Path>,

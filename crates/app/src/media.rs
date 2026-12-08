@@ -1488,7 +1488,7 @@ impl MediaStore {
             self.folder_preview_changes.retain(|_, change| {
                 change
                     .elapsed()
-                    .is_ok_and(|age| age < Duration::from_secs(900))
+                    .is_ok_and(|age| age < Duration::from_mins(15))
             });
             if self.folder_preview_changes.len() >= 2048 {
                 self.folder_preview_changes.clear();
@@ -1700,9 +1700,8 @@ impl MediaStore {
                     let extension = extension.to_ascii_lowercase();
                     match self.thumbnail_handlers.get(&extension) {
                         Some(true) => videos.push(key.clone()),
-                        Some(false) => {}
                         None if seen.insert(extension.clone()) => extensions.push(extension),
-                        None => {}
+                        Some(false) | None => {}
                     }
                 }
                 MediaKind::Pdf => pdfs.push(key.clone()),

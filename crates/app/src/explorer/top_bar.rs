@@ -212,6 +212,10 @@ impl Explorer {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep pane toolbar layout with its focus and customization state."
+    )]
     fn render_toolbar(
         &mut self,
         width: Pixels,
@@ -220,6 +224,8 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use crate::workspace::edit_layout::{ToolbarEdit, ToolbarItem};
+
         let virtual_page = self.path_bar.on_home();
         // How the row fits (#388, #474, #528), from the pane's width alone: the path bar keeps
         // its share whatever folder it shows, and collapses levels to fit its box.
@@ -235,7 +241,6 @@ impl Explorer {
         self.toolbar
             .begin(held, held && window.last_input_was_keyboard());
         // Up, the folder's or the selection's actions, the view buttons.
-        use crate::workspace::edit_layout::{ToolbarEdit, ToolbarItem};
         let edit = self.pane.layout_edit.clone();
         let navigation = if virtual_page && edit.is_none() {
             ToolbarItem::NAVIGATION.to_vec()

@@ -1450,6 +1450,10 @@ impl SettingsPanel {
 }
 
 impl Render for SettingsPanel {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the settings panel layout with navigation and focus handling."
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
         self.tick_card_motion(window, cx);

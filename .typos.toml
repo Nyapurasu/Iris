@@ -29,6 +29,8 @@ repor = "repor"
 ome = "ome"
 # Mandarin Pinyin syllable final ("ue" / "ve" in Shuangpin tables)
 ue = "ue"
+# Open Packaging Format, used in EPUB files.
+opf = "opf"
 
 [default.extend-identifiers]
 # "PNGs" is split as PN + Gs

@@ -2,6 +2,12 @@
 
 由 `cargo xtask version` 根据 `.changeset/` 中的文件生成；英文版是 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.1.2 (2026-12-08)
+
+### 修复
+
+- 更新 JSON 依赖以修复两项 RustSec 安全问题，并在所有 CI 检查通过后才发布 Iris。
+
 ## 0.1.1 (2026-12-08)
 
 ### 新功能

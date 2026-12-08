@@ -334,11 +334,16 @@ fn frequent_folders_are_ranked_and_excluded_only_on_click(cx: &mut TestAppContex
     fs.insert_dir(root, vec![dir("busy"), dir("other"), dir("boundary")]);
     fs.insert_dir(r"C:\view", vec![]);
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, fs.clone(), shell.clone(), r"C:\view");
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        std::sync::Arc::<iris_core::fake::FakeFs>::clone(&fs),
+        std::sync::Arc::<crate::tests::FakeShell>::clone(&shell),
+        r"C:\view",
+    );
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     cx.update(|_, cx| {
         GlobalSearch::init(
-            fs.clone(),
+            std::sync::Arc::<iris_core::fake::FakeFs>::clone(&fs),
             shell,
             Roots::Fixed(vec![root.to_owned()]),
             None,

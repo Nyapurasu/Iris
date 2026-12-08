@@ -17,7 +17,7 @@ if [ -n "$number" ]; then
   fi
   args+=(--number "$number")
 fi
-expected="$(cargo xtask release-version "${args[@]}")"
+expected="$(cargo run --locked -q -p xtask -- release-version "${args[@]}")"
 if [ "$expected" != "$tag" ]; then
   echo "::error::tag $GITHUB_REF_NAME doesn't match the version to publish, v$expected"
   exit 1

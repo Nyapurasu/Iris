@@ -673,7 +673,7 @@ impl Explorer {
                         .overflow_y_scroll()
                         .child(Self::render_address_candidates(preview, cx)),
                 )
-                .child(self.render_dropdown(search, width, window, cx))
+                .child(Self::render_dropdown(search, width, window, cx))
                 .into_any_element()
         } else {
             Self::render_address_candidates(preview, cx)

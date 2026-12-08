@@ -386,7 +386,7 @@ fn batch_rename_template_drawer_can_reverse_midway(cx: &mut TestAppContext) {
     let _motion = Motion::on();
     run_command(&view, cx, MenuCommand::BatchRename);
     let panel_top = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.update(gpui::Window::simulate_next_frame);
         cx.run_until_parked();
         cx.debug_bounds("batch-rename-dialog").unwrap().origin.y
     };
@@ -397,7 +397,7 @@ fn batch_rename_template_drawer_can_reverse_midway(cx: &mut TestAppContext) {
     let resting = panel_top(cx);
     assert!(entering > halfway && halfway > resting);
     let preview_top = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.update(gpui::Window::simulate_next_frame);
         cx.run_until_parked();
         cx.debug_bounds("br-preview-pane").unwrap().origin.y
             - cx.debug_bounds("br-presets").unwrap().origin.y
@@ -449,7 +449,7 @@ fn batch_rename_mode_indicator_and_pages_travel_together(cx: &mut TestAppContext
     run_command(&view, cx, MenuCommand::BatchRename);
     let advance = |cx: &mut VisualTestContext, ms| {
         cx.executor().advance_clock(Duration::from_millis(ms));
-        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.update(gpui::Window::simulate_next_frame);
         cx.run_until_parked();
     };
     advance(cx, 300);

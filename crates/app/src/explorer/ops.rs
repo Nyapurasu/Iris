@@ -405,6 +405,8 @@ pub(crate) struct Running {
     submitted: usize,
 }
 
+type ToastProgress<'a> = (&'a Arc<OpProgress>, &'static str, Option<(usize, usize)>);
+
 impl Running {
     /// How many are running.
     pub(crate) const fn count(&self) -> usize {
@@ -426,9 +428,7 @@ impl Running {
     }
 
     /// Prefer work that has already left the queue, in submission order.
-    pub(crate) fn toast_progress(
-        &self,
-    ) -> Option<(&Arc<OpProgress>, &'static str, Option<(usize, usize)>)> {
+    pub(crate) fn toast_progress(&self) -> Option<ToastProgress<'_>> {
         if let Some((_, progress, verb)) = self
             .listed
             .iter()
@@ -3097,12 +3097,10 @@ fn split_by_recycle_bin(
     })
 }
 
-/// First name and item count of an undo, for the progress center title.
 /// Publishes the clipboard or command's filenames before a transfer waits on a drive.
 fn note_transfer(op: &FileOp, progress: &OpProgress) {
-    let sources = match op {
-        FileOp::Copy { sources, .. } | FileOp::Move { sources, .. } => sources,
-        _ => return,
+    let (FileOp::Copy { sources, .. } | FileOp::Move { sources, .. }) = op else {
+        return;
     };
     progress.transfer_items.get_or_init(|| {
         sources
@@ -3117,6 +3115,7 @@ fn note_transfer(op: &FileOp, progress: &OpProgress) {
     });
 }
 
+/// First name and item count of an undo, for the progress center title.
 fn undo_subject(undo: &Undo) -> Option<(String, usize)> {
     let first = match undo {
         Undo::PutBack(items) => items.first().map(|i| i.name.clone()),
