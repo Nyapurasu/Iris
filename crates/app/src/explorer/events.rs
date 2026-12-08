@@ -125,7 +125,7 @@ impl Explorer {
                 names,
             } => self.handle_clipboard_set(result, cut, count, parent, names, cx),
             AppEvent::RecycleListChanged => {
-                let shell = self.services.shell.clone();
+                let shell = std::sync::Arc::clone(&self.services.shell);
                 crate::recycle_bin::RecycleCatalog::refresh_if_present(shell, cx);
                 crate::recycle_bin::notify_changed(cx);
             }

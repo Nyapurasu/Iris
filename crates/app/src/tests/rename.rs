@@ -435,6 +435,10 @@ fn sequential_batch_rename_accepts_a_typed_start_and_skips_numbering_excluded_it
 }
 
 #[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises one interaction with shared fixtures"
+)]
 fn batch_rename_saved_template_reuses_counter_at_caret(cx: &mut TestAppContext) {
     let dir = Path::new(r"C:\templates");
     let fs = FakeFs::new();
@@ -528,7 +532,7 @@ fn batch_rename_saved_template_reuses_counter_at_caret(cx: &mut TestAppContext) 
                 .settings
                 .batch_rename_templates
                 .is_empty()
-        )
+        );
     });
     assert!(shell.ops().is_empty());
     click_drawn(cx, "batch-rename-apply");

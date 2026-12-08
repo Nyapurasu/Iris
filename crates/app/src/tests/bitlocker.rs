@@ -1,6 +1,10 @@
 use super::*;
 
 #[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises one interaction with shared fixtures"
+)]
 fn bitlocker_home_stays_visible_until_the_drive_unlocks(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let start = r"C:\start";
@@ -42,7 +46,12 @@ fn bitlocker_home_stays_visible_until_the_drive_unlocks(cx: &mut TestAppContext)
         "home-card USB Drive (E:)",
         gpui::Modifiers::control_shift(),
     );
-    wait_until(cx, &view, "first choice", |v| v.bitlocker_open_for_test());
+    wait_until(
+        cx,
+        &view,
+        "first choice",
+        super::super::explorer::Explorer::bitlocker_open_for_test,
+    );
     assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), tabs);
     assert!(cx.debug_bounds("home-card USB Drive (E:)").is_some());
     assert!(cx.debug_bounds("bitlocker-password").is_none());
@@ -149,11 +158,16 @@ fn bitlocker_declined_uac_opens_file_explorer_and_remembers_the_choice(cx: &mut 
     wait_until(cx, &view, "start loaded", loaded(start));
     let open = |cx: &mut VisualTestContext| {
         view.update(cx, |v, cx| {
-            v.navigate(target.to_path_buf(), NavKind::New, cx)
+            v.navigate(target.to_path_buf(), NavKind::New, cx);
         });
     };
     open(cx);
-    wait_until(cx, &view, "first choice", |v| v.bitlocker_open_for_test());
+    wait_until(
+        cx,
+        &view,
+        "first choice",
+        super::super::explorer::Explorer::bitlocker_open_for_test,
+    );
     click_drawn(cx, "bitlocker-authorize");
     wait_shell_in(cx, "administrator prompt", || {
         shell.bitlocker_authorizations.lock().len() == 1
@@ -198,7 +212,7 @@ fn bitlocker_passphrase_retries_without_opening_file_explorer(cx: &mut TestAppCo
         });
     });
     view.update(cx, |v, cx| {
-        v.navigate(target.to_path_buf(), NavKind::New, cx)
+        v.navigate(target.to_path_buf(), NavKind::New, cx);
     });
     wait_shell_in(cx, "administrator prompt starts automatically", || {
         shell.bitlocker_authorizations.lock().len() == 1
@@ -249,7 +263,7 @@ fn an_ordinary_access_denied_error_does_not_ask_to_unlock(cx: &mut TestAppContex
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), start);
     wait_until(cx, &view, "start loaded", loaded(start));
     view.update(cx, |v, cx| {
-        v.navigate(target.to_path_buf(), NavKind::New, cx)
+        v.navigate(target.to_path_buf(), NavKind::New, cx);
     });
     wait_shell_in(cx, "BitLocker status checked", || {
         !shell.bitlocker_checks.lock().is_empty()

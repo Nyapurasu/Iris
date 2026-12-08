@@ -101,11 +101,11 @@ impl ArchivePage {
                 DialogButtons::new(
                     Button::new("archive-delete-cancel", t!("confirm.cancel").into_owned())
                         .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
-                            page.dismiss_mutation(window, cx)
+                            page.dismiss_mutation(window, cx);
                         })),
                     Button::new("archive-delete-ok", t!("menu.delete").into_owned()).on_click(
                         cx.listener(|page, _: &ClickEvent, window, cx| {
-                            page.delete_members(window, cx)
+                            page.delete_members(window, cx);
                         }),
                     ),
                 )
@@ -127,7 +127,9 @@ impl ArchivePage {
                                 t!("menu.copy_path").into_owned(),
                             )
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    text.clone(),
+                                ));
                             }),
                         );
                 }
@@ -137,7 +139,7 @@ impl ArchivePage {
                             .variant(crate::components::ButtonVariant::Primary)
                             .key_stop()
                             .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
-                                page.dismiss_mutation(window, cx)
+                                page.dismiss_mutation(window, cx);
                             })),
                     ),
                 )
@@ -178,7 +180,7 @@ impl ArchivePage {
         self.notice = Some(t!("menu.delete").into_owned());
         let meter = self.begin_work(cx);
         let path = self.path.clone();
-        let shell = self.shell.clone();
+        let shell = std::sync::Arc::clone(&self.shell);
         let encoding = self.encoding;
         let (tx, rx) = flume::bounded(1);
         crate::platform::spawn_thread("archive-delete", move || {
@@ -198,7 +200,7 @@ impl ArchivePage {
                     Ok(Ok(())) => page.reload(None, window, cx),
                     Ok(Err(error)) => page.problem(error.to_string(), None, window, cx),
                     Err(_) => {
-                        page.problem(t!("archive.component_error").into_owned(), None, window, cx)
+                        page.problem(t!("archive.component_error").into_owned(), None, window, cx);
                     }
                 }
             });

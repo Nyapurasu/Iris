@@ -204,7 +204,7 @@ impl Explorer {
     /// The displayed list: filter results when there's a query, otherwise the whole folder.
     pub(crate) fn view(&self) -> Option<Arc<Vec<Entry>>> {
         if let Some(location) = &self.archive_location {
-            return Some(location.entries.clone());
+            return Some(std::sync::Arc::clone(&location.entries));
         }
         let model = self.model.as_ref()?;
         if self.is_filtering()

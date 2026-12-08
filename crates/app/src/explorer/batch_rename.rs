@@ -499,7 +499,7 @@ impl PanelMotion {
 
     fn sample(&mut self, now: std::time::Instant) -> f32 {
         let to = f32::from(self.open);
-        if self.from == to || !crate::motion::enabled() {
+        if self.from.total_cmp(&to).is_eq() || !crate::motion::enabled() {
             self.from = to;
             return to;
         }
@@ -1226,6 +1226,10 @@ impl Explorer {
     }
 
     /// Opens the PowerRename-style batch rename dialog for the currently selected items.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps initialization and its callbacks together"
+    )]
     pub(super) fn open_batch_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.mode || self.selection.len() < 2 {
             return;
@@ -1356,12 +1360,12 @@ impl Explorer {
             start_input,
             preset_name,
             surface: PanelMotion::opening(),
-            presets: Default::default(),
-            preset_height: Default::default(),
-            preset_flip: Default::default(),
+            presets: PanelMotion::default(),
+            preset_height: std::rc::Rc::default(),
+            preset_flip: std::rc::Rc::default(),
             mode_slide: None,
-            mode_heights: Default::default(),
-            preview_cue: Default::default(),
+            mode_heights: std::rc::Rc::default(),
+            preview_cue: crate::motion::Cue::default(),
             valid_start: true,
             options,
             other_mode_target: ApplyTarget::FilenameOnly,
@@ -1453,7 +1457,7 @@ impl Explorer {
                     settings.batch_rename_templates.insert(name, options);
                 },
                 cx,
-            )
+            );
         });
         cx.notify();
     }
@@ -1496,7 +1500,7 @@ impl Explorer {
                     settings.batch_rename_templates.remove(name);
                 },
                 cx,
-            )
+            );
         });
         if dialog.preset_name.read(cx).text().trim() == name {
             dialog
@@ -1532,7 +1536,7 @@ impl Explorer {
             input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
         }
         dialog.start_input.update(cx, |input, cx| {
-            input.set_text(options.seq_start.to_string(), cx)
+            input.set_text(options.seq_start.to_string(), cx);
         });
         dialog.valid_start = options.seq_start <= MAX_SEQ_START;
         dialog.other_mode_target = match options.mode {
@@ -1550,6 +1554,10 @@ impl Explorer {
         cx.notify();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn render_batch_presets(
         dialog: &BatchRenameDialog,
         window: &Window,
@@ -1595,7 +1603,10 @@ impl Explorer {
                     )
                     .child(
                         crate::components::Button::new("br-save-preset", save.into_owned())
-                            .when(dialog.presets.is_open(), |b| b.key_stop())
+                            .when(
+                                dialog.presets.is_open(),
+                                iris_ui::components::Button::key_stop,
+                            )
                             .disabled(invalid)
                             .on_click(cx.listener(|this, _, _, cx| this.save_batch_preset(cx))),
                     ),
@@ -1631,10 +1642,13 @@ impl Explorer {
                                         .min_w_0()
                                         .flex_shrink(1.)
                                         .tooltip(crate::workspace::tooltip(name.clone()))
-                                        .when(dialog.presets.is_open(), |b| b.key_stop())
+                                        .when(
+                                            dialog.presets.is_open(),
+                                            iris_ui::components::Button::key_stop,
+                                        )
                                         .on_click(
                                             cx.listener(move |this, _, w, cx| {
-                                                this.load_batch_preset(&load, w, cx)
+                                                this.load_batch_preset(&load, w, cx);
                                             }),
                                         ),
                                     )
@@ -1653,11 +1667,14 @@ impl Explorer {
                                         .border_1()
                                         .border_color(theme::line())
                                         .bg(theme::overlay())
-                                        .when(dialog.presets.is_open(), |b| b.key_stop())
+                                        .when(
+                                            dialog.presets.is_open(),
+                                            iris_ui::components::IconButton::key_stop,
+                                        )
                                         .tooltip(crate::workspace::tooltip(label))
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             cx.stop_propagation();
-                                            this.ask_delete_batch_preset(&delete, w, cx)
+                                            this.ask_delete_batch_preset(&delete, w, cx);
                                         }))
                                         .into_div()
                                         .occlude(),
@@ -1707,6 +1724,10 @@ impl Explorer {
         cx.notify();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(super) fn render_batch_rename(
         &mut self,
         window: &Window,
@@ -1730,7 +1751,7 @@ impl Explorer {
                 std::rc::Rc::new(build_plan(&dialog.items, &dialog.siblings, &dialog.options)),
             )
         });
-        let plan = plan.clone();
+        let plan = std::rc::Rc::clone(plan);
         let can_apply = plan.regex_error.is_none()
             && plan.problem_count == 0
             && plan.changed_count > 0
@@ -1746,7 +1767,7 @@ impl Explorer {
         });
         mode_slide.set(sequential, now);
         let mode_position = mode_slide.sample(now);
-        if mode_position != f32::from(sequential) {
+        if mode_position.total_cmp(&f32::from(sequential)).is_ne() {
             window.request_animation_frame();
         }
         let inputs = Self::render_mode_pages(dialog, &plan, mode_position, window, cx);
@@ -1755,8 +1776,10 @@ impl Explorer {
         let preview = Self::render_batch_preview(dialog, plan, cx);
         let surface = dialog.surface.sample(now);
         let fraction = dialog.presets.sample(now);
-        let moving = fraction != f32::from(dialog.presets.is_open());
-        if moving || surface != f32::from(!closing) {
+        let moving = fraction
+            .total_cmp(&f32::from(dialog.presets.is_open()))
+            .is_ne();
+        if moving || surface.total_cmp(&f32::from(!closing)).is_ne() {
             window.request_animation_frame();
         }
         let header = div()
@@ -1772,7 +1795,7 @@ impl Explorer {
                 cx,
             ))
             .when(dialog.presets.is_open() || moving, |d| {
-                let height = dialog.preset_height.clone();
+                let height = std::rc::Rc::clone(&dialog.preset_height);
                 let layout = height.get();
                 let measured = layout.at(now);
                 if measured != layout.target {
@@ -1874,7 +1897,7 @@ impl Explorer {
                     .flex_1()
                     .min_h_0()
                     .gap(theme::s_12())
-                    .when(!wide, |d| d.flex_col())
+                    .when(!wide, gpui::Styled::flex_col)
                     .child(
                         div()
                             .relative()
@@ -2008,6 +2031,10 @@ impl Explorer {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn render_batch_header(
         count: usize,
         mode: BatchMode,
@@ -2235,8 +2262,8 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let sequential = dialog.options.mode == BatchMode::Sequential;
-        let moving = position != f32::from(sequential);
-        let heights = dialog.mode_heights.clone();
+        let moving = position.total_cmp(&f32::from(sequential)).is_ne();
+        let heights = std::rc::Rc::clone(&dialog.mode_heights);
         let [replace_h, seq_h] = heights.get();
         let height = if replace_h == px(0.) || seq_h == px(0.) {
             replace_h.max(seq_h)
@@ -2265,7 +2292,7 @@ impl Explorer {
                     .child(Self::render_batch_flags(&dialog.options, live, cx))
                     .into_any_element()
             };
-            let sizes = heights.clone();
+            let sizes = std::rc::Rc::clone(&heights);
             let page = div()
                 .relative()
                 .w_full()
@@ -2297,7 +2324,7 @@ impl Explorer {
                 } else {
                     "br-replace-page"
                 })
-                .when(!live, |d| d.a11y_node(|n| n.set_hidden()))
+                .when(!live, |d| d.a11y_node(gpui::accesskit::Node::set_hidden))
                 .child(if live {
                     content
                 } else {
@@ -2388,7 +2415,7 @@ impl Explorer {
                                     "br-insert-sequence",
                                     t!("batch_rename.insert_number").into_owned(),
                                 )
-                                .when(live, |d| d.key_stop())
+                                .when(live, iris_ui::components::Button::key_stop)
                                 .on_click(cx.listener(
                                     |this, _, w, cx| this.insert_batch_token("${n}", w, cx),
                                 )),
@@ -2418,6 +2445,10 @@ impl Explorer {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn render_sequential_numbering(
         dialog: &BatchRenameDialog,
         live: bool,
@@ -2539,7 +2570,7 @@ impl Explorer {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .when(live, |d| d.key_stop())
+                .when(live, iris_ui::keynav::KeyStop::key_stop)
                 .flex_none()
                 .h(theme::h_ctl_xs())
                 .px(theme::s_8())
@@ -2855,7 +2886,7 @@ impl Explorer {
             |id: &'static str, label: String, active: bool, toggle: fn(&mut BatchOptions)| {
                 div()
                     .id(id)
-                    .when(live, |d| d.key_stop())
+                    .when(live, iris_ui::keynav::KeyStop::key_stop)
                     .flex_none()
                     .debug_selector(move || id.to_owned())
                     .h(theme::h_ctl_sm())
@@ -2922,6 +2953,10 @@ impl Explorer {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn render_batch_segments(opts: &BatchOptions, cx: &mut Context<Self>) -> AnyElement {
         let scope_btn = |id: &'static str, target: ApplyTarget, label: String| {
             let active = opts.apply_to == target;
@@ -3127,6 +3162,10 @@ impl Explorer {
             }))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn render_batch_preview(
         dialog: &BatchRenameDialog,
         plan: std::rc::Rc<BatchPlan>,
@@ -3145,7 +3184,7 @@ impl Explorer {
             CheckState::Mixed
         };
         let toggle_all = {
-            let view = view.clone();
+            let view = view;
             Checkbox::new(
                 "br-include-all",
                 t!("batch_rename.include_all"),

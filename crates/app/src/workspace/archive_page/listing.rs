@@ -34,7 +34,7 @@ impl ArchiveLocation {
         Self {
             owner,
             folder: String::new(),
-            entries: Default::default(),
+            entries: Arc::default(),
             archive,
             searching: false,
             forward: false,
@@ -86,7 +86,7 @@ impl ArchivePage {
         loc.searching = self.search.active();
         loc.forward = self.history.can_go_forward();
         loc.entries = if loc.searching {
-            self.search.entries.clone()
+            std::sync::Arc::clone(&self.search.entries)
         } else {
             entries(&self.folder)
         };

@@ -1,5 +1,5 @@
 //! A folder listing backed by archive metadata. It never has a filesystem path or a directory watcher.
-use super::*;
+use super::{Arc, Context, Entry, Explorer, SortSpec};
 use crate::workspace::archive_page::ArchiveLocation;
 
 pub(crate) struct ArchiveFolderState {
@@ -21,7 +21,7 @@ impl Explorer {
             selection: self.selection.clone(),
             cursor: self
                 .cursor
-                .and_then(|i| self.view()?.get(i).map(|e| e.name.clone())),
+                .and_then(|i| self.view()?.get(i).map(|e| std::sync::Arc::clone(&e.name))),
             top_row,
         }
     }
@@ -62,12 +62,12 @@ impl Explorer {
     ) {
         let cursor = self
             .cursor
-            .and_then(|i| self.view()?.get(i).map(|e| e.name.clone()));
+            .and_then(|i| self.view()?.get(i).map(|e| std::sync::Arc::clone(&e.name)));
         self.sort = sort;
         if reset {
             self.selection.clear();
             self.cursor = None;
-            self.press = Default::default();
+            self.press = super::Press::default();
             self.marquee = None;
             self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
         } else {

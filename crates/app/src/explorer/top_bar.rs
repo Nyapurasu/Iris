@@ -1,5 +1,6 @@
 //! Window caption and pane navigation and search controls.
 
+use crate::workspace::edit_layout::{ActionZone, ToolbarEdit, ToolbarItem};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -212,6 +213,10 @@ impl Explorer {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn render_toolbar(
         &mut self,
         width: Pixels,
@@ -235,7 +240,6 @@ impl Explorer {
         self.toolbar
             .begin(held, held && window.last_input_was_keyboard());
         // Up, the folder's or the selection's actions, the view buttons.
-        use crate::workspace::edit_layout::{ActionZone, ToolbarEdit, ToolbarItem};
         let edit = self.pane.layout_edit.clone();
         let navigation = if virtual_page && edit.is_none() {
             ToolbarItem::NAVIGATION.to_vec()

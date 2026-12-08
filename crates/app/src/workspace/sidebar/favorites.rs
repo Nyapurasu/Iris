@@ -343,6 +343,10 @@ impl Sidebar {
     }
 
     /// Favorites use the standard folder row as a link to open the folder.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(super) fn render_pins(
         &self,
         current: Option<&Path>,
@@ -822,6 +826,10 @@ impl Sidebar {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     fn build_more_menu_panel(
         &self,
         settings: &crate::settings::Settings,
@@ -941,6 +949,10 @@ impl Sidebar {
     }
 
     /// Overflow favorites and groups, anchored to the button in the heading or rail.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(super) fn render_favorites_more_menu(
         &self,
         window: &Window,

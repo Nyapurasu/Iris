@@ -170,16 +170,14 @@ impl Sidebar {
             self.render_pins(current.as_deref(), cx);
         // The Shelf's rows, under the favorites unless they are folded (#648) or it is hidden
         // (#323).
-        if favorites_start.is_some() {
-            if !self.section_hidden_live(SidebarSection::Shelf, cx) {
-                let shelf_rows = self.render_shelf(cx);
-                items.extend(
-                    shelf_rows
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, row)| self.favorite_drag.rows.item(PlaceRow::Shelf(ix), row)),
-                );
-            }
+        if favorites_start.is_some() && !self.section_hidden_live(SidebarSection::Shelf, cx) {
+            let shelf_rows = self.render_shelf(cx);
+            items.extend(
+                shelf_rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, row)| self.favorite_drag.rows.item(PlaceRow::Shelf(ix), row)),
+            );
         }
         let pins_end = items.len();
         // After the favorites are drawn: whether the current folder is one of them is known.

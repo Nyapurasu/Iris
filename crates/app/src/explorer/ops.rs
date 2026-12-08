@@ -405,6 +405,8 @@ pub(crate) struct Running {
     submitted: usize,
 }
 
+type ToastProgress<'a> = (&'a Arc<OpProgress>, &'static str, Option<(usize, usize)>);
+
 impl Running {
     /// How many are running.
     pub(crate) const fn count(&self) -> usize {
@@ -426,9 +428,7 @@ impl Running {
     }
 
     /// Prefer work that has already left the queue, in submission order.
-    pub(crate) fn toast_progress(
-        &self,
-    ) -> Option<(&Arc<OpProgress>, &'static str, Option<(usize, usize)>)> {
+    pub(crate) fn toast_progress(&self) -> Option<ToastProgress<'_>> {
         if let Some((_, progress, verb)) = self
             .listed
             .iter()
@@ -1404,6 +1404,10 @@ impl Explorer {
                 && crate::recycle_bin::can_paste_cut_items(self.services.shell.as_ref(), cx)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
         if self.quick_look_text_key("v", cx) {
             return;
@@ -2958,7 +2962,10 @@ impl Explorer {
             follow.op.as_deref(),
             Some(FileOp::Delete { recycle: true, .. })
         ) {
-            crate::recycle_bin::RecycleCatalog::refresh_if_present(self.services.shell.clone(), cx);
+            crate::recycle_bin::RecycleCatalog::refresh_if_present(
+                std::sync::Arc::clone(&self.services.shell),
+                cx,
+            );
             crate::recycle_bin::notify_changed(cx);
         }
         // Delete, copy and move change free space, so refresh the sidebar capacity bars.
@@ -3148,9 +3155,8 @@ fn split_by_recycle_bin(
 /// First name and item count of an undo, for the progress center title.
 /// Publishes the clipboard or command's filenames before a transfer waits on a drive.
 fn note_transfer(op: &FileOp, progress: &OpProgress) {
-    let sources = match op {
-        FileOp::Copy { sources, .. } | FileOp::Move { sources, .. } => sources,
-        _ => return,
+    let (FileOp::Copy { sources, .. } | FileOp::Move { sources, .. }) = op else {
+        return;
     };
     progress.transfer_items.get_or_init(|| {
         sources

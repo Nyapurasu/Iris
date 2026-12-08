@@ -86,7 +86,7 @@ impl SortOptions {
     pub(super) fn new() -> Self {
         Self {
             open: false,
-            motion: Default::default(),
+            motion: crate::motion::DropdownMotion::default(),
         }
     }
 

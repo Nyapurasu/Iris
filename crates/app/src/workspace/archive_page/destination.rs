@@ -55,7 +55,7 @@ impl Destination {
         }
     }
 
-    fn browse(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn browse(window: &mut Window, cx: &mut Context<Self>) {
         let choice = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -68,7 +68,7 @@ impl Destination {
             {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.input.update(cx, |input, cx| {
-                        input.set_text(path.to_string_lossy().into_owned(), cx)
+                        input.set_text(path.to_string_lossy().into_owned(), cx);
                     });
                     window.focus(&this.input.focus_handle(cx), cx);
                     cx.notify();
@@ -117,8 +117,8 @@ impl Render for Destination {
                         .child(
                             Button::new("archive-browse", t!("settings.browse").into_owned())
                                 .key_stop()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.browse(window, cx)
+                                .on_click(cx.listener(|_this, _: &ClickEvent, window, cx| {
+                                    Self::browse(window, cx);
                                 })),
                         ),
                 ),

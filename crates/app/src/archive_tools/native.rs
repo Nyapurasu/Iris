@@ -29,6 +29,7 @@ struct Module {
 
 impl Drop for Module {
     fn drop(&mut self) {
+        // SAFETY: Module owns one reference from LoadLibraryExW.
         let _ = unsafe { FreeLibrary(HMODULE(self.handle as *mut c_void)) };
     }
 }
@@ -63,15 +64,18 @@ fn module() -> Result<Arc<Module>, ArchiveError> {
         .ok_or(ArchiveError::Unavailable)?;
     let absolute = std::path::absolute(&path).map_err(error)?;
     let wide: Vec<u16> = absolute.as_os_str().encode_wide().chain([0]).collect();
-    // The component manager verified these bytes and the lease pins them. Windows can only
-    // resolve imports from System32.
+    // SAFETY: wide owns the terminated absolute path. The verified DLL is pinned by the lease,
+    // and Windows resolves its imports from System32.
     let handle =
         unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
             .map_err(error)?;
+    // SAFETY: handle is live and the symbol name is a terminated static string.
     let Some(entry) = (unsafe { GetProcAddress(handle, s!("iris_archive_v1")) }) else {
+        // SAFETY: No Module took ownership of this load reference.
         let _ = unsafe { FreeLibrary(handle) };
         return Err(error(rust_i18n::t!("extensions.incompatible")));
     };
+    // SAFETY: The verified component exports the archive v1 function with the wire::Invoke ABI.
     let invoke =
         unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, wire::Invoke>(entry) };
     let module = Arc::new(Module {
@@ -81,6 +85,7 @@ fn module() -> Result<Arc<Module>, ArchiveError> {
         _lease: lease,
     });
     *cache = Some(Arc::clone(&module));
+    drop(cache);
     Ok(module)
 }
 
@@ -98,13 +103,15 @@ struct Callbacks<'a> {
 }
 
 unsafe extern "C" fn output(context: *mut c_void, bytes: *const u8, len: usize) {
+    // SAFETY: The synchronous caller keeps its shared callback state alive.
     let host = unsafe { &*context.cast::<Callbacks<'_>>() };
-    host.output
-        .lock()
-        .extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
+    // SAFETY: The ABI peer lends this readable buffer until the callback returns.
+    let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+    host.output.lock().extend_from_slice(bytes);
 }
 
 unsafe extern "C" fn progress(context: *mut c_void, done: u64, total: u64, files: u64) {
+    // SAFETY: The synchronous caller keeps its shared callback state alive.
     let host = unsafe { &*context.cast::<Callbacks<'_>>() };
     if let Some(progress) = host.progress {
         progress(ExtractProgress { done, total, files });
@@ -118,16 +125,20 @@ unsafe extern "C" fn decode(
     sink: wire::Sink,
     sink_context: *mut c_void,
 ) {
+    // SAFETY: The synchronous caller keeps its shared callback state alive.
     let host = unsafe { &*context.cast::<Callbacks<'_>>() };
+    // SAFETY: The ABI peer lends this readable buffer until the callback returns.
     let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
     let text = host.decode.map_or_else(
         || String::from_utf8_lossy(bytes).into_owned(),
         |decode| decode(bytes),
     );
+    // SAFETY: The peer supplies its sink and context. The text remains live during the call.
     unsafe { sink(sink_context, text.as_ptr(), text.len()) };
 }
 
 unsafe extern "C" fn local_time(context: *mut c_void, seconds: i64, parts: *mut [u16; 6]) -> bool {
+    // SAFETY: The synchronous caller keeps its shared callback state alive.
     let host = unsafe { &*context.cast::<Callbacks<'_>>() };
     let duration = Duration::from_secs(seconds.unsigned_abs());
     let time = if seconds < 0 {
@@ -138,6 +149,7 @@ unsafe extern "C" fn local_time(context: *mut c_void, seconds: i64, parts: *mut 
     if let Some(time) =
         time.and_then(|time| host.local_time.and_then(|local_time| local_time(time)))
     {
+        // SAFETY: The peer supplies a writable array for the converted time.
         unsafe { parts.write(time) };
         true
     } else {
@@ -146,7 +158,9 @@ unsafe extern "C" fn local_time(context: *mut c_void, seconds: i64, parts: *mut 
 }
 
 unsafe extern "C" fn read(context: *mut c_void, bytes: *mut u8, len: usize) -> isize {
+    // SAFETY: The synchronous caller keeps its shared callback state alive.
     let host = unsafe { &*context.cast::<Callbacks<'_>>() };
+    // SAFETY: The peer passes an exclusive writable buffer for this synchronous read.
     let buffer = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
     host.stream
         .lock()
@@ -162,6 +176,7 @@ unsafe extern "C" fn seek(
     offset: i64,
     position: *mut u64,
 ) -> bool {
+    // SAFETY: The synchronous caller keeps its shared callback state alive.
     let host = unsafe { &*context.cast::<Callbacks<'_>>() };
     let offset = match origin {
         0 if offset >= 0 => SeekFrom::Start(offset as u64),
@@ -169,12 +184,13 @@ unsafe extern "C" fn seek(
         2 => SeekFrom::End(offset),
         _ => return false,
     };
-    if let Some(value) = host
+    let new_position = host
         .stream
         .lock()
         .as_mut()
-        .and_then(|stream| stream.seek(offset).ok())
-    {
+        .and_then(|stream| stream.seek(offset).ok());
+    if let Some(value) = new_position {
+        // SAFETY: The peer supplies a writable position out parameter.
         unsafe { position.write(value) };
         true
     } else {
@@ -200,11 +216,11 @@ fn invoke(
         read,
         seek,
     };
-    // The module owns no host memory. It joins workers before returning, so the callbacks,
+    // SAFETY: The module owns no host memory. It joins workers before returning, so the callbacks,
     // request and cancellation flag all remain valid for the whole call.
     if !unsafe {
         (module.invoke)(
-            &host,
+            &raw const host,
             request.as_ptr(),
             request.len(),
             locale.as_ptr(),

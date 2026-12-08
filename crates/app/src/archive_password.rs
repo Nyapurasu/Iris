@@ -48,6 +48,10 @@ pub(crate) enum ArchivePasswordEvent {
     Closed,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent options may be active together"
+)]
 pub(crate) struct ArchivePasswordDialog {
     /// The archive's file name.
     name: String,

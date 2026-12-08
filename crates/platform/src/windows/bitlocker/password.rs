@@ -1,5 +1,6 @@
 //! Password unlock through the local Windows BitLocker WMI provider.
 
+use std::os::windows::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -232,6 +233,10 @@ pub fn run_helper(args: &[String]) -> i32 {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates the parent and owns one handoff of a BitLocker password"
+)]
 fn run_helper_inner(args: &[String]) -> windows::core::Result<HRESULT> {
     let [letter, pid, handle] = args else {
         return Err(E_INVALIDARG.into());
@@ -266,22 +271,23 @@ fn run_helper_inner(args: &[String]) -> windows::core::Result<HRESULT> {
             *parent,
             PROCESS_NAME_WIN32,
             PWSTR(image.as_mut_ptr()),
-            &mut size,
+            &raw mut size,
         )
     }?;
-    use std::os::windows::ffi::OsStringExt as _;
     let image = PathBuf::from(std::ffi::OsString::from_wide(&image[..size as usize]));
-    let current = std::env::current_exe().map_err(|_| Error::from(E_FAIL))?;
+    let current = std::env::current_exe().map_err(Error::from)?;
     if !image.as_os_str().eq_ignore_ascii_case(current.as_os_str()) {
         return Err(E_ACCESSDENIED.into());
     }
     let mut duplicated = HANDLE::default();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle valid in this process.
+    let current_process = unsafe { GetCurrentProcess() };
     // SAFETY: DuplicateHandle validates the source handle in the checked process.
     unsafe {
         DuplicateHandle(
             *parent,
             HANDLE(handle as _),
-            GetCurrentProcess(),
+            current_process,
             &raw mut duplicated,
             FILE_MAP_WRITE.0,
             false,
@@ -357,15 +363,16 @@ fn run_helper_inner(args: &[String]) -> windows::core::Result<HRESULT> {
 }
 
 fn unlock_volume(letter: u8, password: &str) -> windows::core::Result<HRESULT> {
-    let _com = Com::init().map_err(|_| Error::from(E_FAIL))?;
+    let _com = Com::init().map_err(|error| Error::new(E_FAIL, error.to_string()))?;
     let class = BSTR::from("Win32_EncryptableVolume");
     let method = BSTR::from("UnlockWithPassphrase");
-    // SAFETY: COM is initialized on this thread. Calls below use the local WMI provider, fixed
-    // class and method names, and a validated ASCII drive letter in the query.
-    unsafe {
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
-        let empty = BSTR::new();
-        let service = locator.ConnectServer(
+    // SAFETY: COM is initialized on this thread and WbemLocator is a fixed WMI class ID.
+    let locator: IWbemLocator =
+        unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }?;
+    let empty = BSTR::new();
+    // SAFETY: All strings live through the call and address the local BitLocker namespace.
+    let service = unsafe {
+        locator.ConnectServer(
             &BSTR::from(r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption"),
             &empty,
             &empty,
@@ -373,8 +380,10 @@ fn unlock_volume(letter: u8, password: &str) -> windows::core::Result<HRESULT> {
             0,
             &empty,
             None,
-        )?;
-        // RPC_C_AUTHN_WINNT and RPC_C_AUTHZ_NONE. Packet privacy is required by this namespace.
+        )
+    }?;
+    // SAFETY: The proxy is live on this COM thread. No explicit credentials are supplied.
+    unsafe {
         CoSetProxyBlanket(
             &service,
             10,
@@ -384,45 +393,62 @@ fn unlock_volume(letter: u8, password: &str) -> windows::core::Result<HRESULT> {
             RPC_C_IMP_LEVEL_IMPERSONATE,
             None,
             EOAC_NONE,
-        )?;
-        let query = BSTR::from(format!(
-            "SELECT * FROM Win32_EncryptableVolume WHERE DriveLetter = '{}:'",
-            char::from(letter)
-        ));
-        let volumes = service.ExecQuery(
+        )
+    }?;
+    let query = BSTR::from(format!(
+        "SELECT * FROM Win32_EncryptableVolume WHERE DriveLetter = '{}:'",
+        char::from(letter)
+    ));
+    // SAFETY: The service is live and the query uses the validated drive letter.
+    let volumes = unsafe {
+        service.ExecQuery(
             &BSTR::from("WQL"),
             &query,
             WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
             None,
-        )?;
-        let mut volumes_out = [None];
-        let mut count = 0;
-        volumes.Next(10_000, &mut volumes_out, &mut count).ok()?;
-        let volume = volumes_out[0].take().ok_or(E_FAIL)?;
-        let mut path = VARIANT::default();
-        volume.Get(w!("__PATH"), 0, &raw mut path, None, None)?;
-        let path = BSTR::try_from(&path)?;
-        let mut definition = None;
+        )
+    }?;
+    let mut volumes_out = [None];
+    let mut count = 0;
+    // SAFETY: The enumerator is live and the out parameters have the requested capacity.
+    unsafe { volumes.Next(10_000, &mut volumes_out, &raw mut count) }.ok()?;
+    let volume = volumes_out[0].take().ok_or(E_FAIL)?;
+    let mut path = VARIANT::default();
+    // SAFETY: The instance is live and the path variant is initialized and writable.
+    unsafe { volume.Get(w!("__PATH"), 0, &raw mut path, None, None) }?;
+    let path = BSTR::try_from(&path)?;
+    let mut definition = None;
+    // SAFETY: The class string and writable interface out parameter outlive the call.
+    unsafe {
         service.GetObject(
             &class,
             WBEM_GENERIC_FLAG_TYPE(0),
             None,
             Some(&raw mut definition),
             None,
-        )?;
-        let definition = definition.ok_or(E_FAIL)?;
-        let mut params = None;
-        let mut output_type = None;
+        )
+    }?;
+    let definition = definition.ok_or(E_FAIL)?;
+    let mut params = None;
+    let mut output_type = None;
+    // SAFETY: The class definition is live and both interface out parameters are initialized.
+    unsafe {
         definition.GetMethod(
             w!("UnlockWithPassphrase"),
             0,
             &raw mut params,
             &raw mut output_type,
-        )?;
-        let params = params.ok_or(E_FAIL)?.SpawnInstance(0)?;
-        let secret = VARIANT::from(BSTR::from(password));
-        params.Put(w!("Passphrase"), 0, &raw const secret, 0)?;
-        let mut output = None;
+        )
+    }?;
+    let params = params.ok_or(E_FAIL)?;
+    // SAFETY: The parameter definition stays live during instance construction.
+    let params = unsafe { params.SpawnInstance(0) }?;
+    let secret = VARIANT::from(BSTR::from(password));
+    // SAFETY: The writable parameter instance and passphrase variant are live.
+    unsafe { params.Put(w!("Passphrase"), 0, &raw const secret, 0) }?;
+    let mut output = None;
+    // SAFETY: The path, method, parameters, and writable output slot all outlive the call.
+    unsafe {
         service.ExecMethod(
             &path,
             &method,
@@ -431,13 +457,13 @@ fn unlock_volume(letter: u8, password: &str) -> windows::core::Result<HRESULT> {
             &params,
             Some(&raw mut output),
             None,
-        )?;
-        let mut result = VARIANT::default();
-        output
-            .ok_or(E_FAIL)?
-            .Get(w!("ReturnValue"), 0, &raw mut result, None, None)?;
-        Ok(HRESULT(i32::try_from(&result).or_else(|_| {
-            u32::try_from(&result).map(u32::cast_signed)
-        })?))
-    }
+        )
+    }?;
+    let mut result = VARIANT::default();
+    let output = output.ok_or(E_FAIL)?;
+    // SAFETY: The output instance is live and the result variant is initialized.
+    unsafe { output.Get(w!("ReturnValue"), 0, &raw mut result, None, None) }?;
+    Ok(HRESULT(i32::try_from(&result).or_else(|_| {
+        u32::try_from(&result).map(u32::cast_signed)
+    })?))
 }

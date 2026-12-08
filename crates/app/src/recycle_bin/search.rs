@@ -21,14 +21,12 @@ pub(crate) struct RecycleCatalog {
 
 impl RecycleCatalog {
     pub(crate) fn request(shell: Arc<dyn Shell>, cx: &mut App) -> Entity<Self> {
-        let store = cx
-            .try_global::<Catalog>()
-            .map(|g| g.0.clone())
-            .unwrap_or_else(|| {
-                let store = cx.new(|_| Self::default());
-                cx.set_global(Catalog(store.clone()));
-                store
-            });
+        let existing = cx.try_global::<Catalog>().map(|global| global.0.clone());
+        let store = existing.unwrap_or_else(|| {
+            let store = cx.new(|_| Self::default());
+            cx.set_global(Catalog(store.clone()));
+            store
+        });
         store.update(cx, |catalog, cx| {
             if catalog.task.is_none()
                 && catalog
@@ -69,7 +67,7 @@ impl RecycleCatalog {
             self.dirty = true;
             return;
         }
-        let reader = shell.clone();
+        let reader = std::sync::Arc::clone(&shell);
         let (send, receive) = flume::bounded(1);
         crate::explorer::spawn_thread("recycle-search-catalog", move || {
             let mut items = Vec::new();

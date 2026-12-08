@@ -17,7 +17,11 @@
 //! File names: valid UTF-8 is used as is, otherwise the caller's legacy decoder is used (the system
 //! ANSI code page on Windows), so names in old non-UTF-8 zips stay readable.
 
-use crate::archive::*;
+use crate::archive::{
+    ArchiveError, ArchiveItem, ArchiveKind, ArchiveListing, CompressOptions, CompressSummary,
+    ExtractOptions, ExtractProgress, ExtractSummary, SystemReaderError, archive_kind, rar_part,
+    safe_relative_path,
+};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -198,6 +202,10 @@ pub fn compress(
 }
 
 /// Updates ZIP or 7z in a private same-directory file, reusing the original compressed data. No member is silently replaced.
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates collisions and writes a single staged archive transaction"
+)]
 pub fn add_files(
     sources: &[PathBuf],
     dest: &Path,
@@ -411,6 +419,7 @@ fn commit_update(temp: tempfile::NamedTempFile, dest: &Path) -> Result<(), Archi
         let original_name = HSTRING::from(dest.as_os_str());
         let replacement = temp.into_temp_path();
         let updated_name = HSTRING::from(replacement.as_os_str());
+        // SAFETY: The two strings own nul-terminated paths. All optional pointers are absent.
         unsafe {
             ReplaceFileW(
                 &original_name,
@@ -1232,6 +1241,7 @@ impl<R: Read> Read for CountingReader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::folder_name_for;
     use parking_lot::Mutex;
     use zip::write::SimpleFileOptions;
 
@@ -1342,6 +1352,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises the archive through an entire update and collision rollback"
+    )]
     fn archive_update_preserves_original_and_refuses_collisions() {
         let root = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);

@@ -530,7 +530,7 @@ impl Explorer {
                 let check = self
                     .display
                     .show_checkboxes
-                    .then(|| self.item_checkbox(ix, is_selected, cx));
+                    .then(|| Self::item_checkbox(ix, is_selected, cx));
                 self.row_shell(ix, is_selected, is_cursor, focused, cx)
                     .when(tips.get(k).copied().unwrap_or(false), |d| {
                         d.tooltip(crate::workspace::tooltip(SharedString::from(&*entry.name)))
@@ -808,7 +808,7 @@ impl Explorer {
                 .absolute()
                 .top(theme::s_6())
                 .left(theme::s_6())
-                .child(self.item_checkbox(ix, is_selected, cx))
+                .child(Self::item_checkbox(ix, is_selected, cx))
         })
     }
 
@@ -827,6 +827,10 @@ impl Explorer {
             .and_then(|frame| video_badge(frame, tile.image, tile.icon, self.measured.ui_scale))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(in crate::explorer) fn render_tile_rows(
         &mut self,
         rows: Vec<Range<usize>>,
@@ -1320,7 +1324,7 @@ impl Explorer {
                     Some(PartRow::More(part)) => rows.push(self.part_control(part, true, cx)),
                     Some(PartRow::RecycleHeader) => rows.push(self.recycle_search_row(None, cx)),
                     Some(PartRow::RecycleItem(ix)) => {
-                        rows.push(self.recycle_search_row(Some(ix), cx))
+                        rows.push(self.recycle_search_row(Some(ix), cx));
                     }
                     Some(PartRow::Hit(ix)) => {
                         if let Some(hit) = results.hits.get(ix) {

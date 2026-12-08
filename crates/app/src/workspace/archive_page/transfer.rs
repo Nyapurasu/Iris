@@ -15,7 +15,7 @@ pub(super) struct WorkMeter {
 impl Default for WorkMeter {
     fn default() -> Self {
         Self {
-            view: Default::default(),
+            view: Arc::default(),
             started: Instant::now(),
         }
     }
@@ -112,7 +112,7 @@ impl Export {
             source,
             roots,
             kind: ArchiveKind::Zip,
-            encoding: Default::default(),
+            encoding: crate::archive_tools::NameEncoding::default(),
             shell: Arc::new(crate::tests::FakeShell::default()),
             password: None,
         }
@@ -219,23 +219,18 @@ impl ArchiveDrag {
 
     pub(super) fn start(&self, grab: gpui::Point<gpui::Pixels>, cx: &mut App) -> Entity<DragCard> {
         let export = self.snapshot(cx);
-        let label = export
-            .as_ref()
-            .map(|e| {
-                if e.roots.len() == 1 {
-                    e.roots
-                        .iter()
-                        .next()
-                        .unwrap()
-                        .rsplit('/')
-                        .next()
-                        .unwrap()
-                        .to_owned()
-                } else {
-                    tn!("info.items", e.roots.len()).into_owned()
-                }
-            })
-            .unwrap_or_default();
+        let label = export.as_ref().map_or_default(|e| {
+            if e.roots.len() == 1 {
+                e.roots
+                    .iter()
+                    .next()
+                    .and_then(|root| root.rsplit('/').next())
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                tn!("info.items", e.roots.len()).into_owned()
+            }
+        });
         if let Some(export) = export {
             let _ = self.export.set(export.clone());
             crate::explorer::PendingDragOut::archive(export, self.clone(), cx);
@@ -259,7 +254,7 @@ impl ArchiveDrag {
     pub(crate) fn drop_into(&self, dest: PathBuf, window: &mut Window, cx: &mut App) {
         if let Some(export) = self.snapshot(cx) {
             let _ = self.page.update(cx, |page, cx| {
-                page.work(Retry::Export(export, dest), window, cx)
+                page.work(Retry::Export(export, dest), window, cx);
             });
         }
     }
@@ -301,7 +296,7 @@ impl Drop for ArchivePage {
 impl ArchivePage {
     pub(super) fn begin_work(&mut self, cx: &mut Context<Self>) -> Arc<WorkMeter> {
         let meter = Arc::new(WorkMeter::default());
-        self.work_meter = Some(meter.clone());
+        self.work_meter = Some(std::sync::Arc::clone(&meter));
         let polling = Arc::downgrade(&meter);
         cx.spawn(async move |this, cx| {
             let mut previous = None;
@@ -352,7 +347,7 @@ impl ArchivePage {
         if self.opening || self.reading || self.prompt.is_some() || self.pending_add.is_some() {
             return;
         }
-        let shell = self.shell.clone();
+        let shell = std::sync::Arc::clone(&self.shell);
         let folder = self.folder.clone();
         let (tx, rx) = flume::bounded(1);
         crate::platform::spawn_thread("archive-paste", move || {
@@ -388,6 +383,10 @@ impl ArchivePage {
         self.work(Retry::Copy(export), window, cx);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     pub(super) fn work(&mut self, job: Retry, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(job, Retry::Remember) {
             self.notice = Some(t!("archive.repeat_drag").into_owned());
@@ -565,10 +564,10 @@ impl ArchivePage {
             }
         })
         .on_drop(cx.listener(move |page, drag: &ArchiveDrag, w, cx| {
-            if drag.page.entity_id() == cx.entity_id() {
-                if let Some(export) = drag.export.get() {
-                    page.relocate(export.clone(), move_folder.clone(), w, cx);
-                }
+            if drag.page.entity_id() == cx.entity_id()
+                && let Some(export) = drag.export.get()
+            {
+                page.relocate(export.clone(), move_folder.clone(), w, cx);
             }
             cx.stop_propagation();
         }))
@@ -711,7 +710,7 @@ impl ArchivePage {
                     let _ = weak.update(cx, |p, cx| {
                         p.pending_add = None;
                         w.focus(&p.focus, cx);
-                        cx.notify()
+                        cx.notify();
                     });
                 })
                 .buttons(DialogButtons::new(

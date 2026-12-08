@@ -530,21 +530,21 @@ impl Explorer {
             let actions = DialogButtons::new(
                 Button::new("bitlocker-cancel", t!("confirm.cancel").into_owned()).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.cancel_bitlocker(window, cx)
+                        this.cancel_bitlocker(window, cx);
                     }),
                 ),
                 submit,
             )
             .child(explorer);
-            let device = self
-                .locked_drive_label(&form.request.path)
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
+            let device = self.locked_drive_label(&form.request.path).map_or_else(
+                || {
                     crate::place_names::drive_letter(&form.request.path).map_or_else(
                         || form.request.path.display().to_string(),
                         |letter| format!("{letter}:"),
                     )
-                });
+                },
+                str::to_owned,
+            );
             let title = if form.offer_choice {
                 t!("bitlocker.choose_title", device = &device)
             } else {

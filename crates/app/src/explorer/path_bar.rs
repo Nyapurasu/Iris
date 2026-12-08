@@ -918,10 +918,6 @@ impl Explorer {
             }))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "edit field and breadcrumb states share the address control"
-    )]
     fn render_path_bar(
         &mut self,
         compact: bool,

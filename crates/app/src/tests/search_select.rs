@@ -239,7 +239,7 @@ fn copy_and_delete_a_selection_from_two_folders(cx: &mut TestAppContext) {
     assert_eq!(sorted(deleted), both_reports());
     assert_eq!(selected(&view, cx), ["report_top.txt"]);
     view.update(cx, |v, cx| {
-        v.click_search_header(iris_core::SearchColumn::Name, cx)
+        v.click_search_header(iris_core::SearchColumn::Name, cx);
     });
     assert_eq!(view.update(cx, |v, _| final_hits(v)), ["report_top.txt"]);
 

@@ -71,7 +71,7 @@ impl Workspace {
             });
         });
         pane.update(cx, |view, cx| {
-            view.intercept_bitlocker(path.to_path_buf(), resume, cx)
+            view.intercept_bitlocker(path.to_path_buf(), resume, cx);
         });
         true
     }
@@ -757,6 +757,10 @@ impl Workspace {
     }
 
     /// Ctrl+N follows the configured start location, just like a launch without a folder.
+    #[expect(
+        clippy::unused_self,
+        reason = "GPUI listener requires the workspace receiver"
+    )]
     pub(super) fn new_window(&mut self, _: &NewWindow, _: &mut Window, _: &mut Context<Self>) {
         crate::instance::open_new_window(None);
     }

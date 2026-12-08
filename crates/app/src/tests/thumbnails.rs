@@ -302,6 +302,10 @@ fn grid_view_shows_office_thumbnails(cx: &mut TestAppContext) {
 /// The large grid reads registered thumbnails, falls back to the embedded slide image,
 /// and requests folder contents without touching online-only folders.
 #[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises one interaction with shared fixtures"
+)]
 fn large_grid_shows_shell_and_folder_previews(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let dir = Path::new(r"C:\thumb-previews");

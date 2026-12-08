@@ -1097,6 +1097,10 @@ impl Sidebar {
     /// The full sidebar over the content while the collapsed one is open (painted after the panes,
     /// so it covers them). It slides out from behind the column and back into it when the pointer
     /// leaves (or the sidebar was just collapsed), fading like the other panels over the content.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(super) fn render_peek(
         &self,
         window: &Window,
@@ -1238,10 +1242,10 @@ impl Sidebar {
         None
     }
     pub(super) fn peek_width(&self, _cx: &App) -> gpui::Pixels {
-        if !self.props.vertical {
-            theme::sidebar_full_width()
-        } else {
+        if self.props.vertical {
             self.props.fusion_width
+        } else {
+            theme::sidebar_full_width()
         }
     }
 

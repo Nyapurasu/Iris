@@ -1,5 +1,12 @@
-use super::*;
 use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::hash::BuildHasher;
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::{commit_update, is_reparse_point, zip_name};
+use crate::archive::{ArchiveError, ArchiveKind, archive_kind, safe_relative_path};
 
 fn normalized(name: &str) -> String {
     name.replace('\\', "/")
@@ -22,7 +29,7 @@ struct Moves {
 impl Moves {
     fn plan(
         names: impl Iterator<Item = (String, bool)>,
-        roots: &HashSet<String>,
+        roots: &HashSet<String, impl BuildHasher>,
         dest: &str,
     ) -> Result<Self, ArchiveError> {
         let mut all = HashSet::new();
@@ -90,7 +97,7 @@ impl Moves {
 pub fn move_members(
     path: &Path,
     kind: ArchiveKind,
-    roots: &HashSet<String>,
+    roots: &HashSet<String, impl BuildHasher>,
     dest: &str,
     cancel: &AtomicBool,
     decode: &dyn Fn(&[u8]) -> String,
@@ -231,7 +238,7 @@ pub fn replace_member(
 /// Deletes the selected files or entire directory trees, preserving the other entries.
 pub fn delete_members(
     path: &Path,
-    roots: &HashSet<String>,
+    roots: &HashSet<String, impl BuildHasher>,
     expected: (u64, std::time::SystemTime),
     cancel: &AtomicBool,
     decode: &dyn Fn(&[u8]) -> String,
@@ -307,7 +314,7 @@ fn rewrite(
     let mut source = BufReader::new(source);
     match archive_kind(&path.file_name().unwrap_or_default().to_string_lossy()) {
         Some(ArchiveKind::Zip) => {
-            rewrite_zip(&mut source, temp.as_file_mut(), edit, cancel, decode)?
+            rewrite_zip(&mut source, temp.as_file_mut(), edit, cancel, decode)?;
         }
         Some(ArchiveKind::SevenZip) => rewrite_7z(&mut source, temp.as_file_mut(), edit, cancel)?,
         _ => return Err(invalid("This format is read-only")),
@@ -327,10 +334,11 @@ fn target_index(
 ) -> Result<usize, ArchiveError> {
     let mut exact = None;
     for (index, (name, is_dir)) in names.enumerate() {
-        if normalized(&name).eq_ignore_ascii_case(wanted) {
-            if is_dir || normalized(&name) != wanted || exact.replace(index).is_some() {
-                return Err(invalid("The edited file has an ambiguous archive path"));
-            }
+        let name = normalized(&name);
+        if name.eq_ignore_ascii_case(wanted)
+            && (is_dir || name != wanted || exact.replace(index).is_some())
+        {
+            return Err(invalid("The edited file has an ambiguous archive path"));
         }
     }
     exact.ok_or_else(|| invalid("The edited file is no longer in the archive"))
@@ -418,14 +426,15 @@ fn rewrite_7z(
             return Ok(());
         }
         if blocks.contains(&index) {
-            let mut indices = archive.stream_map.block_first_file_index[index]..;
+            let mut next_index = archive.stream_map.block_first_file_index[index];
             let decoder = sevenz_rust2::BlockDecoder::new(1, index, &archive, &password, source);
             decoder
                 .for_each_entries(&mut |entry, reader| {
                     if cancel.load(Ordering::Relaxed) {
                         return Ok(false);
                     }
-                    let index = indices.next().expect("one index per entry in this block");
+                    let index = next_index;
+                    next_index += 1;
                     if !entry.has_stream {
                         return Ok(true);
                     }

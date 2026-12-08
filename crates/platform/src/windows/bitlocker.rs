@@ -48,12 +48,13 @@ pub fn locked(path: &Path) -> bool {
         return false;
     };
     let root = HSTRING::from(path.as_os_str());
-    // SAFETY: root is a NUL-terminated drive root. The drive mask needs no arguments.
-    let (drive_type, drives) = unsafe { (GetDriveTypeW(&root), GetLogicalDrives()) };
+    // SAFETY: root is a NUL-terminated drive root.
+    let drive_type = unsafe { GetDriveTypeW(&root) };
+    // SAFETY: GetLogicalDrives reads the current drive mask and takes no arguments.
+    let drives = unsafe { GetLogicalDrives() };
     let letter = path.to_string_lossy().as_bytes()[0].to_ascii_uppercase();
-    if !super::icons::is_local_drive_type(drive_type)
-        && !(drive_type <= 1 && drives & (1 << (letter - b'A')) != 0)
-    {
+    let listed_removable = drive_type <= 1 && drives & (1 << (letter - b'A')) != 0;
+    if !(super::icons::is_local_drive_type(drive_type) || listed_removable) {
         return false;
     }
     // Empty removable slots can reach this probe too. Keep the Windows media prompt quiet.
@@ -69,6 +70,7 @@ pub fn locked(path: &Path) -> bool {
 }
 
 fn locked_volume(root: &HSTRING) -> bool {
+    static KEY: OnceLock<Option<PROPERTYKEY>> = OnceLock::new();
     if volume_info(root).is_err_and(|err| err.code() == FVE_E_LOCKED_VOLUME) {
         return true;
     }
@@ -76,7 +78,6 @@ fn locked_volume(root: &HSTRING) -> bool {
         return false;
     }
     let Ok(_com) = Com::init() else { return false };
-    static KEY: OnceLock<Option<PROPERTYKEY>> = OnceLock::new();
     let Some(key) = KEY.get_or_init(|| {
         let mut key = PROPERTYKEY::default();
         // SAFETY: key is a writable property key and its name is a literal.

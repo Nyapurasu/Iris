@@ -159,7 +159,10 @@ impl Workspace {
     /// Reloads on window activation; another program may have changed the bin. A listing still
     /// running goes on rather than starting over (#660).
     pub(super) fn recycle_refresh(&self, cx: &mut App) {
-        crate::recycle_bin::RecycleCatalog::refresh_if_present(self.services.shell.clone(), cx);
+        crate::recycle_bin::RecycleCatalog::refresh_if_present(
+            std::sync::Arc::clone(&self.services.shell),
+            cx,
+        );
         if let Some(page) = &self.pages.recycle {
             page.view.update(cx, RecycleBin::refresh);
         }
@@ -190,7 +193,7 @@ impl Workspace {
             .view
             .read(cx)
             .visible_search_box()
-            .map(|search| search.into_any_element());
+            .map(gpui::IntoElement::into_any_element);
         let pinned = SettingsStore::global(cx).read(cx).settings.recycle_pinned;
         let focus = self.recycle_focus(cx)?;
         let refresh = {

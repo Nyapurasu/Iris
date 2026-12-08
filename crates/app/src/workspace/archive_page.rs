@@ -138,6 +138,10 @@ impl ArchiveTab {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent options may be active together"
+)]
 struct ArchivePage {
     list: Entity<Explorer>,
     _list_changed: Subscription,
@@ -300,10 +304,10 @@ impl ArchivePage {
         let Some(row) = self.rows().get(index).cloned() else {
             return;
         };
-        if !row.entry.is_dir_like() {
-            self.open(row.target, self.password.clone(), window, cx);
-        } else {
+        if row.entry.is_dir_like() {
             self.move_to(row.target, cx);
+        } else {
+            self.open(row.target, self.password.clone(), window, cx);
         }
     }
 
@@ -354,7 +358,7 @@ impl ArchivePage {
                             page.password = Some(password);
                         }
                         if let Some(copy) = editable {
-                            page.watch_edit(copy, window, cx);
+                            Self::watch_edit(copy, window, cx);
                         }
                     }
                     Ok((
@@ -489,7 +493,7 @@ impl ArchivePage {
                             page.encoding,
                             selection.clone(),
                             cx,
-                        )
+                        );
                     });
                 }
                 cx.notify();
@@ -497,41 +501,6 @@ impl ArchivePage {
         );
         self.destination = Some((dialog, events));
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browser_groups_implicit_folders_and_rejects_traversal() {
-        let item = |path: &str| ArchiveItem {
-            path: path.into(),
-            is_dir: false,
-            size: 3,
-        };
-        let directory = Directory::new(
-            ArchiveListing {
-                items: vec![
-                    item("./docs/readme.txt"),
-                    item("about.txt"),
-                    item("../outside.txt"),
-                ],
-                files: 3,
-                complete: true,
-                ..ArchiveListing::default()
-            },
-            SortSpec::default(),
-        );
-        let root = &directory.folders[""];
-        assert_eq!(
-            root.iter()
-                .map(|row| row.entry.name.as_ref())
-                .collect::<Vec<_>>(),
-            ["docs", "about.txt"]
-        );
-        assert_eq!(directory.folders["docs"][0].target, "./docs/readme.txt");
     }
 }
 
@@ -602,7 +571,7 @@ impl Workspace {
             return false;
         };
         tab.page.update(cx, |page, cx| {
-            page.edit_address(navigation::InputKind::Path, window, cx)
+            page.edit_address(navigation::InputKind::Path, window, cx);
         });
         true
     }
@@ -616,7 +585,7 @@ impl Workspace {
             return false;
         };
         tab.page.update(cx, |page, cx| {
-            page.edit_address(navigation::InputKind::Search, window, cx)
+            page.edit_address(navigation::InputKind::Search, window, cx);
         });
         true
     }
@@ -724,6 +693,10 @@ impl Workspace {
         self.open_archive_at(path, String::new(), window, cx);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps initialization and its callbacks together"
+    )]
     pub(super) fn open_archive_at(
         &mut self,
         path: PathBuf,
@@ -793,26 +766,26 @@ impl Workspace {
             let changed = cx.observe(&list, |_, _, cx| cx.notify());
             let actions =
                 cx.subscribe_in(&list, window, |page, _, action: &ListAction, window, cx| {
-                    page.list_action(action, window, cx)
+                    page.list_action(action, window, cx);
                 });
             let mut page = ArchivePage {
                 focus: list.read(cx).focus_handle(cx),
                 list,
                 _list_actions: actions,
                 _list_changed: changed,
-                encoding: Default::default(),
-                edits: Default::default(),
-                read_only_edits: Default::default(),
+                encoding: archive_tools::NameEncoding::default(),
+                edits: std::collections::VecDeque::default(),
+                read_only_edits: std::collections::VecDeque::default(),
                 edit_focus: cx.focus_handle(),
                 address: None,
-                history: Default::default(),
+                history: iris_core::History::default(),
                 initial_member: (!member.is_empty()).then_some(member),
-                search: Default::default(),
-                mutation: Default::default(),
+                search: navigation::Search::default(),
+                mutation: mutation::Mutation::default(),
                 mutation_focus: cx.focus_handle(),
                 mutation_return: None,
                 show_encodings: false,
-                encoding_motion: Default::default(),
+                encoding_motion: crate::motion::DropdownMotion::default(),
                 host: host.clone(),
                 destination: None,
                 add_focus: cx.focus_handle(),
@@ -975,5 +948,40 @@ impl Workspace {
                 .children(toasts)
                 .into_any_element(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_groups_implicit_folders_and_rejects_traversal() {
+        let item = |path: &str| ArchiveItem {
+            path: path.into(),
+            is_dir: false,
+            size: 3,
+        };
+        let directory = Directory::new(
+            ArchiveListing {
+                items: vec![
+                    item("./docs/readme.txt"),
+                    item("about.txt"),
+                    item("../outside.txt"),
+                ],
+                files: 3,
+                complete: true,
+                ..ArchiveListing::default()
+            },
+            SortSpec::default(),
+        );
+        let root = &directory.folders[""];
+        assert_eq!(
+            root.iter()
+                .map(|row| row.entry.name.as_ref())
+                .collect::<Vec<_>>(),
+            ["docs", "about.txt"]
+        );
+        assert_eq!(directory.folders["docs"][0].target, "./docs/readme.txt");
     }
 }

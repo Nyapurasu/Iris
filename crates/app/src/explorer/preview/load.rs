@@ -446,6 +446,10 @@ pub(super) fn media_details_of(
 }
 
 /// Read and decode on a background thread.
+#[expect(
+    clippy::too_many_lines,
+    reason = "describes the operation and its completion in one place"
+)]
 pub(super) fn load(
     fs: &dyn Fs,
     shell: &dyn Shell,

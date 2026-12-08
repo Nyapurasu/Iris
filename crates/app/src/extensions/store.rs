@@ -170,9 +170,9 @@ impl Store<'_> {
             &self.component.manifest_asset(),
             MANIFEST_FORMAT,
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_invalid_data| Error::Invalid)?;
         let manifest: Manifest =
-            serde_json::from_str(&receipt.manifest).map_err(|_| Error::Invalid)?;
+            serde_json::from_str(&receipt.manifest).map_err(|_invalid_data| Error::Invalid)?;
         if manifest.component != self.component.id()
             || manifest.arch != ARCH
             || manifest.size == 0
@@ -195,7 +195,7 @@ impl Store<'_> {
         if bytes.len() as u64 > MAX_RECEIPT {
             return Err(Error::Invalid);
         }
-        let receipt = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+        let receipt = serde_json::from_slice(&bytes).map_err(|_invalid_data| Error::Invalid)?;
         let verify = self.verify;
         #[cfg(debug_assertions)]
         let verify: &Verifier = if self.component == Component::ArchiveTools

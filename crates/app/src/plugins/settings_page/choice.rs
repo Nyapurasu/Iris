@@ -98,8 +98,8 @@ impl RenderOnce for Control {
             })
             .when_some(frame, |root, ((), frame)| {
                 let at = cursor.unwrap_or(last);
-                let list = self.menu(at, viewport.height - theme::s_16(), &state, cx);
-                let list = frame.panel(list, false);
+                let choices = self.menu(at, viewport.height - theme::s_16(), &state, cx);
+                let choices = frame.panel(choices, false);
                 root.child(
                     div()
                         .absolute()
@@ -110,7 +110,7 @@ impl RenderOnce for Control {
                                 anchored()
                                     .anchor(Anchor::TopRight)
                                     .snap_to_window_with_margin(theme::s_8())
-                                    .child(list),
+                                    .child(choices),
                             )
                             .with_priority(2),
                         ),

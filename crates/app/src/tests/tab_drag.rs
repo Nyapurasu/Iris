@@ -73,7 +73,7 @@ fn start_tab_drag(cx: &mut VisualTestContext, selector: &'static str) {
 /// Starts dragging list row `row` of `view`.
 fn start_row_drag(cx: &mut VisualTestContext, view: &Entity<Explorer>, row: usize) {
     view.update(cx, |v, cx| {
-        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx);
     });
     cx.run_until_parked();
     cx.set_drag_threshold(gpui::size(px(4.), px(4.)));

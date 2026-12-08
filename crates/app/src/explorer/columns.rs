@@ -364,7 +364,7 @@ impl Explorer {
         let Some(listing) = &column.listing else {
             return self.render_drive_rows(range, window, cx);
         };
-        let entries = listing.model.entries.clone();
+        let entries = std::sync::Arc::clone(&listing.model.entries);
         let dir = listing.model.path.clone();
         let here = self.column_location().map(Path::to_owned);
         let shares = super::view::cells::lists_shares(Some(&dir));
@@ -455,7 +455,7 @@ impl Explorer {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if this.archive_location.is_some() {
                             if !current {
-                                let (dest, select) = if is_dir {(path.clone(), None)} else {(parent.clone(), Some(name.clone()))};
+                                let (dest, select) = if is_dir {(path.clone(), None)} else {(parent.clone(), Some(std::sync::Arc::clone(&name)))};
                                 cx.emit(crate::workspace::archive_page::ListAction::Leave(dest, select));
                             }
                             return;

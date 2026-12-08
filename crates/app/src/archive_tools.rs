@@ -1,5 +1,6 @@
 //! Host side of the official archive component.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -119,8 +120,7 @@ pub(crate) struct EditCopy {
 pub(crate) fn digest_file(mut file: &std::fs::File) -> std::io::Result<[u8; 32]> {
     use sha2::Digest as _;
     let mut hash = sha2::Sha256::new();
-    use std::io::Read as _;
-    let mut buffer = [0; 32 * 1024];
+    let mut buffer = vec![0; 32 * 1024];
     loop {
         let len = file.read(&mut buffer)?;
         if len == 0 {
@@ -131,6 +131,10 @@ pub(crate) fn digest_file(mut file: &std::fs::File) -> std::io::Result<[u8; 32]>
     Ok(hash.finalize().into())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keeps initialization and its callbacks together"
+)]
 pub(crate) fn open_member(
     shell: &dyn crate::shell::Shell,
     source: &Path,

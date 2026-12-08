@@ -6,6 +6,7 @@ use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, Point, point,
 
 use super::*;
 use crate::theme;
+use crate::workspace::edit_layout::ToolbarItem;
 
 const DEEP: &str = r"C:\top1\projects\clients\acme\reports";
 const OTHER: &str = r"C:\other";
@@ -97,7 +98,6 @@ fn default_actions_beside_views_and_up_between_back_and_refresh(cx: &mut TestApp
 #[gpui::test]
 fn right_split_keeps_a_single_address_action_outside_overflow(cx: &mut TestAppContext) {
     use crate::settings::SettingsStore;
-    use crate::workspace::edit_layout::ToolbarItem;
     let (ws, view, cx) = open_deep(cx, 930.);
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
@@ -105,7 +105,7 @@ fn right_split_keeps_a_single_address_action_outside_overflow(cx: &mut TestAppCo
                 |settings| settings.toolbar_address_actions = vec![ToolbarItem::Compare],
                 cx,
             );
-        })
+        });
     });
     split(&ws, &view, cx);
     settle(cx);
@@ -117,7 +117,7 @@ fn right_split_keeps_a_single_address_action_outside_overflow(cx: &mut TestAppCo
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
             s.update(|settings| settings.toolbar_address_actions.clear(), cx);
-        })
+        });
     });
     cx.simulate_resize(size(px(1250.), px(650.)));
     settle(cx);
@@ -127,7 +127,7 @@ fn right_split_keeps_a_single_address_action_outside_overflow(cx: &mut TestAppCo
 
 #[gpui::test]
 fn layout_editor_moves_file_actions_between_bars(cx: &mut TestAppContext) {
-    use crate::workspace::edit_layout::{EditLayout, ToolbarItem};
+    use crate::workspace::edit_layout::EditLayout;
     let (_, _, cx) = open_deep(cx, 1200.);
     let drag = |cx: &mut VisualTestContext, to| {
         let from = bounds(cx, "new-folder").center();
@@ -839,7 +839,6 @@ fn folded(cx: &mut VisualTestContext) -> bool {
 
 /// Exercises the optional address layout where the path shares space with the file actions.
 fn place_actions_at_address(cx: &mut VisualTestContext) {
-    use crate::workspace::edit_layout::ToolbarItem;
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(
@@ -847,11 +846,11 @@ fn place_actions_at_address(cx: &mut VisualTestContext) {
                     s.toolbar_address_actions = ToolbarItem::ACTIONS
                         .into_iter()
                         .filter(|item| *item != ToolbarItem::Compare)
-                        .collect()
+                        .collect();
                 },
                 cx,
             );
-        })
+        });
     });
     settle(cx);
 }
@@ -1013,7 +1012,6 @@ fn the_main_layout_button_cycles_and_the_arrow_opens_options(cx: &mut TestAppCon
 fn the_folded_sort_is_in_the_menu(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 2000.);
     // Sort alone must create a More button even when the user hides every file action.
-    use crate::workspace::edit_layout::ToolbarItem;
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(|s| s.toolbar_hidden = ToolbarItem::ACTIONS.to_vec(), cx);
@@ -2054,7 +2052,7 @@ fn acrylic_sidebar_peek_preserves_the_pane_and_retracts_from_its_current_width(
         });
     });
     view.update(cx, |v, cx| {
-        v.pick_view_mode(crate::explorer::ViewMode::Details, cx)
+        v.pick_view_mode(crate::explorer::ViewMode::Details, cx);
     });
     settle(cx);
     assert!(theme::acrylic());
@@ -2613,7 +2611,7 @@ fn new_tabs_apply_the_configured_default_icon_size(cx: &mut TestAppContext) {
         });
     });
     ws.update_in(cx, |ws, window, cx| {
-        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx)
+        ws.open_tab(PathBuf::from(OTHER), 1, true, window, cx);
     });
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(OTHER));
@@ -2717,7 +2715,6 @@ fn layout_editor_clicks_hide_and_restore_without_a_drop_target(cx: &mut TestAppC
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     settle(cx);
     click(cx, "layout-apply");
-    use crate::workspace::edit_layout::ToolbarItem;
     assert_eq!(
         &settings(cx).toolbar_order[..3],
         &[ToolbarItem::Preview, ToolbarItem::Split, ToolbarItem::Sort]

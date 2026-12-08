@@ -3,6 +3,7 @@
 
 use super::screen::{self, Screen};
 use super::*;
+use std::io::Read as _;
 
 /// A real folder under %TEMP% (extraction writes to disk) with `secret.zip`: AES-256, password
 /// "secret", holding `a.txt`. Made by 7-Zip: tests never encrypt anything, since anti-ransomware
@@ -98,14 +99,14 @@ fn double_click_archive_row(cx: &mut VisualTestContext) {
         cx.simulate_event(gpui::MouseDownEvent {
             button: gpui::MouseButton::Left,
             position,
-            modifiers: Default::default(),
+            modifiers: gpui::Modifiers::default(),
             click_count: count,
             first_mouse: false,
         });
         cx.simulate_event(gpui::MouseUpEvent {
             button: gpui::MouseButton::Left,
             position,
-            modifiers: Default::default(),
+            modifiers: gpui::Modifiers::default(),
             click_count: count,
         });
         cx.run_until_parked();
@@ -180,11 +181,11 @@ fn archive_address_search_and_selected_deletion(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-f10");
     assert!(Screen::read(cx).find(&t!("menu.delete")).is_some());
     cx.simulate_keystrokes("home down down down enter");
-    assert!(
+    assert_eq!(
         Screen::read(cx)
             .named(&t!("archive.confirm_delete", count = 1))
-            .description()
-            == t!("archive.confirm_delete_body").as_ref()
+            .description(),
+        t!("archive.confirm_delete_body").as_ref()
     );
     screen::click(cx, &t!("menu.delete"));
     loop {
@@ -244,7 +245,7 @@ fn archive_search_can_open_computer_results_without_leaving_the_archive(cx: &mut
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
     screen::connect(cx);
     archive_view.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive));
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !file_row_visible(cx, "report-in-archive.txt") {
@@ -307,13 +308,13 @@ fn read_only_archive_uses_dialogs_for_delete_and_edited_copy(cx: &mut TestAppCon
     fs.insert_dir(&sandbox, vec![file("browse.zip", 300)]);
     let dir = sandbox.to_string_lossy();
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), &dir);
+    let (ws, cx) = setup_workspace_with(cx, fs, std::sync::Arc::clone(&shell), &dir);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(&dir));
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
     screen::connect(cx);
     view.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive.clone()))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive.clone()));
     });
     let deadline = Instant::now() + Duration::from_secs(15);
     while !file_row_visible(cx, "note.txt") {
@@ -325,16 +326,17 @@ fn read_only_archive_uses_dialogs_for_delete_and_edited_copy(cx: &mut TestAppCon
     cx.simulate_keystrokes("shift-f10");
     assert!(Screen::read(cx).find(&t!("menu.delete")).is_some());
     cx.simulate_keystrokes("home down down down enter");
-    assert!(
+    assert_eq!(
         Screen::read(cx)
             .named(&t!("archive.cannot_update"))
-            .description()
-            == t!("archive.read_only_file").as_ref()
+            .description(),
+        t!("archive.read_only_file").as_ref()
     );
     cx.simulate_keystrokes("escape");
     double_click_archive_row(cx);
     let opened = loop {
-        if let Some(path) = shell.opened.lock().first().cloned() {
+        let opened_path = shell.opened.lock().first().cloned();
+        if let Some(path) = opened_path {
             break path;
         }
         assert!(Instant::now() < deadline);
@@ -361,6 +363,10 @@ fn read_only_archive_uses_dialogs_for_delete_and_edited_copy(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises one interaction with shared fixtures"
+)]
 fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
     use std::io::Write as _;
     let (sandbox, _guard) = sandbox_with_secret("views");
@@ -376,13 +382,13 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(&sandbox, vec![file("browse.zip", 300)]);
     let dir = sandbox.to_string_lossy();
-    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), &dir);
+    let (ws, cx) = setup_workspace_with(cx, fs, std::sync::Arc::clone(&shell), &dir);
     let opener = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &opener, "load", loaded(&dir));
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
     screen::connect(cx);
     opener.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive));
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !file_row_visible(cx, "docs") {
@@ -468,7 +474,8 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
     );
     double_click_archive_row(cx);
     loop {
-        if let Some(path) = shell.opened.lock().first().cloned() {
+        let opened_path = shell.opened.lock().first().cloned();
+        if let Some(path) = opened_path {
             assert_eq!(std::fs::read(&path).unwrap(), b"archive member");
             break;
         }
@@ -480,8 +487,8 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
     // Saving under an Office-style lock must not prompt until that lock is gone.
-    let opened = shell.opened.lock()[0].clone();
-    let lock = opened.with_file_name("~$readme.txt");
+    let staged_path = shell.opened.lock()[0].clone();
+    let lock = staged_path.with_file_name("~$readme.txt");
     let sample = |cx: &mut VisualTestContext| {
         for _ in 0..4 {
             cx.executor().advance_clock(Duration::from_secs(2));
@@ -495,26 +502,26 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
         std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
-            .open(&opened)
+            .open(&staged_path)
             .unwrap()
     };
     sample(cx);
     drop(temporary_lock);
     sample(cx);
     assert!(
-        opened.is_file(),
+        staged_path.is_file(),
         "a short launch lock must not end the session"
     );
     // A different tab may be active when the editor closes. A harmless reader can
     // still have the file open even after the application releases its write handle.
     ws.update_in(cx, |ws, window, cx| {
-        ws.open_tab(sandbox.clone(), 1, true, window, cx)
+        ws.open_tab(sandbox.clone(), 1, true, window, cx);
     });
     let other = ws.update(cx, |ws, _| ws.active_view().entity_id());
     assert_ne!(other, opener.entity_id());
     std::fs::write(&lock, "owner").unwrap();
-    std::fs::write(&opened, "edited in the app").unwrap();
-    let reader = std::fs::File::open(&opened).unwrap();
+    std::fs::write(&staged_path, "edited in the app").unwrap();
+    let reader = std::fs::File::open(&staged_path).unwrap();
     sample(cx);
     assert!(Screen::read(cx).find(&t!("archive.update")).is_none());
     std::fs::remove_file(lock).unwrap();
@@ -534,7 +541,6 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
         opener.entity_id()
     );
     loop {
-        use std::io::Read as _;
         let updated = std::fs::File::open(sandbox.join("browse.zip"))
             .ok()
             .and_then(|file| zip::ZipArchive::new(file).ok())
@@ -553,7 +559,7 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
-    while opened.exists() {
+    while staged_path.exists() {
         assert!(
             Instant::now() < deadline,
             "successful writeback removes the editor copy"
@@ -643,13 +649,18 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
     let shell = Arc::new(FakeShell::default());
     let fs = FakeFs::new();
     fs.insert_dir(&sandbox, vec![file("cleanup.zip", 100)]);
-    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), &sandbox.to_string_lossy());
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        fs,
+        std::sync::Arc::clone(&shell),
+        &sandbox.to_string_lossy(),
+    );
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(&sandbox.to_string_lossy()));
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(850.)));
     screen::connect(cx);
     view.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive.clone()))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive.clone()));
     });
     let deadline = Instant::now() + Duration::from_secs(15);
     let tick = |cx: &mut VisualTestContext| {
@@ -664,7 +675,8 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
     for (index, modified) in [false, true].into_iter().enumerate() {
         double_click_archive_row(cx);
         let path = loop {
-            if let Some(path) = shell.opened.lock().get(index).cloned() {
+            let opened_path = shell.opened.lock().get(index).cloned();
+            if let Some(path) = opened_path {
                 break path;
             }
             assert!(Instant::now() < deadline);
@@ -703,7 +715,6 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
         );
         assert!(Screen::read(cx).find(&t!("archive.update")).is_none());
     }
-    use std::io::Read as _;
     let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
     let mut text = String::new();
     zip.by_name("doc.txt")
@@ -714,6 +725,10 @@ fn archive_removes_unchanged_and_discarded_editor_copies(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises one interaction with shared fixtures"
+)]
 fn archive_drop_confirms_before_writing_and_targets_the_folder_row(cx: &mut TestAppContext) {
     use gpui::{ExternalPaths, FileDropEvent};
     let (sandbox, _guard) = sandbox_with_secret("archive-drop-add");
@@ -729,12 +744,12 @@ fn archive_drop_confirms_before_writing_and_targets_the_folder_row(cx: &mut Test
     let fs = FakeFs::new();
     fs.insert_dir(&sandbox, vec![file("edit.zip", 100), file("added.txt", 9)]);
     let dir = sandbox.to_string_lossy();
-    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), &dir);
+    let (ws, cx) = setup_workspace_with(cx, fs, std::sync::Arc::clone(&shell), &dir);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(&dir));
     screen::connect(cx);
     view.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(path.clone()))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(path.clone()));
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(850.)));
@@ -840,7 +855,7 @@ fn archive_browser_unlocks_7z_names_before_browsing(cx: &mut TestAppContext) {
     std::fs::copy(fixture, &archive).unwrap();
     let (_, opener, cx) = open(cx, &sandbox);
     opener.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive));
     });
     let wait_for = |cx: &mut VisualTestContext, name: &str| {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -887,7 +902,7 @@ fn archive_toolbar_extract_keeps_the_chosen_folder_through_password_retry(cx: &m
     let (ws, opener, cx) = open(cx, &sandbox);
     let archive = sandbox.join("secret.zip");
     opener.update(cx, |_, cx| {
-        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive))
+        cx.emit(crate::explorer::ExplorerEvent::OpenArchive(archive));
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !file_row_visible(cx, "a.txt") {

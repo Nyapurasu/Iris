@@ -700,7 +700,6 @@ fn handler_progid(path: &Path) -> Option<String> {
 
 impl WinShell {
     fn shell_open(
-        &self,
         path: &Path,
         sort: Option<iris_core::SortSpec>,
         track: bool,
@@ -813,6 +812,10 @@ impl Shell for WinShell {
         quick_access::read_pins()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     fn load_places(&self) -> Vec<Place> {
         debug_assert!(
             !iris_core::fs::is_ui_thread(),
@@ -936,11 +939,11 @@ impl Shell for WinShell {
     }
 
     fn open(&self, path: &Path, sort: Option<iris_core::SortSpec>) -> Result<(), ShellError> {
-        self.shell_open(path, sort, false).map(|_| ())
+        Self::shell_open(path, sort, false).map(|_| ())
     }
 
     fn open_tracked(&self, path: &Path) -> Result<Option<OwnedHandle>, ShellError> {
-        self.shell_open(path, None, true)
+        Self::shell_open(path, None, true)
     }
 
     fn open_many(

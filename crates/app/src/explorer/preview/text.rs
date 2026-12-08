@@ -310,7 +310,7 @@ impl TextDoc {
                 && !text.is_empty()
             {
                 let _ = this.update(cx, |_, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 });
             }
         }))

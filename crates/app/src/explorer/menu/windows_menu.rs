@@ -821,7 +821,7 @@ impl ContextMenu {
                     }),
                     MenuEntry::Actions(_) | MenuEntry::Separator => true,
                 };
-                if !there && !(own_terminal && is_system_terminal(&row)) {
+                if !(there || own_terminal && is_system_terminal(&row)) {
                     added.push(row);
                 }
             }

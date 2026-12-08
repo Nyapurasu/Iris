@@ -308,6 +308,10 @@ impl ParentElement for Dialog {
 }
 
 impl RenderOnce for Dialog {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps dialog layout, focus, and interaction together"
+    )]
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let Self {
             title,

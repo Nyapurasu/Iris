@@ -403,7 +403,7 @@ impl Explorer {
                         Some(path) if !cancel.canceled() => {
                             let entry = fs.stat(&path).ok();
                             if archive_tools
-                                && !entry.as_ref().is_some_and(|entry| entry.is_dir_like())
+                                && !entry.as_ref().is_some_and(iris_core::Entry::is_dir_like)
                                 && let Some((archive, member)) =
                                     crate::archive_tools::address_archive(&path, |p| {
                                         fs.stat(p).is_ok_and(|e| !e.is_dir_like())
@@ -513,7 +513,7 @@ impl Explorer {
             match self.path_bar.address.checked {
                 Validation::Pending => self.path_bar.address.submit_when_ready = true,
                 Validation::Archive(..) | Validation::Network(_) => {
-                    self.run_address_row(0, window, cx)
+                    self.run_address_row(0, window, cx);
                 }
                 _ if self.top_row.draft.is_some() => self.confirm_dropdown(window, cx),
                 _ => {}
@@ -569,7 +569,7 @@ impl Explorer {
             // The directory service opens typed files and selects them in their parent.
             Some(Location::File(path)) => self.open_typed_location(path, cx),
             Some(Location::Archive(path, member)) => {
-                cx.emit(ExplorerEvent::OpenArchiveAt(path, member))
+                cx.emit(ExplorerEvent::OpenArchiveAt(path, member));
             }
             Some(Location::Tab(id)) => cx.emit(ExplorerEvent::AddressTab(id)),
             None if !query.is_empty() => {
@@ -708,7 +708,7 @@ impl Explorer {
                         .overflow_y_scroll()
                         .child(Self::render_address_candidates(preview, cx)),
                 )
-                .child(self.render_dropdown(search, width, window, cx))
+                .child(Self::render_dropdown(search, width, window, cx))
                 .into_any_element()
         } else {
             Self::render_address_candidates(preview, cx)

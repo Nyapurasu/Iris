@@ -126,8 +126,9 @@ pub fn path_from_wire(path: &[u16]) -> PathBuf {
 /// # Safety
 /// `context` must hold an exclusive, valid `Vec<u8>` pointer. `data` must point to `length` bytes.
 pub unsafe extern "C" fn collect(context: *mut c_void, data: *const u8, length: usize) {
-    unsafe {
-        let out = &mut *context.cast::<Vec<u8>>();
-        out.extend_from_slice(std::slice::from_raw_parts(data, length));
-    }
+    // SAFETY: The caller provides an exclusive pointer to the output vector.
+    let out = unsafe { &mut *context.cast::<Vec<u8>>() };
+    // SAFETY: The caller keeps the borrowed input valid for this call.
+    let bytes = unsafe { std::slice::from_raw_parts(data, length) };
+    out.extend_from_slice(bytes);
 }

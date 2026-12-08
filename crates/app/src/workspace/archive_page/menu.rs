@@ -5,13 +5,22 @@ use rust_i18n::t;
 use super::ListAction;
 use crate::explorer::menu::{MenuCommand, MenuEntry, decorate, item, item_if, lab};
 use crate::explorer::{Explorer, SelectAll};
+use MenuCommand as C;
 
 impl Explorer {
     pub(crate) fn archive_context_entries(&self, cx: &mut Context<Self>) -> Option<Vec<MenuEntry>> {
         let location = self.archive_location.as_ref()?;
-        use MenuCommand as C;
         let mut entries = Vec::new();
-        if !self.selection.is_empty() {
+        if self.selection.is_empty() {
+            entries.push(self.view_submenu());
+            entries.push(self.sort_submenu());
+            entries.push(item(
+                lab("refresh", t!("menu.refresh")),
+                Some("F5"),
+                C::Refresh,
+            ));
+            entries.push(item(lab("test", t!("archive.test")), None, C::ArchiveTest));
+        } else {
             if self.selection.len() == 1 {
                 entries.push(item(lab("open", t!("menu.open")), Some("Enter"), C::Open));
             }
@@ -32,15 +41,6 @@ impl Explorer {
                 None,
                 C::CopyRelativePath,
             ));
-        } else {
-            entries.push(self.view_submenu());
-            entries.push(self.sort_submenu());
-            entries.push(item(
-                lab("refresh", t!("menu.refresh")),
-                Some("F5"),
-                C::Refresh,
-            ));
-            entries.push(item(lab("test", t!("archive.test")), None, C::ArchiveTest));
         }
         if location.can_add(cx) {
             entries.push(item_if(
@@ -66,7 +66,6 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use MenuCommand as C;
         let action = match command {
             C::Open => {
                 if let Some(ix) = self.current_cursor() {

@@ -66,11 +66,11 @@ fn handlers() -> &'static [(GUID, CloudStatus)] {
 }
 
 pub(super) fn available() -> bool {
+    static RUNNING: parking_lot::Mutex<Option<(Instant, bool)>> = parking_lot::Mutex::new(None);
     if handlers().is_empty() {
         return false;
     }
     // Check on demand only. If the client is shut down, skip per-file shell calls entirely.
-    static RUNNING: parking_lot::Mutex<Option<(Instant, bool)>> = parking_lot::Mutex::new(None);
     let mut cached = RUNNING.lock();
     if let Some((time, running)) = *cached
         && time.elapsed() < Duration::from_secs(5)

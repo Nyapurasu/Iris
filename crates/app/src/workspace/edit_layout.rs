@@ -242,7 +242,7 @@ impl Item {
                 .sidebar
                 .iter()
                 .position(|&entry| entry == section)
-                .unwrap_or(3 + usize::from(section == SidebarSection::Shelf)),
+                .unwrap_or_else(|| 3 + usize::from(section == SidebarSection::Shelf)),
         }
     }
 
@@ -412,7 +412,7 @@ impl Workspace {
                         settings.tab_layout = editor.tabs;
                     },
                     cx,
-                )
+                );
             });
         }
         if let Some(ix) = self.tabs.iter().position(|t| Some(t.id) == return_tab) {
@@ -426,6 +426,10 @@ impl Workspace {
         cx.notify();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(super) fn render_layout_editor(
         &self,
         _window: &Window,
@@ -491,14 +495,14 @@ impl Workspace {
                         .child(
                             layout_button("layout-close", t!("confirm.cancel"), false).on_click(
                                 cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.finish_layout(false, window, cx)
+                                    this.finish_layout(false, window, cx);
                                 }),
                             ),
                         )
                         .child(
                             layout_button("layout-apply", t!("settings.layout_done"), true)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.finish_layout(true, window, cx)
+                                    this.finish_layout(true, window, cx);
                                 })),
                         ),
                 );
@@ -639,7 +643,7 @@ fn tab_diagram(mode: TabLayout) -> gpui::Div {
         .overflow_hidden()
         .bg(theme::surface())
         .flex()
-        .when(horizontal, |d| d.flex_col())
+        .when(horizontal, gpui::Styled::flex_col)
         .child(strip)
         .child(page)
 }
@@ -714,6 +718,10 @@ fn restore_item(
 }
 
 // Draw the editing outline on the hit area so the original control keeps its size.
+#[expect(
+    clippy::too_many_lines,
+    reason = "describes the operation and its completion in one place"
+)]
 fn editable_face(
     ix: usize,
     pane: usize,
@@ -992,7 +1000,7 @@ impl ToolbarEdit {
         let pane = self.pane;
         let anchor =
             std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
-        let measured = anchor.clone();
+        let measured = std::rc::Rc::clone(&anchor);
         let hint = t!("settings.layout_more_actions");
         let trigger = div()
             .id("edit-more-hit")
@@ -1123,7 +1131,7 @@ impl super::sidebar::Sidebar {
         let ix = order
             .iter()
             .position(|s| *s == section)
-            .unwrap_or(3 + usize::from(section == SidebarSection::Shelf));
+            .unwrap_or_else(|| 3 + usize::from(section == SidebarSection::Shelf));
         editable_face(
             ix,
             0,

@@ -100,10 +100,10 @@ impl RecycleBin {
                         });
                     }
                 });
-                let target = bin.clone();
+                let target = bin;
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        let _ = target.update(cx, RecycleBin::end_marquee);
+                        let _ = target.update(cx, Self::end_marquee);
                     }
                 });
             },

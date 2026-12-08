@@ -727,6 +727,14 @@ impl Explorer {
         clippy::too_many_lines,
         reason = "One section per menu kind (background, single, multi), listed top to bottom as on screen"
     )]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "independent options may be active together"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     fn build_menu(
         &self,
         can_paste: bool,

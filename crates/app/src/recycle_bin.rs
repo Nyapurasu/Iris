@@ -196,6 +196,10 @@ struct FailureKeys {
     take: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent options may be active together"
+)]
 pub(crate) struct RecycleBin {
     shell: Arc<dyn Shell>,
     focus: FocusHandle,
@@ -395,7 +399,7 @@ impl RecycleBin {
             error: None,
             selected: BTreeSet::new(),
             marquee: None,
-            list_bounds: Default::default(),
+            list_bounds: Rc::default(),
             cursor: None,
             // Most recently deleted first: usually what you're looking for.
             sort: (Column::Deleted, false),
@@ -1020,7 +1024,7 @@ impl RecycleBin {
         let shell = Arc::clone(&self.shell);
         let owner = self.owner;
         let count = items.len();
-        let catalog_shell = self.shell.clone();
+        let catalog_shell = std::sync::Arc::clone(&self.shell);
         let (center_job, progress) = if job == Job::Purge {
             let subject = items.first().map(|item| (item.name.clone(), count));
             let (id, progress) = OpCenter::begin(cx, PURGE_VERB, subject);
@@ -1721,7 +1725,7 @@ impl RecycleBin {
                     .icon(Icon::Info)
                     .highlighted(lit(MenuPick::Properties))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.run_pick(MenuPick::Properties, cx)
+                        this.run_pick(MenuPick::Properties, cx);
                     })),
                 )
             })

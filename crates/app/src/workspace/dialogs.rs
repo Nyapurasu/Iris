@@ -176,7 +176,7 @@ impl Workspace {
             archive,
             select_folder: None,
             selection: None,
-            encoding: Default::default(),
+            encoding: crate::archive_tools::NameEncoding::default(),
             wrong: false,
         };
         self.ask_password(&view, &ask, window, cx);

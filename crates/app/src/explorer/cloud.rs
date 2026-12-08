@@ -637,11 +637,13 @@ impl Explorer {
         if self.cloud.visit_id != visit || self.cloud.dir.as_deref() != Some(dir) {
             return;
         }
-        reported
-            .pending
-            .extend(reported.google.iter().filter_map(|(name, status)| {
-                (*status == CloudStatus::Syncing).then(|| Arc::clone(name))
-            }));
+        reported.pending.extend(
+            reported
+                .google
+                .iter()
+                .filter(|&(_name, status)| *status == CloudStatus::Syncing)
+                .map(|(name, _status)| Arc::clone(name)),
+        );
         let next = self.cloud.reads.finished(checked, &reported.pending);
         let google_changed = self.cloud.reads.update_google(checked, reported.google);
         let states = with_pending(&self.cloud.scanned, &self.cloud.reads.pending);

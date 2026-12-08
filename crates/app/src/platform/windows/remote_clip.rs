@@ -32,6 +32,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
+use std::os::windows::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -928,6 +929,7 @@ impl IDataObject_Impl for ArchiveData_Impl {
         // SAFETY: the caller supplies the FORMATETC for the duration of this call.
         let asked = unsafe { format.as_ref() }.ok_or(E_INVALIDARG)?;
         if asked.cfFormat != 15 {
+            // SAFETY: Forward the original live format pointer to the underlying data object.
             return unsafe { self.store.as_ref().ok_or(DV_E_FORMATETC)?.GetData(format) };
         }
         self.QueryGetData(format).ok()?;
@@ -948,7 +950,6 @@ impl IDataObject_Impl for ArchiveData_Impl {
             })
             .as_ref()
             .map_err(|message| windows::core::Error::new(E_FAIL, message))?;
-        use std::os::windows::ffi::OsStrExt as _;
         // DROPFILES: offset, POINT, fNC and fWide, followed by a double-NUL UTF-16 list.
         let mut bytes = Vec::from([20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
         for path in paths {
@@ -960,10 +961,12 @@ impl IDataObject_Impl for ArchiveData_Impl {
         global_medium(&bytes)
     }
     fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+        // SAFETY: The COM caller provides a live FORMATETC or null for this query.
         let Some(f) = (unsafe { format.as_ref() }) else {
             return E_INVALIDARG;
         };
         if f.cfFormat != 15 {
+            // SAFETY: The original format pointer stays valid while the data object queries it.
             return self.store.as_ref().map_or(DV_E_FORMATETC, |store| unsafe {
                 store.QueryGetData(format)
             });
@@ -981,6 +984,7 @@ impl IDataObject_Impl for ArchiveData_Impl {
         if d != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
+        // SAFETY: The local format array is initialized and lives through the call.
         unsafe { SHCreateStdEnumFmtEtc(&[format_of(15, TYMED_HGLOBAL)]) }
     }
     fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
@@ -1026,13 +1030,14 @@ pub(crate) fn drag_archive(
 ) -> Result<crate::shell::DragOutEnd, ShellError> {
     let failure = Arc::new(Mutex::new(None));
     // Windows' drag-image helper stores the bitmap and drop description on this data object.
+    // SAFETY: No shell item pointers or inner object are supplied for this empty data store.
     let store =
         unsafe { SHCreateDataObject::<_, IDataObject>(None, None, None::<&IDataObject>) }.ok();
     let data: IDataObject = ArchiveData {
         store,
         export,
-        staged: Default::default(),
-        failure: failure.clone(),
+        staged: OnceLock::default(),
+        failure: std::sync::Arc::clone(&failure),
     }
     .into();
     let _modal = gpui_windows::begin_modal_drag();
@@ -1194,13 +1199,14 @@ mod tests {
         let data: IDataObject = ArchiveData {
             store: None,
             export,
-            staged: Default::default(),
-            failure: Default::default(),
+            staged: OnceLock::default(),
+            failure: Arc::default(),
         }
         .into();
         let fmt = format_of(15, TYMED_HGLOBAL);
         // Negotiating the format must work even before the archive exists.
-        assert_eq!(unsafe { data.QueryGetData(&fmt) }, S_OK);
+        // SAFETY: fmt remains live during the format query.
+        assert_eq!(unsafe { data.QueryGetData(&raw const fmt) }, S_OK);
         let mut writer = zip::ZipWriter::new(std::fs::File::create(source).unwrap());
         for name in ["docs/item.txt", "unrelated.txt"] {
             writer
@@ -1209,12 +1215,18 @@ mod tests {
             writer.write_all(name.as_bytes()).unwrap();
         }
         writer.finish().unwrap();
-        let mut medium = unsafe { data.GetData(&fmt) }.unwrap();
+        // SAFETY: fmt stays live while the data object constructs the medium.
+        let mut medium = unsafe { data.GetData(&raw const fmt) }.unwrap();
+        // SAFETY: The requested CF_HDROP medium uses TYMED_HGLOBAL.
         let handle = HDROP(unsafe { medium.u.hGlobal }.0);
+        // SAFETY: The data medium still owns the drop handle.
         assert_eq!(unsafe { DragQueryFileW(handle, u32::MAX, None) }, 1);
+        // SAFETY: Query the length of the first path without passing a buffer.
         let mut name = vec![0; unsafe { DragQueryFileW(handle, 0, None) } as usize + 1];
+        // SAFETY: The live drop handle has one entry and the buffer holds its path and terminator.
         let len = unsafe { DragQueryFileW(handle, 0, Some(&mut name)) } as usize;
         let folder = std::path::PathBuf::from(String::from_utf16(&name[..len]).unwrap());
+        // SAFETY: The caller owns this medium and releases it once after reading.
         unsafe { ReleaseStgMedium(&raw mut medium) };
         assert_eq!(
             std::fs::read(folder.join("item.txt")).unwrap(),

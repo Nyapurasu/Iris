@@ -333,7 +333,7 @@ impl Properties {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .when(self.recycled.is_some(), |d| d.justify_end())
+                    .when(self.recycled.is_some(), gpui::Styled::justify_end)
                     .when(self.recycled.is_none(), |d| {
                         d.child(button(
                             "props-native",

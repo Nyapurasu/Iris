@@ -101,13 +101,11 @@ impl ArchivePage {
         let member = member.trim_end_matches('/');
         if member.is_empty() || self.directory.folders.contains_key(member) {
             self.move_to(member.to_owned(), cx);
+        } else if let Some(row) = self.file_member(member) {
+            self.open(row.target.clone(), self.password.clone(), window, cx);
         } else {
-            if let Some(row) = self.file_member(member) {
-                self.open(row.target.clone(), self.password.clone(), window, cx);
-            } else {
-                self.error = Some(t!("archive.member_unavailable").into_owned());
-                cx.notify();
-            }
+            self.error = Some(t!("archive.member_unavailable").into_owned());
+            cx.notify();
         }
     }
 
@@ -200,7 +198,7 @@ impl ArchivePage {
         if let Ok(relative) = path.strip_prefix(&self.path) {
             self.go_to_member(relative.to_string_lossy().replace('\\', "/"), window, cx);
         } else if path.is_absolute() {
-            let fs = self.list.read(cx).services.fs.clone();
+            let fs = std::sync::Arc::clone(&self.list.read(cx).services.fs);
             cx.spawn_in(window, async move |this, cx| {
                 let resolved = cx
                     .background_executor()
@@ -300,7 +298,7 @@ impl ArchivePage {
         if !self.search.active() {
             return;
         }
-        let directory = self.directory.clone();
+        let directory = std::sync::Arc::clone(&self.directory);
         let sort = self.sort;
         let query = self.search.query.clone();
         self.search.task = Some(cx.spawn_in(window, async move |page, cx| {
@@ -363,7 +361,7 @@ impl ArchivePage {
             !self.modal_active(),
             t!("archive.search"),
             cx.listener(|page, _: &ClickEvent, window, cx| {
-                page.edit_address(InputKind::Search, window, cx)
+                page.edit_address(InputKind::Search, window, cx);
             }),
         )
     }

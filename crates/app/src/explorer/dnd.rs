@@ -1379,6 +1379,10 @@ pub(crate) trait TakesDrops: InteractiveElement + Sized {
     /// take: whether it takes them, its highlight, the drag card's line and the cursor over it,
     /// its countdown, and the drop. Also tells a dragged favorite that it is over a place that
     /// takes drops, where it stays a favorite.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     fn drop_target(self, place: DropPlace) -> Self {
         let place = Rc::new(place);
         let self_with_archive = if let (Target::Folder(_), Some(dest)) =

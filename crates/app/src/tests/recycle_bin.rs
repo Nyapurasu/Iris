@@ -213,7 +213,7 @@ fn a_late_recycle_bin_window_shows_in_the_page_opened_early(cx: &mut TestAppCont
         ws.update(cx, |ws, cx| {
             ws.mark_early(&Target::RecycleBin, cx);
             ws.close_tab(ws.active, window, cx);
-        })
+        });
     });
     cx.run_until_parked();
     assert!(
@@ -443,7 +443,7 @@ fn recycle_properties_cut_and_paste_keep_original_metadata(cx: &mut TestAppConte
     fs.insert_dir(r"C:\o", vec![]);
     fs.insert_dir(r"C:\$Recycle.Bin\S-1", vec![file("$R123", 11)]);
     fs.insert_dir(r"C:\original", vec![file("report.txt", 999)]);
-    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), r"C:\o");
+    let (ws, cx) = setup_workspace_with(cx, fs, std::sync::Arc::clone(&shell), r"C:\o");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\o"));
     read_bin(cx);
@@ -507,7 +507,7 @@ fn normal_search_opens_recycle_results_by_original_name(cx: &mut TestAppContext)
         size: 11,
         is_dir: false,
     }];
-    let (ws, cx) = setup_workspace_with(cx, fs, shell.clone(), r"C:\o");
+    let (ws, cx) = setup_workspace_with(cx, fs, std::sync::Arc::clone(&shell), r"C:\o");
     let files = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &files, "folder loaded", loaded(r"C:\o"));
     read_bin(cx);

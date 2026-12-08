@@ -66,12 +66,7 @@ impl Explorer {
     }
 
     /// An unselected item reserves the checkbox space and reveals its box on hover.
-    pub(super) fn item_checkbox(
-        &self,
-        ix: usize,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn item_checkbox(ix: usize, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let state = if selected { Check::On } else { Check::Off };
         div()
             .id(("item-check", ix))
@@ -144,7 +139,7 @@ impl Explorer {
             .flex()
             .items_center()
             .gap(theme::s_6())
-            .when(total > 0, |d| d.cursor_pointer())
+            .when(total > 0, gpui::Styled::cursor_pointer)
             .child(check_box(state, true))
             .when(show_label, |d| d.child(label.clone().into_owned()))
             .tooltip(crate::workspace::tooltip(label))

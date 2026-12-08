@@ -250,7 +250,7 @@ fn bitlocker_choice(enabled: bool) -> AnyElement {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
-                    super::rows::set(cx, |st| st.bitlocker_in_iris = Some(on))
+                    super::rows::set(cx, |st| st.bitlocker_in_iris = Some(on));
                 })
                 .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.modifiers.modified() {

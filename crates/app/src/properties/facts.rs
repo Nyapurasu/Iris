@@ -135,6 +135,10 @@ impl Properties {
     }
 
     /// The facts of the General card, then the Time card, in order.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     pub(super) fn info_rows(&self) -> Vec<InfoRow> {
         let Some(loaded) = self.loaded.as_ref() else {
             return Vec::new();

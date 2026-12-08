@@ -141,7 +141,7 @@ impl Explorer {
         // Extracting into a new folder picks a unique name, among the items listed and the folders
         // the jobs before it will make. On a collision existing files still aren't overwritten.
         let (dest, folder) = if here {
-            (parent.clone(), None)
+            (parent, None)
         } else {
             let taken = self.taken_names(&parent);
             let folder =
@@ -153,7 +153,7 @@ impl Explorer {
             dest,
             folder,
             password,
-            Default::default(),
+            crate::archive_tools::NameEncoding::default(),
             None,
             cx,
         );

@@ -1879,7 +1879,7 @@ impl HomePage {
         let home = cx.entity().downgrade();
         let key = drag.path.clone();
         let size = Rc::new(Cell::new(gpui::Size::default()));
-        let measured = size.clone();
+        let measured = std::rc::Rc::clone(&size);
         // The cell holds still while its card slides (only the card's drawing moves): drag moves
         // are read against where the cells are, never against a card midway through a slide
         // (which threw reorders off).
@@ -2451,7 +2451,7 @@ impl Render for HomePage {
         }
         let folders = div()
             .debug_selector(|| "home-folders-column".to_owned())
-            .when(side_by_side, |d| d.flex_1())
+            .when(side_by_side, gpui::Styled::flex_1)
             .when(!side_by_side, |d| d.w_full().flex_none())
             .min_w_0()
             .max_w_full()
@@ -2535,9 +2535,10 @@ impl Render for HomePage {
                 let width = self
                     .recent_resize
                     .as_ref()
-                    .map_or(theme::scaled_px(preferred_width as f32), |resize| {
-                        resize.width
-                    })
+                    .map_or_else(
+                        || theme::scaled_px(preferred_width as f32),
+                        |resize| resize.width,
+                    )
                     .clamp(min_recent, max_recent);
                 section = section
                     .w(width)
@@ -2547,7 +2548,7 @@ impl Render for HomePage {
             }
             section
         });
-        let content_width = self.content_width.clone();
+        let content_width = std::rc::Rc::clone(&self.content_width);
         let measure = canvas(
             move |bounds, window, _| {
                 if content_width.replace(bounds.size.width) != bounds.size.width {
@@ -2590,7 +2591,7 @@ impl Render for HomePage {
                             .max_w(page_max_w())
                             .relative()
                             .flex()
-                            .when(!side_by_side, |d| d.flex_col())
+                            .when(!side_by_side, gpui::Styled::flex_col)
                             .items_start()
                             .gap_x(theme::s_24())
                             .child(measure)

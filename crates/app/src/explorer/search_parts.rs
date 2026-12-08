@@ -289,10 +289,13 @@ impl Explorer {
         self.search.parts.recycle_limit = INITIAL;
         self.search.parts.recycled.clear();
         self.refresh_combined_index(cx);
-        let catalog = crate::recycle_bin::RecycleCatalog::request(self.services.shell.clone(), cx);
+        let catalog = crate::recycle_bin::RecycleCatalog::request(
+            std::sync::Arc::clone(&self.services.shell),
+            cx,
+        );
         if self.search.parts.recycle_watch.is_none() {
             self.search.parts.recycle_watch = Some(cx.observe(&catalog, |this, catalog, cx| {
-                this.refresh_recycle_matches(&catalog, cx)
+                this.refresh_recycle_matches(&catalog, cx);
             }));
         }
         self.refresh_recycle_matches(&catalog, cx);
@@ -307,7 +310,7 @@ impl Explorer {
             return;
         }
         let query = self.query.clone();
-        let items = catalog.read(cx).items.clone();
+        let items = std::sync::Arc::clone(&catalog.read(cx).items);
         let matches = cx
             .background_executor()
             .spawn(async move { crate::recycle_bin::recycled_matches(&items, &query) });
@@ -534,7 +537,7 @@ impl Explorer {
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(div().text_color(theme::text_muted()).child(location))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                cx.emit(super::ExplorerEvent::OpenRecycledItem(id.clone()))
+                cx.emit(super::ExplorerEvent::OpenRecycledItem(id.clone()));
             }))
             .into_any_element()
     }

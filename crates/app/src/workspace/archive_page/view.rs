@@ -17,6 +17,10 @@ use gpui::{
 use rust_i18n::t;
 
 impl ArchivePage {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
     pub(super) fn toolbar(
         &self,
         split: bool,
@@ -177,7 +181,7 @@ impl ArchivePage {
                 idle,
                 t!("op.extract"),
                 cx.listener(|page, _: &ClickEvent, window, cx| {
-                    page.pick_destination(None, window, cx)
+                    page.pick_destination(None, window, cx);
                 }),
             ))
             .child(ghost_button(
@@ -191,7 +195,7 @@ impl ArchivePage {
                 },
                 cx.listener(|page, _: &ClickEvent, _, cx| {
                     page.host.update(cx, |_, cx| {
-                        cx.emit(crate::explorer::ExplorerEvent::ToggleSplit)
+                        cx.emit(crate::explorer::ExplorerEvent::ToggleSplit);
                     });
                 }),
             ));
@@ -219,7 +223,7 @@ impl ArchivePage {
         let code = if self.encoding.0 == 0 {
             #[cfg(windows)]
             {
-                // GetACP takes no arguments and reads the same code page as decode_ansi.
+                // SAFETY: GetACP takes no arguments and reads the current ANSI code page.
                 unsafe { windows::Win32::Globalization::GetACP() }
             }
             #[cfg(not(windows))]
@@ -342,7 +346,7 @@ impl Render for ArchivePage {
             Button::new("archive-test", t!("archive.test").into_owned())
                 .disabled(self.opening || self.reading)
                 .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
-                    page.work(super::transfer::Retry::Test, window, cx)
+                    page.work(super::transfer::Retry::Test, window, cx);
                 })),
         );
         let view_switcher = self.list.update(cx, |list, cx| {

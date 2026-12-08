@@ -78,11 +78,11 @@ impl Popup {
 
     pub(super) fn confirm_overlay(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         self.confirm
-            .render(|dialog, _| self.power_confirmation(dialog, cx))
+            .render(|dialog, _| Self::power_confirmation(dialog, cx))
             .map(IntoElement::into_any_element)
     }
 
-    fn power_confirmation(&self, dialog: &PowerConfirmation, cx: &Context<Self>) -> Option<Dialog> {
+    fn power_confirmation(dialog: &PowerConfirmation, cx: &Context<Self>) -> Option<Dialog> {
         let Target::System(action) = &dialog.row.target else {
             return None;
         };

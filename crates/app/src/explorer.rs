@@ -1113,10 +1113,6 @@ pub(crate) use crate::platform::spawn_thread;
 pub(crate) const HISTORY_MENU_MAX: usize = 15;
 
 impl Explorer {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Many fields, each needing an initial value; splitting this up would read worse"
-    )]
     pub(crate) fn new(
         services: Services,
         start_path: PathBuf,
@@ -1128,6 +1124,10 @@ impl Explorer {
         Self::new_listing(services, Some(start_path), bench, started_at, window, cx)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps initialization and its callbacks together"
+    )]
     pub(crate) fn new_listing(
         services: Services,
         start_path: Option<PathBuf>,

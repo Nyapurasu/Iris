@@ -210,8 +210,6 @@ fn slider_w() -> gpui::Pixels {
     crate::theme::scaled_px(240.)
 }
 
-/// Hue strip step in degrees and number of steps.
-
 /// Accent color for the hex input; defaults to Iris Purple.
 pub(super) fn accent_color(accent: Accent) -> u32 {
     chosen_accent(accent).unwrap_or(theme::IRIS_ACCENT)
@@ -398,31 +396,30 @@ fn tint_card(
             }
             let pick = pick(move |st| st.tint = tint, held, selected);
             picks.push(Rc::clone(&pick.0));
-            let face = match tint {
-                Tint::Color(color) => div().size_full().bg(gpui::rgb(color)),
-                _ => {
-                    let (icon, base, ink) = match tint {
-                        Tint::None => (Icon::Close, theme::tint_preview(None), theme::text_muted()),
-                        Tint::Accent => (Icon::Accent, theme::wash(), theme::signal()),
-                        _ => (
-                            Icon::Window,
-                            theme::paper_preview(None),
-                            theme::text_muted(),
-                        ),
-                    };
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(base)
-                        .child(
-                            svg()
-                                .path(icon.path())
-                                .size(theme::icon_sm())
-                                .text_color(ink),
-                        )
-                }
+            let face = if let Tint::Color(color) = tint {
+                div().size_full().bg(gpui::rgb(color))
+            } else {
+                let (icon, base, ink) = match tint {
+                    Tint::None => (Icon::Close, theme::tint_preview(None), theme::text_muted()),
+                    Tint::Accent => (Icon::Accent, theme::wash(), theme::signal()),
+                    _ => (
+                        Icon::Window,
+                        theme::paper_preview(None),
+                        theme::text_muted(),
+                    ),
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(base)
+                    .child(
+                        svg()
+                            .path(icon.path())
+                            .size(theme::icon_sm())
+                            .text_color(ink),
+                    )
             };
             swatch(
                 ("tint", ix),
@@ -534,7 +531,7 @@ pub(super) fn accent_dialog(
                                 "cancel-accent",
                                 t!("confirm.cancel"),
                                 cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.close_accent(window, cx)
+                                    this.close_accent(window, cx);
                                 }),
                             ))
                             .child(
@@ -552,7 +549,7 @@ pub(super) fn accent_dialog(
                                 )
                                 .on_click(cx.listener(
                                     |this, _: &ClickEvent, window, cx| {
-                                        this.apply_accent(window, cx)
+                                        this.apply_accent(window, cx);
                                     },
                                 )),
                             ),
@@ -962,6 +959,10 @@ fn set_backdrop_opacity(value: u8, cx: &mut App) {
 }
 
 /// Swatch name, shown as the hover tooltip.
+#[expect(
+    clippy::too_many_lines,
+    reason = "describes the operation and its completion in one place"
+)]
 fn color_surface(
     color: PickerColor,
     brightness: bool,
@@ -989,7 +990,7 @@ fn color_surface(
             current.saturation = 1. - y;
         }
         panel.accent_input.update(cx, |input, cx| {
-            input.set_text(Accent::hex(current.rgb()), cx)
+            input.set_text(Accent::hex(current.rgb()), cx);
         });
         cx.notify();
     };
@@ -1082,7 +1083,7 @@ impl SettingsPanel {
         let target = self.picker_target;
         set(cx, |settings| match target {
             ColorTarget::Accent if accent_color(settings.accent) != rgb => {
-                settings.accent = Accent::Color(rgb)
+                settings.accent = Accent::Color(rgb);
             }
             ColorTarget::Tint if tint_color(settings) != rgb => settings.tint = Tint::Color(rgb),
             _ => {}

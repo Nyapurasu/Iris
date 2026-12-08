@@ -120,6 +120,10 @@ impl Explorer {
             .collect()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the layout and its interaction handlers together"
+    )]
     pub(in crate::explorer) fn render_file_actions(
         &self,
         zone: ActionZone,
@@ -338,7 +342,7 @@ impl Explorer {
                         split_button(
                             self.pane.split,
                             cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(ExplorerEvent::ToggleSplit)
+                                cx.emit(ExplorerEvent::ToggleSplit);
                             }),
                         ),
                     ));

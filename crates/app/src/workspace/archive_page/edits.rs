@@ -108,7 +108,11 @@ fn delete_copy(copy: &EditCopy, digest: [u8; 32]) -> bool {
 }
 
 impl ArchivePage {
-    pub(super) fn watch_edit(&self, copy: EditCopy, window: &mut Window, cx: &mut Context<Self>) {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
+    pub(super) fn watch_edit(copy: EditCopy, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |page, cx| {
             let mut last = None;
             let mut known = copy.original_stamp;
@@ -280,7 +284,7 @@ impl ArchivePage {
                 Button::new("archive-confirm-update", t!("archive.update").into_owned())
                     .disabled(self.reading || self.opening || self.sorting)
                     .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
-                        page.resolve_edit(true, window, cx)
+                        page.resolve_edit(true, window, cx);
                     })),
             ))
             .into_any_element(),
@@ -335,7 +339,7 @@ impl ArchivePage {
         };
         let path = self.path.clone();
         let encoding = self.encoding;
-        let shell = self.shell.clone();
+        let shell = std::sync::Arc::clone(&self.shell);
         let (tx, rx) = flume::bounded(1);
         let meter = self.begin_work(cx);
         self.opening = true;
