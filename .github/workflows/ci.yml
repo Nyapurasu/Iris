@@ -200,6 +200,30 @@ jobs:
       # sccache keeps what rust-cache can't: rust-cache drops path dependencies before saving
       # (third_party's GPUI, cache-all-crates or not), so GPUI was rebuilt at opt-level 2 each run.
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Prepare a user-owned Recycle Bin for live tests
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          # The hosted Windows runner can assign its bin to Administrators. The fast path
+          # requires a personal owner, so set that owner on this disposable test VM.
+          $sidType = [System.Security.Principal.SecurityIdentifier]
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetTempPath())
+          $shared = Join-Path $root '$Recycle.Bin'
+          $bin = Join-Path $shared $sid
+          foreach ($path in @($shared, $bin)) {
+            $entry = Get-Item -LiteralPath $path -Force
+            if (-not $entry.PSIsContainer -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+              throw "Expected a plain Recycle Bin directory at $path"
+            }
+          }
+          $owner = (Get-Acl -LiteralPath $bin).GetOwner($sidType).Value
+          if ($owner -eq $sid) { return }
+          if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) { throw "Unexpected test bin owner $owner" }
+          icacls.exe $bin /setowner "*$sid" /l
+          if ($LASTEXITCODE -ne 0 -or (Get-Acl -LiteralPath $bin).GetOwner($sidType).Value -ne $sid) {
+            throw 'Could not set the test bin owner'
+          }
       - name: live recycle tests
         run: >
           cargo nextest run --locked --workspace --profile ci --run-ignored only
