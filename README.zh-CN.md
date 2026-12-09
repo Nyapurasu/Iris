@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>快速、高效、优雅的 Windows 文件管理器。</b><br>
-基于 Rust 与 GPUI 构建，除核心文件管理外还内置诸多高效率实用功能，轻巧流畅、开箱即用。<br>
+<p align="center"><b>开源的 Windows 文件管理器。</b><br>
+鼠标悬停在标签上就能看文件列表，选中文件按空格即可预览，也能在地址栏按文件类型筛选搜索结果。基于 Rust 与 GPUI 构建。<br>
 <sub>本项目受到 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 与 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> 的启发。</sub></p>
 
 <p align="center">
@@ -14,6 +14,8 @@
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.fr.md">Français</a> · <a href="README.ru.md">Русский</a></p>
+
+<p align="center"><a href="https://github.com/Nyapurasu/Iris/releases/latest"><strong>下载便携版或安装版</strong></a> · 支持 x64 和 ARM64</p>
 
 <p align="center"><img src=".github/assets/icons-light.png" alt="Iris 浅色主题图标视图与磨砂透明侧边栏及右侧预览窗格"></p>
 
