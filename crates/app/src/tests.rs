@@ -2242,6 +2242,27 @@ fn settings_category(cx: &mut VisualTestContext, title: &str) {
     press_as(cx, "Tab", title);
 }
 
+/// Scrolls a Settings control into the modal's viewport before clicking it.
+fn click_settings_control(cx: &mut VisualTestContext, selector: &'static str) {
+    let viewport = cx
+        .debug_bounds("settings-scroll")
+        .expect("settings viewport");
+    let control = cx.debug_bounds(selector).expect(selector);
+    if !viewport.contains(&control.center()) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                gpui::px(0.),
+                viewport.center().y - control.center().y,
+            )),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+    }
+    click_drawn(cx, selector);
+}
+
 /// Clicks the element drawn as `selector` with `modifiers` held.
 fn click_drawn_with(
     cx: &mut VisualTestContext,

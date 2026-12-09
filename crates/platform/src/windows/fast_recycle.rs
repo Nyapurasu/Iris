@@ -366,14 +366,14 @@ impl Drive {
 fn open_bin_dir(path: &Path, read_owner: bool) -> Option<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
     };
 
     let access = if read_owner {
-        FILE_READ_ATTRIBUTES | READ_CONTROL
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL
     } else {
-        FILE_READ_ATTRIBUTES
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
     };
     // Other processes can continue using the directory. Omitting delete sharing pins its name.
     let file = fs::OpenOptions::new()
@@ -1514,7 +1514,19 @@ pub mod test_support {
         let Some(sid) = super::user_sid() else {
             return out + "\n  user_sid: none";
         };
-        let bin = root.join("$Recycle.Bin").join(&sid);
+        let shared = root.join("$Recycle.Bin");
+        let bin = shared.join(&sid);
+        let handle = super::open_bin_dir(&bin, true);
+        let _ = write!(
+            out,
+            "\n  shared bin handle: {}\n  user bin handle: {}\n  user owns bin: {}",
+            super::open_bin_dir(&shared, false).is_some(),
+            handle.is_some(),
+            handle
+                .as_ref()
+                .is_some_and(|file| super::owned_by(file, &sid)),
+        );
+        drop(handle);
         let _ = write!(
             out,
             "\n  sid: {sid}\n  bin: {} (is_dir: {})",

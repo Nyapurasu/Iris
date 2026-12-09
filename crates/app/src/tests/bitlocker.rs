@@ -128,15 +128,12 @@ fn bitlocker_settings_choose_off_explicitly_and_switch_with_arrows(cx: &mut Test
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1200.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    cx.simulate_keystrokes("ctrl-f");
-    cx.simulate_input(&t!("bitlocker.setting"));
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    settings_category(cx, &t!("settings.general"));
     let on = cx.debug_bounds("bitlocker-in-iris-on").unwrap();
     let off = cx.debug_bounds("bitlocker-in-iris-off").unwrap();
     assert!(on.right() <= off.left());
     assert_eq!(settings(cx).bitlocker_in_iris, None);
-    click_drawn(cx, "bitlocker-in-iris-off");
+    click_settings_control(cx, "bitlocker-in-iris-off");
     assert_eq!(settings(cx).bitlocker_in_iris, Some(false));
     cx.simulate_keystrokes("left");
     cx.run_until_parked();
