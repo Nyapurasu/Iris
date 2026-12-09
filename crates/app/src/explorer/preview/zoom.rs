@@ -10,7 +10,7 @@ use gpui::{Bounds, Context, Pixels, Point, RenderImage, Window, point, px};
 
 use super::super::{AppEvent, spawn_thread};
 use super::pane::PreviewPane;
-use super::quick_look::{look_stage, pdf_pad, pdf_pad_bottom};
+use super::quick_look::{look_stage_size, pdf_pad, pdf_pad_bottom};
 use super::{IMAGE_SIDE, PageTurn, Preview, PreviewBody};
 
 /// Quick Look zoom: fit to window by default; the wheel zooms around the pointer, a click toggles
@@ -293,10 +293,10 @@ impl PreviewPane {
         cx.notify();
     }
 
-    /// Quick Look's image area: the stage between the title and bottom bars. Computed from the
-    /// window rather than measured, so the first frame and the PDF render size already match.
+    /// Quick Look's image area below the title. Computed from the window rather
+    /// than measured, so the first frame and the PDF render size already match.
     pub(super) fn look_area(&self) -> gpui::Size<Pixels> {
-        look_stage(self.props.screen.0)
+        look_stage_size(self.props.screen.0)
     }
 
     /// Box a PDF page fits in on the stage (inside the room around it).
@@ -537,7 +537,7 @@ mod zoom_tests {
     }
 
     /// Quick Look takes most of the window, keeps a margin on small windows and stops growing on
-    /// big screens; the stage is what's left under the title bar and above the bottom bar.
+    /// big screens.
     #[test]
     fn quick_look_card_follows_the_window() {
         let card = look_card(gpui::size(
@@ -565,15 +565,8 @@ mod zoom_tests {
             crate::theme::scaled_px(2160.),
         ));
         assert_eq!(huge, gpui::size(theme::ql_max_w(), theme::ql_max_h()));
-        let stage = look_stage(gpui::size(
-            crate::theme::scaled_px(3840.),
-            crate::theme::scaled_px(2160.),
-        ));
-        assert_eq!(stage.height, theme::ql_max_h() - theme::h_bar() - px(1.));
-        // The stage takes the card's whole width.
-        assert_eq!(stage.width, theme::ql_max_w());
         // A window too small for a card still gets a positive size.
-        let tiny = look_stage(gpui::size(
+        let tiny = look_card(gpui::size(
             crate::theme::scaled_px(10.),
             crate::theme::scaled_px(10.),
         ));

@@ -511,7 +511,6 @@ fn hit_row(
 /// The box in the Settings title bar, drawn like the folder search box.
 pub(super) fn search_box(
     search: &Search,
-
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
@@ -519,12 +518,6 @@ pub(super) fn search_box(
     let typed = !search.input.read(cx).text().is_empty();
     crate::components::search_frame(focused, typed)
         .debug_selector(|| "settings-search".to_owned())
-        .key_context("SettingsPage")
-        .on_action(cx.listener(SettingsPanel::dropdown_up))
-        .on_action(cx.listener(SettingsPanel::dropdown_down))
-        .on_action(cx.listener(SettingsPanel::next_control))
-        .on_action(cx.listener(SettingsPanel::prev_control))
-        .on_action(cx.listener(SettingsPanel::other_area))
         .w_full()
         .min_w_0()
         .child(
@@ -537,12 +530,6 @@ pub(super) fn search_box(
                 } else {
                     theme::text_subtle()
                 }),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_color(theme::text_muted())
-                .child(t!("settings.title").into_owned()),
         )
         .child(
             div()

@@ -3218,10 +3218,13 @@ impl Interactivity {
         if !drop_listeners.is_empty() {
             let hitbox = hitbox.clone();
             window.on_mouse_event({
-                move |_: &MouseUpEvent, phase, window, cx| {
+                move |event: &MouseUpEvent, phase, window, cx| {
                     if let Some(drag) = &cx.active_drag
                         && phase == DispatchPhase::Bubble
-                        && hitbox.is_hovered(window)
+                        // External file drops arrive without a mouse press in this window.
+                        // The search field may have left the window in keyboard modality.
+                        && hitbox.bounds.contains(&event.position)
+                        && hitbox.is_hovered_at(event.position, window)
                     {
                         let drag_state_type = drag.value.as_ref().type_id();
                         for (drop_state_type, listener) in &drop_listeners {

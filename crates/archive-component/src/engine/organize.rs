@@ -96,7 +96,7 @@ impl Moves {
 /// Move selected roots into another folder of the same ZIP or 7z archive.
 #[expect(
     clippy::too_many_lines,
-    reason = "checks all member moves before staging and committing the archive"
+    reason = "keeps the archive preflight and rewrite together"
 )]
 pub fn move_members(
     path: &Path,
@@ -307,7 +307,7 @@ fn rewrite(
         source,
     };
     let path = path.canonicalize().map_err(write_error)?;
-    let source = File::open(&path).map_err(write_error)?;
+    let mut source = File::open(&path).map_err(write_error)?;
     source.try_lock().map_err(|e| write_error(e.into()))?;
     let unchanged =
         |m: fs::Metadata| m.len() == expected.0 && m.modified().ok() == Some(expected.1);
@@ -319,8 +319,14 @@ fn rewrite(
             .ok_or_else(|| invalid("Missing archive folder"))?,
     )
     .map_err(write_error)?;
+    let kind = archive_kind(&path.file_name().unwrap_or_default().to_string_lossy());
+    if kind == Some(ArchiveKind::Zip)
+        && super::open_volumes(&path, super::volumes::Volumes::zip(&path, &mut source))?.is_some()
+    {
+        return Err(invalid("Split archives are read-only"));
+    }
     let mut source = BufReader::new(source);
-    match archive_kind(&path.file_name().unwrap_or_default().to_string_lossy()) {
+    match kind {
         Some(ArchiveKind::Zip) => {
             rewrite_zip(&mut source, temp.as_file_mut(), edit, cancel, decode)?;
         }

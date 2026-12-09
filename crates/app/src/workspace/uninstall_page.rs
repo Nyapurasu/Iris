@@ -195,7 +195,7 @@ impl SettingsPanel {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "the confirmation lays out its controls and recovery choices together"
+        reason = "keeps the uninstall plan and confirmation controls together"
     )]
     fn uninstall_dialog(ask: &UninstallAsk, cx: &mut Context<Self>) -> Dialog {
         let steps = ask

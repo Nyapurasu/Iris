@@ -13,22 +13,23 @@
 //!   from the file) answer "not available" for remote paths.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use iris_core::failure::FailReason;
 use iris_core::remote::RemoteUrl;
 use iris_core::{Entry, EntryKind};
-use iris_remote::{RemoteError, Remotes, TransferSink};
+use iris_remote::{NoProgress, RemoteError, Remotes, TransferSink};
 use parking_lot::Mutex;
 
 use crate::shell::WindowRef;
 use crate::shell::{
     ClipboardFiles, CloudPin, CloudScan, DragImage, DragImageRequest, DragOutEnd, FileOp, Found,
     ItemFailure, Landing, NetConnect, OpOutcome, OpProgress, PdfRender, PickRequest, Place, Placed,
-    RecycledItem, Seen, SettledOp, Shell, ShellError, ShellMenu, Undo,
+    RecentFilesVisibility, RecycledItem, Seen, SettledOp, Shell, ShellError, ShellMenu, Undo,
 };
 
 /// Largest file opened from a server (it is downloaded first).
@@ -98,27 +99,27 @@ fn upload_tree(
     local: &Path,
     url: &RemoteUrl,
     sink: &Sink<'_>,
+    moving: bool,
 ) -> Result<(), RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
     }
     let meta = std::fs::symlink_metadata(local)?;
     if meta.is_dir() {
-        match remotes.mkdir(url) {
-            Ok(()) | Err(RemoteError::Exists) => {}
-            Err(e) => return Err(e),
-        }
+        remotes.mkdir(url)?;
+        let mut names = HashSet::new();
         for item in std::fs::read_dir(local)? {
             let item = item?;
             let name = item.file_name().to_string_lossy().into_owned();
-            upload_tree(remotes, &item.path(), &url.join(&name), sink)?;
+            let child =
+                free_remote_child(remotes, url, &name, item.file_type()?.is_dir(), &mut names)?;
+            upload_tree(remotes, &item.path(), &child, sink, moving)?;
         }
         sink.item_done();
         return Ok(());
     }
     if meta.is_symlink() && std::fs::metadata(local).is_ok_and(|m| m.is_dir()) {
-        // A folder link: skipped rather than followed (it may loop).
-        return Ok(());
+        return skip_folder_link(moving);
     }
     let mut file = std::fs::File::open(local)?;
     let len = file.metadata()?.len();
@@ -134,35 +135,208 @@ fn download_tree(
     entry: &Entry,
     local: &Path,
     sink: &Sink<'_>,
+    moving: bool,
 ) -> Result<(), RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
     }
     match entry.kind {
         EntryKind::Dir => {
-            std::fs::create_dir_all(local)?;
-            for child in remotes.list(url)? {
+            std::fs::create_dir(local)?;
+            let children = remotes.list(url)?;
+            let mut taken = HashSet::new();
+            for child in children {
                 if child.kind == EntryKind::File {
                     sink.add_total(child.size);
                 }
                 let name = iris_remote::hub::local_name(&child.name);
+                let name = free_name(&name, child.is_dir_like(), &taken);
+                taken.insert(name.to_lowercase());
                 download_tree(
                     remotes,
                     &url.join(&child.name),
                     &child,
                     &local.join(name),
                     sink,
+                    moving,
                 )?;
             }
         }
         // A folder link on the server is not followed (it may loop).
-        EntryKind::Link { is_dir: true } => return Ok(()),
+        EntryKind::Link { is_dir: true } => return skip_folder_link(moving),
         EntryKind::File | EntryKind::Link { is_dir: false } => {
-            remotes.download_file(url, local, sink)?;
+            download_file(remotes, url, local, sink, || Ok(false))?;
         }
     }
     sink.item_done();
     Ok(())
+}
+
+fn skip_folder_link(moving: bool) -> Result<(), RemoteError> {
+    if moving {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Cannot move a folder link across file systems",
+        )
+        .into())
+    } else {
+        Ok(())
+    }
+}
+
+fn download_file(
+    remotes: &Remotes,
+    url: &RemoteUrl,
+    target: &Path,
+    sink: &Sink<'_>,
+    may_replace: impl FnOnce() -> Result<bool, RemoteError>,
+) -> Result<(), RemoteError> {
+    let parent = target.parent().ok_or(RemoteError::NotFound)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".iris-transfer-")
+        .tempfile_in(parent)?;
+    remotes.download_to(url, temp.as_file_mut(), sink)?;
+    if sink.cancelled() {
+        return Err(RemoteError::Cancelled);
+    }
+    temp.as_file().sync_all()?;
+    if may_replace()? {
+        temp.persist(target)
+    } else {
+        temp.persist_noclobber(target)
+    }
+    .map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Relaying one file at a time keeps server names intact, including case variants.
+fn relay_tree(
+    remotes: &Remotes,
+    from: &RemoteUrl,
+    entry: &Entry,
+    to: &RemoteUrl,
+    sink: &Sink<'_>,
+    moving: bool,
+) -> Result<(), RemoteError> {
+    if sink.cancelled() {
+        return Err(RemoteError::Cancelled);
+    }
+    match entry.kind {
+        EntryKind::Dir => {
+            remotes.mkdir(to)?;
+            let mut names = HashSet::new();
+            for child in remotes.list(from)? {
+                let target =
+                    free_remote_child(remotes, to, &child.name, child.is_dir_like(), &mut names)?;
+                relay_tree(
+                    remotes,
+                    &from.join(&child.name),
+                    &child,
+                    &target,
+                    sink,
+                    moving,
+                )?;
+            }
+        }
+        EntryKind::Link { is_dir: true } => return skip_folder_link(moving),
+        EntryKind::File | EntryKind::Link { is_dir: false } => {
+            std::fs::create_dir_all(remotes.cache_dir())?;
+            let mut file = tempfile::tempfile_in(remotes.cache_dir())?;
+            remotes.download_to(from, &mut file, sink)?;
+            let bytes = file.metadata()?.len();
+            file.seek(SeekFrom::Start(0))?;
+            remotes.upload_file(Path::new(""), to, &mut file, bytes, sink)?;
+        }
+    }
+    sink.item_done();
+    Ok(())
+}
+
+fn free_remote_child(
+    remotes: &Remotes,
+    folder: &RemoteUrl,
+    name: &str,
+    is_dir: bool,
+    taken: &mut HashSet<String>,
+) -> Result<RemoteUrl, RemoteError> {
+    let desired = folder.join(name);
+    if taken.insert(name.to_lowercase()) {
+        return Ok(desired);
+    }
+    // SFTP servers can distinguish case. Query only when two incoming names could alias.
+    match remotes.stat(&desired) {
+        Err(RemoteError::NotFound) => Ok(desired),
+        Ok(_) => {
+            let name = free_name(name, is_dir, taken);
+            taken.insert(name.to_lowercase());
+            Ok(folder.join(&name))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Reserve a private name before writing anything at a server destination.
+fn remote_stage(remotes: &Remotes, folder: &RemoteUrl) -> Result<RemoteUrl, RemoteError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    loop {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let stage = folder.join(&format!(
+            ".iris-transfer-{}-{stamp}-{serial}",
+            std::process::id()
+        ));
+        match remotes.mkdir(&stage) {
+            Ok(()) => return Ok(stage),
+            Err(RemoteError::Exists) => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn write_remote(
+    remotes: &Remotes,
+    folder: &RemoteUrl,
+    target: &RemoteUrl,
+    source_on_server: Option<&RemoteUrl>,
+    sink: &Sink<'_>,
+    prepare: impl FnOnce(&RemoteUrl) -> Result<(), RemoteError>,
+    may_replace: impl FnOnce() -> Result<bool, RemoteError>,
+) -> Result<(), RemoteError> {
+    let stage = remote_stage(remotes, folder)?;
+    let new = stage.join("new");
+    let old = stage.join("old");
+    let mut keep_backup = false;
+    let result = (|| {
+        if source_on_server.is_none() {
+            prepare(&new)?;
+        }
+        if sink.cancelled() {
+            return Err(RemoteError::Cancelled);
+        }
+        let replace = may_replace()?;
+        if replace {
+            // SFTP v3 has no portable overwrite operation. Preserve the old file until the
+            // complete new file is ready, and restore it if publishing fails.
+            keep_backup = true;
+            remotes.rename(target, &old)?;
+        }
+        let installed = remotes.rename(source_on_server.unwrap_or(&new), target);
+        if replace && (installed.is_ok() || remotes.rename(&old, target).is_ok()) {
+            keep_backup = false;
+        }
+        installed
+    })();
+    if keep_backup {
+        log::warn!(
+            "remote transfer: previous destination retained at {}",
+            old.path
+        );
+    } else if let Err(error) = remotes.delete(&stage, &NoProgress) {
+        log::debug!("remote transfer: staging folder cleanup failed: {error}");
+    }
+    result
 }
 
 /// Lowercase names already in a local folder.
@@ -449,6 +623,7 @@ pub(crate) fn stage_local_copies(
     let sink = Sink(&progress);
     let mut staged = StageGuard(None);
     let mut out = Vec::with_capacity(paths.len());
+    let mut names = HashSet::new();
     for path in paths {
         let Some(url) = remote(path) else {
             out.push(path.clone());
@@ -465,8 +640,11 @@ pub(crate) fn stage_local_copies(
             staged.0 = Some(d.clone());
             d
         };
-        let local = dir.join(iris_remote::hub::local_name(&entry.name));
-        download_tree(remotes, &url, &entry, &local, &sink)?;
+        let name = iris_remote::hub::local_name(&entry.name);
+        let name = free_name(&name, entry.is_dir_like(), &names);
+        names.insert(name.to_lowercase());
+        let local = dir.join(name);
+        download_tree(remotes, &url, &entry, &local, &sink, false)?;
         if progress.bytes.load(Ordering::Relaxed) > max {
             return Err(RemoteError::TooLarge);
         }
@@ -927,50 +1105,91 @@ impl RemoteShell {
                 ));
                 continue;
             }
+            let may_replace = || {
+                let now = self.found_at(&target);
+                if SettledOp::may_write(replaced, None, &target, now.as_ref()) {
+                    Ok(now.is_some())
+                } else {
+                    Err(RemoteError::Exists)
+                }
+            };
             match (remote(&item.source), to_server, entry) {
                 (None, Some(folder), _) => {
                     let url = folder.join(&name);
-                    if replacing && found.is_some() {
-                        remotes.delete(&url, &sink)?;
-                    }
-                    upload_tree(remotes, &item.source, &url, &sink)?;
+                    write_remote(
+                        remotes,
+                        &folder,
+                        &url,
+                        None,
+                        &sink,
+                        |temp| upload_tree(remotes, &item.source, temp, &sink, is_move),
+                        may_replace,
+                    )?;
                     if is_move {
                         moved_local.push(item.source.clone());
                     }
                 }
                 (Some(from), Some(folder), Some(entry)) => {
                     let url = folder.join(&name);
-                    if replacing && found.is_some() {
-                        remotes.delete(&url, &sink)?;
-                    }
-                    if is_move && from.same_origin(&folder) {
-                        remotes.rename(&from, &url)?;
+                    let rename = is_move && from.same_origin(&folder);
+                    write_remote(
+                        remotes,
+                        &folder,
+                        &url,
+                        rename.then_some(&from),
+                        &sink,
+                        |temp| relay_tree(remotes, &from, &entry, temp, &sink, is_move),
+                        may_replace,
+                    )?;
+                    if rename {
                         sink.item_done();
-                        continue;
-                    }
-                    // Between servers (or a copy on one server: SFTP has no server-side copy):
-                    // through a local staging folder.
-                    let stage = stage_dir(remotes)?;
-                    let cleanup = StageGuard(Some(stage.clone()));
-                    let local = stage.join(iris_remote::hub::local_name(&entry.name));
-                    let result = download_tree(remotes, &from, &entry, &local, &sink)
-                        .and_then(|()| upload_tree(remotes, &local, &url, &sink));
-                    drop(cleanup);
-                    result?;
-                    if is_move {
+                    } else if is_move {
+                        if sink.cancelled() {
+                            return Err(RemoteError::Cancelled.into());
+                        }
                         remotes.delete(&from, &sink)?;
                     }
                 }
                 (Some(from), None, Some(entry)) => {
-                    // Replacing a file here writes over it (only once it is checked above).
-                    download_tree(remotes, &from, &entry, &target, &sink)?;
+                    match entry.kind {
+                        EntryKind::Dir => {
+                            let stage = tempfile::Builder::new()
+                                .prefix(".iris-transfer-")
+                                .tempdir_in(&item.folder)
+                                .map_err(RemoteError::from)?;
+                            let tree = stage.path().join("new");
+                            download_tree(remotes, &from, &entry, &tree, &sink, is_move)?;
+                            if sink.cancelled() {
+                                return Err(RemoteError::Cancelled.into());
+                            }
+                            if may_replace()? {
+                                return Err(RemoteError::Exists.into());
+                            }
+                            std::fs::rename(tree, &target).map_err(RemoteError::from)?;
+                        }
+                        EntryKind::Link { is_dir: true } => skip_folder_link(is_move)?,
+                        EntryKind::File | EntryKind::Link { is_dir: false } => {
+                            download_file(remotes, &from, &target, &sink, may_replace)?;
+                            sink.item_done();
+                        }
+                    }
                     if is_move {
+                        if sink.cancelled() {
+                            return Err(RemoteError::Cancelled.into());
+                        }
                         remotes.delete(&from, &sink)?;
                     }
                 }
                 // From here to here goes through the shell (`local`); a remote item that
                 // couldn't be read has failed above.
                 _ => {}
+            }
+            if let Some(results) = progress.item_results.get() {
+                use iris_platform::types::{FileItemOutcome, FileItemResult};
+                results.lock().push(FileItemResult {
+                    source: item.source.clone(),
+                    outcome: FileItemOutcome::Done(Some(target)),
+                });
             }
         }
         if !local.is_empty() {
@@ -985,6 +1204,9 @@ impl RemoteShell {
             }
         }
         if !moved_local.is_empty() {
+            if sink.cancelled() {
+                return Err(RemoteError::Cancelled.into());
+            }
             // Moved to a server: the local originals go to the Recycle Bin, so a mistake is
             // recoverable.
             self.inner.file_op(
@@ -1026,8 +1248,23 @@ impl Shell for RemoteShell {
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
         self.inner.quick_access_pinned()
     }
-    fn recent_files_enabled(&self) -> bool {
-        self.inner.recent_files_enabled()
+    fn recent_files_visibility(&self) -> RecentFilesVisibility {
+        self.inner.recent_files_visibility()
+    }
+
+    fn set_recent_files_visible(&self, visible: bool) -> Result<(), ShellError> {
+        self.inner.set_recent_files_visible(visible)
+    }
+
+    fn file_favorites(&self) -> Option<Vec<PathBuf>> {
+        self.inner.file_favorites()
+    }
+
+    fn set_file_favorite(&self, path: &Path, favorite: bool) -> Result<(), ShellError> {
+        if remote(path).is_some() {
+            return Err(ShellError::Unsupported);
+        }
+        self.inner.set_file_favorite(path, favorite)
     }
     fn window_at_cursor(&self) -> Option<(WindowRef, (i32, i32))> {
         self.inner.window_at_cursor()
@@ -1722,6 +1959,93 @@ mod tests {
     use iris_remote::testing_mtp::{FakeDevices, Node};
 
     const DAY: Duration = Duration::from_hours(24);
+
+    #[test]
+    fn regression_arke_failed_remote_publish_restores_the_previous_file() {
+        use iris_remote::testing::{PASSWORD, USER, serve_sftp};
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.txt");
+        std::fs::write(&old, b"old content").unwrap();
+        let port = serve_sftp(dir.path().to_path_buf(), 9);
+        let folder = remote(Path::new(&format!("sftp://{USER}@127.0.0.1:{port}/"))).unwrap();
+        let remotes = test_remotes();
+        let Err(RemoteError::HostKeyUnknown(key)) = remotes.list(&folder) else {
+            panic!("expected the test server's unknown host key");
+        };
+        remotes.trust(&key).unwrap();
+        remotes
+            .sign_in(&folder, Some(PASSWORD.into()), false)
+            .unwrap();
+        let progress = OpProgress::default();
+        let sink = Sink(&progress);
+        let target = folder.join("old.txt");
+        assert!(
+            write_remote(
+                &remotes,
+                &folder,
+                &target,
+                None,
+                &sink,
+                |_| {
+                    assert_eq!(std::fs::read(&old).unwrap(), b"old content");
+                    Err(RemoteError::Cancelled)
+                },
+                || Ok(true)
+            )
+            .is_err()
+        );
+        // Simulate losing the staged file between transfer and commit.
+        assert!(
+            write_remote(
+                &remotes,
+                &folder,
+                &target,
+                None,
+                &sink,
+                |_| Ok(()),
+                || Ok(true)
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"old content");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn regression_arke_remote_names_that_fold_to_one_local_name_keep_both_files() {
+        let devices = Arc::new(FakeDevices::default());
+        devices.plug(
+            "phone",
+            "Phone",
+            Node::folder([(
+                "photos",
+                Node::folder([
+                    ("A.txt", Node::file(b"uppercase")),
+                    ("a.txt", Node::file(b"lowercase")),
+                ]),
+            )]),
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let remotes = test_remotes_with(devices, cache.path().to_path_buf());
+        let progress = OpProgress::default();
+        let source = remote(Path::new("mtp://phone/photos")).unwrap();
+        let target = cache.path().join("downloaded");
+        download_tree(
+            &remotes,
+            &source,
+            &remotes.stat(&source).unwrap(),
+            &target,
+            &Sink(&progress),
+            false,
+        )
+        .unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(target)
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, [b"lowercase".to_vec(), b"uppercase".to_vec()]);
+    }
 
     /// A phone with two photos in `DCIM`, and the guard of the hub's download cache.
     fn phone() -> (Arc<FakeDevices>, Arc<Remotes>, tempfile::TempDir) {

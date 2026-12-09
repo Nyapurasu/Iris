@@ -516,7 +516,7 @@ impl Explorer {
         let Some(confirm) = self.confirm_dialog.dialog.take() else {
             return;
         };
-        window.focus(&self.list_focus, cx);
+        window.focus(&self.look_confirmation_return_focus(cx), cx);
         match confirm.action {
             ConfirmAction::DeleteBatchPreset { name, .. } => {
                 self.delete_batch_preset(&name, window, cx);
@@ -664,7 +664,7 @@ impl Explorer {
             }
             let return_focus = match &confirm.action {
                 ConfirmAction::DeleteBatchPreset { return_focus, .. } => return_focus.clone(),
-                _ => self.list_focus.clone(),
+                _ => self.look_confirmation_return_focus(cx),
             };
             let skipped = match &mut confirm.action {
                 ConfirmAction::DropProperties(ask) => Some(std::mem::take(&mut ask.failed)),

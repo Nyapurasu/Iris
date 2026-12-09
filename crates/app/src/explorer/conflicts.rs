@@ -108,6 +108,13 @@ enum Node {
     Free { source: PathBuf, folder: PathBuf },
     /// A copy into its own folder, beside itself.
     Duplicate { source: PathBuf, folder: PathBuf },
+    /// A previous item in this remote transfer already takes the Windows spelling.
+    KeepBoth {
+        source: PathBuf,
+        folder: PathBuf,
+        name: String,
+        is_dir: bool,
+    },
     /// Its name is taken in `folder`: conflict `ix`, settled by the user's choice.
     Asked { ix: usize, folder: PathBuf },
     /// A folder that meets a folder of its name: its items go into that folder.
@@ -115,6 +122,18 @@ enum Node {
         source: PathBuf,
         children: Vec<Self>,
     },
+}
+
+fn local_remote_transfer(source: &Path, dest: &Path) -> bool {
+    iris_core::remote::is_remote(source) && !iris_core::remote::is_remote(dest)
+}
+
+fn transfer_name(source: &Path, dest: &Path, name: &str) -> String {
+    if local_remote_transfer(source, dest) {
+        iris_remote::hub::local_name(name)
+    } else {
+        name.to_owned()
+    }
 }
 
 /// What a copy or move meets in its destination ([`scan`]).
@@ -255,16 +274,28 @@ impl Scanner<'_> {
             .or_default()
             .extend(there.keys().cloned());
         let mut nodes = Vec::with_capacity(inside.len());
+        let mut given = HashSet::new();
         for entry in inside {
             if self.cancelled() {
                 return None;
             }
             let child = source.join(&*entry.name);
-            let child_rel = Path::new(rel).join(&*entry.name);
+            let name = transfer_name(&child, target, &entry.name);
+            let key = name.to_lowercase();
+            if local_remote_transfer(&child, target) && !given.insert(key.clone()) {
+                nodes.push(Node::KeepBoth {
+                    source: child,
+                    folder: target.to_path_buf(),
+                    name,
+                    is_dir: entry.is_dir_like(),
+                });
+                continue;
+            }
+            let child_rel = Path::new(rel).join(&name);
             let child_rel = child_rel.to_string_lossy();
-            match there.get(&entry.name.to_lowercase()) {
+            match there.get(&key) {
                 None => {
-                    self.take(target, &entry.name);
+                    self.take(target, &name);
                     nodes.push(Node::Free {
                         source: child,
                         folder: target.to_path_buf(),
@@ -310,7 +341,10 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
         if scanner.cancelled() {
             return None;
         }
-        let Some(name) = source.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        let Some(name) = source
+            .file_name()
+            .map(|n| transfer_name(source, dest, &n.to_string_lossy()))
+        else {
             continue;
         };
         let own = source.parent().is_some_and(|p| path_key(p) == home);
@@ -328,6 +362,15 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
         let side = entry.as_ref().map_or(Side::UNKNOWN, Side::of);
         let lower = name.to_lowercase();
         if let Some(earlier) = given.get(&lower).copied() {
+            if local_remote_transfer(source, dest) {
+                nodes.push(Node::KeepBoth {
+                    source: source.clone(),
+                    folder: dest.clone(),
+                    name,
+                    is_dir: side.is_dir,
+                });
+                continue;
+            }
             // Another item of this operation takes the name first.
             let conflict = Conflict {
                 source: source.clone(),
@@ -432,6 +475,17 @@ struct Settling<'a> {
 }
 
 impl<'a> Settling<'a> {
+    fn keep_both(&mut self, source: &Path, folder: &Path, name: &str, is_dir: bool) {
+        let names = self.taken.entry(path_key(folder)).or_default();
+        let free = crate::remote_shell::free_name(name, is_dir, names);
+        names.insert(free.to_lowercase());
+        self.items.push(Placed {
+            source: source.to_path_buf(),
+            folder: folder.to_path_buf(),
+            landing: Landing::Renamed(free),
+        });
+    }
+
     /// Places `node` and what is inside it; returns its source unless it was skipped.
     fn place(&mut self, node: &'a Node) -> Option<&'a Path> {
         let scan: &'a Scan = self.scan;
@@ -449,6 +503,15 @@ impl<'a> Settling<'a> {
                 self.items.push(placed(source, folder, Landing::Duplicate));
                 Some(source.as_path())
             }
+            Node::KeepBoth {
+                source,
+                folder,
+                name,
+                is_dir,
+            } => {
+                self.keep_both(source, folder, name, *is_dir);
+                Some(source.as_path())
+            }
             Node::Asked { ix, folder } => {
                 let conflict = scan.conflicts.get(*ix)?;
                 let choice = self
@@ -458,16 +521,11 @@ impl<'a> Settling<'a> {
                     .filter(|c| conflict.allows(*c))
                     .unwrap_or(Choice::KeepBoth);
                 let source = conflict.source.as_path();
-                let name = source.file_name()?.to_string_lossy().into_owned();
+                let name = transfer_name(source, folder, &source.file_name()?.to_string_lossy());
                 match choice {
                     Choice::Skip => return None,
                     Choice::KeepBoth => {
-                        let names = self.taken.entry(path_key(folder)).or_default();
-                        let free =
-                            crate::remote_shell::free_name(&name, conflict.incoming.is_dir, names);
-                        names.insert(free.to_lowercase());
-                        self.items
-                            .push(placed(source, folder, Landing::Renamed(free)));
+                        self.keep_both(source, folder, &name, conflict.incoming.is_dir);
                     }
                     Choice::Replace => {
                         self.items.push(placed(source, folder, Landing::Replaces));

@@ -8,7 +8,7 @@ use iris_core::NavKind;
 
 use super::{Startup, Tab, Workspace, saved};
 use crate::explorer::StartClock;
-use crate::settings::SettingsStore;
+use crate::settings::{Session, SessionPage, SettingsStore};
 
 impl Workspace {
     /// Restores the last session. The first tab is already open on the first pane of `session.tabs[0]`.
@@ -18,7 +18,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids = self.restore_tabs(session, true, window, cx);
+        let session = without_settings_tab(session);
+        let ids = self.restore_tabs(&session, true, window, cx);
         self.restore_shown_workspace(session.workspace.as_ref(), &ids, None);
         self.active = session.active.min(self.tabs.len() - 1);
         self.keep_pins_first();
@@ -41,7 +42,7 @@ impl Workspace {
             .display_path()
             .map(Path::to_path_buf);
         // The folder asked for is open already: no second tab of it.
-        let mut session = session.clone();
+        let mut session = without_settings_tab(session).into_owned();
         // The tab open now, when it stands for a tab of the session's workspace.
         let mut kept_in_workspace = None;
         if let Some(path) = showing
@@ -143,24 +144,15 @@ impl Workspace {
                 self.active = tab_ix;
                 self.open_home_fresh(false, false, window, cx);
             }
-            // Settings and the Recycle Bin were tabs of their own: they come back as such, in
-            // their place (#598).
-            match saved.page {
-                Some(crate::settings::SessionPage::Settings) => {
-                    self.active = tab_ix;
-                    self.show_settings(window, cx);
+            if saved.page == Some(SessionPage::Recycle) {
+                self.active = tab_ix;
+                self.show_recycle(true, window, cx);
+                let view = self.active_view().clone();
+                if view.update(cx, |e, _| {
+                    e.enter_page(iris_core::NavPage::RecycleBin, true)
+                }) {
+                    self.note_navigation(view.entity_id(), cx);
                 }
-                Some(crate::settings::SessionPage::Recycle) => {
-                    self.active = tab_ix;
-                    self.show_recycle(true, window, cx);
-                    let view = self.active_view().clone();
-                    if view.update(cx, |e, _| {
-                        e.enter_page(iris_core::NavPage::RecycleBin, true)
-                    }) {
-                        self.note_navigation(view.entity_id(), cx);
-                    }
-                }
-                None => {}
             }
         }
         ids
@@ -297,6 +289,51 @@ impl Workspace {
             view.update(cx, |pane, _| pane.time_start(clock));
         }
     }
+}
+
+/// Old versions saved Settings as a tab. If it was the window's only tab, keep its folder.
+fn without_settings_tab(session: &Session) -> std::borrow::Cow<'_, Session> {
+    let is_settings = |tab: &crate::settings::SessionTab| tab.page == Some(SessionPage::Settings);
+    if !session.tabs.iter().any(is_settings) {
+        return std::borrow::Cow::Borrowed(session);
+    }
+    let mut restored = session.clone();
+    if !session
+        .tabs
+        .iter()
+        .any(|tab| !is_settings(tab) && !tab.panes.is_empty())
+    {
+        for tab in restored.tabs.iter_mut().filter(|tab| is_settings(tab)) {
+            tab.page = None;
+        }
+        return std::borrow::Cow::Owned(restored);
+    }
+    let mut kept = vec![None; session.tabs.len()];
+    let mut index = 0;
+    let mut original = 0;
+    restored.tabs.retain(|tab| {
+        let keep = !is_settings(tab);
+        if keep {
+            kept[original] = Some(index);
+            index += 1;
+        }
+        original += 1;
+        keep
+    });
+    restored.active = kept
+        .iter()
+        .take(session.active.saturating_add(1))
+        .rev()
+        .find_map(|index| *index)
+        .unwrap_or_default();
+    if let Some(workspace) = restored.workspace.as_mut() {
+        workspace.tabs = workspace
+            .tabs
+            .iter()
+            .filter_map(|&ix| kept.get(ix).copied().flatten())
+            .collect();
+    }
+    std::borrow::Cow::Owned(restored)
 }
 
 /// Whether another Iris window is open besides this one. Menus open in windows of their own

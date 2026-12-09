@@ -3,6 +3,34 @@ use gpui::TestAppContext;
 use iris_core::{Entry, EntryKind, fake::FakeFs};
 
 #[gpui::test]
+fn launcher_offers_the_industry_formats_as_unselected_shortcuts(cx: &mut TestAppContext) {
+    use crate::search_formats::Industry;
+    use iris_core::index_query::{FileFormat, SoftwareFormat};
+
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let catalog = cx.new(|_| Catalog::default());
+        Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
+    });
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |settings| settings.search_industry = Industry::Architecture,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.formats.is_empty()));
+    assert!(cx.debug_bounds("format-option-4").is_none());
+    let cad = cx.debug_bounds("format-option-0").unwrap().center();
+    cx.simulate_click(cad, gpui::Modifiers::none());
+    assert_eq!(
+        view.update(cx, |v, _| v.formats.clone()),
+        vec![FileFormat::Software(SoftwareFormat::Cad)],
+    );
+}
+
+#[gpui::test]
 #[expect(
     clippy::too_many_lines,
     reason = "exercise one index across edits, scrolling, and ranking"
@@ -18,7 +46,11 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
     let mut local: Vec<_> = (0..137)
         .map(|i| file(&format!("bulk-note-{i:03}.txt")))
         .collect();
-    local.extend([file("invoice-local.txt"), file("shutdown")]);
+    local.extend([
+        file("invoice-local.txt"),
+        file("invoice-viewer.exe"),
+        file("shutdown"),
+    ]);
     fs.insert_dir(r"C:\docs", local);
     let network = PathBuf::from(r"\\nas\team");
     fs.insert_dir(&network, vec![file("invoice-network.txt")]);
@@ -50,6 +82,10 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
                 detail: "App".into(),
                 target: Target::App("test".into()),
             }],
+            paths: Arc::new(std::collections::HashMap::from([(
+                iris_core::path::key(std::path::Path::new(r"C:\docs\invoice-viewer.exe")),
+                "test".into(),
+            )])),
             ..Default::default()
         });
         Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
@@ -79,6 +115,67 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
         assert!(view.rows.iter().any(|r| r.label == "invoice-network.txt"));
         assert!(view.rows.iter().any(|r| r.label == "invoice-local.txt"));
     });
+    cx.run_until_parked();
+    let option = cx.debug_bounds("format-option-0").unwrap();
+    let bar = cx.debug_bounds("launcher-file-formats").unwrap();
+    assert!(bar.contains(&option.center()));
+    cx.simulate_click(option.center(), gpui::Modifiers::none());
+    loop {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        if view.update(cx, |view, _| view.rows.len() == 2 && view.formats_active()) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "format-filtered files did not arrive"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(view.update(cx, |v, _| v.rows.iter().all(|r| {
+        std::path::Path::new(&r.label)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+    })));
+    cx.simulate_keystrokes("ctrl-a backspace");
+    loop {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        if view.update(cx, |v, _| v.files.len() >= 64) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "format-only search did not return files"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let remove = cx.debug_bounds("format-option-0").unwrap().center();
+    cx.simulate_click(remove, gpui::Modifiers::none());
+    assert!(view.update(cx, |v, _| v.formats.is_empty() && v.rows.is_empty()));
+    let more = cx.debug_bounds("format-more").unwrap().center();
+    cx.simulate_click(more, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let add = cx.debug_bounds("format-add").unwrap().center();
+    cx.simulate_click(add, gpui::Modifiers::none());
+    cx.simulate_input(".exe");
+    cx.simulate_keystrokes("enter");
+    loop {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        if view.update(cx, |v, _| {
+            v.rows.iter().any(|row| row.label == "invoice-viewer.exe")
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "registered executable missing from file results"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let remove = cx.debug_bounds("format-option-3").unwrap().center();
+    cx.simulate_click(remove, gpui::Modifiers::none());
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("bulk-note");
     loop {
@@ -450,7 +547,8 @@ fn chinese_input_navigation_and_confirmation(cx: &mut TestAppContext) {
         });
         Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
     });
-    let second_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(120.));
+    let header = view.update(cx, |v, _| view::search_height(v.show_formats()));
+    let second_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(header + 68.));
     cx.simulate_mouse_move(second_row, None, gpui::Modifiers::default());
     cx.simulate_input("发票");
     assert!(view.update(cx, |v, _| v.rows[0].label.starts_with("发票")));
@@ -470,7 +568,7 @@ fn chinese_input_navigation_and_confirmation(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("down");
     assert_eq!(view.update(cx, |v, _| v.selected), 1);
-    let first_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(70.));
+    let first_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(header + 18.));
     cx.simulate_mouse_move(first_row, None, gpui::Modifiers::default());
     assert_eq!(view.update(cx, |v, _| v.selected), 0);
     cx.simulate_mouse_down(

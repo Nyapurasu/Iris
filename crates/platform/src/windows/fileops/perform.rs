@@ -347,17 +347,46 @@ fn copy_tracked(
     let (free, others): (Vec<&Placed>, Vec<&Placed>) =
         op.items.iter().partition(|item| free_in(item, dest));
     let sources: Vec<PathBuf> = free.iter().map(|item| item.source.clone()).collect();
-    let fast = fast_copy::copy(&sources, dest, progress);
+    let mut fast = fast_copy::copy(&sources, dest, progress);
     if fast.cancelled {
         // Like the engine: what is copied stays, and undo removes it.
         let undo = fast_copy::merged_undo(&fast, dest, None);
         return (Ok(OpOutcome::Cancelled), undo);
     }
+    let mut inside = Vec::new();
+    fast.failed.retain(|failure| {
+        if failure.reason != iris_core::failure::FailReason::AccessDenied {
+            return true;
+        }
+        for (index, item) in free.iter().enumerate() {
+            let Ok(relative) = failure.path.strip_prefix(&item.source) else {
+                continue;
+            };
+            if relative.as_os_str().is_empty() {
+                fast.rest.push((index, item.source.clone()));
+                return false;
+            }
+            if let Some(folder) = item
+                .target()
+                .and_then(|top| Some(top.join(relative.parent()?)))
+            {
+                inside.push(Placed {
+                    source: failure.path.clone(),
+                    folder,
+                    landing: crate::types::Landing::Free,
+                });
+                return false;
+            }
+        }
+        true
+    });
+    fast.rest.sort_by_key(|(index, _)| *index);
     let left: Vec<Placed> = fast
         .rest
         .iter()
         .filter_map(|(ix, _)| free.get(*ix).copied().cloned())
         .chain(others.into_iter().cloned())
+        .chain(inside)
         .collect();
     let (result, engine_undo) = if left.is_empty() {
         (Ok(OpOutcome::Done), EngineUndo::Recorded(None))

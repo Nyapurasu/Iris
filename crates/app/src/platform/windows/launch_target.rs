@@ -10,11 +10,21 @@ fn windows_path() -> PathBuf {
 }
 
 fn run(program: &Path, args: &[&str]) -> Result<(), String> {
-    Command::new(program)
-        .args(args)
+    spawn(Command::new(program).args(args))
+}
+
+fn spawn(command: &mut Command) -> Result<(), String> {
+    command
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+fn power_command(system: &Path, args: &[&str]) -> Result<(), String> {
+    let mut command = Command::new(system.join("shutdown.exe"));
+    spawn(iris_platform::windows::process::without_console(
+        command.args(args),
+    ))
 }
 
 pub(crate) fn open_app(id: &str, shell: &dyn Shell) -> Result<(), String> {
@@ -40,10 +50,10 @@ pub(crate) fn system_action(key: &str, shell: &dyn Shell) -> Result<(), String> 
                 .map_err(|e| e.to_string())
         }
         "sleep" => sleep_computer().map_err(|e| e.to_string()),
-        "hibernate" => run(&sys.join("shutdown.exe"), &["/h"]),
-        "signout" => run(&sys.join("shutdown.exe"), &["/l"]),
-        "shutdown" => run(&sys.join("shutdown.exe"), &["/s", "/t", "0"]),
-        "restart" => run(&sys.join("shutdown.exe"), &["/r", "/t", "0"]),
+        "hibernate" => power_command(&sys, &["/h"]),
+        "signout" => power_command(&sys, &["/l"]),
+        "shutdown" => power_command(&sys, &["/s", "/t", "0"]),
+        "restart" => power_command(&sys, &["/r", "/t", "0"]),
         "taskmgr" => run(&sys.join("Taskmgr.exe"), &[]),
         "control" => run(&sys.join("control.exe"), &[]),
         "cmd" => run(&sys.join("cmd.exe"), &[]),

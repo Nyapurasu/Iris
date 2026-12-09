@@ -92,7 +92,7 @@ struct ToastKeys {
 
 impl Explorer {
     /// Regular toasts close after a while; errors and progress don't.
-    pub(super) fn schedule_notice_dismiss(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::explorer) fn schedule_notice_dismiss(&mut self, cx: &mut Context<Self>) {
         let Some(notice) = self.notice.text.clone() else {
             return;
         };
@@ -245,7 +245,10 @@ impl Explorer {
             let id = *id;
             actions.push((
                 t!("toast.undo"),
-                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if this.quick_look.open {
+                        window.focus(&this.look_confirmation_return_focus(cx), cx);
+                    }
                     this.notice.text = None;
                     this.undo_op(id, cx);
                 })),
@@ -943,6 +946,7 @@ fn toast_body(
         toast.a11y(a11y_role, text.clone())
     };
     toast
+        .occlude()
         .flex()
         .flex_col()
         .gap(theme::s_8())

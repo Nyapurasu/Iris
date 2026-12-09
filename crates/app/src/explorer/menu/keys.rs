@@ -202,6 +202,10 @@ impl Explorer {
         {
             menu.highlighted = Some(ix);
             menu.hover_task = None;
+            let keep = (menu.open.len() + 1).min(menu.popups.len());
+            for popup in menu.popups.drain(keep..).rev() {
+                popup.state.dismiss(cx);
+            }
             cx.notify();
         }
     }
@@ -291,8 +295,7 @@ impl Explorer {
         self.close_menu(window, cx);
     }
 
-    /// Dismiss the menu (Escape, clicking outside): it fades out. Running a command closes it
-    /// instantly instead (`run_menu_command`).
+    /// Dismiss all menu windows before returning focus to the file list.
     pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_shell_menu();
         // A drop whose menu closed without an answer is cancelled.
@@ -300,7 +303,7 @@ impl Explorer {
         if let Some(mut menu) = self.context_menu.open.take() {
             menu.hover_task = None;
             menu.watch.clear();
-            crate::motion::Leaving::start(self, menu, |this| &mut this.context_menu.closing, cx);
+            menu.dismiss_popups(cx);
             window.focus(&self.list_focus, cx);
             cx.notify();
         }

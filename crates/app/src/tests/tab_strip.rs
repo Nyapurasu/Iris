@@ -266,10 +266,9 @@ fn scroll_buttons_show_when_the_tabs_overflow(cx: &mut TestAppContext) {
     );
 }
 
-/// A tab on the strip shows its folder's full path on hover, as a tab in the sidebar does; the
-/// tabs keep their width and the strip its scroll buttons.
+/// The inactive-tab preview fits below a scrolled strip without affecting tab widths or controls.
 #[gpui::test]
-fn a_tab_on_the_strip_shows_its_path_on_hover(cx: &mut TestAppContext) {
+fn a_tab_on_the_strip_shows_its_file_preview_on_hover(cx: &mut TestAppContext) {
     let (ws, cx) = strip_with_tabs(cx, 16, 16, 1200.);
     let tab = bounds(cx, "tab-1");
     assert!(
@@ -288,12 +287,13 @@ fn a_tab_on_the_strip_shows_its_path_on_hover(cx: &mut TestAppContext) {
         y: tab.center().y,
     };
     cx.simulate_mouse_move(at, None, Modifiers::none());
+    settle(cx);
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(800));
     settle(cx);
     assert!(
-        cx.debug_bounds("tooltip-card").is_some(),
-        "the path, on hover"
+        bounds(cx, "tab-preview").top() >= tab.bottom(),
+        "the preview is below the strip"
     );
     let away = Point {
         x: px(1100.),
@@ -301,8 +301,11 @@ fn a_tab_on_the_strip_shows_its_path_on_hover(cx: &mut TestAppContext) {
     };
     cx.simulate_mouse_move(away, None, Modifiers::none());
     settle(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(110));
+    settle(cx);
     assert!(
-        cx.debug_bounds("tooltip-card").is_none(),
+        cx.debug_bounds("tab-preview").is_none(),
         "gone with the pointer"
     );
 }

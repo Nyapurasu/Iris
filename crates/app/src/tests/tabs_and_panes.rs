@@ -261,10 +261,9 @@ fn batch_tab_closing_keeps_active_and_pinned_duplicates(cx: &mut TestAppContext)
     );
 }
 
-/// Home and settings are tabs: they survive switching away and back. Settings opens in a new tab
-/// that closes with it.
+/// Home survives switching tabs, and Settings opens over it without adding a tab.
 #[gpui::test]
-fn home_and_settings_live_in_tabs(cx: &mut TestAppContext) {
+fn settings_dialog_keeps_home_and_the_other_tabs(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\t", vec![dir("one")]);
     fs.insert_many(r"C:\t\one", 1);
@@ -287,16 +286,36 @@ fn home_and_settings_live_in_tabs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(shown(cx).as_deref(), Some(home.as_str()));
 
-    // Settings opens in a new tab; closing settings closes that tab.
+    // Open Settings above Home. Tab shortcuts stay inside the dialog until it closes.
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    let settings = rust_i18n::t!("settings.title").into_owned();
-    assert_eq!(titles(cx).len(), 3);
-    assert_eq!(shown(cx).as_deref(), Some(settings.as_str()));
+    let modal = cx
+        .debug_bounds("settings-dialog")
+        .expect("the Settings dialog");
+    assert!(modal.left() > gpui::px(0.) && modal.top() > gpui::px(0.));
+    cx.simulate_keystrokes("ctrl-2 ctrl-tab tab shift-tab");
+    cx.run_until_parked();
+    ws.update(cx, |ws, _| {
+        assert_eq!(ws.tab_views().count(), 2);
+        assert_eq!(ws.active, 0);
+    });
     close_settings(cx);
     cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-dialog").is_none());
+    assert_eq!(shown(cx).as_deref(), Some(home.as_str()));
     assert_eq!(titles(cx).len(), 2);
     assert_eq!(titles(cx)[0], home, "home should stay in its original tab");
+
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    cx.simulate_click(
+        gpui::point(gpui::px(12.), modal.center().y),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-dialog").is_none());
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 2);
+    assert_eq!(shown(cx).as_deref(), Some(home.as_str()));
 }
 
 /// Ctrl+double-click on a folder opens it in a new tab in the background (the folder stays

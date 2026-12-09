@@ -633,6 +633,70 @@ fn omnibox_keeps_search_conditions_editable(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn omnibox_file_formats_follow_the_query_to_results_and_can_be_edited(cx: &mut TestAppContext) {
+    use iris_core::index_query::{FileFormat, TypeFilter, split_file_formats};
+
+    let (_ws, view, cx) = open_deep(cx, 1450.);
+    let click = |cx: &mut VisualTestContext, selector| {
+        let at = bounds(cx, selector).center();
+        cx.simulate_click(at, Modifiers::none());
+        settle(cx);
+    };
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("notes");
+    settle(cx);
+    let dropdown = bounds(cx, "address-file-formats");
+    assert!(dropdown.top() >= bounds(cx, "path-bar").bottom());
+    let image = bounds(cx, "format-option-1");
+    let content = bounds(cx, "format-option-content-1");
+    assert!((image.center().x - content.center().x).abs() <= px(1.));
+    click(cx, "format-option-1");
+    assert_eq!(bounds(cx, "format-option-1"), image);
+    click(cx, "format-more");
+    click(cx, "format-add");
+    cx.simulate_input("*.PY");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let input = view.update(cx, |v, _| v.path_input_for_test());
+    assert_eq!(
+        input.read_with(cx, |input, _| input.text().to_owned()),
+        "notes"
+    );
+    assert!(view.update(cx, |v, _| v.query.is_empty()));
+
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let address = bounds(cx, "path-bar");
+    let formats = bounds(cx, "result-file-formats");
+    assert!(formats.left() > address.left() && formats.right() < address.right());
+    assert!(formats.top() >= address.top() && formats.bottom() <= address.bottom());
+    assert!(cx.debug_bounds("format-option-4").is_none());
+    assert!(bounds(cx, "format-more").left() >= bounds(cx, "format-option-3").right());
+    let query = |cx: &mut VisualTestContext| view.update(cx, |v, _| split_file_formats(&v.query));
+    assert_eq!(
+        query(cx),
+        (
+            vec![
+                FileFormat::Category(TypeFilter::Image),
+                FileFormat::extension("py").unwrap()
+            ],
+            "notes".into()
+        ),
+    );
+
+    click(cx, "format-more");
+    click(cx, "format-edit-7");
+    cx.simulate_input(".rs");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    click(cx, "format-option-1");
+    assert_eq!(
+        query(cx),
+        (vec![FileFormat::extension("rs").unwrap()], "notes".into())
+    );
+}
+
 /// Split view: only the active pane has the accent edge, as a thin outline over the paper (never
 /// a shadow, which tints the translucent paper through).
 #[gpui::test]
@@ -1579,7 +1643,12 @@ fn address_submit_pill_and_quick_look_follow_the_draft_selection(cx: &mut TestAp
 }
 
 #[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "uses one scenario to verify preview transition and restore behavior"
+)]
 fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContext) {
+    use super::dialog_keys::release;
     use iris_core::takeover::Target;
     let fs = FakeFs::new();
     fs.insert_many(DEEP, 1);
@@ -1612,7 +1681,7 @@ fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContex
             is_dir: false,
         })
         .collect();
-    let (ws, cx) = setup_workspace_with(cx, fs, shell, DEEP);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), DEEP);
     cx.simulate_resize(size(px(1200.), px(950.)));
     screen::connect(cx);
     for (target, selector, first_key) in [
@@ -1625,6 +1694,14 @@ fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContex
             });
         });
         let deadline = Instant::now() + Duration::from_secs(5);
+        if target == Target::Home {
+            while cx.debug_bounds("home-files-recent-tab").is_none() {
+                settle(cx);
+                assert!(Instant::now() < deadline, "Recent tab never arrived");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            click_drawn(cx, "home-files-recent-tab");
+        }
         while !screen::Screen::read(cx)
             .nodes()
             .any(|node| node.element().contains(selector) && node.label().contains("first.txt"))
@@ -1653,7 +1730,72 @@ fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContex
         assert!(cx.debug_bounds("ql-neighbors").is_some());
         cx.simulate_keystrokes(if first_key == "end" { "up" } else { "down" });
         settle(cx);
-        assert_ne!(shown(cx), first, "{selector}");
+        let second = shown(cx);
+        assert_ne!(second, first, "{selector}");
+        if target == Target::Home {
+            cx.update(|_, cx| {
+                crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(|settings| settings.confirm_recycle = true, cx);
+                });
+            });
+            cx.simulate_keystrokes("delete");
+            release(cx, "delete");
+            settle(cx);
+            assert!(
+                screen::Screen::read(cx)
+                    .with_role("AlertDialog")
+                    .next()
+                    .is_some()
+            );
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert_eq!(shown(cx), second);
+            assert!(shell.ops().is_empty());
+        }
+        if target == Target::RecycleBin {
+            cx.simulate_keystrokes("delete");
+            release(cx, "delete");
+            settle(cx);
+            assert!(
+                screen::Screen::read(cx)
+                    .with_role("AlertDialog")
+                    .next()
+                    .is_some()
+            );
+            assert!(shell.purged.lock().is_empty());
+            assert_eq!(shown(cx), second);
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert_eq!(shown(cx), second);
+            assert!(
+                screen::Screen::read(cx)
+                    .with_role("AlertDialog")
+                    .next()
+                    .is_none()
+            );
+            cx.simulate_keystrokes("delete");
+            release(cx, "delete");
+            settle(cx);
+            let screen = screen::Screen::read(cx);
+            let focused = screen.focused().map(|node| node.element().to_owned());
+            assert!(
+                focused
+                    .as_ref()
+                    .is_some_and(|id| id.contains("recycle-ask-ok")),
+                "{focused:?}"
+            );
+            cx.simulate_keystrokes("enter");
+            release(cx, "enter");
+            wait_screen(cx, "exact previewed item was purged", |_| {
+                *shell.purged.lock() == [second.as_ref()]
+            });
+            wait_until_app(cx, &view, "preview moves after purging", |view, cx| {
+                view.preview
+                    .read(cx)
+                    .shown()
+                    .is_some_and(|shown| shown.entry.name == first)
+            });
+        }
         cx.simulate_keystrokes("escape");
         assert!(!view.update(cx, |view, _| view.quick_look.open));
     }
@@ -1840,10 +1982,9 @@ fn vertical_tab_top_follows_each_page_card_and_workspaces_does_not_scroll(cx: &m
     settle(cx);
     assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "home-paper").top());
     click_drawn(cx, "open-settings");
-    assert_eq!(
-        bounds(cx, "tab-0").top(),
-        bounds(cx, "settings-paper").top()
-    );
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "home-paper").top());
+    close_settings(cx);
 
     let workspace = bounds(cx, "open-workspaces");
     let viewport = bounds(cx, "fusion-tab-list");
@@ -2014,7 +2155,7 @@ fn caption_controls_fill_the_caption_edge_to_edge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn horizontal_sidebar_peek_covers_the_full_height_once(cx: &mut TestAppContext) {
+fn horizontal_sidebar_peek_fills_the_space_below_the_title_row(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1000.);
     let pinned = bounds(cx, "sidebar-column");
     cx.simulate_keystrokes("ctrl-b");
@@ -2034,10 +2175,43 @@ fn horizontal_sidebar_peek_covers_the_full_height_once(cx: &mut TestAppContext) 
     cx.executor().advance_clock(Duration::from_millis(150));
     settle(cx);
     let peek = bounds(cx, "sidebar-peek");
-    assert_eq!(peek.top(), pinned.top());
+    assert_eq!(peek.top(), bounds(cx, "title-row").bottom());
     assert_eq!(peek.bottom(), pinned.bottom());
     assert_eq!(peek.size.width, pinned.size.width);
     assert!(cx.debug_bounds("sidebar-rail").is_none());
+}
+
+#[gpui::test]
+fn opening_settings_from_the_sidebar_peek_closes_the_peek(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.material = crate::settings::Material::Acrylic, cx);
+        });
+    });
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-b");
+    cx.executor().advance_clock(Duration::from_millis(350));
+    settle(cx);
+    let rail = bounds(cx, "sidebar-rail");
+    cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(45));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(180));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-peek").is_some());
+
+    click_drawn(cx, "open-settings");
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert!(cx.debug_bounds("sidebar-peek").is_none());
+    assert!(cx.debug_bounds("sidebar-leaving").is_none());
+
+    cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(250));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-peek").is_none());
+    close_settings(cx);
+    assert!(cx.debug_bounds("settings-dialog").is_none());
 }
 
 #[gpui::test]
@@ -2093,6 +2267,19 @@ fn acrylic_sidebar_peek_preserves_the_pane_and_retracts_from_its_current_width(
         bounds(cx, "sidebar-peek").size.width,
         theme::sidebar_full_width()
     );
+    let sidebar_right = bounds(cx, "sidebar-peek").right();
+    cx.update(|window, _| {
+        let blur = window
+            .painted_backdrop_blurs()
+            .iter()
+            .find(|blur| blur.feather_right.0 > 0.)
+            .expect("the visible Acrylic sidebar paints a gradient");
+        assert!(blur.feather_right.0 < blur.bounds.size.width.0);
+        let overhang = blur.bounds.right().0 - f32::from(sidebar_right) * window.scale_factor();
+        assert!(overhang >= f32::from(theme::scaled_px(56.)) * window.scale_factor());
+        assert!((0.4..0.5).contains(&(overhang / blur.feather_right.0)));
+        assert!((0.55..0.7).contains(&blur.tint.a));
+    });
     let row = bounds(cx, "row-0");
     let in_feather = point(bounds(cx, "sidebar-peek").right() + px(4.), row.center().y);
     assert!(row.contains(&in_feather));
@@ -2197,9 +2384,11 @@ fn quick_look_drawer_scrolls_all_items_and_pauses_while_browsing(cx: &mut TestAp
     let position = bounds(cx, "ql-position");
     let drawer = bounds(cx, "ql-neighbors");
     let viewport = bounds(cx, "ql-neighbor-viewport");
-    assert_eq!(stage.bottom(), card.bottom());
-    assert_eq!(card.right() - position.right(), theme::s_8());
-    assert_eq!(card.bottom() - position.bottom(), theme::s_4());
+    assert_eq!(card.bottom() - stage.bottom(), theme::s_8() + px(1.));
+    assert_eq!(stage.right() - position.right(), theme::s_8());
+    assert_eq!(stage.bottom() - position.bottom(), theme::s_4());
+    assert_eq!(drawer.top(), stage.top());
+    assert_eq!(drawer.right(), stage.right());
     assert_eq!(drawer.bottom(), stage.bottom());
     assert_eq!(viewport.bottom(), position.top());
     assert!(cx.debug_bounds("ql-neighbor-99").is_none());
@@ -2859,11 +3048,15 @@ fn layout_editor_returns_to_settings_after_previewing_actual_folder(cx: &mut Tes
     let (ws, folder, cx) = open_deep(cx, 1100.);
     cx.dispatch_action(crate::workspace::OpenSettings);
     settle(cx);
-    let settings_tab = ws.update(cx, |ws, _| ws.active_view().entity_id());
-    assert_ne!(settings_tab, folder.entity_id());
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active_view().entity_id()),
+        folder.entity_id()
+    );
     for save in [false, true] {
         cx.dispatch_action(crate::workspace::edit_layout::EditLayout);
         settle(cx);
+        assert!(cx.debug_bounds("settings-dialog").is_none());
         assert_eq!(
             ws.update(cx, |ws, _| ws.active_view().entity_id()),
             folder.entity_id()
@@ -2882,8 +3075,9 @@ fn layout_editor_returns_to_settings_after_previewing_actual_folder(cx: &mut Tes
         settle(cx);
         assert_eq!(
             ws.update(cx, |ws, _| ws.active_view().entity_id()),
-            settings_tab
+            folder.entity_id()
         );
+        assert!(cx.debug_bounds("settings-dialog").is_some());
         assert_eq!(
             settings(cx).tab_layout,
             if save {

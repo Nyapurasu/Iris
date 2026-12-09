@@ -1,5 +1,5 @@
 //! The folders pinned to Quick Access in File Explorer, read for Iris's favorites
-//! (`quick_access.rs`, #45). Read only: Iris never changes them.
+//! (`quick_access.rs`, #45), and the files in File Explorer Home's Favorites section.
 
 use std::path::PathBuf;
 
@@ -7,6 +7,15 @@ use std::path::PathBuf;
 /// folder. `None` if it cannot be read; an item whose pin state is unknown is skipped. Needs a
 /// background thread.
 pub fn read_pins() -> Option<Vec<PathBuf>> {
+    read_home_pins(false)
+}
+
+/// The files pinned to Favorites in File Explorer Home.
+pub fn read_file_pins() -> Option<Vec<PathBuf>> {
+    read_home_pins(true)
+}
+
+fn read_home_pins(files: bool) -> Option<Vec<PathBuf>> {
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
@@ -28,11 +37,13 @@ pub fn read_pins() -> Option<Vec<PathBuf>> {
         log::debug!("no System.Home.IsPinned property: {e:?}");
         return None;
     }
-    // SAFETY: as above; the name is a NUL-terminated literal.
-    let home: IShellItem = unsafe {
-        SHCreateItemFromParsingName(w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"), None)
-    }
-    .ok()?;
+    let folder = if files {
+        w!("shell:::{3134ef9c-6b18-4996-ad04-ed5912e00eb5}")
+    } else {
+        w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}")
+    };
+    // SAFETY: the name is a NUL-terminated literal.
+    let home: IShellItem = unsafe { SHCreateItemFromParsingName(folder, None) }.ok()?;
     // SAFETY: as above.
     let items = unsafe { home.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }.ok()?;
     let mut found = Vec::new();
@@ -50,12 +61,13 @@ pub fn read_pins() -> Option<Vec<PathBuf>> {
             break;
         };
         checked += 1;
-        // Only file system folders (not Zip files, which also report as folders).
+        // Archives can report both FOLDER and STREAM, and belong with the files.
         // SAFETY: as above.
         let Ok(attrs) = (unsafe { item.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) }) else {
             continue;
         };
-        if attrs.0 & SFGAO_FOLDER.0 == 0 || attrs.0 & SFGAO_STREAM.0 != 0 {
+        let directory = attrs.0 & SFGAO_FOLDER.0 != 0 && attrs.0 & SFGAO_STREAM.0 == 0;
+        if files == directory {
             continue;
         }
         let Ok(details) = item.cast::<IShellItem2>() else {

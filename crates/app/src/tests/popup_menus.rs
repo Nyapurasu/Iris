@@ -964,6 +964,34 @@ fn in_a_folders_menu_t_opens_the_terminal(cx: &mut TestAppContext) {
     assert!(shell.clipboard().is_none(), "T did not cut");
 }
 
+#[gpui::test]
+fn show_in_file_explorer_aligns_its_access_key_with_shortcuts(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    right_click(&view, cx, Some(0));
+
+    assert_eq!(
+        t!("menu.reveal_in_explorer", locale = "zh-CN"),
+        "在资源管理器中显示"
+    );
+    let (popup, _) = level_popup(&view, cx, 0).unwrap();
+    let mut popup_cx = VisualTestContext::from_window(popup, &cx.cx);
+    let reveal_key = drawn_in(&mut popup_cx, "menu-key-hint-Some(RevealInExplorer)").unwrap();
+    let properties_key = drawn_in(&mut popup_cx, "menu-key-hint-Some(Properties)").unwrap();
+    assert_eq!(reveal_key.right(), properties_key.right());
+
+    cx.simulate_keystrokes("x");
+    wait_until(
+        cx,
+        &view,
+        "File Explorer receives the selected path",
+        |_| shell.revealed.lock().as_slice() == [(PathBuf::from(r"C:\m\a.txt"), true)],
+    );
+}
+
 /// The icon buttons of the menu, each with the text it draws and the key beside its icon.
 fn icon_row(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> Vec<(String, Option<char>)> {
     view.update(cx, |v, _| {

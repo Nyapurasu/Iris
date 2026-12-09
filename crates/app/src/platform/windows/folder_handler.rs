@@ -312,13 +312,19 @@ pub(crate) fn describe() -> Vec<String> {
 /// `arke --restore-explorer`: undoes the registration and turns the setting off so it is not
 /// registered again at the next start. Returns whether everything worked.
 pub(crate) fn restore_cli() -> bool {
-    let restored = match Handler::real() {
-        Some(handler) => handler.restore(),
-        None => false,
+    if !allowed_here(|name| std::env::var_os(name).is_some()) {
+        return false;
+    }
+    let Some(settings) = crate::paths::installed_settings_file() else {
+        return false;
     };
-    let setting = crate::settings::default_path()
-        .is_none_or(|path| crate::settings::turn_off_takeover(&path));
-    restored && setting
+    let Some(dir) = settings.parent() else {
+        return false;
+    };
+    let registry = super::registry::UserRegistry;
+    let backup = FileBackup(dir.join(folder_handler::BACKUP_FILE));
+    folder_handler::restore(&registry, &backup).is_ok()
+        && crate::settings::turn_off_takeover(&settings)
 }
 
 /// Why File Explorer could not be made the folder handler again.

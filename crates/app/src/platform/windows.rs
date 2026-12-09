@@ -66,13 +66,16 @@ pub(crate) use iris_platform::windows::{long_tempdir, set_file_times};
 
 use crate::shell::WindowRef;
 use crate::shell::{
-    ClipboardFiles, CloudPin, FileOp, KnownFolder, OpOutcome, Place, PlaceKind, Shell, ShellError,
+    ClipboardFiles, CloudPin, FileOp, KnownFolder, OpOutcome, Place, PlaceKind,
+    RecentFilesVisibility, Shell, ShellError,
 };
 
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_CDROM: u32 = 5;
+const EXPLORER_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+const SHOW_RECENT: &str = "ShowRecent";
 
 #[derive(Default)]
 pub(crate) struct WinShell;
@@ -745,7 +748,11 @@ impl WinShell {
             // NOASYNC: return only when done, since this thread exits right after.
             // LOG_USAGE: this open is the user's own, so the Shell may count it as usage.
             fMask: SEE_MASK_NOASYNC
-                | SEE_MASK_FLAG_LOG_USAGE
+                | if crate::home::recent_excluded(path) {
+                    0
+                } else {
+                    SEE_MASK_FLAG_LOG_USAGE
+                }
                 | if track { SEE_MASK_NOCLOSEPROCESS } else { 0 }
                 | if site.is_some() {
                     SEE_MASK_FLAG_HINST_IS_SITE
@@ -961,7 +968,10 @@ impl Shell for WinShell {
         // starts by itself (programs, scripts, shortcuts), and paths past `MAX_PATH` (which
         // `open` shortens), open one by one as before.
         let groups = crate::shell::open_groups(paths, |path| {
-            if crate::shell::runs_itself(path) || path.as_os_str().len() >= 240 {
+            if crate::shell::runs_itself(path)
+                || crate::home::recent_excluded(path)
+                || path.as_os_str().len() >= 240
+            {
                 return None;
             }
             handler_progid(path).map(|progid| progid.to_lowercase())
@@ -1599,24 +1609,58 @@ impl Shell for WinShell {
         Some([t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond])
     }
 
-    fn recent_files_enabled(&self) -> bool {
-        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-        const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
-        const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    fn recent_files_visibility(&self) -> RecentFilesVisibility {
+        use windows::Win32::System::Registry::HKEY_CURRENT_USER;
         debug_assert!(
             !iris_core::fs::is_ui_thread(),
-            "recent_files_enabled must not run on the UI thread"
+            "recent_files_visibility must not run on the UI thread"
         );
-        // File Explorer's own switch (Folder Options > Privacy), absent means on.
-        if read_reg_dword(HKEY_CURRENT_USER, EXPLORER, "ShowRecent") == Some(0) {
-            return false;
+        if recent_files_managed() {
+            RecentFilesVisibility::Managed
+        } else if read_reg_dword(HKEY_CURRENT_USER, EXPLORER_SETTINGS, SHOW_RECENT) == Some(0) {
+            RecentFilesVisibility::Hidden
+        } else {
+            RecentFilesVisibility::Shown
         }
-        // The group policy "Do not keep history of recently opened documents".
-        ![HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-            .into_iter()
-            .any(|hive| {
-                read_reg_dword(hive, POLICIES, "NoRecentDocsHistory").is_some_and(|v| v != 0)
-            })
+    }
+
+    fn set_recent_files_visible(&self, visible: bool) -> Result<(), ShellError> {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+        };
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        if recent_files_managed() {
+            return Err(ShellError::Unsupported);
+        }
+        let (key, name) = (wide(EXPLORER_SETTINGS), wide(SHOW_RECENT));
+        let value = u32::from(visible);
+        // SAFETY: the names are NUL-terminated and value points to a DWORD for the whole call.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                REG_DWORD.0,
+                Some((&raw const value).cast()),
+                size_of_val(&value) as u32,
+            )
+        }
+        .ok()?;
+        // SAFETY: the setting-change section string lives through this synchronous broadcast.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(key.as_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                100,
+                None,
+            );
+        }
+        Ok(())
     }
 
     fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
@@ -1652,12 +1696,34 @@ impl Shell for WinShell {
             };
             // A file opened by its long-path form is recorded that way: show its usual form.
             let target = iris_core::path::unverbatim(&target);
-            if is_dir || out.iter().any(|r| r.path == target) {
+            if is_dir
+                || crate::home::recent_excluded(&target)
+                || out.iter().any(|r| r.path == target)
+            {
                 continue;
             }
             out.push(crate::home::RecentFile { path: target, used });
         }
         out
+    }
+
+    fn file_favorites(&self) -> Option<Vec<PathBuf>> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        quick_access::read_file_pins()
+    }
+
+    fn set_file_favorite(&self, path: &Path, favorite: bool) -> Result<(), ShellError> {
+        use windows::Win32::System::Registry::HKEY_CLASSES_ROOT;
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        let registration = if favorite {
+            r"*\shell\pintohomefile\command"
+        } else {
+            r"PinnedRecentDocument\shell\unpinfromhomefile\command"
+        };
+        if read_reg_string(HKEY_CLASSES_ROOT, registration, "DelegateExecute").is_none() {
+            return Err(ShellError::Unsupported);
+        }
+        menu::set_file_favorite(path, favorite).map_err(Into::into)
     }
 
     fn is_ejectable(&self, root: &Path) -> bool {
@@ -2764,7 +2830,18 @@ mod tests {
 /// shortcuts, which are resolved to their target before opening, and not Iris's own temporary
 /// copies (remote downloads), whose entries would go dead once the cache is pruned.
 fn records_as_recent(path: &Path) -> bool {
-    !is_lnk(path) && !in_arke_temp(path, &std::env::temp_dir()) && !path.is_dir()
+    !crate::home::recent_excluded(path)
+        && !is_lnk(path)
+        && !in_arke_temp(path, &std::env::temp_dir())
+        && !path.is_dir()
+}
+
+fn recent_files_managed() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .any(|hive| read_reg_dword(hive, POLICIES, "NoRecentDocsHistory").is_some_and(|v| v != 0))
 }
 
 /// Whether `path` is under Iris's folders in `temp`: `Iris` (holds the remote cache, see

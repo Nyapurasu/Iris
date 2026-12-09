@@ -472,7 +472,7 @@ enum Action {
 
 /// Runs a registry verb from `class` alone: Windows reads that class's verb and runs it (its
 /// command line or its `DelegateExecute` object), no menu extension involved.
-fn run_verb(
+pub(super) fn run_verb(
     class: &str,
     verb: &str,
     file: &Path,

@@ -100,6 +100,13 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1600.)));
     screen::connect(cx);
     open_home(cx, false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while cx.debug_bounds("home-files-recent-tab").is_none() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "Recent tab never appeared");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    click_drawn(cx, "home-files-recent-tab");
     // The recent files as Home lists them, by name ("file0.txt, docs": name, folder).
     let rows = |cx: &mut VisualTestContext| -> Vec<String> {
         screen::Screen::read(cx)
@@ -114,7 +121,6 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
             .map(|n| n.label().split(", ").next().unwrap_or_default().to_owned())
             .collect()
     };
-    let deadline = Instant::now() + Duration::from_secs(20);
     let listed = loop {
         let listed = rows(cx);
         if !listed.is_empty() {

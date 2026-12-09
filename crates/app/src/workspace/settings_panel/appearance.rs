@@ -961,7 +961,7 @@ fn set_backdrop_opacity(value: u8, cx: &mut App) {
 /// Swatch name, shown as the hover tooltip.
 #[expect(
     clippy::too_many_lines,
-    reason = "lays out and handles input for a single color picker surface"
+    reason = "keeps the color control layout and interaction together"
 )]
 fn color_surface(
     color: PickerColor,

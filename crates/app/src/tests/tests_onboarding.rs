@@ -148,6 +148,68 @@ fn the_search_step_explains_the_address_bar_and_confirms_index_preparation(
 }
 
 #[gpui::test]
+fn the_industry_choice_previews_formats_and_applies_them_to_file_search(cx: &mut TestAppContext) {
+    use crate::search_formats::Industry;
+    use iris_core::index_query::{FileFormat, SoftwareFormat, split_file_formats};
+
+    let (workspace, cx) = start(cx);
+    first_run(cx);
+    advance_to(cx, SEARCH);
+    click(cx, "welcome-industry-3");
+    assert!(cx.debug_bounds("industry-format-3").is_some());
+    assert_eq!(settings(cx).search_industry, Industry::General);
+    click(cx, "welcome-next");
+    assert_eq!(settings(cx).search_industry, Industry::Development);
+    click(cx, "welcome-skip");
+
+    cx.dispatch_action(crate::explorer::FocusFilter);
+    cx.simulate_input("notes");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("format-option-4").is_none());
+    assert!(cx.debug_bounds("format-more").is_some());
+    click(cx, "format-option-0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let query = workspace.update(cx, |ws, cx| ws.active_view().read(cx).query.clone());
+    assert_eq!(
+        split_file_formats(&query),
+        (
+            vec![FileFormat::Software(SoftwareFormat::CodeEditor)],
+            "notes".into()
+        ),
+    );
+}
+
+#[gpui::test]
+fn the_guide_saves_custom_search_shortcuts_on_next(cx: &mut TestAppContext) {
+    use crate::search_formats::Industry;
+    use iris_core::index_query::{FileFormat, SoftwareFormat, split_file_formats};
+
+    let (_ws, cx) = start(cx);
+    first_run(cx);
+    advance_to(cx, SEARCH);
+    click(cx, "welcome-industry-1");
+    assert!(cx.debug_bounds("welcome-custom-formats").is_some());
+    click(cx, "format-menu-option-7");
+    click(cx, "format-add");
+    assert!(cx.debug_bounds("format-extension").is_some());
+    cx.simulate_input(".rs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(settings(cx).search_custom_formats.is_empty());
+    click(cx, "welcome-next");
+    let settings = settings(cx);
+    assert_eq!(settings.search_industry, Industry::Custom);
+    assert_eq!(
+        split_file_formats(&settings.search_custom_formats).0,
+        vec![
+            FileFormat::Software(SoftwareFormat::WordProcessor),
+            FileFormat::extension("rs").unwrap(),
+        ],
+    );
+}
+
+#[gpui::test]
 fn the_launcher_step_saves_the_choice_only_after_next(cx: &mut TestAppContext) {
     let (_ws, cx) = start(cx);
     first_run(cx);

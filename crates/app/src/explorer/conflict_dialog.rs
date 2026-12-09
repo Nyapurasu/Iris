@@ -660,7 +660,11 @@ impl Explorer {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.conflict_cancel(&ConflictCancel, window, cx);
                         })),
-                    Button::new("conflict-go", t!("conflict.go").into_owned())
+                    Button::new("conflict-go", if matches!(open.ask.scan.op, FileOp::Move { .. }) {
+                        t!("conflict.start_move").into_owned()
+                    } else {
+                        t!("conflict.start_copy").into_owned()
+                    })
                         .track_focus(&open.key(Press::Go, cx))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.conflict_go(&ConflictGo, window, cx);

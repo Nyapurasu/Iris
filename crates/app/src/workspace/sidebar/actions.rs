@@ -129,7 +129,16 @@ impl Workspace {
             SidebarAction::ShowSection(section, shown) => Self::show_section(section, !shown, cx),
             SidebarAction::ToggleFollow(on) => self.set_follow(!on, cx),
             SidebarAction::SetHomeFilePinned(path, pinned) => {
-                crate::home::set_file_pinned(&path, pinned, cx);
+                let favorites =
+                    crate::home::FileFavorites::global(Arc::clone(&self.services.shell), cx);
+                favorites.update(cx, |favorites, cx| favorites.set(vec![path], pinned, cx));
+            }
+            SidebarAction::SetRecentExcluded {
+                path,
+                folder,
+                excluded,
+            } => {
+                crate::home::set_recent_exclusions(vec![(path, folder)], excluded, cx);
             }
             SidebarAction::OpenFile(path) => {
                 crate::search_history::SearchHistory::record(&path, false, cx);

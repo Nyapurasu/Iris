@@ -71,6 +71,9 @@ impl PreviewPane {
             Some(id) if crate::motion::enabled() => Some(id.clone()),
             Some(_) | None => return None,
         };
+        if self.props.empty_after_delete {
+            return Some(Self::render_deleted_look(window, leaving, cx));
+        }
         self.follow_neighbor_selection(window, cx);
         self.text_selection.begin_frame();
         let preview = self.preview.as_ref()?;
@@ -116,16 +119,15 @@ impl PreviewPane {
             // a screen reader reads the card while it is open, and the item under the cursor
             // again once it closes (#795).
             .when(
-                leaving.is_none(),
+                leaving.is_none() && !self.props.look_dialog_open,
                 gpui::StatefulInteractiveElement::a11y_focus_override,
             )
             .w(size.width)
             .h(size.height)
+            .relative()
             .flex()
             .flex_col()
-            .rounded(theme::r_12())
-            .bg(theme::overlay())
-            .shadow(theme::elev_3())
+            .map(look_card_surface)
             .overflow_hidden()
             .ui_font()
             .text_size(theme::fs_14())
@@ -179,6 +181,65 @@ impl PreviewPane {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+
+    fn render_deleted_look(
+        window: &Window,
+        leaving: Option<gpui::ElementId>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        let size = look_card(viewport);
+        let card = div()
+            .id("quick-look-empty")
+            .debug_selector(|| "quick-look-empty".to_owned())
+            .a11y(
+                gpui::Role::Dialog,
+                t!("preview.nothing_selected").into_owned(),
+            )
+            .w(size.width)
+            .h(size.height)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(theme::s_12())
+            .map(look_card_surface)
+            .ui_font()
+            .text_color(theme::text())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(t!("preview.nothing_selected").into_owned())
+            .child(
+                crate::components::Button::new(
+                    "quick-look-close-empty",
+                    t!("props.close").into_owned(),
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::CloseLook))),
+            );
+        let backdrop = div()
+            .id("quick-look-veil")
+            .w(viewport.width)
+            .h(viewport.height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::scrim_strong());
+        let veil = if let Some(id) = leaving {
+            let veil = backdrop.child(crate::motion::inert(card));
+            gpui::AnimationExt::with_animation(veil, id, crate::motion::exit(), |el, t| {
+                crate::motion::slide_out(el, t, 0., 0.)
+            })
+            .into_any_element()
+        } else {
+            backdrop
+                .occlude()
+                .child(card)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::CloseLook)))
+                .into_any_element()
+        };
+        deferred(anchored().position(point(px(0.), px(0.))).child(veil))
+            .with_priority(2)
+            .into_any_element()
     }
 
     fn follow_neighbor_selection(&mut self, window: &Window, cx: &gpui::App) {
@@ -282,6 +343,7 @@ impl PreviewPane {
                 .ui_font()
                 .text_size(theme::fs_12());
             if interactive {
+                self.neighbor_highlight.target(selected.as_ref());
                 let list = uniform_list(
                     "ql-neighbor-list",
                     count,
@@ -296,10 +358,15 @@ impl PreviewPane {
                     .id("ql-neighbors")
                     .occlude()
                     .a11y_list(|| t!("preview.nearby_items").into_owned(), count)
-                    .child(viewport.child(list).child(crate::scrollbar::scrollbar(
-                        base,
-                        Rc::clone(&self.neighbor_drag),
-                    )))
+                    .child(
+                        viewport
+                            .child(self.neighbor_highlight.layer(base.clone()))
+                            .child(list)
+                            .child(crate::scrollbar::scrollbar(
+                                base,
+                                Rc::clone(&self.neighbor_drag),
+                            )),
+                    )
                     .into_any_element()
             } else {
                 // Paint the same viewport during exit, without installing any scroll, click,
@@ -435,16 +502,26 @@ impl PreviewPane {
                     .rounded(theme::r_4())
                     .relative()
                     .text_color(theme::text())
-                    .when(current, |d| {
-                        d.bg(theme::signal_wash()).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .h(theme::s_16())
-                                .w(px(2.))
-                                .rounded(theme::R_FULL)
-                                .bg(theme::signal()),
-                        )
+                    .when(current, |row| {
+                        let look = crate::motion::Look {
+                            fill: theme::active_tab_fill(),
+                            line: Some(theme::line()),
+                            radius: theme::r_4(),
+                        };
+                        row.when(!interactive || !self.neighbor_highlight.moving(), |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(look.radius)
+                                    .bg(look.fill)
+                                    .border_1()
+                                    .border_color(theme::line()),
+                            )
+                        })
+                        .when(interactive, |row| {
+                            row.child(self.neighbor_highlight.mark(look))
+                        })
                     })
                     .child(icon)
                     .child(
@@ -472,7 +549,7 @@ impl PreviewPane {
             })
             .collect()
     }
-    /// The stage fills the card below the title bar.
+    /// The content and its file drawer share the stage below the title bar.
     pub(super) fn quick_look_middle(
         &self,
         preview: &Preview,
@@ -489,18 +566,30 @@ impl PreviewPane {
         } else {
             px(0.)
         };
+        let background = if video {
+            theme::video_stage()
+        } else {
+            let fill = look_backdrop(preview);
+            if theme::acrylic() {
+                gpui::Rgba {
+                    a: fill.a * 0.42,
+                    ..fill
+                }
+            } else {
+                fill
+            }
+        };
         div()
             .debug_selector(|| "ql-stage".into())
             .flex_1()
             .min_h_0()
             .relative()
-            .border_t_1()
-            .border_color(if video { theme::clear() } else { theme::line() })
-            .bg(if video {
-                theme::video_stage()
-            } else {
-                look_backdrop(preview)
-            })
+            .mx(theme::s_8())
+            .mt(theme::s_4())
+            .mb(theme::s_8())
+            .rounded(theme::r_8())
+            .overflow_hidden()
+            .bg(background)
             .child(self.quick_look_body(preview, buttons_right, window, cx))
             .children(self.video_note(preview, cx))
             .children(self.doc_zoom_chip(preview, cx))
@@ -759,16 +848,14 @@ impl PreviewPane {
     /// Quick Look title bar: file icon, name over a details line (type, size, modified...), then
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
     /// shows whole on hover.
-    pub(super) fn quick_look_header(
-        &self,
-        preview: &Preview,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn quick_look_header(&self, preview: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
         // The title bar is a horizontal bar: its tooltips go below what they explain.
         use crate::workspace::TooltipBelowExt as _;
         let name = SharedString::from(iris_core::tree::leaf(&preview.entry.name).to_owned());
         let is_dir = preview.entry.is_dir_like();
         div()
+            .id("ql-title-bar")
+            .debug_selector(|| "ql-title-bar".into())
             .h(theme::h_bar())
             .flex_none()
             .flex()
@@ -1472,12 +1559,17 @@ pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     )
 }
 
-/// Quick Look's stage below the title bar and its hairline.
-pub(super) fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+fn look_card_surface<E: gpui::Styled>(element: E) -> E {
+    theme::frosted_surface(element, theme::scaled_px(16.), theme::elev_3(), true)
+}
+
+/// The stage and its children stay inside the shell's border and rounded corners.
+pub(super) fn look_stage_size(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     let card = look_card(viewport);
+    let border = px(2.);
     gpui::size(
-        card.width,
-        (card.height - theme::h_bar() - px(1.)).max(px(1.)),
+        (card.width - border - theme::s_8() * 2.).max(px(1.)),
+        (card.height - border - theme::h_bar() - theme::s_4() - theme::s_8()).max(px(1.)),
     )
 }
 

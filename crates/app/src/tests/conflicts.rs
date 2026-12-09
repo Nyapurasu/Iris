@@ -509,7 +509,7 @@ fn every_button_of_the_conflict_dialog_works_from_the_keyboard(cx: &mut TestAppC
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
     let button = |name: &str| ("Button".to_owned(), name.to_owned());
     let radio = |name: &str| ("RadioButton".to_owned(), name.to_owned());
-    let go = button(&t!("conflict.go"));
+    let go = button(&t!("conflict.start_copy"));
     let cancel = button(&t!("confirm.cancel"));
     assert_eq!(reads(cx), go, "the keyboard starts on Continue");
 

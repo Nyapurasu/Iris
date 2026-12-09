@@ -1389,6 +1389,7 @@ cbuffer BlurParams: register(b2) {
     float blur_scale;
     float4 blur_tint;
     float blur_feather_right;
+    float blur_feather_bottom;
 };
 
 Texture2D<float4> t_blur_blurred: register(t4);
@@ -1409,36 +1410,42 @@ BlurFragmentInput blur_downsample_vertex(uint vertex_id: SV_VertexID) {
 }
 
 float4 blur_downsample_fragment(BlurFragmentInput input): SV_Target {
-    float2 o = 0.5 * blur_src_texel;
-    float4 c = t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2(-o.x, -o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-             + t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2( o.x, -o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-             + t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2(-o.x,  o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-             + t_sprite.SampleLevel(s_sprite, clamp(input.uv + float2( o.x,  o.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0);
-    return c * 0.25;
+    // Each half-resolution pixel center lies between four source texels.
+    return t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0);
 }
 
 BlurFragmentInput blur_separable_vertex(uint vertex_id: SV_VertexID) {
     return blur_downsample_vertex(vertex_id);
 }
 
+float backdrop_strength(float2 position) {
+    float2 distance = blur_panel_bounds.origin + blur_panel_bounds.size - position;
+    float strength = 1.0;
+    if (blur_feather_right > 0.0) {
+        strength *= smoothstep(0.0, blur_feather_right, distance.x);
+    }
+    if (blur_feather_bottom > 0.0) {
+        strength *= smoothstep(0.0, blur_feather_bottom, distance.y);
+    }
+    return strength;
+}
+
 float4 blur_separable_fragment(BlurFragmentInput input): SV_Target {
-    static const float w0 = 0.155309;
-    static const float w1 = 0.259753;
-    static const float w2 = 0.127337;
-    static const float w3 = 0.035255;
-
-    float2 step = blur_step_dir * blur_src_texel * blur_scale;
-    float2 d1 = step * 1.4447;
-    float2 d2 = step * 3.3733;
-    float2 d3 = step * 5.3070;
-
-    float4 sum = t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0) * w0;
-    sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - d1, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-          + t_sprite.SampleLevel(s_sprite, clamp(input.uv + d1, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * w1;
-    sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - d2, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-          + t_sprite.SampleLevel(s_sprite, clamp(input.uv + d2, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * w2;
-    sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - d3, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-          + t_sprite.SampleLevel(s_sprite, clamp(input.uv + d3, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * w3;
+    // A 25-tap Gaussian, with neighboring taps paired through bilinear sampling.
+    static const float2 pairs[6] = {
+        float2(1.4850045, 0.1537497), float2(3.4650571, 0.1261313),
+        float2(5.4452208, 0.0883153), float2(7.4255575, 0.0527774),
+        float2(9.4061269, 0.0269186), float2(11.3869858, 0.0117176),
+    };
+    float strength = sqrt(backdrop_strength(input.position.xy));
+    float2 step = blur_step_dir * blur_src_texel * (blur_scale * strength);
+    float4 sum = t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0) * 0.0807799;
+    [unroll]
+    for (uint i = 0; i < 6; ++i) {
+        float2 offset = step * pairs[i].x;
+        sum += (t_sprite.SampleLevel(s_sprite, clamp(input.uv - offset, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
+              + t_sprite.SampleLevel(s_sprite, clamp(input.uv + offset, blur_uv_bounds.xy, blur_uv_bounds.zw), 0)) * pairs[i].y;
+    }
     return sum;
 }
 
@@ -1453,22 +1460,19 @@ BlurFragmentInput blur_composite_vertex(uint vertex_id: SV_VertexID) {
 }
 
 float4 blur_composite_fragment(BlurFragmentInput input): SV_Target {
-    float4 sharp = t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0);
-    float2 q = blur_step_dir;
-    float4 blurred = (
-        t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2(-q.x, -q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-      + t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2( q.x, -q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-      + t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2(-q.x,  q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-      + t_blur_blurred.SampleLevel(s_sprite, clamp(input.uv + float2( q.x,  q.y), blur_uv_bounds.xy, blur_uv_bounds.zw), 0)
-    ) * 0.25;
+    float2 uv = clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw);
+    float4 sharp = t_sprite.SampleLevel(s_sprite, uv, 0);
+    float4 blurred = t_blur_blurred.SampleLevel(s_sprite, uv, 0);
     float distance = quad_sdf(input.position.xy, blur_panel_bounds, blur_corner_radii);
-    float mask = saturate(0.5 - distance) * blur_opacity;
-    if (blur_feather_right > 0.0) {
-        float edge = blur_panel_bounds.origin.x + blur_panel_bounds.size.x;
-        mask *= smoothstep(0.0, blur_feather_right, edge - input.position.x);
-    }
+    float mask = saturate(0.5 - distance) * blur_opacity * backdrop_strength(input.position.xy);
     // The render target holds premultiplied colors. Composite the tint into the
     // blurred image before mixing it with the sharp backdrop at the edge.
     float4 frosted = lerp(blurred, float4(blur_tint.rgb, 1.0), blur_tint.a);
-    return lerp(sharp, frosted, mask);
+    float4 color = lerp(sharp, frosted, mask);
+    if (blur_feather_right > 0.0 || blur_feather_bottom > 0.0) {
+        // Fixed dither below one color step breaks up bands at the final 8-bit conversion.
+        float noise = frac(52.9829189 * frac(dot(floor(input.position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
+        color.rgb = clamp(color.rgb + noise * (saturate(4.0 * mask) / 255.0), 0.0, color.a);
+    }
+    return color;
 }

@@ -225,8 +225,8 @@ pub(in crate::workspace) fn group_with(
             }))
             .children(note.map(|n| {
                 div()
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_subtle())
+                    .text_size(theme::fs_13())
+                    .text_color(theme::text_muted())
                     .child(SharedString::from(n.into_owned()))
             }));
         search::light(heading, lit)
@@ -429,8 +429,8 @@ pub(in crate::workspace) fn row_desc(text: Cow<'static, str>) -> AnyElement {
         text.trim_end_matches(['.', '。', '．'])
     };
     div()
-        .text_size(theme::fs_12())
-        .text_color(theme::text_subtle())
+        .text_size(theme::fs_13())
+        .text_color(theme::text_muted())
         .child(SharedString::from(text.to_owned()))
         .into_any_element()
 }

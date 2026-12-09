@@ -9,7 +9,7 @@ use super::{
     Written, cancelled, display_name, safe_relative_path, write_new_file,
 };
 use sevenz_rust2::{Archive, ArchiveEntry, ArchiveReader, EntryDecision, Password};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
@@ -80,7 +80,7 @@ pub(super) fn list(
 
 /// Extracts a 7z with the shared rules (safe paths, never overwrite, links skipped).
 pub(super) fn extract(
-    file: File,
+    file: impl Read + Seek,
     dest: &Path,
     opts: &ExtractOptions<'_>,
 ) -> Result<ExtractSummary, ArchiveError> {

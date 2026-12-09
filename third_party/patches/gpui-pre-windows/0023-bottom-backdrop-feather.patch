@@ -1,0 +1,89 @@
+Add a bottom feather to the tinted Gaussian backdrop.
+
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index 6bdd63f..e9be353 100644
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -1107,6 +1107,7 @@ impl DirectXRenderer {
+                 ],
+                 scale: blur_scale,
+                 feather_right: blur.feather_right.0 / 2.0,
++                feather_bottom: blur.feather_bottom.0 / 2.0,
+                 ..Default::default()
+             };
+             for (src, dst, step_dir) in [
+@@ -1172,6 +1173,7 @@ impl DirectXRenderer {
+                     ],
+                     opacity: blur.opacity.clamp(0.0, 1.0),
+                     feather_right: blur.feather_right.0,
++                    feather_bottom: blur.feather_bottom.0,
+                     tint: [blur.tint.r, blur.tint.g, blur.tint.b, blur.tint.a],
+                     ..Default::default()
+                 },
+@@ -2006,7 +2008,8 @@ struct BlurParams {
+     scale: f32,
+     tint: [f32; 4],
+     feather_right: f32,
+-    _padding: [f32; 3],
++    feather_bottom: f32,
++    _padding: [f32; 2],
+ }
+ 
+ impl BlurTexture {
+diff --git a/src/shaders.hlsl b/src/shaders.hlsl
+index b942c9c..f78c7d5 100644
+--- a/src/shaders.hlsl
++++ b/src/shaders.hlsl
+@@ -1389,6 +1389,7 @@ cbuffer BlurParams: register(b2) {
+     float blur_scale;
+     float4 blur_tint;
+     float blur_feather_right;
++    float blur_feather_bottom;
+ };
+ 
+ Texture2D<float4> t_blur_blurred: register(t4);
+@@ -1417,10 +1418,16 @@ BlurFragmentInput blur_separable_vertex(uint vertex_id: SV_VertexID) {
+     return blur_downsample_vertex(vertex_id);
+ }
+ 
+-float backdrop_strength(float x) {
+-    float edge = blur_panel_bounds.origin.x + blur_panel_bounds.size.x;
+-    float feather = max(blur_feather_right, 0.001);
+-    return blur_feather_right > 0.0 ? smoothstep(0.0, feather, edge - x) : 1.0;
++float backdrop_strength(float2 position) {
++    float2 distance = blur_panel_bounds.origin + blur_panel_bounds.size - position;
++    float strength = 1.0;
++    if (blur_feather_right > 0.0) {
++        strength *= smoothstep(0.0, blur_feather_right, distance.x);
++    }
++    if (blur_feather_bottom > 0.0) {
++        strength *= smoothstep(0.0, blur_feather_bottom, distance.y);
++    }
++    return strength;
+ }
+ 
+ float4 blur_separable_fragment(BlurFragmentInput input): SV_Target {
+@@ -1430,7 +1437,7 @@ float4 blur_separable_fragment(BlurFragmentInput input): SV_Target {
+         float2(5.4452208, 0.0883153), float2(7.4255575, 0.0527774),
+         float2(9.4061269, 0.0269186), float2(11.3869858, 0.0117176),
+     };
+-    float strength = sqrt(backdrop_strength(input.position.x));
++    float strength = sqrt(backdrop_strength(input.position.xy));
+     float2 step = blur_step_dir * blur_src_texel * (blur_scale * strength);
+     float4 sum = t_sprite.SampleLevel(s_sprite, clamp(input.uv, blur_uv_bounds.xy, blur_uv_bounds.zw), 0) * 0.0807799;
+     [unroll]
+@@ -1457,12 +1464,12 @@ float4 blur_composite_fragment(BlurFragmentInput input): SV_Target {
+     float4 sharp = t_sprite.SampleLevel(s_sprite, uv, 0);
+     float4 blurred = t_blur_blurred.SampleLevel(s_sprite, uv, 0);
+     float distance = quad_sdf(input.position.xy, blur_panel_bounds, blur_corner_radii);
+-    float mask = saturate(0.5 - distance) * blur_opacity * backdrop_strength(input.position.x);
++    float mask = saturate(0.5 - distance) * blur_opacity * backdrop_strength(input.position.xy);
+     // The render target holds premultiplied colors. Composite the tint into the
+     // blurred image before mixing it with the sharp backdrop at the edge.
+     float4 frosted = lerp(blurred, float4(blur_tint.rgb, 1.0), blur_tint.a);
+     float4 color = lerp(sharp, frosted, mask);
+-    if (blur_feather_right > 0.0) {
++    if (blur_feather_right > 0.0 || blur_feather_bottom > 0.0) {
+         // Fixed dither below one color step breaks up bands at the final 8-bit conversion.
+         float noise = frac(52.9829189 * frac(dot(floor(input.position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
+         color.rgb = clamp(color.rgb + noise * (saturate(4.0 * mask) / 255.0), 0.0, color.a);

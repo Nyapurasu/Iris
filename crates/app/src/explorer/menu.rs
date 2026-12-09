@@ -186,6 +186,9 @@ pub(crate) enum MenuCommand {
     /// Pin or unpin (the current folder if nothing is selected). Goes to the tiles if one is free,
     /// else the list below.
     TogglePin,
+    SetFileFavorite(bool),
+    ConvertVideos,
+    SetRecentExcluded(bool),
     /// Open this folder in a new window.
     OpenInNewWindow,
     /// Windows Properties dialog, opened in the menu process so third-party property sheets stay
@@ -290,6 +293,10 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::ViewColumns => Icon::ViewColumns,
         C::RevealInExplorer => Icon::Explorer,
         C::TogglePin => Icon::Pin,
+        C::SetFileFavorite(true) => Icon::Star,
+        C::SetFileFavorite(false) => Icon::StarFilled,
+        C::ConvertVideos => Icon::PlayBadge,
+        C::SetRecentExcluded(_) => Icon::History,
         C::NewTextFile | C::NewFileIn => Icon::Plus,
         C::Properties | C::ArchiveTest => Icon::Info,
         C::OpenWith(_) | C::ChooseApp => Icon::OpenWith,
@@ -764,8 +771,7 @@ pub(crate) struct ContextMenu {
     pointer_moved: bool,
 }
 
-/// A pane's context menu through its life: made on a right press, shown on the release, and
-/// fading out once dismissed.
+/// A pane's context menu, prepared on right press and shown on release.
 #[derive(Default)]
 pub(crate) struct Menus {
     /// The menu shown.
@@ -773,8 +779,6 @@ pub(crate) struct Menus {
     /// The menu for a right press on an item, made on the press so the Windows menu is read
     /// while the button is still down; shown on release (#278).
     pub(crate) early: Option<EarlyMenu>,
-    /// A dismissed context menu fading out (drawn inert, see `motion::Leaving`).
-    pub(crate) closing: Option<crate::motion::Leaving<ContextMenu>>,
 }
 
 /// A menu made on a right press, before it shows on release: what comes back for it meanwhile
@@ -801,6 +805,12 @@ impl EarlyMenu {
 }
 
 impl ContextMenu {
+    fn dismiss_popups(&self, cx: &mut gpui::App) {
+        for popup in self.popups.iter().rev() {
+            popup.state.dismiss(cx);
+        }
+    }
+
     fn new(
         position: Point<Pixels>,
         mut entries: Vec<MenuEntry>,

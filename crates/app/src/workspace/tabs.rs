@@ -29,7 +29,6 @@ pub(super) struct ClosedTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClosedPage {
     Home,
-    Settings,
     Recycle,
 }
 
@@ -334,13 +333,14 @@ impl Workspace {
         }
     }
 
-    /// Focuses what the active tab shows: its page (Home, Settings, the Recycle Bin) when one
+    /// Focuses what the active tab shows: its page (Home, the Recycle Bin) when one
     /// covers the list, otherwise the list. A hidden list can't take keys, so with the list focused
     /// under a page, shortcuts such as Ctrl+W did nothing.
     pub(super) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_active(cx);
         let focus = self
-            .page_focus(cx)
+            .settings_focus()
+            .or_else(|| self.page_focus(cx))
             .unwrap_or_else(|| self.active_view().read(cx).focus_handle(cx));
         window.focus(&focus, cx);
     }
@@ -452,11 +452,10 @@ impl Workspace {
         if paths.is_empty() {
             return;
         }
-        let page = match self.tab_page(ix) {
-            Some(crate::settings::SessionPage::Settings) => Some(ClosedPage::Settings),
-            Some(crate::settings::SessionPage::Recycle) => Some(ClosedPage::Recycle),
-            None => self.tab_has_home(ix).then_some(ClosedPage::Home),
-        };
+        let page = self
+            .tab_page(ix)
+            .map(|_| ClosedPage::Recycle)
+            .or_else(|| self.tab_has_home(ix).then_some(ClosedPage::Home));
         if self.closed.len() >= CLOSED_TABS_MAX {
             self.closed.remove(0);
         }
@@ -481,10 +480,9 @@ impl Workspace {
         let Some(closed) = self.closed.pop() else {
             return;
         };
-        // Settings and the Recycle Bin exist once: when one is open in another tab, that tab
+        // The Recycle Bin exists once: when it is open in another tab, that tab
         // comes forward instead of a second copy.
         let existing = match closed.page {
-            Some(ClosedPage::Settings) => self.pages.settings.as_ref().map(|p| p.owner.clone()),
             Some(ClosedPage::Recycle) => self.pages.recycle.as_ref().map(|p| p.owner.clone()),
             _ => None,
         };
@@ -515,7 +513,6 @@ impl Workspace {
         self.active = at;
         match closed.page {
             Some(ClosedPage::Home) => self.open_home_fresh(false, false, window, cx),
-            Some(ClosedPage::Settings) => self.show_settings(window, cx),
             Some(ClosedPage::Recycle) => {
                 self.show_recycle(true, window, cx);
                 let view = self.active_view().clone();

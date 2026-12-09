@@ -8,7 +8,7 @@ use gpui::{
 use iris_core::filetype::FileKind;
 use rust_i18n::t;
 
-use super::{Sidebar, here_layer, here_look};
+use super::{Sidebar, active_tab_layer, active_tab_look};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::components::{IconButton, IconButtonSize};
@@ -376,12 +376,12 @@ impl Sidebar {
             .cursor_pointer()
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
-            // The active tab shares the paper surface with the list.
+            // Keep the fill consistent while the active highlight travels.
             .when(active, |d| {
                 // Drawn by the tab once its highlight has travelled here (#605).
                 let glide = &self.tabs_glide;
-                d.when(!glide.moving(), |d| d.child(here_layer()))
-                    .child(glide.mark(here_look()))
+                d.when(!glide.moving(), |d| d.child(active_tab_layer()))
+                    .child(glide.mark(active_tab_look()))
                     .when(!horizontal, |d| d.font_weight(theme::FW_STRONG))
                     .text_color(theme::text())
             })
@@ -441,11 +441,14 @@ impl Sidebar {
         let row = row
             .a11y(gpui::Role::Tab, drag_title.clone())
             .aria_selected(active)
-            // A tab's title is only the folder's name (cut off in a narrow tab): the full path is
-            // on hover, in the sidebar and on the strip alike.
+            // Keep the full path on the active tab and in the accessible description.
             .when_some(tab.tip.clone(), |d, tip| {
-                d.aria_description(tip.clone()).tooltip(crate::workspace::tooltip(tip))
-            });
+                d.aria_description(tip.clone())
+                    .when(active, |d| d.tooltip(crate::workspace::tooltip(tip)))
+            })
+            .on_hover(self.on_window(move |this, hovered: &bool, _, cx| {
+                this.hover_tab_preview(id, false, *hovered, cx);
+            }));
         let row = row.on_drag(
             DraggedTab {
                 ix,

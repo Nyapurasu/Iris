@@ -64,7 +64,7 @@ pub(crate) fn start_resident_service(
     services: Services,
     api_queue: flume::Sender<api::Action>,
 ) {
-    let (tx, rx) = flume::unbounded::<(Request, Instant, flume::Sender<bool>)>();
+    let (tx, rx) = flume::unbounded::<(Request, Instant, Option<flume::Sender<bool>>)>();
     instance::serve(listener, move |request| {
         // `iris.exe --api`: answered here, from the snapshot, without waiting for the UI thread.
         if let Request::Api(json) = &request {
@@ -75,8 +75,13 @@ pub(crate) fn start_resident_service(
             ));
         }
         let received = Instant::now();
+        if matches!(request, Request::Open(_) | Request::Search(_)) {
+            crate::resident::leave();
+            // A queued window belongs to this process even when the UI is slow to build it.
+            return instance::Reply::Status(tx.send((request, received, None)).is_ok());
+        }
         let (ack_tx, ack_rx) = flume::bounded(1);
-        if tx.send((request, received, ack_tx)).is_err() {
+        if tx.send((request, received, Some(ack_tx))).is_err() {
             return instance::Reply::Status(false);
         }
         // If the UI thread doesn't handle it in time, reply failure so the sender opens its own
@@ -105,7 +110,11 @@ pub(crate) fn start_resident_service(
                 // Answered on the pipe thread.
                 Request::Api(_) => false,
             });
-            let _ = ack.send(handled);
+            if let Some(ack) = ack {
+                let _ = ack.send(handled);
+            } else if !handled {
+                log::warn!("resident process could not open the requested window");
+            }
         }
     })
     .detach();

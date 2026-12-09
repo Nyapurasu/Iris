@@ -305,6 +305,8 @@ pub(crate) struct OpFollowUp {
     op: Option<Box<FileOp>>,
     /// This is an undo: once it is done, this (original verb, operation) can be redone.
     redo: Option<Box<(&'static str, FileOp)>>,
+    /// Original paths restored by undoing a recycle operation.
+    restored: Vec<PathBuf>,
     /// This is a redo of that operation (verb): says so, and keeps the rest of the redo stack.
     redone: Option<&'static str>,
     /// Handed to the external copy program instead of running here.
@@ -563,10 +565,11 @@ pub(crate) type JobOutcome = (
 );
 
 /// The names the top-level items of a settled copy or move land under in its destination: their
-/// own, a Keep both name, or for a folder that merged, the folder's. A copy beside itself is
-/// named by the system, so it isn't known.
-fn landed(settled: &SettledOp) -> Vec<Arc<str>> {
+/// own, a Keep both name, or for a folder that merged, the folder's. Duplicate names come from
+/// the engine's actual destination paths.
+fn landed(settled: &SettledOp, progress: &OpProgress, undo: Option<&Undo>) -> Vec<Arc<str>> {
     use iris_core::path::key as path_key;
+    use iris_platform::types::FileItemOutcome;
     let (FileOp::Copy { sources, dest } | FileOp::Move { sources, dest }) = &settled.op else {
         return Vec::new();
     };
@@ -577,11 +580,33 @@ fn landed(settled: &SettledOp) -> Vec<Arc<str>> {
         .filter(|item| path_key(&item.folder) == home)
         .map(|item| (path_key(&item.source), &item.landing))
         .collect();
+    let mut duplicates = std::collections::HashMap::new();
+    if settled.has_duplicates() {
+        if let Some(Undo::Remove(created)) = undo {
+            duplicates.extend(
+                settled_copies(settled, created)
+                    .into_iter()
+                    .filter_map(|(source, path)| Some((path_key(&source), path?))),
+            );
+        }
+        if let Some(results) = progress.item_results.get() {
+            for item in results.lock().iter() {
+                if let FileItemOutcome::Done(Some(path)) = &item.outcome
+                    && path.parent().is_some_and(|parent| path_key(parent) == home)
+                {
+                    duplicates.insert(path_key(&item.source), path.clone());
+                }
+            }
+        }
+    }
     sources
         .iter()
         .filter_map(|source| match tops.get(&path_key(source)) {
             Some(Landing::Renamed(name)) => Some(Arc::from(name.as_str())),
-            Some(Landing::Duplicate) => None,
+            Some(Landing::Duplicate) => duplicates
+                .get(&path_key(source))
+                .and_then(|path| path.file_name())
+                .map(|name| Arc::from(name.to_string_lossy().as_ref())),
             _ => source
                 .file_name()
                 .map(|n| Arc::from(n.to_string_lossy().as_ref())),
@@ -748,6 +773,9 @@ impl JobEnv {
                 .transfer_selected
                 .store(sources.len() as u64, Ordering::Relaxed);
         }
+        if settled.has_duplicates() {
+            progress.item_results.get_or_init(Default::default);
+        }
         let (result, undo) = transfer(&settled);
         let result = self.verified(&settled, remote, result, undo.as_ref(), progress);
         // Looked into only when items failed: nothing more to do otherwise.
@@ -755,7 +783,8 @@ impl JobEnv {
             Err(ShellError::Items { failed }) => lossy_rerun(&settled, failed).map(Box::new),
             _ => None,
         };
-        (result, undo, false, Some(landed(&settled)), lossy)
+        let names = landed(&settled, progress, undo.as_ref());
+        (result, undo, false, Some(names), lossy)
     }
 
     /// `result` of a settled copy, with the copies read back and compared with their sources
@@ -825,8 +854,11 @@ impl JobEnv {
             } else {
                 SettledOp::plain(op.clone())
             };
+            if settled.has_duplicates() {
+                progress.item_results.get_or_init(Default::default);
+            }
             let result = self.shell.file_op_elevated(&settled, self.owner, progress);
-            (result, Some(landed(&settled)))
+            (result, Some(landed(&settled, progress, None)))
         }))
         .unwrap_or_else(|_| (Err(job_crashed()), None))
     }
@@ -1695,7 +1727,9 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.delete(true, window, cx);
+        if !self.delete_quick_look(window, cx) {
+            self.delete(true, window, cx);
+        }
     }
 
     pub(super) fn delete_permanently(
@@ -1998,6 +2032,10 @@ impl Explorer {
     /// one isn't selected afterwards, which would take the selection from it. Returns whether the
     /// name was taken (sent, or left as it was); `false` when the box stays open or waits for
     /// the extension question.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps rename preflight and execution together"
+    )]
     fn commit_rename_inner(
         &mut self,
         moving_on: bool,
@@ -2015,7 +2053,22 @@ impl Explorer {
                 window.focus(list, cx);
             }
         };
-        let typed = renaming.input.read(cx).text().to_owned();
+        let mut typed = renaming.input.read(cx).text().to_owned();
+        if !self.display.show_extensions
+            && !renaming.fresh
+            && renaming.batch.len() <= 1
+            && let Some((stem, ext)) = typed.rsplit_once('.')
+            && Path::new(iris_core::tree::leaf(&renaming.name))
+                .extension()
+                .is_some_and(|old| old.eq_ignore_ascii_case(ext))
+            && self.view().is_some_and(|v| {
+                v.iter()
+                    .any(|entry| entry.name == renaming.name && !entry.is_dir_like())
+            })
+        {
+            let end = stem.len();
+            typed.replace_range(stem.trim_end_matches(' ').len()..end, "");
+        }
         let new_name = typed.trim().to_owned();
         if renaming.batch.len() <= 1
             && let Some(shown) = self.view().and_then(|v| {
@@ -2518,9 +2571,17 @@ impl Explorer {
             Undo::PutBack(items) => items.iter().map(|i| Arc::from(i.name.as_str())).collect(),
             Undo::Remove(_) => Vec::new(),
         };
+        let restored = match &entry.undo {
+            Undo::PutBack(items) if entry.verb == "op.recycle" => items
+                .iter()
+                .map(|item| item.parent.join(&item.name))
+                .collect(),
+            _ => Vec::new(),
+        };
         let follow = OpFollowUp {
             dest: entry.undo.target_dir().map(Path::to_path_buf),
             select,
+            restored,
             redo: entry.redo.clone().map(|op| Box::new((entry.verb, op))),
             ..OpFollowUp::default()
         };
@@ -2905,6 +2966,9 @@ impl Explorer {
                 return;
             }
         }
+        if let FileOp::Delete { paths, .. } = &op {
+            self.look_delete_started(paths);
+        }
         let env = self.job_env(false, cx);
         let tx = self.events_tx.clone();
         self.running.start();
@@ -3048,9 +3112,24 @@ impl Explorer {
             cx,
         );
         let here = follow.dest.is_none() || follow.dest.as_deref() == self.current_path();
+        let missing_restored =
+            if matches!(result, Ok(OpOutcome::Done)) && !follow.restored.is_empty() {
+                self.look_paths_restored(&follow.restored);
+                self.model.as_ref().is_some_and(|model| {
+                    follow.restored.iter().any(|path| {
+                        path.parent() == Some(model.path.as_path())
+                            && path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| model.index_of(name).is_none())
+                    })
+                })
+            } else {
+                false
+            };
         // Servers and WSL folders send no change notifications (#804): relist to show what the
-        // operation changed.
-        if self.current_path().is_some_and(sends_no_changes) {
+        // operation changed. An undo may also finish before a restored name reaches this list.
+        if missing_restored || self.current_path().is_some_and(sends_no_changes) {
             self.reload(cx);
         }
         if let Some(other) = follow
@@ -3072,7 +3151,11 @@ impl Explorer {
             }
         }
         if let Some(op) = follow.op.as_deref() {
-            self.forget_search_hits(&removed_paths(op, &result), cx);
+            let removed = removed_paths(op, &result);
+            if let FileOp::Delete { paths, .. } = op {
+                self.look_delete_finished(paths, &removed, cx);
+            }
+            self.forget_search_hits(&removed, cx);
         }
         let recycled = matches!(
             follow.op.as_deref(),
@@ -3219,6 +3302,30 @@ fn undo_subject(undo: &Undo) -> Option<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_arke_duplicate_selection_uses_the_path_reported_by_windows() {
+        use iris_platform::types::{FileItemOutcome, FileItemResult};
+        let source = PathBuf::from(r"C:\docs\plan.txt");
+        let dest = PathBuf::from(r"C:\docs");
+        let settled = SettledOp::unchecked(FileOp::Copy {
+            sources: vec![source.clone()],
+            dest: dest.clone(),
+        });
+        let progress = OpProgress::default();
+        progress
+            .item_results
+            .get_or_init(Default::default)
+            .lock()
+            .push(FileItemResult {
+                source,
+                outcome: FileItemOutcome::Done(Some(dest.join("plan - 副本.txt"))),
+            });
+        assert_eq!(
+            landed(&settled, &progress, None),
+            [Arc::<str>::from("plan - 副本.txt")]
+        );
+    }
 
     #[test]
     fn the_recycle_bin_is_asked_about_once_per_drive() {

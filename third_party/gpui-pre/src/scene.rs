@@ -907,6 +907,7 @@ pub struct BackdropBlur {
     pub corner_radii: Corners<ScaledPixels>,
     pub opacity: f32,
     pub feather_right: ScaledPixels,
+    pub feather_bottom: ScaledPixels,
     pub tint: Rgba,
 }
 

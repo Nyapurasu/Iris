@@ -116,7 +116,7 @@ pub(crate) struct Editor;
 #[expect(
     clippy::unnecessary_wraps,
     clippy::unused_self,
-    reason = "the test editor has the same interface as the component handle"
+    reason = "matches the production editor interface"
 )]
 impl Editor {
     fn acquire() -> Result<Self, ArchiveError> {

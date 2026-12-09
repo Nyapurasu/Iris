@@ -10,6 +10,25 @@ use crate::folder_views::FolderViewStore;
 use crate::media::MediaKey;
 use crate::settings::SettingsStore;
 
+#[gpui::test]
+fn regression_arke_shift_horizontal_extends_icon_selection(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\icons",
+        vec![file("a.txt", 1), file("b.txt", 1), file("c.txt", 1)],
+    );
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\icons");
+    wait_until(cx, &view, "load icons", loaded(r"C:\icons"));
+    view.update(cx, |v, cx| v.pick_view_mode(ViewMode::Icons, cx));
+    cx.simulate_keystrokes("home shift-right");
+    assert!(view.update(cx, |v, _| {
+        v.selection.contains("a.txt") && v.selection.contains("b.txt") && v.selection.len() == 2
+    }));
+    cx.simulate_keystrokes("shift-left");
+    assert!(view.update(cx, |v, _| v.selection.contains("a.txt")
+        && v.selection.len() == 1));
+}
+
 fn sep(parts: &[&str]) -> String {
     parts.join(&iris_core::tree::SEP.to_string())
 }

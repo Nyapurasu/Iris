@@ -72,6 +72,7 @@ pub(crate) mod scope;
 mod search;
 mod search_draft;
 mod search_dropdown;
+mod search_format_row;
 mod search_parts;
 pub(crate) use preview::popup_preview_column;
 pub(crate) mod search_select;
@@ -130,7 +131,7 @@ pub(crate) use path_bar::{address_field, breadcrumb_chip};
 pub(crate) use view::buttons::{
     caption_buttons, caption_buttons_with_inset, ghost_button, icon_ink,
 };
-pub(crate) use view::cells::{colored_folder_icon, kind_icon};
+pub(crate) use view::cells::{colored_folder_icon, kind_icon, shown_name};
 #[cfg(test)]
 pub(crate) use view::cells::{date_cell, location_box};
 pub(crate) use view::toasts::comparison_toast;
@@ -186,6 +187,8 @@ actions!(
         CopyAsPath,
         MoveLeft,
         MoveRight,
+        ExtendLeft,
+        ExtendRight,
         ViewDetails,
         /// Large icons (Ctrl+Shift+2).
         ViewIcons,
@@ -247,6 +250,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Details view with the folder tree on: expand/collapse.
         KeyBinding::new("left", MoveLeft, list),
         KeyBinding::new("right", MoveRight, list),
+        KeyBinding::new("shift-left", ExtendLeft, list),
+        KeyBinding::new("shift-right", ExtendRight, list),
         // Dual pane: Alt+C copies and Alt+M moves to the other side (as in OneCommander). Tab and
         // Shift+Tab reach the other pane as the next and previous stop (`workspace.rs`), so
         // there is no separate key to switch (`FocusOtherPane` stays as a command).
@@ -378,6 +383,7 @@ pub(crate) enum AppEvent {
     Notice(Result<String, String>),
     /// Open this folder in Iris (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
+    FolderShortcutResolved(Gen, PathBuf, Option<PathBuf>),
     OpenArchive(PathBuf),
     /// Go to the item's folder and select it ("Open file location" on a shortcut).
     RevealPath(PathBuf),
@@ -526,6 +532,7 @@ pub(crate) enum ExplorerEvent {
     },
     OpenArchive(PathBuf),
     OpenArchiveAt(PathBuf, String),
+    ConvertVideos(Vec<PathBuf>),
     OpenRecycledItem(String),
     /// A pinned tab was asked to go to another folder: it stays, and `path` opens in a new tab
     /// with `select` selected there.

@@ -1,4 +1,4 @@
-//! Home, Settings and Recycle Bin are pages owned by a single tab, so they can sit beside folder tabs
+//! Home and Recycle Bin are pages owned by a single tab, so they can sit beside folder tabs
 //! as in Files. A page survives tab switches and closes only when its tab navigates away or is closed.
 
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ impl Owner {
 }
 
 /// The pages open in the window's tabs, each with the tab that owns it: every tab may have its
-/// own Home, and Settings, the Recycle Bin and What's new are open in one tab at most. Each page's
+/// own Home, and the Recycle Bin and What's new are open in one tab at most. Each page's
 /// module opens, draws and closes its own page; which page a tab shows, and the tab a page tab
 /// was opened from, are this module's.
 #[derive(Default)]
@@ -43,8 +43,6 @@ pub(super) struct Pages {
     pub(super) plugin_tabs: Vec<super::plugin_views::PluginTab>,
     #[cfg(feature = "plugins")]
     pub(super) plugin_sidebar: Vec<std::rc::Rc<crate::plugins::views::Panel>>,
-    /// Open Settings page (holds focus).
-    pub(super) settings: Option<super::settings_panel::SettingsPage>,
     /// Open Recycle Bin page.
     pub(super) recycle: Option<super::recycle_page::RecyclePage>,
     /// Open Home pages, one per tab at most.
@@ -58,7 +56,6 @@ pub(super) struct Pages {
 /// Which page a list view shows.
 #[derive(Clone, Copy)]
 pub(super) enum PageKind {
-    Settings,
     Recycle,
     Home,
     WhatsNew,
@@ -67,7 +64,6 @@ pub(super) enum PageKind {
 impl PageKind {
     fn title(self) -> String {
         let title = match self {
-            Self::Settings => rust_i18n::t!("settings.title"),
             Self::Recycle => rust_i18n::t!("recycle.title"),
             Self::Home => rust_i18n::t!("home.title"),
             Self::WhatsNew => rust_i18n::t!("whats_new.title"),
@@ -77,7 +73,6 @@ impl PageKind {
 
     const fn icon(self) -> Icon {
         match self {
-            Self::Settings => Icon::Settings,
             Self::Recycle => Icon::Trash,
             Self::Home => Icon::KfHome,
             Self::WhatsNew => Icon::Bolt,
@@ -89,9 +84,6 @@ impl Pages {
     /// The page the list view `view` shows, if one is open there.
     fn kind_of(&self, view: EntityId) -> Option<PageKind> {
         let owns = |owner: &Owner| owner.view == view;
-        if self.settings.as_ref().is_some_and(|p| owns(&p.owner)) {
-            return Some(PageKind::Settings);
-        }
         if self.recycle.as_ref().is_some_and(|p| owns(&p.owner)) {
             return Some(PageKind::Recycle);
         }
@@ -114,9 +106,6 @@ impl Pages {
         self.archives.retain(|archive| archive.owner.view != view);
         #[cfg(feature = "plugins")]
         self.plugin_tabs.retain(|tab| tab.owner.view != view);
-        if self.settings.as_ref().is_some_and(|p| p.owner.view == view) {
-            self.settings = None;
-        }
         if self.recycle.as_ref().is_some_and(|p| p.owner.view == view) {
             self.recycle = None;
         }
@@ -135,7 +124,6 @@ impl Pages {
     fn keep_over(&mut self, view: EntityId, path: &std::path::Path) -> bool {
         let homes = self.homes.iter_mut().map(|p| &mut p.owner);
         let owners = [
-            self.settings.as_mut().map(|p| &mut p.owner),
             self.recycle.as_mut().map(|p| &mut p.owner),
             self.whats_new.as_mut().map(|p| &mut p.owner),
         ];
@@ -311,8 +299,6 @@ impl Workspace {
         }
         if self.home_open() {
             self.take_home_here().map(|p| p.owner)
-        } else if self.settings_open() {
-            self.pages.settings.take().map(|p| p.owner)
         } else if self.recycle_open() {
             self.pages.recycle.take().map(|p| p.owner)
         } else if self.whats_new_open() {
@@ -331,7 +317,7 @@ impl Workspace {
         if self.plugin_tab(self.active_view().entity_id()).is_some() {
             return true;
         }
-        self.home_open() || self.settings_open() || self.recycle_open() || self.whats_new_open()
+        self.home_open() || self.recycle_open() || self.whats_new_open()
     }
 
     /// Whether the page is visible, i.e. the active tab owns it.
@@ -370,9 +356,6 @@ impl Workspace {
         #[cfg(feature = "plugins")]
         if let Some(tab) = self.plugin_tab(self.active_view().entity_id()) {
             return Some(tab.focus.clone());
-        }
-        if self.settings_open() {
-            return self.pages.settings.as_ref().map(|p| p.focus.clone());
         }
         if self.recycle_open() {
             return self.recycle_focus(cx);
@@ -448,14 +431,12 @@ impl Workspace {
         if activate {
             match kind {
                 PageKind::Home => self.open_home_fresh(true, true, window, cx),
-                PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
                 PageKind::Recycle => self.open_recycle(true, window, cx),
                 PageKind::WhatsNew => {}
             }
             return;
         }
         let existing = match kind {
-            PageKind::Settings => self.pages.settings.as_ref().map(|p| &p.owner),
             PageKind::Recycle => self.pages.recycle.as_ref().map(|p| &p.owner),
             PageKind::Home | PageKind::WhatsNew => None,
         };
@@ -468,7 +449,6 @@ impl Workspace {
         };
         match kind {
             PageKind::Home => self.open_home_fresh(true, true, window, cx),
-            PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
             PageKind::Recycle => self.open_recycle(true, window, cx),
             PageKind::WhatsNew => return,
         }

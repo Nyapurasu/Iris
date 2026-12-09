@@ -64,6 +64,11 @@ pub(super) enum SidebarAction {
     OpenInNewTab(PathBuf),
     TogglePin(PathBuf),
     SetHomeFilePinned(PathBuf, bool),
+    SetRecentExcluded {
+        path: PathBuf,
+        folder: bool,
+        excluded: bool,
+    },
     /// Move a tile down to the pinned list.
     MoveToList(PathBuf),
     /// Move a pinned list entry up to the tiles.
@@ -946,7 +951,12 @@ impl Sidebar {
     }
 
     /// The expanded sidebar in its own column, drawer, or peek overlay.
-    pub(super) fn full_sidebar_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn full_sidebar_body(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        header: bool,
+    ) -> Div {
         let horizontal = !self.props.vertical;
         let body = div()
             .flex_1()
@@ -954,7 +964,7 @@ impl Sidebar {
             .w_full()
             .flex()
             .flex_col()
-            .child(self.render_sidebar_header())
+            .when(header, |d| d.child(self.render_sidebar_header()))
             .when(horizontal, |d| {
                 d.children(self.render_home_button(cx))
                     .child(self.render_places_and_tabs(true, &[], cx))
@@ -986,7 +996,7 @@ impl Render for Sidebar {
             let rail_mix = self.props.dock_rail_mix;
             let slide = theme::s_8();
             let expanded = self
-                .full_sidebar_body(window, cx)
+                .full_sidebar_body(window, cx, true)
                 .w(width)
                 .h_full()
                 .relative()
@@ -1019,7 +1029,13 @@ impl Render for Sidebar {
                 .into_any_element()
         } else if collapsed {
             match (self.peek.is_open(), self.render_peek(window, cx)) {
-                (true, Some(peek)) => peek,
+                (true, Some(peek)) if self.props.vertical => peek,
+                (true, Some(peek)) => div()
+                    .size_full()
+                    .relative()
+                    .child(self.render_sidebar_header())
+                    .child(peek)
+                    .into_any_element(),
                 (_, peek) => div()
                     .id("sidebar-rail-and-peek")
                     .size_full()
@@ -1029,7 +1045,7 @@ impl Render for Sidebar {
                     .into_any_element(),
             }
         } else {
-            self.full_sidebar_body(window, cx).into_any_element()
+            self.full_sidebar_body(window, cx, true).into_any_element()
         };
         let mut column = div()
             .size_full()
@@ -1090,18 +1106,15 @@ impl Workspace {
     }
 }
 
-/// Highlight for the current location (favorite tile, tab): a paper surface (the selection's
-/// wash when the frame is the paper already, #576). Background and border are drawn on this
-/// layer, text above it. The tab or folder changes at once; the highlight travels to it
-/// (`motion::Glide`, see [`here_look`]) and this layer is drawn once it is there.
-fn here_layer() -> AnyElement {
+/// The active tab's highlight at rest. The moving highlight uses the same look.
+fn active_tab_layer() -> AnyElement {
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
         .rounded(theme::r_8())
-        .bg(theme::here_fill())
+        .bg(theme::active_tab_fill())
         // The outline goes inside: a shadow outside is cut off where a tile or a row touches the
         // edge of the scrolling sidebar (#220).
         .border_1()
@@ -1109,10 +1122,10 @@ fn here_layer() -> AnyElement {
         .into_any_element()
 }
 
-/// How [`here_layer`] looks, for its highlight travelling between tiles and tabs.
-fn here_look() -> crate::motion::Look {
+/// How [`active_tab_layer`] looks while the highlight travels between tabs.
+fn active_tab_look() -> crate::motion::Look {
     crate::motion::Look {
-        fill: theme::here_fill(),
+        fill: theme::active_tab_fill(),
         line: Some(theme::line()),
         radius: theme::r_8(),
     }

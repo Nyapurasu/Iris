@@ -239,6 +239,20 @@ impl DirService {
 
     /// Starts listing `path`. Returns the new generation immediately and does no I/O itself.
     pub fn navigate(&self, path: PathBuf, opts: ListOptions) -> Gen {
+        self.navigate_with_shortcuts(path, opts, true)
+    }
+
+    /// Lists the real folder when its Windows shortcut redirects in a cycle.
+    pub fn navigate_unresolved(&self, path: PathBuf, opts: ListOptions) -> Gen {
+        self.navigate_with_shortcuts(path, opts, false)
+    }
+
+    fn navigate_with_shortcuts(
+        &self,
+        path: PathBuf,
+        opts: ListOptions,
+        follow_shortcuts: bool,
+    ) -> Gen {
         let generation = self.current.fetch_add(1, Ordering::AcqRel) + 1;
         self.stop_threads();
         let job = Job {
@@ -263,7 +277,7 @@ impl DirService {
                 let failed = job.clone();
                 let shown = path.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.list_dir(path, opts, requested_at);
+                    job.list_dir(path, opts, requested_at, follow_shortcuts);
                 }));
                 if result.is_err() {
                     failed.send(IoEvent::ListFailed {
@@ -514,7 +528,13 @@ impl Job {
         clippy::too_many_lines,
         reason = "one pass: list, watch, snapshot, sort, answer"
     )]
-    fn list_dir(self, path: PathBuf, opts: ListOptions, requested_at: Instant) {
+    fn list_dir(
+        self,
+        path: PathBuf,
+        opts: ListOptions,
+        requested_at: Instant,
+        follow_shortcuts: bool,
+    ) {
         let generation = self.generation;
         let unc = self.probe.as_ref().and_then(|p| p.unc(&path));
         let network = unc.is_some();
@@ -594,7 +614,7 @@ impl Job {
             }
         }
         // A folder shortcut (#744) is opened at its target, not listed.
-        if !shares && self.answered_as_folder_shortcut(markers, &path) {
+        if follow_shortcuts && !shares && self.answered_as_folder_shortcut(markers, &path) {
             return;
         }
         let enumerate = start.elapsed();

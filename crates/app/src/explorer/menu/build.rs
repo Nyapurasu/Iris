@@ -365,6 +365,10 @@ impl Explorer {
         self.context_menu_for(position, extended, self.menu_targets(), false, cx)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps menu grouping and deduplication together"
+    )]
     fn context_menu_for(
         &mut self,
         position: Point<Pixels>,
@@ -424,6 +428,59 @@ impl Explorer {
         );
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
+        }
+        if !targets.is_empty() {
+            let mut history_items = Vec::new();
+            if targets
+                .iter()
+                .all(|(path, folder)| !folder && crate::video_conversion::is_video(path))
+                && crate::extensions::video_tools::enabled()
+            {
+                history_items.push(item(
+                    t!("video_convert.title").into_owned(),
+                    None,
+                    MenuCommand::ConvertVideos,
+                ));
+            }
+            if targets.iter().all(|(_, folder)| !folder) {
+                let favorite = !targets
+                    .iter()
+                    .all(|(path, _)| crate::home::is_file_favorite(path, cx));
+                let title = if favorite {
+                    t!("home.add_file_favorite")
+                } else {
+                    t!("home.remove_file_favorite")
+                };
+                history_items.push(item(
+                    lab("file_favorite", title),
+                    None,
+                    MenuCommand::SetFileFavorite(favorite),
+                ));
+            }
+            if crate::home::RecentFiles::existing(cx).is_some_and(|recent| {
+                recent.read(cx).visibility == Some(crate::shell::RecentFilesVisibility::Shown)
+            }) {
+                let excluded = !targets
+                    .iter()
+                    .all(|(path, folder)| crate::home::is_recent_exclusion(path, *folder, cx));
+                let title = match (excluded, targets.as_slice()) {
+                    (true, [(_, true)]) => t!("home.exclude_recent_folder"),
+                    (false, [(_, true)]) => t!("home.include_recent_folder"),
+                    (true, _) => t!("home.exclude_recent_file"),
+                    (false, _) => t!("home.include_recent_file"),
+                };
+                history_items.push(item(
+                    lab("recent_exclusion", title),
+                    None,
+                    MenuCommand::SetRecentExcluded(excluded),
+                ));
+            }
+            if !history_items.is_empty() {
+                let at = entries.iter().position(|entry| {
+                    matches!(entry, MenuEntry::Item(item) if item.command == MenuCommand::Properties)
+                }).unwrap_or(entries.len());
+                entries.splice(at..at, history_items);
+            }
         }
         // The order dragged to in Settings › Context menu (#263); the built-in one as built.
         if let Some(ranks) = order {
@@ -525,7 +582,9 @@ impl Explorer {
         }
         menu.at = crate::popup::to_screen(window, menu.position);
         menu.watch = crate::popup::close_with_window(window, cx, Self::close_menu);
-        self.context_menu.open = Some(menu);
+        if let Some(previous) = self.context_menu.open.replace(menu) {
+            previous.dismiss_popups(cx);
+        }
         cx.notify();
     }
 
@@ -1289,6 +1348,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::Properties => Some("properties"),
             C::SetBackground => Some("set_background"),
             C::ImportSettings => Some("import_settings"),
+            C::ConvertVideos => Some("convert_videos"),
             C::ViewDetails
             | C::ViewIcons
             | C::ViewColumns

@@ -183,7 +183,7 @@ pub(crate) fn pick_excluded_app(cx: &mut App) {
     let bounds = platform::initial_bounds(
         monitor,
         theme::scaled_px(view::width(s.launcher_results.preview) * zoom),
-        theme::scaled_px(52. * zoom),
+        theme::scaled_px(view::search_height(false) * zoom),
         s.launcher_results.position,
         cx,
     );
@@ -291,7 +291,7 @@ pub(crate) fn install(
                 let bounds = platform::initial_bounds(
                     monitor,
                     theme::scaled_px(view::width(prefs.preview) * zoom),
-                    theme::scaled_px(52. * zoom),
+                    theme::scaled_px(view::search_height(prefs.files) * zoom),
                     prefs.position,
                     cx,
                 );
@@ -340,6 +340,8 @@ enum Mode {
 }
 struct Launcher {
     input: Entity<TextInput>,
+    formats: Vec<iris_core::index_query::FileFormat>,
+    format_bar: crate::search_formats::Bar,
     catalog: Entity<Catalog>,
     shell: Arc<dyn Shell>,
     candidates: Vec<Row>,
@@ -429,6 +431,9 @@ impl Launcher {
                         this.pointer = platform::cursor_on_screen(w, w.mouse_position());
                         this.query(cx);
                     }
+                    InputEvent::Cancel | InputEvent::Confirm if this.format_bar.is_open() => {
+                        this.change_formats(crate::search_formats::Action::Close, w, cx);
+                    }
                     InputEvent::Cancel if this.menu.is_some() => this.dismiss_menu(cx),
                     InputEvent::Cancel if this.confirm.is_none() => this.close(w),
                     InputEvent::Cancel => {}
@@ -495,6 +500,8 @@ impl Launcher {
             history,
             navigated: false,
             input,
+            formats: Vec::new(),
+            format_bar: crate::search_formats::Bar::default(),
             catalog,
             shell,
             candidates: vec![],
@@ -654,7 +661,7 @@ impl Launcher {
         let committed = self.input.read(cx).committed_text();
         let text = committed.trim();
         self.instant.clear();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.formats_active() {
             let lower = text.to_lowercase();
             let mut matched = vec![false; self.candidates.len()];
             for result in iris_core::filter::rank_paths(&self.names, text) {
@@ -701,7 +708,7 @@ impl Launcher {
             .map(|r| r.target.clone());
         self.rows.clear();
         let query = self.input.read(cx).committed_text().trim().to_lowercase();
-        if query.is_empty() {
+        if query.is_empty() && !self.formats_active() {
             self.selected = 0;
             return;
         }
@@ -785,7 +792,11 @@ impl Launcher {
             .is_some_and(|i| i.read(cx).total_count().is_some());
         self.immediate(cx);
         let query = self.input.read(cx).committed_text().trim().to_owned();
-        if query.is_empty() || !self.indexed || !self.prefs.files || self.mode == Mode::Exclude {
+        if (query.is_empty() && !self.formats_active())
+            || !self.indexed
+            || !self.prefs.files
+            || self.mode == Mode::Exclude
+        {
             return;
         }
         self.load_files(query, cx);
@@ -802,14 +813,15 @@ impl Launcher {
         let limit = self.page;
         let filters = Arc::clone(&self.filters);
         let registered = Arc::clone(&self.catalog.read(cx).paths);
-        let apps = self.prefs.apps;
+        let apps = self.prefs.apps && !self.formats_active();
+        let lower = query.to_lowercase();
+        let query = iris_core::index_query::with_file_formats(&query, &self.formats);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::default());
         self.job = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(35))
                 .await;
             let _cancel = crate::global_search::CancelOnDrop(Arc::clone(&cancelled));
-            let lower = query.to_lowercase();
             let task = cx.update(|cx| {
                 idx.and_then(|i| {
                     i.read(cx)
@@ -867,6 +879,37 @@ impl Launcher {
             let query = self.input.read(cx).committed_text().trim().to_owned();
             self.load_files(query, cx);
         }
+    }
+
+    fn show_formats(&self) -> bool {
+        self.mode == Mode::Search && self.prefs.files
+    }
+
+    fn formats_active(&self) -> bool {
+        self.show_formats() && !self.formats.is_empty()
+    }
+
+    fn change_formats(
+        &mut self,
+        action: crate::search_formats::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = self.format_bar.change(
+            &crate::search_formats::recommended(cx),
+            &mut self.formats,
+            action,
+            window,
+            cx,
+            Self::change_formats,
+        );
+        if change.restore_focus {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        }
+        if change.filters {
+            self.query(cx);
+        }
+        cx.notify();
     }
     fn record_pointer(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window) -> bool {
         let Some(at) = platform::cursor_on_screen(window, position) else {

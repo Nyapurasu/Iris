@@ -42,6 +42,17 @@ pub(super) struct Peek {
 }
 
 impl Peek {
+    fn reset(&mut self) {
+        self.bump();
+        self.open = false;
+        self.opening = None;
+        self.retreat = None;
+        self.width_drawn.set(None);
+        self.closing = false;
+        self.ghost = None;
+        self.ghost_task = None;
+    }
+
     fn open_at(&mut self, now: std::time::Instant) {
         if !self.open {
             self.open = true;
@@ -97,11 +108,11 @@ const BUTTON: f32 = 36.;
 /// How long the pointer must rest, still, on the column before the full sidebar opens over the
 /// content. Moving restarts it and a click cancels it: someone heading for a drive or a tab gets
 /// there and clicks without the sidebar opening under the pointer.
-const PEEK_OPEN: Duration = Duration::from_millis(45);
+const PEEK_OPEN: Duration = crate::motion::PEEK_OPEN_DELAY;
 /// How long the pointer can be outside the open sidebar before it closes (a slip past its edge
 /// doesn't close it).
-pub(super) const DOCK_DURATION: Duration = Duration::from_millis(165);
-const PEEK_CLOSE: Duration = Duration::from_millis(65);
+pub(super) const DOCK_DURATION: Duration = crate::motion::PEEK_ENTER_DURATION;
+const PEEK_CLOSE: Duration = crate::motion::PEEK_CLOSE_DELAY;
 
 fn eased_sidebar_progress(elapsed: Duration) -> f32 {
     crate::motion::ease_out_soft(crate::motion::progress(elapsed, DOCK_DURATION))
@@ -156,6 +167,15 @@ fn rail_button(
     label: &str,
     selected: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    rail_button_body(id, icon, label, selected).tooltip(crate::workspace::tooltip(label.to_owned()))
+}
+
+fn rail_button_body(
+    id: impl Into<ElementId>,
+    icon: AnyElement,
+    label: &str,
+    selected: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector({
@@ -179,7 +199,6 @@ fn rail_button(
             None,
         ))
         .child(icon)
-        .tooltip(crate::workspace::tooltip(label.to_owned()))
 }
 
 fn icon(icon: Icon, selected: bool) -> AnyElement {
@@ -248,14 +267,7 @@ impl Workspace {
             },
             |width| width - sidebar.peek_width(cx),
         );
-        self.sidebar.update(cx, |s, _| {
-            s.peek.bump();
-            s.peek.ghost = None;
-            s.peek.ghost_task = None;
-            s.peek.open = false;
-            s.peek.opening = None;
-            s.peek.retreat = None;
-        });
+        self.sidebar.update(cx, |s, _| s.peek.reset());
         let collapsing = !Self::sidebar_collapsed(cx);
         let rail_from = self.sidebar_width_motion.map_or_else(
             || if collapsing || peek.is_some() { 0. } else { 1. },
@@ -322,6 +334,11 @@ impl Workspace {
             })
     }
 
+    pub(super) fn dismiss_sidebar_peek(&mut self, cx: &mut Context<Self>) {
+        self.narrow_sidebar_open = false;
+        self.sidebar.update(cx, |sidebar, _| sidebar.peek.reset());
+    }
+
     /// The pointer entered, moved over or left the column: open the full sidebar over the content
     /// once it has rested there, still, for a moment (when that is on). Moving again, clicking or
     /// leaving before then cancels it.
@@ -331,6 +348,7 @@ impl Workspace {
         let more = &sidebar.more_favorites;
         // Moving onto the manual toggle must not replace it with the moving peek button.
         if !hovered
+            || self.settings_overlay_visible()
             || window.mouse_position().y
                 < if self.tabs_horizontal(cx) {
                     theme::h_tab_bar()
@@ -347,7 +365,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PEEK_OPEN).await;
             let _ = this.update(cx, |this, cx| {
-                if this.sidebar.read(cx).peek.is_current(ticket) && Self::sidebar_collapsed(cx) {
+                if this.sidebar.read(cx).peek.is_current(ticket)
+                    && Self::sidebar_collapsed(cx)
+                    && !this.settings_overlay_visible()
+                {
                     this.sidebar
                         .update(cx, |s, cx| s.peek.open_at(cx.background_executor().now()));
                     cx.notify();
@@ -660,7 +681,7 @@ impl Sidebar {
                                         .items_center()
                                         .justify_center()
                                         .rounded(theme::R_FULL)
-                                        .when(tab.active, |d| d.bg(theme::signal_wash()))
+                                        .when(tab.active, |d| d.bg(theme::active_tab_fill()))
                                         .child(icon(tab.icon, tab.active)),
                                 )
                                 .into_any_element(),
@@ -731,18 +752,24 @@ impl Sidebar {
                 } else {
                     symbol
                 };
-                let row = rail_button(("rail-tab", id), glyph, &label, active)
+                let row = rail_button_body(("rail-tab", id), glyph, &label, active)
                     .debug_selector(move || format!("rail-tab-{ix}"))
+                    .child(super::tabmove::rail_recorder(&tabs.layout, id))
+                    .on_hover(self.on_window(move |this, hovered: &bool, _, cx| {
+                        this.hover_tab_preview(id, true, *hovered, cx);
+                    }))
                     .when(active, |d| {
-                        d.bg(theme::signal_wash()).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .h(theme::s_16())
-                                .w(px(2.))
-                                .rounded(theme::R_FULL)
-                                .bg(theme::signal()),
-                        )
+                        d.tooltip(crate::workspace::tooltip(label))
+                            .bg(theme::active_tab_fill())
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .h(theme::s_16())
+                                    .w(px(2.))
+                                    .rounded(theme::R_FULL)
+                                    .bg(theme::signal()),
+                            )
                     })
                     .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
                         this.activate(ix, window, cx);
@@ -815,27 +842,9 @@ impl Sidebar {
         // stays identical when hovering to peek-expand.
         .h(theme::h_row_side())
         .children(update_dot(cx))
-        .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
-            if this.ctrl_clicked_page(super::pages::PageKind::Settings, e.modifiers(), window, cx) {
-                return;
-            }
-            if settings_open {
-                this.close_settings(&super::settings_panel::CloseSettings, window, cx);
-            } else {
-                this.open_settings(&super::settings_panel::OpenSettings, window, cx);
-            }
+        .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+            this.open_settings(&super::settings_panel::OpenSettings, window, cx);
         }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            self.on_window(|this, e: &MouseDownEvent, window, cx| {
-                this.open_page_in_background(
-                    super::pages::PageKind::Settings,
-                    e.modifiers.control,
-                    window,
-                    cx,
-                );
-            }),
-        )
         .into_any_element()
     }
 
@@ -1110,11 +1119,21 @@ impl Sidebar {
             return None;
         }
         let frame = || div().absolute().top_0().left_0().h_full();
+        let peek_frame = || {
+            frame().when(!self.props.vertical, |d| {
+                d.top(theme::h_tab_bar()).bottom_0().h_auto()
+            })
+        };
         let full = self.peek_width(cx);
         if theme::acrylic() {
             let width = self.props.peek_width?;
-            let feather = theme::scaled_px(20.);
-            let opacity = (f32::from(width - theme::rail_w()) / f32::from(feather)).clamp(0., 1.);
+            // Keep some blur at the panel's edge and fade the rest into the list.
+            let overhang = theme::scaled_px(60.);
+            let material_width = width + overhang;
+            let feather = theme::scaled_px(138.);
+            let reveal_distance = theme::scaled_px(20.);
+            let opacity =
+                (f32::from(width - theme::rail_w()) / f32::from(reveal_distance)).clamp(0., 1.);
             let tint = theme::sidebar_acrylic_tint();
             let radius = theme::acrylic_blur();
             let material = gpui::canvas(
@@ -1127,10 +1146,10 @@ impl Sidebar {
             .top_0()
             .left_0()
             .h_full()
-            .w(width + feather);
-            // The feather extends past the interactive panel. The canvas has no hitbox.
+            .w(material_width);
+            // The fade reaches just past the interactive panel. The canvas has no hitbox.
             let panel = frame().w(width).overflow_hidden().child(
-                self.full_sidebar_body(window, cx)
+                self.full_sidebar_body(window, cx, self.props.vertical)
                     .w(full)
                     .h_full()
                     .when(!self.peek.is_open(), |body| body.opacity(opacity)),
@@ -1162,7 +1181,7 @@ impl Sidebar {
                     .into_any_element()
             };
             return Some(
-                deferred(frame().w(width).child(material).child(panel))
+                deferred(peek_frame().w(width).child(material).child(panel))
                     .with_priority(1)
                     .into_any_element(),
             );
@@ -1173,7 +1192,7 @@ impl Sidebar {
             let body = self.peek_body(window, cx).absolute().top_0().left_0();
             return Some(
                 deferred(
-                    frame()
+                    peek_frame()
                         .id("sidebar-peek")
                         .debug_selector(|| "sidebar-peek".to_owned())
                         .w(width)
@@ -1194,7 +1213,7 @@ impl Sidebar {
         let body = self.peek_body(window, cx);
         Some(
             deferred(
-                frame()
+                peek_frame()
                     .debug_selector(|| "sidebar-leaving".to_owned())
                     .child(gpui::AnimationExt::with_animation(
                         body,
@@ -1257,7 +1276,7 @@ impl Sidebar {
             .flex_col()
             .bg(theme::frame())
             .shadow(theme::elev_float())
-            .child(self.full_sidebar_body(window, cx))
+            .child(self.full_sidebar_body(window, cx, self.props.vertical))
     }
 }
 

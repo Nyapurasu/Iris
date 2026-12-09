@@ -39,14 +39,14 @@
 //! lands. This file is the pane's side: which item to show, Quick Look opening and closing, the
 //! pane's edge, and a multiple selection's summary.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Entity, Focusable, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage,
+    SharedString, Window, div, prelude::*, px,
 };
 use iris_core::Entry;
 use iris_core::archive::ArchiveListing;
@@ -365,10 +365,22 @@ pub(crate) struct QuickLook {
     /// file list's selection and cursor.
     pub(crate) index: Option<usize>,
     page: Option<LookPage>,
+    /// Hold the displayed item while a deletion or folder refresh shifts the rows.
+    pinned: Option<(PathBuf, Entry)>,
+    deletion: Option<LookDeletion>,
+    /// Deleted paths that may still be in a list while it catches up.
+    removed: Vec<PathBuf>,
+    empty_after_delete: bool,
     /// Quick Look is open.
     pub(crate) open: bool,
     /// Quick Look was just dismissed and is fading out (see `motion::Leaving`).
     pub(crate) closing: Option<crate::motion::Leaving<()>>,
+}
+
+struct LookDeletion {
+    path: PathBuf,
+    replacement: Option<(usize, PathBuf, Entry)>,
+    running: bool,
 }
 
 /// Smooth open/close transition for the side preview pane (single-pane and split-tab shared).
@@ -645,6 +657,12 @@ impl Explorer {
     /// the cursor item asks for it explicitly.
     fn preview_target(&self) -> Option<(PathBuf, Entry)> {
         if self.quick_look.open {
+            if self.quick_look.empty_after_delete {
+                return None;
+            }
+            if let Some(target) = &self.quick_look.pinned {
+                return Some(target.clone());
+            }
             return self
                 .quick_look
                 .target
@@ -720,20 +738,33 @@ impl Explorer {
         } else {
             (self.current_cursor(), self.list_len())
         };
-        let page = self.quick_look.page.as_ref().and_then(|page| {
-            page.position(cx)
-                .map(|(position, bounds)| (page, position, bounds))
+        let page = self.quick_look.page.as_ref().and_then(|page| match page {
+            LookPage::Home(_) => page.position(cx),
+            LookPage::Recycle(view) => Some((0, 0..view.read(cx).preview_len())),
         });
-        let (active, len) = page.as_ref().map_or((active, len), |(_, ix, bounds)| {
+        let (active, len) = page.as_ref().map_or((active, len), |(ix, bounds)| {
             let active = self
                 .quick_look
                 .index
                 .filter(|&i| i < bounds.len())
                 .unwrap_or_else(|| *ix - bounds.start);
-            (Some(active), bounds.len())
+            ((!bounds.is_empty()).then_some(active), bounds.len())
         });
+        let page_offset = page.map_or(0, |(_, bounds)| bounds.start);
+        let active = if let Some((path, _)) = &self.quick_look.pinned {
+            let current = |ix| {
+                self.look_neighbor(ix, page_offset, cx)
+                    .is_some_and(|(candidate, _)| candidate == *path)
+            };
+            active
+                .filter(|&ix| current(ix))
+                .or_else(|| (0..len).find(|&ix| current(ix)))
+        } else {
+            active
+        };
         PreviewProps {
             look_open: self.quick_look.open,
+            look_dialog_open: self.quick_look.open && self.look_dialog_open(cx),
             look_leaving: self
                 .quick_look
                 .closing
@@ -746,7 +777,15 @@ impl Explorer {
             show_hidden: self.display.show_hidden,
             sort: self.sort,
             position: (active, len),
-            page_offset: page.map_or(0, |(_, _, bounds)| bounds.start),
+            page_offset,
+            empty_after_delete: self.quick_look.empty_after_delete,
+            video_suspended: self.quick_look.deletion.as_ref().is_some_and(|deletion| {
+                self.quick_look
+                    .pinned
+                    .as_ref()
+                    .is_some_and(|(path, _)| *path == deletion.path)
+                    && self.look_delete_busy(cx)
+            }),
             recycled: matches!(self.quick_look.page, Some(LookPage::Recycle(_))),
             lookup_metadata: matches!(self.quick_look.page, Some(LookPage::Home(_))),
         }
@@ -759,19 +798,95 @@ impl Explorer {
         page_offset: usize,
         cx: &gpui::App,
     ) -> Option<(PathBuf, Entry)> {
-        if let Some(page) = &self.quick_look.page {
-            return page.target(page_offset + index, cx);
-        }
-        if self.quick_look.target.is_some() {
+        let target = if let Some(page) = &self.quick_look.page {
+            page.target(page_offset + index, cx)
+        } else if self.quick_look.target.is_some() {
             let hit = self.draft_hit(index)?;
-            return Some((hit.path.clone(), hit.entry.clone()));
+            Some((hit.path.clone(), hit.entry.clone()))
+        } else {
+            self.item_target_at(index)
+        };
+        target.filter(|(path, _)| !self.quick_look.removed.contains(path))
+    }
+
+    fn folder_look(&self) -> bool {
+        self.quick_look.open
+            && self.quick_look.target.is_none()
+            && self.quick_look.page.is_none()
+            && !self.search.mode
+            && self.archive_location.is_none()
+    }
+
+    pub(super) fn look_folder_upserts(&mut self, entries: &[Entry]) {
+        if let Some(model) = &self.model {
+            self.quick_look.removed.retain(|path| {
+                path.parent() != Some(model.path.as_path())
+                    || !entries
+                        .iter()
+                        .any(|entry| path.file_name() == Some(std::ffi::OsStr::new(&*entry.name)))
+            });
         }
-        self.item_target_at(index)
+    }
+
+    pub(super) fn look_paths_restored(&mut self, paths: &[PathBuf]) {
+        self.quick_look.removed.retain(|path| !paths.contains(path));
+    }
+
+    /// Keep a folder preview on the same name across list changes and use the current entry to
+    /// pick up edits to the file. If the item is gone, its old position gives us a neighbor.
+    fn refresh_folder_look(&mut self, cx: &gpui::App) {
+        if !self.folder_look() {
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        let Some(entries) = self.view() else { return };
+        let removed = &mut self.quick_look.removed;
+        removed.retain(|path| {
+            path.strip_prefix(&model.path).is_ok_and(|relative| {
+                entries
+                    .iter()
+                    .any(|entry| Path::new(&*entry.name) == relative)
+            })
+        });
+        if self.look_delete_busy(cx) {
+            return;
+        }
+        let Some(index) = self.quick_look.index.or_else(|| self.current_cursor()) else {
+            return;
+        };
+        let available =
+            |entry: &Entry| {
+                !self.quick_look.removed.iter().any(|path| {
+                    path.strip_prefix(&model.path).ok() == Some(Path::new(&*entry.name))
+                })
+            };
+        let current = self.quick_look.pinned.as_ref().and_then(|(_, pinned)| {
+            let same_item = |entry: &Entry| entry.name == pinned.name && available(entry);
+            if entries.get(index).is_some_and(same_item) {
+                Some(index)
+            } else {
+                entries.iter().position(same_item)
+            }
+        });
+        let next = current.or_else(|| {
+            (index..entries.len())
+                .chain((0..index.min(entries.len())).rev())
+                .find(|&ix| available(&entries[ix]))
+        });
+        self.quick_look.empty_after_delete = next.is_none();
+        self.quick_look.pinned = next.map(|ix| {
+            self.quick_look.index = Some(ix);
+            let entry = &entries[ix];
+            (model.path.join(&*entry.name), entry.clone())
+        });
     }
 
     /// Hands the preview this pane's state; it redraws only if that changed.
     pub(super) fn push_preview_props(&mut self, cx: &mut Context<Self>) {
         let props = self.preview_props(cx);
+        if self.quick_look.pinned.is_some() && props.position.0.is_some() {
+            self.quick_look.index = props.position.0;
+        }
         self.preview.update(cx, |p, cx| p.set_props(props, cx));
     }
 
@@ -804,7 +919,7 @@ impl Explorer {
     }
 
     pub(crate) fn page_look_action(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if !self.quick_look.open || self.quick_look.page.is_none() {
+        if !self.quick_look.open || self.quick_look.page.is_none() || self.look_dialog_open(cx) {
             return false;
         }
         match key {
@@ -814,6 +929,119 @@ impl Explorer {
             _ => return false,
         }
         true
+    }
+
+    pub(crate) fn delete_quick_look(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.quick_look.open {
+            return false;
+        }
+        if self.look_delete_busy(cx) {
+            return true;
+        }
+        let Some((path, entry)) = self.preview_target() else {
+            return true;
+        };
+        // A pending navigation can move the target before it reaches the preview.
+        if self
+            .preview
+            .read(cx)
+            .preview
+            .as_ref()
+            .is_none_or(|item| item.path != path)
+        {
+            return true;
+        }
+        let props = self.preview_props(cx);
+        let replacement = props.position.0.and_then(|index| {
+            ((index + 1)..props.position.1)
+                .chain((0..index).rev())
+                .find_map(|ix| {
+                    self.look_neighbor(ix, props.page_offset, cx)
+                        .filter(|(candidate, _)| *candidate != path)
+                        .map(|(candidate, entry)| (ix, candidate, entry))
+                })
+        });
+        let page = self.quick_look.page.clone();
+        self.quick_look.pinned = Some((path.clone(), entry));
+        self.quick_look.deletion = Some(LookDeletion {
+            path: path.clone(),
+            replacement,
+            running: false,
+        });
+        self.preview.update(cx, |pane, _| pane.stop_video(window));
+        if let Some(LookPage::Recycle(page)) = page {
+            page.update(cx, |page, cx| page.ask_purge_preview(&path, window, cx));
+        } else {
+            self.delete_dropped(vec![path], true, window, cx);
+        }
+        self.push_preview_props(cx);
+        self.sync_video(window, cx);
+        true
+    }
+
+    fn look_dialog_open(&self, cx: &gpui::App) -> bool {
+        self.confirm_dialog.dialog.is_open()
+            || matches!(&self.quick_look.page, Some(LookPage::Recycle(page)) if page.read(cx).purge_confirmation_open())
+    }
+
+    fn look_delete_busy(&self, cx: &gpui::App) -> bool {
+        self.look_dialog_open(cx)
+            || self
+                .quick_look
+                .deletion
+                .as_ref()
+                .is_some_and(|deletion| deletion.running)
+            || matches!(&self.quick_look.page, Some(LookPage::Recycle(page)) if page.read(cx).preview_purge_pending(cx))
+    }
+
+    pub(super) fn look_delete_started(&mut self, paths: &[PathBuf]) {
+        if let Some(deletion) = &mut self.quick_look.deletion
+            && paths.contains(&deletion.path)
+        {
+            deletion.running = true;
+        }
+    }
+
+    pub(crate) fn look_delete_finished(
+        &mut self,
+        paths: &[PathBuf],
+        removed: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .quick_look
+            .deletion
+            .as_ref()
+            .is_some_and(|deletion| paths.contains(&deletion.path))
+        {
+            return;
+        }
+        let Some(deletion) = self.quick_look.deletion.take() else {
+            return;
+        };
+        if self.quick_look.open && removed.contains(&deletion.path) {
+            self.quick_look.removed.push(deletion.path.clone());
+            if self
+                .quick_look
+                .pinned
+                .as_ref()
+                .is_some_and(|(path, _)| *path == deletion.path)
+            {
+                self.quick_look.pinned = deletion.replacement.and_then(|(index, path, entry)| {
+                    if removed.contains(&path) {
+                        return None;
+                    }
+                    self.quick_look.index = Some(index);
+                    Some((path, entry))
+                });
+                self.quick_look.empty_after_delete = self.quick_look.pinned.is_none();
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn render_page_look(
@@ -827,14 +1055,33 @@ impl Explorer {
             self.sync_preview(cx);
         }
         self.sync_video(window, cx);
-        self.preview
-            .update(cx, |p, cx| p.render_quick_look(window, cx))
+        let look = self
+            .preview
+            .update(cx, |p, cx| p.render_quick_look(window, cx));
+        self.schedule_notice_dismiss(cx);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .children(look)
+                .children(self.render_toast_stack(cx))
+                .children(self.render_confirm(window, cx))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn look_confirmation_return_focus(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        match &self.quick_look.page {
+            Some(LookPage::Home(page)) => page.read(cx).focus_handle(cx),
+            _ => self.list_focus.clone(),
+        }
     }
 
     /// Called on every render: when the preview is open and the cursor moved to another item,
     /// the preview reads it.
     pub(super) fn sync_preview(&mut self, cx: &mut Context<Self>) {
         self.follow_external_preview(cx);
+        self.refresh_folder_look(cx);
         self.push_preview_props(cx);
         if !(self.quick_look.open || self.preview_shown() || self.hosts_shared_preview()) {
             return;
@@ -842,7 +1089,9 @@ impl Explorer {
         let Some((path, entry)) = self.preview_target() else {
             // Quick Look with nothing to show draws nothing, but left switched on it would pop up
             // again on the next plain click (which moves the cursor). Close it for real.
-            self.close_quick_look(cx);
+            if !self.quick_look.empty_after_delete {
+                self.close_quick_look(cx);
+            }
             self.preview.update(cx, PreviewPane::clear);
             return;
         };
@@ -901,18 +1150,18 @@ impl Explorer {
     /// Quick Look's previous / next buttons and ↑ / ↓ keys: step through Quick Look's own preview
     /// list without changing the underlying file list's selection.
     pub(super) fn look_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let (cursor, len) = self.preview.read(cx).props.position;
+        let props = self.preview_props(cx);
+        let (cursor, len) = props.position;
         let Some(cursor) = cursor else {
             return;
         };
+        let available = |ix| self.look_neighbor(ix, props.page_offset, cx).is_some();
         let next = if forward {
-            cursor + 1
-        } else if let Some(prev) = cursor.checked_sub(1) {
-            prev
+            ((cursor + 1)..len).find(|&ix| available(ix))
         } else {
-            return;
+            (0..cursor).rev().find(|&ix| available(ix))
         };
-        if next < len {
+        if let Some(next) = next {
             self.look_select(next, cx);
         } else {
             self.preview.update(cx, PreviewPane::reveal_neighbors);
@@ -920,34 +1169,17 @@ impl Explorer {
     }
 
     fn look_select(&mut self, next: usize, cx: &mut Context<Self>) {
-        if let Some(page) = self.quick_look.page.clone() {
-            let Some((_, range)) = page.position(cx) else {
-                return;
-            };
-            let index = range.start + next;
-            let Some(target) = page.target(index, cx) else {
-                return;
-            };
-            self.quick_look.index = Some(next);
+        let offset = self.preview_props(cx).page_offset;
+        let Some(target) = self.look_neighbor(next, offset, cx) else {
+            return;
+        };
+        self.quick_look.pinned = self.folder_look().then(|| target.clone());
+        self.quick_look.empty_after_delete = false;
+        self.quick_look.index = Some(next);
+        if self.quick_look.target.is_some() {
             self.quick_look.target = Some(target);
-            self.sync_preview(cx);
-        } else if self.quick_look.target.is_some() {
-            let Some(target) = self
-                .draft_hit(next)
-                .map(|hit| (hit.path.clone(), hit.entry.clone()))
-            else {
-                return;
-            };
-            self.quick_look.index = Some(next);
-            self.quick_look.target = Some(target);
-            self.sync_preview(cx);
-        } else {
-            if next >= self.list_len() {
-                return;
-            }
-            self.quick_look.index = Some(next);
-            self.sync_preview(cx);
         }
+        self.sync_preview(cx);
         self.preview.update(cx, PreviewPane::reveal_neighbors);
         cx.notify();
     }
@@ -1164,6 +1396,8 @@ impl Explorer {
             self.quick_look.closing = None;
             if self.quick_look.target.is_none() && self.quick_look.page.is_none() {
                 self.quick_look.index = self.current_cursor();
+                self.quick_look.pinned = None;
+                self.quick_look.empty_after_delete = false;
             }
         } else {
             crate::motion::Leaving::start(self, (), |this| &mut this.quick_look.closing, cx);
@@ -1193,6 +1427,10 @@ impl Explorer {
         self.quick_look.target = None;
         self.quick_look.index = None;
         self.quick_look.page = None;
+        self.quick_look.pinned = None;
+        self.quick_look.deletion = None;
+        self.quick_look.removed.clear();
+        self.quick_look.empty_after_delete = false;
         let keep = self.display.preview_pane;
         self.preview.update(cx, |p, cx| p.after_look(keep, cx));
     }

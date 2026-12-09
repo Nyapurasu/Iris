@@ -2,6 +2,200 @@
 
 use super::*;
 
+#[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "uses one window to verify the conversion entry points and queue"
+)]
+fn video_conversion_opens_from_selected_video_files(cx: &mut TestAppContext) {
+    use crate::video_conversion::{Preset, Resolution};
+    use gpui::px;
+
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\video",
+        vec![file("a.MTS", 1), file("b.m2ts", 2), file("c.txt", 3)],
+    );
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\video");
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "video folder", loaded(r"C:\video"));
+    right_click(&view, cx, Some(2));
+    assert!(
+        !menu_labels(&view, cx)
+            .unwrap()
+            .iter()
+            .any(|label| label == "Convert video")
+    );
+    cx.simulate_keystrokes("escape");
+
+    right_click(&view, cx, Some(0));
+    assert!(
+        menu_labels(&view, cx)
+            .unwrap()
+            .iter()
+            .any(|label| label == "Convert video")
+    );
+    run_command(&view, cx, MenuCommand::ConvertVideos);
+    cx.run_until_parked();
+    screen::connect(cx);
+    let confirm_disabled = |cx: &mut VisualTestContext| {
+        let screen = screen::Screen::read(cx);
+        screen
+            .nodes()
+            .find(|node| node.made_as("video-confirm-settings"))
+            .unwrap()
+            .json()["aria"]["disabled"]
+            .as_bool()
+            .unwrap_or_default()
+    };
+    assert!(confirm_disabled(cx));
+    assert!(cx.debug_bounds("video-tools-status").is_some());
+    assert!(cx.debug_bounds("video-pick-tools").is_none());
+    assert!(cx.debug_bounds("video-pick-output").is_some());
+    assert!(cx.debug_bounds("video-start").is_some());
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 1);
+    let queue = cx.debug_bounds("video-queue").unwrap();
+    let options = cx.debug_bounds("video-output-options").unwrap();
+    assert!(options.left() > queue.right());
+    let panel = cx.debug_bounds("video-conversion-panel").unwrap();
+    click_drawn(cx, "video-preset-2");
+    assert!(cx.debug_bounds("video-resolution").is_none());
+    assert_eq!(cx.debug_bounds("video-conversion-panel"), Some(panel));
+    assert!(!confirm_disabled(cx));
+    click_drawn(cx, "video-preset-1");
+    assert!(cx.debug_bounds("video-resolution").is_some());
+    ws.update(cx, |ws, cx| ws.set_video_conversion_media_for_test(cx));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("video-conversion-panel"), Some(panel));
+    click_drawn(cx, "video-resolution-more");
+    assert!(cx.debug_bounds("video-resolution-choice-0").is_some());
+    click_drawn(cx, "video-resolution-choice-1");
+    assert!(cx.debug_bounds("video-resolution-choice-0").is_none());
+    click_drawn(cx, "video-quality-advanced");
+    assert!(cx.debug_bounds("video-quality-choice-0").is_some());
+    click_drawn(cx, "video-quality-choice-0");
+    assert!(cx.debug_bounds("video-quality-choice-0").is_none());
+    click_drawn(cx, "video-output-name");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Edited");
+    let queued = |cx: &mut VisualTestContext| {
+        ws.update(cx, |ws, cx| ws.video_conversion_inputs_for_test(cx))
+    };
+    assert!(queued(cx)[0].options.preset == Preset::Mp4);
+    click_drawn(cx, "video-confirm-settings");
+    let saved = &queued(cx)[0];
+    assert!(saved.options.preset == Preset::Webm);
+    assert!(saved.options.resolution == Resolution::Limit(720));
+    assert_eq!(saved.name.as_deref(), Some("Edited"));
+    assert!(confirm_disabled(cx));
+    click_drawn(cx, "video-output-name");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Revised");
+    assert!(!confirm_disabled(cx));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Edited");
+    assert!(confirm_disabled(cx));
+    cx.simulate_resize(gpui::size(px(600.), px(800.)));
+    cx.run_until_parked();
+    let queue = cx.debug_bounds("video-queue").unwrap();
+    let options = cx.debug_bounds("video-output-options").unwrap();
+    assert!(options.top() > queue.bottom());
+    assert!(options.right() < px(600.));
+    click_drawn(cx, "video-add-files");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple && !options.directories);
+        Some(vec![
+            r"C:\video\a.MTS".into(),
+            r"C:\video\b.m2ts".into(),
+            r"C:\video\c.txt".into(),
+        ])
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("video-queue-row-1").is_some());
+    assert!(cx.debug_bounds("video-queue-row-2").is_none());
+    let row = cx.debug_bounds("video-queue-row-0").unwrap();
+    assert!(row.size.height <= px(54.));
+    click_drawn_with(
+        cx,
+        "video-queue-row-1",
+        gpui::Modifiers {
+            control: true,
+            ..gpui::Modifiers::none()
+        },
+    );
+    assert!(cx.debug_bounds("video-output-name").is_none());
+    assert!(confirm_disabled(cx));
+    click_drawn(cx, "video-preset-2");
+    assert!(queued(cx)[1].options.preset == Preset::Mp4);
+    click_drawn(cx, "video-confirm-settings");
+    let saved = queued(cx);
+    assert!(
+        saved
+            .iter()
+            .all(|input| input.options.preset == Preset::MkvCopy)
+    );
+    assert_eq!(saved[0].name.as_deref(), Some("Edited"));
+    assert_eq!(saved[1].name, None);
+    assert!(confirm_disabled(cx));
+    click_drawn(cx, "video-queue-row-1");
+    click_drawn(cx, "video-remove-selected");
+    assert_eq!(queued(cx).len(), 1);
+    assert!(cx.debug_bounds("video-queue-row-1").is_none());
+    ws.update(cx, |ws, cx| ws.set_video_conversion_progress_for_test(cx));
+    cx.run_until_parked();
+    click_drawn(cx, "video-close");
+    assert!(cx.debug_bounds("video-tools-status").is_none());
+    let bar = cx.debug_bounds("video-background-progress").unwrap();
+    let fill = cx.debug_bounds("video-background-progress-fill").unwrap();
+    assert!((fill.size.width - bar.size.width * 0.6).abs() < px(1.));
+    click_drawn(cx, "video-show");
+    assert!(cx.debug_bounds("video-tools-status").is_some());
+}
+
+#[gpui::test]
+fn video_conversion_animates_without_resizing(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\video", vec![file("a.mts", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\video");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "video folder", loaded(r"C:\video"));
+    right_click(&view, cx, Some(0));
+    crate::motion::force_for_test(true);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    run_command(&view, cx, MenuCommand::ConvertVideos);
+    cx.run_until_parked();
+    let start = cx.debug_bounds("video-conversion-panel").unwrap();
+
+    let advance = |cx: &mut VisualTestContext, time: Duration| {
+        cx.executor().advance_clock(time);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    advance(cx, Duration::from_millis(250));
+    let rest = cx.debug_bounds("video-conversion-panel").unwrap();
+    assert_eq!(start.size, rest.size);
+    assert!(start.top() > rest.top(), "{start:?} -> {rest:?}");
+
+    ws.update(cx, |ws, cx| ws.set_video_conversion_progress_for_test(cx));
+    click_drawn(cx, "video-close");
+    assert_eq!(cx.debug_bounds("video-conversion-panel"), Some(rest));
+    assert!(cx.debug_bounds("video-background-progress").is_none());
+    advance(cx, crate::motion::EXIT / 2);
+    let leaving = cx.debug_bounds("video-conversion-panel").unwrap();
+    assert_eq!(leaving.size, rest.size);
+    assert!(leaving.top() > rest.top(), "{rest:?} -> {leaving:?}");
+
+    advance(cx, crate::motion::EXIT + Duration::from_millis(24));
+    assert!(cx.debug_bounds("video-conversion-panel").is_none());
+    assert!(cx.debug_bounds("video-background-progress").is_some());
+    click_drawn(cx, "video-show");
+    let reopened = cx.debug_bounds("video-conversion-panel").unwrap();
+    assert_eq!(reopened.size, rest.size);
+    assert!(reopened.top() > rest.top());
+    crate::motion::force_for_test(false);
+}
+
 /// Accent hex field: shows the current color, applies only complete codes, and follows changes
 /// made elsewhere. The actual color is process-wide and other tests run concurrently, so only the
 /// setting is checked here; conversion is tested in theme.
@@ -383,7 +577,8 @@ fn frequent_folders_are_ranked_and_excluded_only_on_click(cx: &mut TestAppContex
     let second = bounds(cx, r"exclude-frequent-C:\indexed\other").center();
     let excluded = bounds(cx, "index-exclude-add").center();
     assert!(status.y < first.y && first.y < second.y && second.y < excluded.y);
-    cx.simulate_click(first, gpui::Modifiers::none());
+    scroll_setting_into_view(cx, r"exclude-frequent-C:\indexed\busy");
+    click_drawn(cx, r"exclude-frequent-C:\indexed\busy");
     cx.run_until_parked();
     assert_eq!(settings(cx).search_excluded, [busy]);
     assert!(
@@ -560,10 +755,8 @@ fn the_report_card_copies_the_support_address(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settings_category(cx, &t!("settings.about"));
     expand_card(cx, &t!("report.title"));
-    let copy = cx
-        .debug_bounds("report-email-copy")
-        .expect("the address has a Copy button");
-    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    scroll_setting_into_view(cx, "report-email-copy");
+    click_drawn(cx, "report-email-copy");
     wait_shell_in(cx, "the copy", || shell.clipboard_text.lock().is_some());
     assert_eq!(
         shell.clipboard_text.lock().as_deref(),
@@ -607,13 +800,16 @@ fn the_wheel_over_the_report_scrolls_the_report_first(cx: &mut TestAppContext) {
 
     // Above the report (still below the window's edge), the wheel scrolls the page, which brings
     // the report into view.
-    let above = point(preview(cx).origin.x, px(300.));
+    let area = cx.debug_bounds("settings-scroll").unwrap();
+    let above = point(area.left() + px(8.), area.center().y);
     wheel(cx, above, -400.);
     let (page, text) = offsets(cx);
     assert!(page < px(0.), "the page scrolls: {page:?}");
     assert_eq!(text, px(0.));
 
     // Over the report, the report scrolls and the page stays.
+    scroll_setting_into_view(cx, "report-preview");
+    let (page, _) = offsets(cx);
     let over = preview(cx).center();
     wheel(cx, over, -60.);
     let (still, text) = offsets(cx);
@@ -831,10 +1027,8 @@ fn the_drag_default_dropdown_shows_and_changes_the_setting(cx: &mut TestAppConte
             .expect("the list is open")
     };
 
-    let button = cx
-        .debug_bounds("drag-default")
-        .expect("the drag dropdown is drawn on the Files page");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    scroll_setting_into_view(cx, "drag-default");
+    click_drawn(cx, "drag-default");
     cx.run_until_parked();
     assert_eq!(cursor(cx), (1, false), "the list opens on \"Always copy\"");
 

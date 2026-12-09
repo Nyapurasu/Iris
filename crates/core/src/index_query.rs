@@ -71,6 +71,71 @@ pub enum TypeFilter {
     Executable,
 }
 
+mod software;
+pub use software::SoftwareFormat;
+
+/// One alternative in a file-format filter group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileFormat {
+    /// One of Iris's file categories.
+    Category(TypeFilter),
+    /// Formats used in a kind of software.
+    Software(SoftwareFormat),
+    /// A lowercase extension, without the dot.
+    Extension(String),
+}
+
+impl FileFormat {
+    /// Maximum number of distinct alternatives in a format group.
+    pub const LIMIT: usize = 5;
+
+    /// Normalizes a user-entered extension, with an optional dot or wildcard prefix.
+    pub fn extension(input: &str) -> Option<Self> {
+        let input = input.trim();
+        let ext = input
+            .strip_prefix("*.")
+            .or_else(|| input.strip_prefix('.'))
+            .unwrap_or(input)
+            .to_lowercase();
+        if ext.is_empty()
+            || ext.len() > 32
+            || !ext
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '+'))
+        {
+            return None;
+        }
+        Some(Self::Extension(ext))
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        if value.starts_with('.') {
+            Self::extension(value)
+        } else {
+            let value = value.to_ascii_lowercase();
+            if let Some(software) = value.strip_prefix("software-") {
+                SoftwareFormat::parse(software).map(Self::Software)
+            } else {
+                TypeFilter::parse(&value)
+                    .filter(|kind| *kind != TypeFilter::Folder)
+                    .map(Self::Category)
+            }
+        }
+    }
+
+    fn accepts(&self, name: &str) -> bool {
+        match self {
+            Self::Category(kind) => kind.accepts(name, false),
+            Self::Software(kind) => kind.accepts(name),
+            Self::Extension(ext) => name.rsplit_once('.').is_some_and(|(stem, suffix)| {
+                !stem.is_empty()
+                    && (suffix.eq_ignore_ascii_case(ext)
+                        || (!suffix.is_ascii() && suffix.to_lowercase() == *ext))
+            }),
+        }
+    }
+}
+
 impl TypeFilter {
     /// Every type, in chip order.
     pub const ALL: [Self; 8] = [
@@ -261,6 +326,8 @@ pub struct Query {
     pub types: Vec<TypeFilter>,
     /// Excluded file type groups (`-type:image`).
     pub exclude_types: Vec<TypeFilter>,
+    /// Alternative file formats. This group intersects with other query conditions.
+    pub formats: Vec<FileFormat>,
     /// Name rules from `+`, `-`, `"..."`, `|`, `*`/`?`, and `/regex/` / `regex:`.
     pub rules: Vec<NameRule>,
     /// Text to find inside files (`content:`); may be empty while still being typed.
@@ -328,6 +395,7 @@ impl Query {
             || self.kind.is_some()
             || !self.types.is_empty()
             || !self.exclude_types.is_empty()
+            || !self.formats.is_empty()
     }
 
     /// Whether any filter (extension, size, date, kind, type, or name rule) is set. Content
@@ -355,6 +423,7 @@ impl Query {
             && self.kind == other.kind
             && self.types == other.types
             && self.exclude_types == other.exclude_types
+            && self.formats == other.formats
             && self.rules == other.rules
             && self.content_needle() == other.content_needle()
     }
@@ -410,6 +479,11 @@ impl Query {
             return false;
         }
         if !self.types.is_empty() && !self.types.iter().any(|t| t.accepts(name, is_dir)) {
+            return false;
+        }
+        if !self.formats.is_empty()
+            && (is_dir || !self.formats.iter().any(|format| format.accepts(name)))
+        {
             return false;
         }
         if !self.exclude_types.is_empty()
@@ -488,6 +562,13 @@ impl Query {
             }
             "content" => {
                 self.content = Some(value.replace('"', ""));
+                true
+            }
+            "format" => {
+                let Some(formats) = parse_file_formats(value) else {
+                    return false;
+                };
+                add_file_formats(&mut self.formats, formats);
                 true
             }
             _ => false,
@@ -784,6 +865,71 @@ fn tokens(input: &str) -> Vec<(usize, &str)> {
         out.push((s, &input[s..]));
     }
     out
+}
+
+fn parse_file_formats(value: &str) -> Option<Vec<FileFormat>> {
+    value.split(';').map(FileFormat::parse).collect()
+}
+
+fn add_file_formats(list: &mut Vec<FileFormat>, formats: Vec<FileFormat>) {
+    for format in formats {
+        if list.len() < FileFormat::LIMIT && !list.contains(&format) {
+            list.push(format);
+        }
+    }
+}
+
+/// Extract the file-format group, leaving the editable text and all other conditions.
+pub fn split_file_formats(input: &str) -> (Vec<FileFormat>, String) {
+    let mut formats = Vec::new();
+    let terms = tokens(input)
+        .into_iter()
+        .filter_map(|(_, token)| {
+            if let Some((key, value)) = token.split_once(':')
+                && key.eq_ignore_ascii_case("format")
+                && let Some(group) = parse_file_formats(value)
+            {
+                add_file_formats(&mut formats, group);
+                return None;
+            }
+            Some(token)
+        })
+        .collect::<Vec<_>>();
+    let text = if formats.is_empty() {
+        input.to_owned()
+    } else {
+        terms.join(" ")
+    };
+    (formats, text)
+}
+
+/// Encode the selections in the query passed to the local and indexed search engines.
+pub fn with_file_formats(input: &str, formats: &[FileFormat]) -> String {
+    if formats.is_empty() {
+        return input.to_owned();
+    }
+    let mut query = String::from("format:");
+    for (index, format) in formats.iter().take(FileFormat::LIMIT).enumerate() {
+        if index != 0 {
+            query.push(';');
+        }
+        match format {
+            FileFormat::Category(kind) => query.push_str(kind.keyword()),
+            FileFormat::Software(kind) => {
+                query.push_str("software-");
+                query.push_str(kind.keyword());
+            }
+            FileFormat::Extension(ext) => {
+                query.push('.');
+                query.push_str(ext);
+            }
+        }
+    }
+    if !input.is_empty() {
+        query.push(' ');
+        query.push_str(input);
+    }
+    query
 }
 
 /// Which chip a term belongs to.
@@ -1275,6 +1421,71 @@ pub fn has_filter_syntax(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_format_alternatives_keep_other_search_conditions() {
+        let formats = [
+            FileFormat::Category(TypeFilter::Video),
+            FileFormat::extension(" *.PY ").unwrap(),
+        ];
+        let text = r#"memo size:>1kb -"ignore this""#;
+        let input = with_file_formats(text, &formats);
+        assert_eq!(split_file_formats(&input), (formats.to_vec(), text.into()));
+        let query = Query::parse(&input, tw());
+        assert_eq!(query.text, "memo");
+        assert!(query.accepts("memo.MP4", false, 4096, 0));
+        assert!(query.accepts("memo.Py", false, 4096, 0));
+        assert!(!query.accepts("memo.pdf", false, 4096, 0));
+        assert!(!query.accepts("memo.py", true, 4096, 0));
+        assert!(!query.accepts("memo.py", false, 512, 0));
+    }
+
+    #[test]
+    fn file_format_group_caps_unique_normalized_extensions() {
+        let input = "format:.PY;.py;image;video;.rs;.cpp;audio";
+        let query = Query::parse(input, tw());
+        assert_eq!(query.formats, split_file_formats(input).0);
+        assert_eq!(query.formats.len(), FileFormat::LIMIT);
+        assert!(!query.is_empty());
+        assert!(!query.accepts("song.mp3", false, 0, 0));
+        assert!(FileFormat::extension("..py").is_none());
+        assert!(FileFormat::extension("bad ext").is_none());
+    }
+
+    #[test]
+    fn software_formats_match_file_families_and_round_trip_with_custom_extensions() {
+        let formats = [
+            FileFormat::Software(SoftwareFormat::Cad),
+            FileFormat::Software(SoftwareFormat::WordProcessor),
+            FileFormat::extension("xyz").unwrap(),
+        ];
+        let input = with_file_formats("size:>1kb", &formats);
+        assert_eq!(
+            split_file_formats(&input),
+            (formats.to_vec(), "size:>1kb".into())
+        );
+        let query = Query::parse(&input, tw());
+        for name in [
+            "Plan.DWG",
+            "Plan.dxf",
+            "part.step",
+            "report.docx",
+            "report.odt",
+            "report.WPS",
+            "raw.xyz",
+        ] {
+            assert!(query.accepts(name, false, 4096, 0), "{name}");
+        }
+        assert!(!query.accepts("drawing.rvt", false, 4096, 0));
+        assert!(!query.accepts("folder.dwg", true, 4096, 0));
+        assert!(!query.accepts("tiny.docx", false, 12, 0));
+
+        let media = Query::parse("format:software-video-media", tw());
+        for name in ["camera.MTS", "studio.mxf", "edit.mp4"] {
+            assert!(media.accepts(name, false, 0, 0), "{name}");
+        }
+        assert!(!media.accepts("source.ts", false, 0, 0));
+    }
 
     const OFFSET: i64 = 8 * 3600;
 

@@ -21,6 +21,7 @@ use crate::settings::SettingsStore;
 
 /// Where each kind of command is bound.
 const WORKSPACE: &[&str] = &["Workspace"];
+const WORKSPACE_AND_SETTINGS: &[&str] = &["Workspace", "SettingsPage"];
 const EXPLORER: &[&str] = &["Explorer"];
 /// Also bound on the pages that cover a tab (`workspace.rs`).
 const EXPLORER_PAGES: &[&str] = &[
@@ -149,13 +150,13 @@ pub(crate) static COMMANDS: &[Command] = &[
     ),
     command!(
         "new_window",
-        WORKSPACE,
+        WORKSPACE_AND_SETTINGS,
         ["ctrl-n"],
         crate::workspace::NewWindow
     ),
     command!(
         "close_tab",
-        WORKSPACE,
+        WORKSPACE_AND_SETTINGS,
         ["ctrl-w", "ctrl-f4"],
         crate::workspace::CloseTab
     ),
@@ -215,7 +216,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     ),
     command!(
         "open_settings",
-        WORKSPACE,
+        WORKSPACE_AND_SETTINGS,
         ["ctrl-,"],
         crate::workspace::OpenSettings
     ),

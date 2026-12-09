@@ -378,6 +378,8 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   gpui-pre below) sets `DWMWA_SYSTEMBACKDROP_TYPE` to `DWMSBT_TRANSIENTWINDOW` (3), through the
   same `dwm_set_window_composition_attribute` as Mica and Mica Alt, so it needs the same Windows 11
   build (22621) and does nothing before it. Arke's "Acrylic" background material.
+- `src/directx_renderer.rs` and `src/shaders.hlsl` support a bottom feather as well as a right
+  feather, so Quick Look's title can ease its Gaussian blur and tint into the preview.
 - `src/directx_renderer.rs` and `src/shaders.hlsl` composite the tint and backdrop blur with
   one smooth right-edge fade for Iris's hover sidebar, using the existing downsampled blur pass.
 - GPU memory after the last window (`src/platform.rs` `schedule_idle_gpu_release`,
@@ -538,6 +540,8 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   appearance.
 - `src/window.rs` `paint_frosted_backdrop` passes a tint and right-edge fade width through the
   existing backdrop blur primitive in `src/scene.rs`.
+- `Window::paint_frosted_backdrop_edges` in `src/window.rs` and `BackdropBlur` in `src/scene.rs`
+  carry independent right and bottom feather distances to the renderer.
 
 The test platform, which only builds with the `test-support` feature:
 

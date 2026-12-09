@@ -186,7 +186,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         card(
             Icon::Bolt,
             t!("settings.fast_copy"),
-            None,
+            Some(t!("settings.fast_copy_desc")),
             switch("fast-copy", s.fast_copy, |st| {
                 st.fast_copy = !st.fast_copy;
             }),

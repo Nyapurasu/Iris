@@ -135,6 +135,7 @@ mod tabs_and_panes;
 mod thumbnails;
 
 type OpHook = Box<dyn Fn(&FileOp) + Send + Sync>;
+type UndoHook = Box<dyn Fn(&crate::shell::Undo) + Send + Sync>;
 /// A PDF page render request: path, page, box.
 type PdfRenderCall = (PathBuf, u32, (u32, u32));
 
@@ -288,6 +289,7 @@ pub(crate) struct FakeShell {
     seq: AtomicU32,
     /// Simulates an operation's effect on the file system (e.g. a new folder appears in FakeFs).
     on_op: Mutex<Option<OpHook>>,
+    on_undo: Mutex<Option<UndoHook>>,
     /// Copies and moves count each item they were given as done, as Windows' engine does.
     counts_done: std::sync::atomic::AtomicBool,
     icons: Mutex<Vec<PathBuf>>,
@@ -401,6 +403,10 @@ pub(crate) struct FakeShell {
     recent_limit: Mutex<Option<usize>>,
     /// Windows' "Show recently used files" is off.
     recent_off: std::sync::atomic::AtomicBool,
+    recent_managed: std::sync::atomic::AtomicBool,
+    recent_writes: Mutex<Vec<bool>>,
+    file_favorites: Mutex<Option<Vec<PathBuf>>>,
+    file_favorite_writes: Mutex<Vec<(PathBuf, bool)>>,
     /// What the next file dialogs return (`None` is Cancel), and the requests they got.
     picks: Mutex<Vec<Option<PathBuf>>>,
     pick_requests: Mutex<Vec<crate::shell::PickRequest>>,
@@ -933,6 +939,9 @@ impl Shell for FakeShell {
             "undo called on the UI thread"
         );
         self.undone.lock().push(undo.clone());
+        if let Some(restore) = self.on_undo.lock().as_ref() {
+            restore(undo);
+        }
         Ok(OpOutcome::Done)
     }
 
@@ -1712,12 +1721,29 @@ impl Shell for FakeShell {
         self.folder_revisits.lock().push(slot);
     }
 
-    fn recent_files_enabled(&self) -> bool {
+    fn recent_files_visibility(&self) -> crate::shell::RecentFilesVisibility {
+        use crate::shell::RecentFilesVisibility::{Hidden, Managed, Shown};
         assert!(
             !iris_core::fs::is_ui_thread(),
             "recent files setting read on the UI thread"
         );
-        !self.recent_off.load(Ordering::Relaxed)
+        if self.recent_managed.load(Ordering::Relaxed) {
+            Managed
+        } else if self.recent_off.load(Ordering::Relaxed) {
+            Hidden
+        } else {
+            Shown
+        }
+    }
+
+    fn set_recent_files_visible(&self, visible: bool) -> Result<(), ShellError> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.recent_writes.lock().push(visible);
+        if self.recent_managed.load(Ordering::Relaxed) {
+            return Err(ShellError::Unsupported);
+        }
+        self.recent_off.store(!visible, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Returns the whole fake list, ignoring `limit`, so the page's own cap is tested too.
@@ -1728,6 +1754,28 @@ impl Shell for FakeShell {
         );
         *self.recent_limit.lock() = Some(limit);
         self.recent.lock().clone()
+    }
+
+    fn file_favorites(&self) -> Option<Vec<PathBuf>> {
+        assert!(!iris_core::fs::is_ui_thread());
+        self.file_favorites.lock().clone()
+    }
+
+    fn set_file_favorite(&self, path: &Path, favorite: bool) -> Result<(), ShellError> {
+        assert!(!iris_core::fs::is_ui_thread());
+        {
+            let mut guard = self.file_favorites.lock();
+            let files = guard.as_mut().ok_or(ShellError::Unsupported)?;
+            files.retain(|file| !iris_core::path::same(file, path));
+            if favorite {
+                files.insert(0, path.to_path_buf());
+            }
+            drop(guard);
+        }
+        self.file_favorite_writes
+            .lock()
+            .push((path.to_path_buf(), favorite));
+        Ok(())
     }
 
     fn pick_file(
@@ -2153,15 +2201,10 @@ fn tab_names(cx: &mut VisualTestContext) -> Vec<String> {
     tabs_read(cx).into_iter().map(|(name, _)| name).collect()
 }
 
-/// The page the shown tab shows (Home, Settings, the Recycle Bin, What's new), read from the
+/// The page the shown tab shows (Home, the Recycle Bin, What's new), read from the
 /// tab's name; `None` while it shows a folder.
 fn shown_page(cx: &mut VisualTestContext) -> Option<String> {
-    let pages = [
-        t!("home.title"),
-        t!("settings.title"),
-        t!("recycle.title"),
-        t!("whats_new.title"),
-    ];
+    let pages = [t!("home.title"), t!("recycle.title"), t!("whats_new.title")];
     tabs_read(cx)
         .into_iter()
         .find(|(_, shown)| *shown)
@@ -2245,9 +2288,30 @@ fn open_recycle(cx: &mut VisualTestContext) {
     press_as(cx, "TreeItem", &t!("recycle.title"));
 }
 
-/// Closes Settings from the sidebar's Settings row, which closes it while it is shown.
+/// Closes the Settings dialog with its close button.
 fn close_settings(cx: &mut VisualTestContext) {
-    click_drawn(cx, "open-settings");
+    click_drawn(cx, "settings-close");
+}
+
+/// Scrolls the Settings dialog until the target can receive a pointer click.
+fn scroll_setting_into_view(cx: &mut VisualTestContext, selector: &'static str) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    for _ in 0..6 {
+        cx.run_until_parked();
+        let body = cx.debug_bounds("settings-scroll").unwrap();
+        let control = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        if body.contains(&control.center()) {
+            return;
+        }
+        cx.simulate_event(ScrollEvent {
+            position: point(body.left() + px(8.), body.center().y),
+            delta: ScrollDelta::Pixels(point(px(0.), body.center().y - control.center().y)),
+            ..ScrollEvent::default()
+        });
+    }
+    panic!("could not scroll {selector} into the Settings dialog");
 }
 
 /// A fake bin with `names` (deleted from `C:\o`, newest first in the list), and the open

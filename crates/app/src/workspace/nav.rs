@@ -132,8 +132,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if back && self.settings_open() {
-            self.close_settings(&super::settings_panel::CloseSettings, window, cx);
+        if self.settings_open() {
+            if back {
+                self.close_settings(&super::settings_panel::CloseSettings, window, cx);
+            }
             return;
         }
         if Self::across_tabs(cx) {

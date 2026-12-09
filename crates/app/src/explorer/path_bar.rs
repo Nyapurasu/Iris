@@ -740,7 +740,10 @@ impl Explorer {
             return Some((t!("search.results_in", place = place).into_owned(), false));
         }
         let filtered = self.pane.split && !self.pane.active && !self.query.trim().is_empty();
-        filtered.then(|| (self.query.clone(), true))
+        filtered
+            .then(|| iris_core::index_query::split_file_formats(&self.query).1)
+            .filter(|text| !text.is_empty())
+            .map(|text| (text, true))
     }
 
     /// The room [`Self::path_tag`] takes after the breadcrumbs (none without a tag).
@@ -960,6 +963,7 @@ impl Explorer {
                     if this.path_bar.editing
                         && !this.quick_look.open
                         && (!this.path_bar.address.open || !this.top_row.address_popup.get().contains(&event.position))
+                        && !this.top_row.format_bar.contains(event.position)
                         && !this.path_bar.input.read(cx).menu_open()
                     {
                         this.stop_edit_path(window, cx);

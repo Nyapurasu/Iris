@@ -9,11 +9,11 @@ use gpui::{App, Context, KeyDownEvent, MouseDownEvent, Pixels, ScrollStrategy, W
 use iris_core::{Entry, NavKind, SearchHit, Selection};
 
 use super::{
-    AppEvent, Escape, Explorer, ExplorerEvent, ExtendFirst, ExtendLast, ExtendNext, ExtendPageDown,
-    ExtendPageUp, ExtendPrev, GoUp, MoveLeft, MoveRight, OpenInNewTab, OpenInSplit, OpenLocation,
-    OpenSelected, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPageDown, SelectPageUp,
-    SelectPrev, ShowProperties, Step, ToggleCursor, ViewColumns, ViewDetails, ViewMode, preview,
-    spawn_thread,
+    AppEvent, Escape, Explorer, ExplorerEvent, ExtendFirst, ExtendLast, ExtendLeft, ExtendNext,
+    ExtendPageDown, ExtendPageUp, ExtendPrev, ExtendRight, GoUp, MoveLeft, MoveRight, OpenInNewTab,
+    OpenInSplit, OpenLocation, OpenSelected, SelectAll, SelectFirst, SelectLast, SelectNext,
+    SelectPageDown, SelectPageUp, SelectPrev, ShowProperties, Step, ToggleCursor, ViewColumns,
+    ViewDetails, ViewMode, preview, spawn_thread,
 };
 use crate::press_guard::is_double_click;
 use crate::settings::Density;
@@ -371,6 +371,16 @@ impl Explorer {
             return;
         }
         self.extend_index(self.target(Step::Next, w), cx);
+    }
+    pub(super) fn extend_left(&mut self, _: &ExtendLeft, w: &mut Window, cx: &mut Context<Self>) {
+        if self.grid_active() && !self.quick_look.open {
+            self.extend_index(self.target(Step::Left, w), cx);
+        }
+    }
+    pub(super) fn extend_right(&mut self, _: &ExtendRight, w: &mut Window, cx: &mut Context<Self>) {
+        if self.grid_active() && !self.quick_look.open {
+            self.extend_index(self.target(Step::Right, w), cx);
+        }
     }
     pub(super) fn extend_page_up(
         &mut self,

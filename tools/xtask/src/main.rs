@@ -925,6 +925,13 @@ fn cmd_publish(args: &[String]) -> Result<()> {
         uploads.push((file, name.clone()));
         uploads.push((sig, format!("{name}.minisig")));
     }
+    let descriptor_name = "iris-video-conversion.json";
+    let descriptor = root()
+        .join("crates/app/assets/extensions")
+        .join(descriptor_name);
+    let descriptor_sig = sign(&descriptor, descriptor_name, &version, &key)?;
+    uploads.push((descriptor, descriptor_name.to_owned()));
+    uploads.push((descriptor_sig, format!("{descriptor_name}.minisig")));
     uploads.push((root().join("dist").join(LICENSES), LICENSES.to_owned()));
     let body = serde_json::json!({
         "tag_name": format!("v{version}"),

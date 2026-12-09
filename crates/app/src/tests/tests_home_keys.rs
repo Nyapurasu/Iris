@@ -132,6 +132,10 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<FakeShell>, &mut V
     });
     screen::connect(cx);
     open_home(cx, false);
+    settle(cx, "the Recent tab", |cx| {
+        cx.debug_bounds("home-files-recent-tab").is_some()
+    });
+    click_drawn(cx, "home-files-recent-tab");
     settle(cx, "the recent files", |cx| recent_rows(cx).len() == 2);
     (ws, shell, cx)
 }
@@ -211,19 +215,23 @@ fn arrows_move_between_the_home_cards(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn home_places_drives_above_favorites_and_pins_recent_files(cx: &mut TestAppContext) {
-    let (ws, _shell, cx) = window(cx);
+fn home_places_drives_above_folders_and_shows_file_favorites_separately(cx: &mut TestAppContext) {
+    let (_ws, _shell, cx) = window(cx);
     let drive = bounds(cx, "home-card Local Disk (C:)");
     let favorite = bounds(cx, "home-favorite music");
-    let recent = bounds(cx, "home-recent-column");
+    let recent = bounds(cx, "home-files-column");
     assert!(drive.bottom() < favorite.top());
     assert!(recent.left() > drive.right());
     assert!(recent.top() < favorite.top());
 
     let pin = bounds(cx, "home-pin-file-1").center();
     cx.simulate_click(pin, gpui::Modifiers::none());
-    refresh(cx);
-    assert_eq!(recent_rows(cx), [RECENT_B, RECENT_A]);
+    settle(cx, "file added to Favorites", |cx| {
+        !settings(cx).home_pinned_files.is_empty()
+    });
+    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
+    click_drawn(cx, "home-files-favorites-tab");
+    assert_eq!(recent_rows(cx), [RECENT_B]);
     let saved = serde_json::to_vec(&settings(cx)).unwrap();
     let restored: crate::settings::Settings = serde_json::from_slice(&saved).unwrap();
     assert_eq!(
@@ -232,19 +240,173 @@ fn home_places_drives_above_favorites_and_pins_recent_files(cx: &mut TestAppCont
     );
     let unpin = bounds(cx, "home-pin-file-0").center();
     cx.simulate_click(unpin, gpui::Modifiers::none());
-    refresh(cx);
-    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
+    settle(cx, "file removed from Favorites", |cx| {
+        recent_rows(cx).is_empty()
+    });
     assert!(settings(cx).home_pinned_files.is_empty());
-
-    key(cx, "end shift-f10");
-    let menu = ws.update(cx, |ws, _| ws.menu_labels()).unwrap();
-    assert_eq!(menu[2], t!("home.pin_file"));
-    key(cx, "home down down enter");
-    assert_eq!(recent_rows(cx), [RECENT_B, RECENT_A]);
+    click_drawn(cx, "home-files-recent-tab");
+    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
 
     cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(900.)));
     refresh(cx);
-    assert!(bounds(cx, "home-recent-column").top() > bounds(cx, "home-favorite music").bottom());
+    assert!(bounds(cx, "home-files-column").top() > bounds(cx, "home-favorite music").bottom());
+}
+
+#[gpui::test]
+fn home_favorites_default_and_round_trip_through_explorer(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![file("added.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let external = PathBuf::from(r"C:\t\external.txt");
+    *shell.file_favorites.lock() = Some(vec![external]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    screen::connect(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.select_index(0, cx);
+        view.open_context_menu(gpui::point(gpui::px(400.), gpui::px(240.)), window, cx);
+    });
+    assert!(
+        menu_labels(&view, cx)
+            .unwrap()
+            .iter()
+            .any(|row| row == "Add to Favorites")
+    );
+    run_command(&view, cx, MenuCommand::SetFileFavorite(true));
+    let added = PathBuf::from(r"C:\t\added.txt");
+    settle(cx, "Explorer receives the favorite", |_| {
+        shell.file_favorite_writes.lock().as_slice() == [(added.clone(), true)]
+    });
+
+    open_home(cx, false);
+    settle(cx, "both file Favorites", |cx| recent_rows(cx).len() == 2);
+    assert_eq!(recent_rows(cx), ["added.txt", "external.txt"]);
+    assert!(
+        settings(cx).home_pinned_files.is_empty(),
+        "Windows owns these Favorites"
+    );
+
+    click_drawn(cx, "home-pin-file-0");
+    settle(cx, "Explorer removes the favorite", |cx| {
+        recent_rows(cx) == ["external.txt"]
+    });
+    assert_eq!(
+        shell.file_favorite_writes.lock().as_slice(),
+        [(added.clone(), true), (added, false)]
+    );
+
+    *shell.file_favorites.lock() = Some(Vec::new());
+    click_drawn(cx, "refresh");
+    settle(cx, "an Explorer change is reflected", |cx| {
+        recent_rows(cx).is_empty()
+    });
+}
+
+#[gpui::test]
+fn home_recent_excludes_selected_files_and_folder_contents(cx: &mut TestAppContext) {
+    struct ResetExclusions;
+    impl Drop for ResetExclusions {
+        fn drop(&mut self) {
+            crate::home::apply_recent_exclusions(&[]);
+        }
+    }
+    let _reset = ResetExclusions;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![dir("private"), file("solo.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    *shell.recent.lock() = [
+        r"C:\t\solo.txt",
+        r"C:\t\private\hide.txt",
+        r"C:\t\private\sub\deep.txt",
+        r"C:\t\private-elsewhere\keep.txt",
+    ]
+    .into_iter()
+    .map(|path| RecentFile {
+        path: PathBuf::from(path),
+        used: SystemTime::now(),
+    })
+    .collect();
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    screen::connect(cx);
+    settle(cx, "Windows Recent is enabled", |cx| {
+        cx.update(|_, cx| {
+            crate::home::RecentFiles::existing(cx).is_some_and(|recent| {
+                recent.read(cx).visibility == Some(crate::shell::RecentFilesVisibility::Shown)
+            })
+        })
+    });
+    for (name, title) in [
+        ("private", "Exclude this folder from Recent"),
+        ("solo.txt", "Exclude from Recent"),
+    ] {
+        view.update_in(cx, |view, window, cx| {
+            let ix = view
+                .view()
+                .unwrap()
+                .iter()
+                .position(|entry| entry.name.as_ref() == name)
+                .unwrap();
+            view.select_index(ix, cx);
+            view.open_context_menu(gpui::point(gpui::px(400.), gpui::px(240.)), window, cx);
+        });
+        assert!(
+            menu_labels(&view, cx)
+                .unwrap()
+                .iter()
+                .any(|row| row == title)
+        );
+        run_command(&view, cx, MenuCommand::SetRecentExcluded(true));
+    }
+    assert_eq!(settings(cx).recent_exclusions.len(), 2);
+    assert!(crate::home::recent_excluded(Path::new(
+        r"C:\t\private\sub\deep.txt"
+    )));
+    open_home(cx, false);
+    assert!(recent_rows(cx).is_empty(), "a new Home starts on Favorites");
+    click_drawn(cx, "home-files-recent-tab");
+    settle(cx, "only the eligible file remains", |cx| {
+        recent_rows(cx) == ["keep.txt"]
+    });
+    cx.update(|_, cx| {
+        crate::home::set_recent_exclusions(
+            vec![(PathBuf::from(r"C:\t\solo.txt"), false)],
+            false,
+            cx,
+        );
+    });
+    settle(cx, "the restored file is visible again", |cx| {
+        let rows = recent_rows(cx);
+        rows.len() == 2 && rows.iter().any(|name| name == "solo.txt")
+    });
+}
+
+#[gpui::test]
+fn home_file_tabs_slide_toward_the_selected_list(cx: &mut TestAppContext) {
+    struct ResetMotion;
+    impl Drop for ResetMotion {
+        fn drop(&mut self) {
+            crate::motion::force_for_test(false);
+        }
+    }
+
+    let (_ws, _shell, cx) = window(cx);
+    let rest = bounds(cx, "home-file-list").left();
+    let _reset_motion = ResetMotion;
+    crate::motion::force_for_test(true);
+
+    click_drawn(cx, "home-files-favorites-tab");
+    assert!(bounds(cx, "home-file-list").left() < rest);
+    assert!(recent_rows(cx).is_empty());
+
+    click_drawn(cx, "home-files-recent-tab");
+    assert!(bounds(cx, "home-file-list").left() > rest);
+    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
+    settle(cx, "the file list reaches its resting position", |cx| {
+        bounds(cx, "home-file-list").left() == rest
+    });
 }
 
 #[gpui::test]
@@ -252,7 +414,7 @@ fn home_recent_column_remembers_the_dragged_width(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point, px, size};
 
     let (_ws, _shell, cx) = window(cx);
-    let initial = bounds(cx, "home-recent-column").size.width;
+    let initial = bounds(cx, "home-files-column").size.width;
     let preference = settings(cx).home_recent_width;
     let start = bounds(cx, "home-recent-divider").center();
     let end = point(start.x - px(65.), start.y);
@@ -260,7 +422,7 @@ fn home_recent_column_remembers_the_dragged_width(cx: &mut TestAppContext) {
     refresh(cx);
     cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
     refresh(cx);
-    let resized = bounds(cx, "home-recent-column").size.width;
+    let resized = bounds(cx, "home-files-column").size.width;
     assert!(resized > initial + px(60.));
     assert_eq!(settings(cx).home_recent_width, preference);
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
@@ -277,7 +439,7 @@ fn home_recent_column_remembers_the_dragged_width(cx: &mut TestAppContext) {
     assert_eq!(settings(cx).home_recent_width, preference_after_drag);
     cx.simulate_resize(size(px(1500.), px(900.)));
     refresh(cx);
-    assert_eq!(bounds(cx, "home-recent-column").size.width, resized);
+    assert_eq!(bounds(cx, "home-files-column").size.width, resized);
 
     let at = bounds(cx, "home-recent-divider").center();
     cx.simulate_event(gpui::MouseDownEvent {
@@ -290,7 +452,7 @@ fn home_recent_column_remembers_the_dragged_width(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     refresh(cx);
     assert_eq!(settings(cx).home_recent_width, preference);
-    assert_eq!(bounds(cx, "home-recent-column").size.width, initial);
+    assert_eq!(bounds(cx, "home-files-column").size.width, initial);
 }
 
 /// Enter opens the card under the ring, in double-click mode too (the click setting is about

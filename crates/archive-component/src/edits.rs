@@ -322,7 +322,7 @@ fn probe(
 /// Runs synchronously in the verified archive DLL, or directly in component tests.
 #[expect(
     clippy::too_many_lines,
-    reason = "dispatches the editor wire protocol in one match"
+    reason = "keeps the editor protocol actions together"
 )]
 pub fn editor_operation(
     req: EditRequest,

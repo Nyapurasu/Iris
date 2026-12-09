@@ -389,6 +389,7 @@ impl IFileOperationProgressSink_Impl for Recorder_Impl {
         Ok(())
     }
     fn UpdateProgress(&self, total: u32, so_far: u32) -> windows::core::Result<()> {
+        self.gate()?;
         if let Some(p) = &self.progress {
             use std::sync::atomic::Ordering;
             // Windows' own units, shown as a count while nothing is done.

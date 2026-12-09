@@ -31,6 +31,7 @@ ome = "ome"
 ue = "ue"
 # Open Packaging Format, used in EPUB files.
 opf = "opf"
+als = "als" # Ableton Live Set extension
 
 [default.extend-identifiers]
 # "PNGs" is split as PN + Gs

@@ -31,11 +31,13 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
 use crate::onboarding::{Connect, Source, Takeover};
+use crate::search_formats::{self, Industry};
 use crate::settings::{
     Density, IndexScheduleMode, IndexUpdates, LauncherResults, Material, Settings, SettingsStore,
     TabLayout,
 };
 use crate::theme;
+use iris_core::index_query::{FileFormat, with_file_formats};
 
 actions!(workspace, [GuideNextStop, GuidePrevStop, GuideSkip]);
 
@@ -111,10 +113,11 @@ enum Group {
     Material,
     Density,
     Takeover,
+    Industry,
 }
 
 impl Group {
-    const COUNT: usize = Self::Takeover as usize + 1;
+    const COUNT: usize = Self::Industry as usize + 1;
 }
 
 #[derive(Default)]
@@ -156,6 +159,11 @@ pub(crate) struct Guide {
     index_at_startup: Option<bool>,
     /// Staged index update preferences on the Search & indexing step.
     index_updates: Option<IndexUpdates>,
+    search_industry: Option<Industry>,
+    search_custom_formats: Option<Vec<FileFormat>>,
+    industry_revision: u64,
+    industry_motion: search_formats::PresetMotion,
+    industry_format_bar: search_formats::Bar,
     launcher_enabled: Option<bool>,
     /// Staged launcher result sources and input behavior on the Launcher step.
     launcher_results: Option<LauncherResults>,
@@ -273,6 +281,7 @@ fn guide(cx: &mut App) -> &mut Guide {
 
 fn go_to_step(step: Step, cx: &mut App) {
     let guide = guide(cx);
+    guide.industry_format_bar.close();
     guide.backwards = step.index() < guide.step.index();
     guide.step = step;
     guide.transition = guide.transition.wrapping_add(1);
@@ -345,13 +354,23 @@ impl Workspace {
 
     /// Confirms the step shown and moves on (or, after the last, closes the guide).
     fn guide_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (step, index_at_startup, index_updates, launcher_results, source) = {
+        let (
+            step,
+            index_at_startup,
+            index_updates,
+            industry,
+            custom_formats,
+            launcher_results,
+            source,
+        ) = {
             let g = guide(cx);
             g.completed[g.step.index()] = true;
             (
                 g.step,
                 g.index_at_startup.take_if(|_| g.step == Step::Search),
                 g.index_updates.take_if(|_| g.step == Step::Search),
+                g.search_industry.take_if(|_| g.step == Step::Search),
+                g.search_custom_formats.take_if(|_| g.step == Step::Search),
                 g.launcher_results.take_if(|_| g.step == Step::Launcher),
                 g.source,
             )
@@ -359,13 +378,23 @@ impl Workspace {
         match step {
             Step::Layout | Step::Look => {}
             Step::Search => {
-                if index_at_startup.is_some() || index_updates.is_some() {
+                if index_at_startup.is_some()
+                    || index_updates.is_some()
+                    || industry.is_some()
+                    || custom_formats.is_some()
+                {
                     set(cx, |s| {
                         if let Some(on) = index_at_startup {
                             s.global_search = on;
                         }
                         if let Some(updates) = index_updates {
                             s.search_index_updates = updates;
+                        }
+                        if let Some(industry) = industry {
+                            s.search_industry = industry;
+                        }
+                        if let Some(formats) = custom_formats {
+                            s.search_custom_formats = with_file_formats("", &formats);
                         }
                     });
                 }
@@ -1433,16 +1462,20 @@ fn layout_editor_preview() -> AnyElement {
         .into_any_element()
 }
 
-fn search_step(window: &Window, cx: &App) -> AnyElement {
+fn search_step(window: &Window, cx: &Context<Workspace>) -> AnyElement {
     let on = cx
         .try_global::<Guide>()
         .and_then(|g| g.index_at_startup)
         .unwrap_or_else(|| current(cx).is_some_and(|s| s.global_search));
     let updates = index_updates_now(cx);
+    let (wide, width, _) = dialog_dimensions(window);
+    let custom = selected_industry(cx) == Industry::Custom;
+    let split = !custom && wide && width >= theme::scaled_px(800.);
     div()
         .flex()
         .flex_col()
         .gap(theme::s_12())
+        .when(custom, |d| d.child(search_industry_box(window, cx)))
         .child(
             div()
                 .flex()
@@ -1492,8 +1525,188 @@ fn search_step(window: &Window, cx: &App) -> AnyElement {
                         .child(t!("onboarding.search_index_hint").into_owned()),
                 ),
         ))
-        .child(search_index_updates_box(window, cx, on, updates))
+        .child(
+            div()
+                .flex()
+                .when(!split, gpui::Styled::flex_col)
+                .items_start()
+                .gap(theme::s_12())
+                .when(!custom, |d| {
+                    d.child(search_industry_box(window, cx).min_w_0().when_else(
+                        split,
+                        gpui::Styled::flex_1,
+                        gpui::Styled::w_full,
+                    ))
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .when_else(split, gpui::Styled::flex_1, gpui::Styled::w_full)
+                        .child(search_index_updates_box(window, cx, on, updates)),
+                ),
+        )
         .into_any_element()
+}
+
+fn selected_industry(cx: &App) -> Industry {
+    cx.try_global::<Guide>()
+        .and_then(|g| g.search_industry)
+        .unwrap_or_else(|| Industry::current(cx))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps the industry choices and previews in the guide card"
+)]
+fn search_industry_box(window: &Window, cx: &Context<Workspace>) -> gpui::Div {
+    let industry = selected_industry(cx);
+    let (focus, (focused, keyboard)) = held(Group::Industry, window, cx);
+    let on_pick = picks(&Industry::ALL, |industry, cx| {
+        let current = Industry::current(cx);
+        let g = guide(cx);
+        let previous = g.search_industry.unwrap_or(current);
+        if previous != industry {
+            g.industry_motion.switch(previous, industry);
+            g.search_industry = Some(industry);
+            g.industry_revision = g.industry_revision.wrapping_add(1);
+            g.industry_format_bar.close();
+            cx.refresh_windows();
+        }
+    });
+    let at = Industry::ALL.iter().position(|value| *value == industry);
+    let choices = Industry::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let selected = value == industry;
+            let name = value.label();
+            let on_pick = Rc::clone(&on_pick[index]);
+            div()
+                .id(("welcome-industry", index))
+                .debug_selector(move || format!("welcome-industry-{index}"))
+                .a11y(gpui::Role::RadioButton, name.clone())
+                .aria_toggled(crate::a11y::toggled(selected))
+                .when(
+                    focused && selected,
+                    gpui::StatefulInteractiveElement::aria_active_descendant,
+                )
+                .when(keyboard && selected, |d| d.shadow(theme::focus_ring()))
+                .px(theme::s_8())
+                .py(theme::s_4())
+                .rounded(theme::r_8())
+                .border_1()
+                .when(selected, |d| {
+                    d.border_color(theme::signal()).bg(theme::signal_wash())
+                })
+                .when(!selected, |d| {
+                    d.border_color(theme::line())
+                        .hover(|style| style.bg(theme::wash_strong()))
+                })
+                .cursor_pointer()
+                .child(name.into_owned())
+                .on_click(move |_, _, cx| on_pick(cx))
+                .into_any_element()
+        })
+        .collect();
+    let format_choices = cx.try_global::<Guide>().map(|g| {
+        if industry != Industry::Custom {
+            return search_formats::preset_preview(
+                industry,
+                g.industry_revision,
+                &g.industry_motion,
+            );
+        }
+        let selected = g
+            .search_custom_formats
+            .clone()
+            .unwrap_or_else(|| search_formats::custom_presets(cx));
+        let row = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(theme::s_4())
+            .child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(t!("onboarding.custom_format_hint").into_owned()),
+            )
+            .child(search_formats::custom_chooser(
+                &g.industry_format_bar,
+                &selected,
+                cx,
+                change_welcome_formats,
+            ));
+        if crate::motion::enabled() {
+            row.with_animation(
+                ("industry-custom", g.industry_revision),
+                crate::motion::drawer(),
+                |el, t| crate::motion::slide_in(el, t, 0., 5.),
+            )
+            .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    });
+    option_box(
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .text_size(theme::fs_12())
+            .child(
+                div()
+                    .font_weight(theme::FW_STRONG)
+                    .child(t!("onboarding.search_industry").into_owned()),
+            )
+            .child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(t!("onboarding.search_industry_hint").into_owned()),
+            )
+            .child(panel::radio_group_with(
+                "welcome-search-industry",
+                t!("onboarding.search_industry"),
+                &focus,
+                on_pick,
+                at,
+                choices,
+            ))
+            .children(format_choices),
+    )
+}
+
+fn change_welcome_formats(
+    _: &mut Workspace,
+    action: search_formats::Action,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let stored = search_formats::custom_presets(cx);
+    let (mut bar, mut selected) = {
+        let g = guide(cx);
+        (
+            std::mem::take(&mut g.industry_format_bar),
+            g.search_custom_formats.clone().unwrap_or(stored),
+        )
+    };
+    let change = bar.change(
+        &[],
+        &mut selected,
+        action,
+        window,
+        cx,
+        change_welcome_formats,
+    );
+    let g = guide(cx);
+    g.industry_format_bar = bar;
+    if change.filters {
+        g.search_custom_formats = Some(selected);
+    }
+    if change.restore_focus {
+        let focus = g.focus[Group::Industry as usize].clone();
+        window.focus(&focus, cx);
+    }
+    cx.refresh_windows();
 }
 
 /// Staged index update options: real-time USN monitoring and scheduled rescan cadence.

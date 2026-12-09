@@ -332,6 +332,8 @@ impl Explorer {
     /// Clears the filter text and leaves search mode.
     pub(super) fn reset_filter(&mut self, cx: &mut Context<Self>) {
         self.top_row.draft = None;
+        self.top_row.address_formats.clear();
+        self.top_row.format_bar = crate::search_formats::Bar::default();
         self.clear_dropdown();
         self.query.clear();
         // A scope still waiting for the first character goes too, with its "Search in this

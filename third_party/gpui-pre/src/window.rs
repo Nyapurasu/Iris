@@ -3296,6 +3296,12 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the backdrop blurs painted in the last frame for visual regression tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_backdrop_blurs(&self) -> &[BackdropBlur] {
+        &self.rendered_frame.scene.backdrop_blurs
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
@@ -5013,14 +5019,14 @@ impl Window {
             bounds,
             corner_radii,
             blur_radius,
-            Pixels::ZERO,
+            Size::default(),
             Rgba::default(),
             1.,
         );
     }
 
-    /// Paint a tinted Gaussian backdrop whose opacity fades to zero over the last
-    /// `feather_right` pixels of `bounds`. The tint and blur share the same fade.
+    /// Paint a tinted Gaussian backdrop whose blur radius and opacity fade to zero
+    /// over the last `feather_right` pixels of `bounds`.
     pub fn paint_frosted_backdrop(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -5029,11 +5035,30 @@ impl Window {
         feather_right: Pixels,
         opacity: f32,
     ) {
+        self.paint_frosted_backdrop_edges(
+            bounds,
+            blur_radius,
+            tint,
+            size(feather_right, Pixels::ZERO),
+            opacity,
+        );
+    }
+
+    /// Paint a tinted Gaussian backdrop, fading the blur and tint to zero along its edges.
+    /// `feather.width` fades the right edge and `feather.height` fades the bottom edge.
+    pub fn paint_frosted_backdrop_edges(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        blur_radius: Pixels,
+        tint: Rgba,
+        feather: Size<Pixels>,
+        opacity: f32,
+    ) {
         self.paint_backdrop(
             bounds,
             Corners::default(),
             blur_radius,
-            feather_right,
+            feather,
             tint,
             opacity,
         );
@@ -5044,7 +5069,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         blur_radius: Pixels,
-        feather_right: Pixels,
+        feather: Size<Pixels>,
         tint: Rgba,
         opacity: f32,
     ) {
@@ -5066,7 +5091,8 @@ impl Window {
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor),
             opacity,
-            feather_right: feather_right.scale(scale_factor),
+            feather_right: feather.width.scale(scale_factor),
+            feather_bottom: feather.height.scale(scale_factor),
             tint,
         });
     }

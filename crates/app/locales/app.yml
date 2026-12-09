@@ -2527,6 +2527,237 @@ filter.section:
   fr: "Filtres"
   ru: "Фильтры"
   ko: "필터"
+filter.software_word:
+  en: "Word docs"
+  zh-TW: "文書處理"
+  zh-CN: "文字处理"
+  de: "Textverarbeitung"
+  es: "Textos"
+  pt-BR: "Textos"
+  ja: "文書作成"
+  fr: "Traitement de texte"
+  ru: "Тексты"
+  ko: "문서 작성"
+filter.software_sheet:
+  en: "Sheets"
+  zh-TW: "試算表"
+  zh-CN: "电子表格"
+  de: "Tabellen"
+  es: "Hojas de cálculo"
+  pt-BR: "Planilhas"
+  ja: "表計算"
+  fr: "Tableurs"
+  ru: "Таблицы"
+  ko: "스프레드시트"
+filter.software_slides:
+  en: "Slides"
+  zh-TW: "簡報"
+  zh-CN: "演示文稿"
+  de: "Folien"
+  es: "Presentaciones"
+  pt-BR: "Apresentações"
+  ja: "スライド"
+  fr: "Diaporamas"
+  ru: "Презентации"
+  ko: "슬라이드"
+filter.software_code:
+  en: "Code editor"
+  zh-TW: "程式編輯"
+  zh-CN: "代码编辑"
+  de: "Code-Editor"
+  es: "Editor de código"
+  pt-BR: "Editor de código"
+  ja: "コード編集"
+  fr: "Éditeur de code"
+  ru: "Редактор кода"
+  ko: "코드 편집"
+filter.software_notebook:
+  en: "Notebooks"
+  zh-TW: "運算筆記"
+  zh-CN: "计算笔记"
+  de: "Notebooks"
+  es: "Cuadernos"
+  pt-BR: "Notebooks"
+  ja: "ノートブック"
+  fr: "Notebooks"
+  ru: "Ноутбуки"
+  ko: "노트북"
+filter.software_dataset:
+  en: "Data analysis"
+  zh-TW: "資料分析"
+  zh-CN: "数据分析"
+  de: "Datenanalyse"
+  es: "Análisis de datos"
+  pt-BR: "Análise de dados"
+  ja: "データ分析"
+  fr: "Analyse de données"
+  ru: "Анализ данных"
+  ko: "데이터 분석"
+filter.software_raster:
+  en: "Image editing"
+  zh-TW: "影像編修"
+  zh-CN: "图像编辑"
+  de: "Bildbearbeitung"
+  es: "Edición de imagen"
+  pt-BR: "Edição de imagem"
+  ja: "画像編集"
+  fr: "Retouche photo"
+  ru: "Растровая графика"
+  ko: "이미지 편집"
+filter.software_vector:
+  en: "Vector design"
+  zh-TW: "向量設計"
+  zh-CN: "矢量设计"
+  de: "Vektordesign"
+  es: "Diseño vectorial"
+  pt-BR: "Design vetorial"
+  ja: "ベクター制作"
+  fr: "Dessin vectoriel"
+  ru: "Векторная графика"
+  ko: "벡터 디자인"
+filter.software_publishing:
+  en: "Page layout"
+  zh-TW: "版面編排"
+  zh-CN: "排版出版"
+  de: "Satz und Layout"
+  es: "Maquetación"
+  pt-BR: "Editoração"
+  ja: "組版・出版"
+  fr: "Mise en page"
+  ru: "Вёрстка"
+  ko: "편집 디자인"
+filter.software_video_project:
+  en: "Video projects"
+  zh-TW: "剪輯專案"
+  zh-CN: "剪辑工程"
+  de: "Videoprojekte"
+  es: "Proyectos de vídeo"
+  pt-BR: "Projetos de vídeo"
+  ja: "映像プロジェクト"
+  fr: "Projets vidéo"
+  ru: "Видеопроекты"
+  ko: "영상 프로젝트"
+filter.software_audio_project:
+  en: "Audio projects"
+  zh-TW: "音訊專案"
+  zh-CN: "音频工程"
+  de: "Audioprojekte"
+  es: "Proyectos de audio"
+  pt-BR: "Projetos de áudio"
+  ja: "音声プロジェクト"
+  fr: "Projets audio"
+  ru: "Аудиопроекты"
+  ko: "오디오 프로젝트"
+filter.software_video_media:
+  en: "Video media"
+  zh-TW: "影片素材"
+  zh-CN: "视频素材"
+  de: "Videomaterial"
+  es: "Material de vídeo"
+  pt-BR: "Material de vídeo"
+  ja: "映像素材"
+  fr: "Médias vidéo"
+  ru: "Видеоматериалы"
+  ko: "영상 소스"
+filter.software_model:
+  en: "3D modeling"
+  zh-TW: "3D 建模"
+  zh-CN: "三维建模"
+  de: "3D-Modelle"
+  es: "Modelado 3D"
+  pt-BR: "Modelagem 3D"
+  ja: "3Dモデリング"
+  fr: "Modélisation 3D"
+  ru: "3D-модели"
+  ko: "3D 모델링"
+filter.more_formats:
+  en: "More formats"
+  zh-TW: "更多格式"
+  zh-CN: "更多格式"
+  de: "Weitere Formate"
+  es: "Más formatos"
+  pt-BR: "Mais formatos"
+  ja: "その他の形式"
+  fr: "Plus de formats"
+  ru: "Другие форматы"
+  ko: "형식 더 보기"
+filter.edit_format:
+  en: "Edit %{name}"
+  zh-TW: "編輯 %{name}"
+  zh-CN: "编辑 %{name}"
+  de: "%{name} bearbeiten"
+  es: "Editar %{name}"
+  pt-BR: "Editar %{name}"
+  ja: "%{name} を編集"
+  fr: "Modifier %{name}"
+  ru: "Изменить %{name}"
+  ko: "%{name} 편집"
+onboarding.custom_format_hint:
+  en: "Select up to five shortcuts. You can also add file extensions."
+  zh-TW: "最多選擇五個快捷篩選，也可以新增副檔名。"
+  zh-CN: "最多选择五个快捷筛选，也可以添加扩展名。"
+  de: "Bis zu fünf Verknüpfungen wählen. Dateierweiterungen können hinzugefügt werden."
+  es: "Elige hasta cinco accesos. También puedes añadir extensiones."
+  pt-BR: "Escolha até cinco atalhos. Você também pode adicionar extensões."
+  ja: "最大5件のショートカットを選べます。拡張子も追加できます。"
+  fr: "Choisissez jusqu’à cinq raccourcis. Vous pouvez aussi ajouter des extensions."
+  ru: "Выберите до пяти ярлыков. Можно также добавить расширения файлов."
+  ko: "바로 가기를 최대 5개 선택하세요. 확장자도 추가할 수 있습니다."
+filter.file_formats:
+  en: File formats
+  zh-TW: 檔案格式
+  zh-CN: 文件格式
+  de: Dateiformate
+  es: Formatos de archivo
+  pt-BR: Formatos de arquivo
+  ja: ファイル形式
+  fr: Formats de fichier
+  ru: Форматы файлов
+  ko: 파일 형식
+filter.file_extension:
+  en: File extension
+  zh-TW: 副檔名
+  zh-CN: 文件扩展名
+  de: Dateierweiterung
+  es: Extensión de archivo
+  pt-BR: Extensão de arquivo
+  ja: ファイル拡張子
+  fr: Extension de fichier
+  ru: Расширение файла
+  ko: 파일 확장자
+filter.add_format:
+  en: Add a format filter
+  zh-TW: 新增格式篩選
+  zh-CN: 添加格式筛选
+  de: Formatfilter hinzufügen
+  es: Añadir filtro de formato
+  pt-BR: Adicionar filtro de formato
+  ja: 形式フィルターを追加
+  fr: Ajouter un filtre de format
+  ru: Добавить фильтр формата
+  ko: 형식 필터 추가
+filter.apply_format:
+  en: Apply format filter
+  zh-TW: 套用格式篩選
+  zh-CN: 应用格式筛选
+  de: Formatfilter anwenden
+  es: Aplicar filtro de formato
+  pt-BR: Aplicar filtro de formato
+  ja: 形式フィルターを適用
+  fr: Appliquer le filtre de format
+  ru: Применить фильтр формата
+  ko: 형식 필터 적용
+filter.cancel_format:
+  en: Cancel format editing
+  zh-TW: 取消編輯格式
+  zh-CN: 取消编辑格式
+  de: Formatbearbeitung abbrechen
+  es: Cancelar edición del formato
+  pt-BR: Cancelar edição do formato
+  ja: 形式の編集を取り消す
+  fr: Annuler la modification du format
+  ru: Отменить изменение формата
+  ko: 형식 편집 취소
 filter.clear_all:
   en: Clear filters
   zh-TW: 清除篩選
@@ -6764,6 +6995,17 @@ settings.fast_copy:
   fr: "Copie rapide"
   ru: "Быстрое копирование"
   ko: "빠른 복사"
+settings.fast_copy_desc:
+  en: "Copies multiple files in parallel on supported drives. Turn this off to use the standard Windows copy engine."
+  zh-TW: "在支援的磁碟機上同時複製多個檔案。關閉後使用 Windows 標準複製。"
+  zh-CN: "在支持的驱动器上并行复制多个文件。关闭后使用 Windows 标准复制。"
+  de: "Kopiert auf unterstützten Laufwerken mehrere Dateien parallel. Deaktivieren, um die Windows-Standardkopie zu verwenden."
+  es: "Copia varios archivos en paralelo en unidades compatibles. Desactívalo para usar la copia estándar de Windows."
+  pt-BR: "Copia vários arquivos em paralelo em unidades compatíveis. Desative para usar a cópia padrão do Windows."
+  ja: "対応ドライブで複数のファイルを並列にコピーします。オフにすると Windows 標準のコピーを使用します。"
+  fr: "Copie plusieurs fichiers en parallèle sur les lecteurs compatibles. Désactivez cette option pour utiliser la copie standard de Windows."
+  ru: "Копирует несколько файлов параллельно на поддерживаемых дисках. Отключите для стандартного копирования Windows."
+  ko: "지원되는 드라이브에서 여러 파일을 병렬로 복사합니다. 끄면 Windows 표준 복사를 사용합니다."
 settings.language_zh:
   en: "繁體中文"
   zh-TW: "繁體中文"
@@ -7838,9 +8080,9 @@ menu.open_in_explorer:
   ru: "Открыть в Проводнике Windows"
   ko: "Windows 파일 탐색기에서 열기"
 menu.reveal_in_explorer:
-  en: Show in Windows File Explorer
-  zh-TW: 在 Windows 檔案總管中顯示
-  zh-CN: 在 Windows 文件资源管理器中显示
+  en: Show in File Explorer
+  zh-TW: 在檔案總管中顯示
+  zh-CN: 在资源管理器中显示
   de: Im Windows-Datei-Explorer anzeigen
   es: Mostrar en el Explorador de archivos de Windows
   pt-BR: Mostrar no Explorador de Arquivos do Windows
@@ -11983,6 +12225,114 @@ home.recent:
   fr: "Fichiers récents"
   ru: "Недавние файлы"
   ko: "최근 파일"
+home.favorites_tab:
+  en: "Favorites"
+  zh-CN: "收藏"
+  zh-TW: "收藏"
+  de: "Favoriten"
+  es: "Favoritos"
+  pt-BR: "Favoritos"
+  ja: "お気に入り"
+  fr: "Favoris"
+  ru: "Избранное"
+  ko: "즐겨찾기"
+
+home.recent_tab:
+  en: "Recent"
+  zh-CN: "最近"
+  zh-TW: "最近"
+  de: "Zuletzt verwendet"
+  es: "Recientes"
+  pt-BR: "Recentes"
+  ja: "最近使用"
+  fr: "Récents"
+  ru: "Недавние"
+  ko: "최근"
+
+home.no_file_favorites:
+  en: "No favorite files yet"
+  zh-CN: "还没有收藏的文件"
+  zh-TW: "還沒有收藏的檔案"
+  de: "Noch keine Dateifavoriten"
+  es: "Todavía no hay archivos favoritos"
+  pt-BR: "Ainda não há arquivos favoritos"
+  ja: "お気に入りのファイルはまだありません"
+  fr: "Aucun fichier favori"
+  ru: "Избранных файлов пока нет"
+  ko: "즐겨찾는 파일이 없습니다"
+
+home.add_file_favorite:
+  en: "Add to Favorites"
+  zh-CN: "添加到收藏"
+  zh-TW: "加入收藏"
+  de: "Zu Favoriten hinzufügen"
+  es: "Agregar a Favoritos"
+  pt-BR: "Adicionar aos Favoritos"
+  ja: "お気に入りに追加"
+  fr: "Ajouter aux favoris"
+  ru: "Добавить в избранное"
+  ko: "즐겨찾기에 추가"
+
+home.remove_file_favorite:
+  en: "Remove from Favorites"
+  zh-CN: "从收藏中移除"
+  zh-TW: "從收藏中移除"
+  de: "Aus Favoriten entfernen"
+  es: "Quitar de Favoritos"
+  pt-BR: "Remover dos Favoritos"
+  ja: "お気に入りから削除"
+  fr: "Retirer des favoris"
+  ru: "Удалить из избранного"
+  ko: "즐겨찾기에서 제거"
+
+home.exclude_recent_file:
+  en: "Exclude from Recent"
+  zh-CN: "不记录到最近"
+  zh-TW: "不記錄到最近"
+  de: "Von „Zuletzt verwendet“ ausschließen"
+  es: "Excluir de Recientes"
+  pt-BR: "Excluir de Recentes"
+  ja: "最近使用の一覧から除外"
+  fr: "Exclure des fichiers récents"
+  ru: "Исключить из недавних"
+  ko: "최근 목록에서 제외"
+
+home.include_recent_file:
+  en: "Include in Recent"
+  zh-CN: "恢复记录到最近"
+  zh-TW: "恢復記錄到最近"
+  de: "In „Zuletzt verwendet“ aufnehmen"
+  es: "Incluir en Recientes"
+  pt-BR: "Incluir em Recentes"
+  ja: "最近使用の一覧に含める"
+  fr: "Inclure dans les fichiers récents"
+  ru: "Включить в недавние"
+  ko: "최근 목록에 포함"
+
+home.exclude_recent_folder:
+  en: "Exclude this folder from Recent"
+  zh-CN: "不记录此文件夹内的文件"
+  zh-TW: "不記錄此資料夾內的檔案"
+  de: "Diesen Ordner von „Zuletzt verwendet“ ausschließen"
+  es: "Excluir esta carpeta de Recientes"
+  pt-BR: "Excluir esta pasta de Recentes"
+  ja: "このフォルダーを最近使用の一覧から除外"
+  fr: "Exclure ce dossier des fichiers récents"
+  ru: "Исключить папку из недавних"
+  ko: "이 폴더를 최근 목록에서 제외"
+
+home.include_recent_folder:
+  en: "Include this folder in Recent"
+  zh-CN: "恢复记录此文件夹内的文件"
+  zh-TW: "恢復記錄此資料夾內的檔案"
+  de: "Diesen Ordner in „Zuletzt verwendet“ aufnehmen"
+  es: "Incluir esta carpeta en Recientes"
+  pt-BR: "Incluir esta pasta em Recentes"
+  ja: "このフォルダーを最近使用の一覧に含める"
+  fr: "Inclure ce dossier dans les fichiers récents"
+  ru: "Включить папку в недавние"
+  ko: "이 폴더를 최근 목록에 포함"
+
 home.resize_recent:
   en: Resize recent files
   zh-CN: 调整最近文件栏宽度
@@ -15413,6 +15763,127 @@ onboarding.search_title:
   fr: "Recherche et indexation"
   ru: "Поиск и индексация"
   ko: "검색 및 색인"
+onboarding.search_industry:
+  en: "Industry presets"
+  zh-TW: "行業預設"
+  zh-CN: "行业预设"
+  de: "Branchenvorgaben"
+  es: "Formatos por sector"
+  pt-BR: "Predefinições por área"
+  ja: "業種別プリセット"
+  fr: "Préréglages par métier"
+  ru: "Наборы по отраслям"
+  ko: "분야별 프리셋"
+onboarding.search_industry_hint:
+  en: "Choose which file formats to offer in Search and Launcher."
+  zh-TW: "選擇搜尋與啟動台提供的常用檔案格式。"
+  zh-CN: "选择文件搜索和启动台提供的常用格式。"
+  de: "Dateiformate für Suche und Launcher auswählen."
+  es: "Elige los formatos de archivo disponibles en la búsqueda y el iniciador."
+  pt-BR: "Escolha os formatos de arquivo oferecidos na busca e no lançador."
+  ja: "検索とランチャーに表示するファイル形式を選びます。"
+  fr: "Choisissez les formats proposés dans la recherche et le lanceur."
+  ru: "Выберите форматы для поиска и лаунчера."
+  ko: "검색과 런처에 표시할 파일 형식을 선택하세요."
+onboarding.industry_custom:
+  en: "Custom"
+  zh-TW: "自訂"
+  zh-CN: "自定义"
+  de: "Benutzerdefiniert"
+  es: "Personalizado"
+  pt-BR: "Personalizado"
+  ja: "カスタム"
+  fr: "Personnalisé"
+  ru: "Свой набор"
+  ko: "사용자 지정"
+onboarding.industry_general:
+  en: "General"
+  zh-TW: "通用"
+  zh-CN: "通用"
+  de: "Allgemein"
+  es: "General"
+  pt-BR: "Geral"
+  ja: "一般"
+  fr: "Général"
+  ru: "Общие"
+  ko: "일반"
+onboarding.industry_office:
+  en: "Office & administration"
+  zh-TW: "辦公與行政"
+  zh-CN: "办公与行政"
+  de: "Büro und Verwaltung"
+  es: "Oficina y administración"
+  pt-BR: "Escritório e administração"
+  ja: "事務・管理"
+  fr: "Bureautique et administration"
+  ru: "Офис и управление"
+  ko: "사무·행정"
+onboarding.industry_development:
+  en: "Software development"
+  zh-TW: "軟體開發"
+  zh-CN: "软件开发"
+  de: "Softwareentwicklung"
+  es: "Desarrollo de software"
+  pt-BR: "Desenvolvimento de software"
+  ja: "ソフトウェア開発"
+  fr: "Développement logiciel"
+  ru: "Разработка ПО"
+  ko: "소프트웨어 개발"
+onboarding.industry_design:
+  en: "Design & publishing"
+  zh-TW: "設計與出版"
+  zh-CN: "设计与出版"
+  de: "Design und Publishing"
+  es: "Diseño y edición"
+  pt-BR: "Design e editoração"
+  ja: "デザイン・出版"
+  fr: "Design et édition"
+  ru: "Дизайн и издательское дело"
+  ko: "디자인·출판"
+onboarding.industry_media:
+  en: "Video production"
+  zh-TW: "影視製作"
+  zh-CN: "影视制作"
+  de: "Videoproduktion"
+  es: "Producción audiovisual"
+  pt-BR: "Produção audiovisual"
+  ja: "映像制作"
+  fr: "Production vidéo"
+  ru: "Видеопроизводство"
+  ko: "영상 제작"
+onboarding.industry_architecture:
+  en: "Architecture & engineering"
+  zh-TW: "建築與工程"
+  zh-CN: "建筑与工程"
+  de: "Architektur und Ingenieurwesen"
+  es: "Arquitectura e ingeniería"
+  pt-BR: "Arquitetura e engenharia"
+  ja: "建築・エンジニアリング"
+  fr: "Architecture et ingénierie"
+  ru: "Архитектура и проектирование"
+  ko: "건축·엔지니어링"
+onboarding.industry_data:
+  en: "Data analysis"
+  zh-TW: "資料分析"
+  zh-CN: "数据分析"
+  de: "Datenanalyse"
+  es: "Análisis de datos"
+  pt-BR: "Análise de dados"
+  ja: "データ分析"
+  fr: "Analyse de données"
+  ru: "Анализ данных"
+  ko: "데이터 분석"
+onboarding.industry_geospatial:
+  en: "Maps & GIS"
+  zh-TW: "地圖與 GIS"
+  zh-CN: "地图与 GIS"
+  de: "Karten und GIS"
+  es: "Cartografía y SIG"
+  pt-BR: "Cartografia e SIG"
+  ja: "地図・GIS"
+  fr: "Cartographie et SIG"
+  ru: "Карты и ГИС"
+  ko: "지도·GIS"
 onboarding.search_desc:
   en: "Click the address bar or press Ctrl+L, type a filename or keyword to see matches, then press Enter for full results. Enter a path in the same bar to go directly to it"
   zh-CN: "点击地址栏或按 Ctrl+L，输入文件名或关键词即可查看实时匹配，按 Enter 查看完整结果。也可以输入路径直接跳转"
@@ -18273,17 +18744,28 @@ conflict.skip:
   fr: "Ignorer"
   ru: "Пропустить"
   ko: "건너뛰기"
-conflict.go:
-  en: "Continue"
-  zh-TW: "繼續"
-  zh-CN: "继续"
-  de: "Fortfahren"
-  es: "Continuar"
-  pt-BR: "Continuar"
-  ja: "続行"
-  fr: "Continuer"
-  ru: "Продолжить"
-  ko: "계속"
+conflict.start_copy:
+  en: "Start copying"
+  zh-TW: "開始複製"
+  zh-CN: "开始复制"
+  de: "Kopieren starten"
+  es: "Iniciar copia"
+  pt-BR: "Iniciar cópia"
+  ja: "コピーを開始"
+  fr: "Lancer la copie"
+  ru: "Начать копирование"
+  ko: "복사 시작"
+conflict.start_move:
+  en: "Start moving"
+  zh-TW: "開始移動"
+  zh-CN: "开始移动"
+  de: "Verschieben starten"
+  es: "Iniciar traslado"
+  pt-BR: "Iniciar movimentação"
+  ja: "移動を開始"
+  fr: "Lancer le déplacement"
+  ru: "Начать перемещение"
+  ko: "이동 시작"
 conflict.list:
   en: "Items whose names are taken"
   zh-TW: "名稱已被使用的項目"
@@ -19779,6 +20261,17 @@ address.search_for:
   fr: "Rechercher : %{text} (%{scope})"
   ru: "Поиск: %{text} (%{scope})"
   ko: "검색: %{text} (%{scope})"
+address.search_by_format:
+  en: "Find matching formats in %{scope}"
+  zh-TW: "在%{scope}中尋找符合格式的檔案"
+  zh-CN: "在%{scope}中查找符合格式的文件"
+  de: "Passende Dateiformate in %{scope} suchen"
+  es: "Buscar formatos coincidentes en %{scope}"
+  pt-BR: "Buscar formatos correspondentes em %{scope}"
+  ja: "%{scope}で指定の形式のファイルを検索"
+  fr: "Chercher les formats correspondants dans %{scope}"
+  ru: "Найти файлы выбранных форматов в %{scope}"
+  ko: "%{scope}에서 선택한 형식의 파일 찾기"
 address.search_instead:
   en: 'Search instead: %{text} (%{scope})'
   zh-TW: 改為搜尋：%{text}（%{scope}）
@@ -20722,6 +21215,42 @@ settings.group_system_integration:
   fr: "Intégration à Windows"
   ru: "Интеграция с Windows"
   ko: "Windows 통합"
+
+settings.recent_files_desc:
+  en: "Show recent files on Home in Iris and Windows File Explorer."
+  zh-CN: "在 Iris 和 Windows 文件资源管理器的首页显示最近使用的文件。"
+  zh-TW: "在 Iris 和 Windows 檔案總管的首頁顯示最近使用的檔案。"
+  ja: "Iris と Windows エクスプローラーのホームに最近使用したファイルを表示します。"
+  de: "Zuletzt verwendete Dateien auf der Startseite von Iris und im Windows-Explorer anzeigen."
+  es: "Muestra los archivos recientes en Inicio de Iris y del Explorador de archivos de Windows."
+  pt-BR: "Mostra arquivos recentes na página inicial do Iris e do Explorador de Arquivos do Windows."
+  fr: "Afficher les fichiers récents dans l’accueil d’Iris et de l’Explorateur de fichiers Windows."
+  ru: "Показывать недавние файлы на главной странице Iris и Проводника Windows."
+  ko: "Iris와 Windows 파일 탐색기의 홈에 최근 파일을 표시합니다."
+
+settings.recent_files_managed:
+  en: "A Windows policy has turned off recent files."
+  zh-CN: "Windows 组策略已关闭最近使用的文件。"
+  zh-TW: "Windows 群組原則已關閉最近使用的檔案。"
+  ja: "Windows のポリシーにより、最近使用したファイルは無効になっています。"
+  de: "Eine Windows-Richtlinie hat zuletzt verwendete Dateien deaktiviert."
+  es: "Una directiva de Windows ha desactivado los archivos recientes."
+  pt-BR: "Uma política do Windows desativou os arquivos recentes."
+  fr: "Une stratégie Windows a désactivé les fichiers récents."
+  ru: "Показ недавних файлов отключён политикой Windows."
+  ko: "Windows 정책에 따라 최근 파일이 꺼져 있습니다."
+
+settings.recent_files_failed:
+  en: "Could not change the File Explorer setting."
+  zh-CN: "无法修改文件资源管理器的设置。"
+  zh-TW: "無法變更檔案總管的設定。"
+  ja: "エクスプローラーの設定を変更できませんでした。"
+  de: "Die Einstellung des Windows-Explorers konnte nicht geändert werden."
+  es: "No se pudo cambiar la opción del Explorador de archivos."
+  pt-BR: "Não foi possível alterar a configuração do Explorador de Arquivos."
+  fr: "Impossible de modifier le paramètre de l’Explorateur de fichiers."
+  ru: "Не удалось изменить настройку Проводника Windows."
+  ko: "파일 탐색기 설정을 변경할 수 없습니다."
 
 settings.group_navigation:
   en: "Navigation and gestures"
@@ -22899,3 +23428,311 @@ settings.tint_strength:
   pt-BR: Intensidade da tonalidade
   fr: Intensité de la teinte
   ru: Интенсивность оттенка
+
+video_convert.title:
+  en: "Convert video"
+  zh-CN: "视频转换"
+
+video_convert.extension_desc:
+  en: "Convert local videos and change containers without re-encoding."
+  zh-CN: "转换本地视频，或无损更换视频封装。"
+
+video_convert.package_size:
+  en: "Package %{size}"
+  zh-CN: "安装包 %{size}"
+
+video_convert.runtime_size:
+  en: "Installed size %{size}"
+  zh-CN: "占用 %{size}"
+
+video_convert.uninstalled:
+  en: "Video conversion is uninstalled."
+  zh-CN: "视频转换已卸载。"
+
+video_convert.runtime_in_use:
+  en: "FFmpeg is in use. Try again when video conversion finishes."
+  zh-CN: "FFmpeg 正在使用中，请在转换完成后重试。"
+
+video_convert.install_done:
+  en: "Video conversion is ready."
+  zh-CN: "视频转换已安装。"
+
+video_convert.current_release:
+  en: "FFmpeg is up to date."
+  zh-CN: "当前 FFmpeg 已是最新版本。"
+
+video_convert.new_release:
+  en: "FFmpeg %{version} is available upstream. Iris updates provide newer runtime builds."
+  zh-CN: "上游已发布 FFmpeg %{version}。运行组件随 Iris 版本更新。"
+
+video_convert.preparing_tools:
+  en: "Preparing FFmpeg…"
+  zh-CN: "正在准备 FFmpeg…"
+
+video_convert.prepare_failed:
+  en: "Could not prepare FFmpeg. %{error}"
+  zh-CN: "无法准备 FFmpeg。%{error}"
+
+video_convert.tools_incomplete:
+  en: "The FFmpeg extension is incomplete. Start the conversion again to repair it."
+  zh-CN: "FFmpeg 扩展不完整。请重新开始转换以修复。"
+
+video_convert.output_folder:
+  en: "Choose output folder…"
+  zh-CN: "选择输出文件夹…"
+
+video_convert.beside_source:
+  en: "Save beside the source"
+  zh-CN: "保存到源文件旁"
+
+video_convert.mp4:
+  en: "MP4 · H.264 + AAC"
+  zh-CN: "MP4 · H.264 + AAC"
+
+video_convert.mkv_copy:
+  en: "MKV · Remux"
+  zh-CN: "MKV · 无损换封装"
+
+video_convert.mp4_copy:
+  en: "MP4 · Remux"
+  zh-CN: "MP4 · 无损换封装"
+
+video_convert.original:
+  en: "Original resolution"
+  zh-CN: "原始分辨率"
+
+video_convert.full_hd:
+  en: "Up to 1080p"
+  zh-CN: "最高 1080p"
+
+video_convert.hd:
+  en: "Up to 720p"
+  zh-CN: "最高 720p"
+
+video_convert.high:
+  en: "High quality"
+  zh-CN: "高画质"
+
+video_convert.balanced:
+  en: "Balanced"
+  zh-CN: "均衡"
+
+video_convert.small:
+  en: "Smaller file"
+  zh-CN: "更小体积"
+
+video_convert.keep_tracks:
+  en: "Require all tracks"
+  zh-CN: "保留所有轨道"
+
+video_convert.allow_drop:
+  en: "Allow dropping extra tracks"
+  zh-CN: "允许舍弃额外轨道"
+
+video_convert.selection:
+  en: "%{count} videos"
+  zh-CN: "%{count} 个视频"
+
+video_convert.selected_count:
+  en: "%{count} selected"
+  zh-CN: "已选 %{count} 项"
+
+video_convert.select_files:
+  en: "Select files in the queue to edit their output settings."
+  zh-CN: "在队列中选择文件以编辑输出设置。"
+
+video_convert.confirm:
+  en: "Confirm"
+  zh-CN: "确认"
+
+video_convert.remove_selected:
+  en: "Remove"
+  zh-CN: "移除"
+
+video_convert.queue_empty:
+  en: "Add videos to the queue."
+  zh-CN: "请添加要转换的视频。"
+
+video_convert.more_resolutions:
+  en: "More"
+  zh-CN: "更多"
+
+video_convert.remux_short:
+  en: "%{format} remux"
+  zh-CN: "%{format} 无损换封装"
+
+video_convert.working:
+  en: "Converting %{current} of %{total}"
+  zh-CN: "正在转换 %{current} / %{total}"
+
+video_convert.summary:
+  en: "%{done} completed, %{failed} failed"
+  zh-CN: "完成 %{done} 个，失败 %{failed} 个"
+
+video_convert.cancelling:
+  en: "Cancelling…"
+  zh-CN: "正在取消…"
+
+video_convert.cancelled:
+  en: "Conversion cancelled."
+  zh-CN: "已取消转换。"
+
+video_convert.cancel:
+  en: "Cancel conversion"
+  zh-CN: "取消转换"
+
+video_convert.background:
+  en: "Continue in background"
+  zh-CN: "转入后台"
+
+video_convert.start:
+  en: "Start conversion"
+  zh-CN: "开始转换"
+
+video_convert.show:
+  en: "View"
+  zh-CN: "查看"
+
+video_convert.stopped:
+  en: "The conversion process stopped unexpectedly."
+  zh-CN: "转换进程意外停止。"
+
+video_convert.missing_encoder:
+  en: "This FFmpeg build has no libx264 or h264_mf encoder."
+  zh-CN: "此 FFmpeg 版本缺少 libx264 和 h264_mf 编码器。"
+
+video_convert.invalid_input:
+  en: "Choose a local video file and a writable local folder."
+  zh-CN: "请选择本地视频文件和可写入的本地文件夹。"
+
+video_convert.no_video:
+  en: "The file has no video stream."
+  zh-CN: "文件中未找到视频轨道。"
+
+video_convert.hdr_copy:
+  en: "This video is HDR. Select a remux preset to preserve it."
+  zh-CN: "此视频使用 HDR，请选择无损换封装以保留 HDR。"
+
+video_convert.extra_tracks:
+  en: "Transcoding would discard extra video, subtitle, attachment or data tracks. Choose MKV remux or allow dropping extra tracks."
+  zh-CN: "转码会舍弃额外的视频、字幕、附件或数据轨道。请选择 MKV 无损换封装，或允许舍弃额外轨道。"
+
+video_convert.invalid_output:
+  en: "FFmpeg did not return a valid video result."
+  zh-CN: "FFmpeg 未返回有效的视频结果。"
+
+video_convert.names_taken:
+  en: "Could not find an unused output name."
+  zh-CN: "找不到可用的输出文件名。"
+
+video_convert.track_counts:
+  en: "%{audio} audio · %{subtitles} subtitle tracks"
+  zh-CN: "%{audio} 条音轨 · %{subtitles} 条字幕"
+
+video_convert.missing_webm_encoder:
+  en: "This FFmpeg build needs the libvpx-vp9 and libopus encoders to create WebM."
+  zh-CN: "输出 WebM 需要支持 libvpx-vp9 和 libopus 的 FFmpeg。"
+
+video_convert.queue:
+  en: "File queue"
+  zh-CN: "文件队列"
+
+video_convert.presets:
+  en: "Output preset"
+  zh-CN: "输出预设"
+
+video_convert.mp4_desc:
+  en: "H.264 + AAC · broad compatibility"
+  zh-CN: "H.264 + AAC · 兼容常见设备"
+
+video_convert.webm_desc:
+  en: "VP9 + Opus · web playback"
+  zh-CN: "VP9 + Opus · 网页播放"
+
+video_convert.remux_desc:
+  en: "Remux · original video and audio"
+  zh-CN: "无损换封装 · 保留原始音视频"
+
+video_convert.resolution:
+  en: "Resolution"
+  zh-CN: "分辨率"
+
+video_convert.quality:
+  en: "Quality"
+  zh-CN: "画质"
+
+video_convert.tracks:
+  en: "Tracks"
+  zh-CN: "轨道"
+
+video_convert.destination:
+  en: "Save to"
+  zh-CN: "保存位置"
+
+video_convert.browse:
+  en: "Browse…"
+  zh-CN: "浏览…"
+
+video_convert.reset:
+  en: "Reset"
+  zh-CN: "重置"
+
+video_convert.file_done:
+  en: "Completed"
+  zh-CN: "已完成"
+
+video_convert.file_failed:
+  en: "Failed"
+  zh-CN: "失败"
+
+video_convert.file_running:
+  en: "Converting"
+  zh-CN: "转换中"
+
+video_convert.file_waiting:
+  en: "Queued"
+  zh-CN: "待转换"
+
+video_convert.add_files:
+  en: "Add files"
+  zh-CN: "添加文件"
+
+video_convert.output_name:
+  en: "Output file name"
+  zh-CN: "输出文件名"
+
+video_convert.bad_output_name:
+  en: "Invalid output name “%{name}”. %{error}"
+  zh-CN: "输出文件名「%{name}」无效。%{error}"
+
+video_convert.unsupported_selection:
+  en: "Some files were skipped because their formats are unsupported."
+  zh-CN: "已跳过格式不受支持的文件。"
+
+video_convert.inspecting:
+  en: "Reading source resolutions…"
+  zh-CN: "正在读取源视频分辨率…"
+
+video_convert.retain_smaller:
+  en: "Videos below this resolution keep their original size."
+  zh-CN: "低于所选档次的视频保留原尺寸。"
+
+video_convert.advanced:
+  en: "Advanced"
+  zh-CN: "进阶"
+
+video_convert.crf:
+  en: "Constant quality · CRF %{value}"
+  zh-CN: "恒定画质 · CRF %{value}"
+
+video_convert.bitrate:
+  en: "Target bitrate · %{value} Mbps"
+  zh-CN: "目标码率 · %{value} Mbps"
+
+video_convert.lossless:
+  en: "Lossless video encoding"
+  zh-CN: "无损视频编码"
+
+video_convert.advanced_unsupported:
+  en: "This encoder does not support the selected quality option."
+  zh-CN: "当前编码器不支持所选的画质选项。"

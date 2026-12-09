@@ -1380,10 +1380,8 @@ impl WindowsPlatformInner {
         }
         match message {
             WM_GPUI_CLOSE_ONE_WINDOW => {
-                // Arke: with no window left, the GPU memory they used is given back shortly.
-                if self.close_one_window(HWND(lparam.0 as _)) {
-                    self.schedule_idle_gpu_release(handle);
-                }
+                self.close_one_window(HWND(lparam.0 as _));
+                self.schedule_idle_gpu_release(handle);
                 Some(0)
             }
             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD => self.run_foreground_task(),
@@ -1436,8 +1434,8 @@ impl WindowsPlatformInner {
         Some(0)
     }
 
-    /// Arke: starts (or starts over) the wait before [`Self::release_idle_gpu`], counted from the
-    /// last window closing. Not at once: the closed window's renderer can still be on its way out
+    /// Starts the wait before [`Self::release_idle_gpu`] after a window closes.
+    /// The closed window's renderer can still be on its way out
     /// (its `HWND` is destroyed by a task that runs after this message), and a window opened
     /// again right away (a folder opened from the desktop just after closing Arke) reuses what is
     /// still there.
@@ -1470,10 +1468,11 @@ impl WindowsPlatformInner {
             .raw_window_handles
             .upgrade()
             .is_some_and(|windows| windows.read().is_empty());
-        if !no_window {
-            return Some(0);
-        }
         if let Some(devices) = self.state.directx_devices.borrow().as_ref() {
+            if !no_window {
+                devices.flush_released_resources();
+                return Some(0);
+            }
             let started = std::time::Instant::now();
             devices.release_idle_memory();
             log::info!(
@@ -1484,10 +1483,10 @@ impl WindowsPlatformInner {
         Some(0)
     }
 
-    fn close_one_window(&self, target_window: HWND) -> bool {
+    fn close_one_window(&self, target_window: HWND) {
         let Some(all_windows) = self.raw_window_handles.upgrade() else {
             log::error!("Failed to upgrade raw window handles");
-            return false;
+            return;
         };
         let mut lock = all_windows.write();
         let index = lock
@@ -1495,8 +1494,6 @@ impl WindowsPlatformInner {
             .position(|handle| handle.as_raw() == target_window)
             .unwrap();
         lock.remove(index);
-
-        lock.is_empty()
     }
 
     #[inline]

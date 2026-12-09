@@ -102,7 +102,7 @@ impl Workspace {
 
     /// Shows `note` in the backup card, while Settings is open.
     fn note_backup(&self, note: BackupNote, cx: &mut Context<Self>) {
-        if let Some(page) = &self.pages.settings {
+        if let Some(page) = &self.settings_dialog {
             page.panel
                 .update(cx, |panel, cx| panel.set_backup_note(note, cx));
         }
@@ -116,7 +116,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_settings(&super::OpenSettings, window, cx);
-        let panel = self.pages.settings.as_ref().map(|page| {
+        let panel = self.settings_dialog.as_ref().map(|page| {
             page.panel.update(cx, |panel, cx| {
                 panel.category = super::GENERAL;
                 panel.expanded.insert("backup");

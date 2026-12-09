@@ -109,6 +109,11 @@ pub fn settings_file() -> Option<PathBuf> {
     roaming_file("settings.json")
 }
 
+/// Settings of an installed copy, including when the recovery command runs from a portable copy.
+pub fn installed_settings_file() -> Option<PathBuf> {
+    roaming_dir_in(None).map(|dir| dir.join("settings.json"))
+}
+
 /// `%APPDATA%\Iris\known_hosts`: the SFTP host keys the user trusted.
 pub fn known_hosts_file() -> Option<PathBuf> {
     roaming_file("known_hosts")

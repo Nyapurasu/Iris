@@ -6,8 +6,8 @@
 //! needs the item renamed into `X:\$Recycle.Bin\<SID>\` plus a small `$I` record next to it,
 //! which is what Windows writes too. This does exactly that, and only where it is safe:
 //!
-//! - A local fixed NTFS drive whose bin folder for this user already exists (Windows creates it
-//!   with the right permissions on first use; until then the engine does the work).
+//! - A local fixed NTFS drive with a real bin folder owned by the current user. Windows creates
+//!   it with the right permissions on first use; until then the engine does the work.
 //! - The drive's bin is not set to delete right away, and this item fits in its maximum size on
 //!   its own (Windows would otherwise ask), as does everything this delete puts there.
 //! - No Group Policy turns the bin off or caps its size (the engine applies those).
@@ -130,6 +130,8 @@ pub(crate) struct Batch {
 
 struct Drive {
     bin: PathBuf,
+    /// Keep both path components open without delete sharing while using the bin by path.
+    _bin_handles: (fs::File, fs::File),
     /// The bin's maximum size, MB.
     max_mb: u32,
     /// Bytes in the bin: what its records held at the start, plus what this batch added, minus
@@ -293,8 +295,11 @@ impl Drive {
         if !local_ntfs(root) {
             return None;
         }
-        let bin = root.join("$Recycle.Bin").join(sid);
-        if !bin.is_dir() || !layout_is_known(&bin) {
+        let shared = root.join("$Recycle.Bin");
+        let shared_handle = open_bin_dir(&shared)?;
+        let bin = shared.join(sid);
+        let bin_handle = open_bin_dir(&bin)?;
+        if !owned_by(&bin_handle, sid) || !layout_is_known(&bin) {
             return None;
         }
         let (max_mb, nuke) = bin_settings(root)?;
@@ -309,6 +314,7 @@ impl Drive {
         };
         Some(Self {
             bin,
+            _bin_handles: (shared_handle, bin_handle),
             max_mb,
             used,
             unconfirmed,
@@ -355,6 +361,66 @@ impl Drive {
         self.used = self.used.saturating_sub(evicted.bytes);
         self.evicted.absorb(evicted);
     }
+}
+
+fn open_bin_dir(path: &Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, READ_CONTROL,
+    };
+
+    let file = fs::OpenOptions::new()
+        .access_mode((FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL).0)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    (meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(file)
+}
+
+fn owned_by(file: &fs::File, sid: &str) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+    use windows::core::{Owned, PWSTR};
+
+    let mut owner = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: file holds the handle open and both out pointers are writable.
+    let result = unsafe {
+        GetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&raw mut owner),
+            None,
+            None,
+            None,
+            Some(&raw mut descriptor),
+        )
+    };
+    if result.is_err() {
+        return false;
+    }
+    // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc; it owns the owner SID.
+    let _descriptor = unsafe { Owned::new(HLOCAL(descriptor.0)) };
+    if owner.0.is_null() {
+        return false;
+    }
+    let mut text = PWSTR::null();
+    // SAFETY: owner points into the live descriptor and text is a writable out pointer.
+    if unsafe { ConvertSidToStringSidW(owner, &raw mut text) }.is_err() {
+        return false;
+    }
+    // SAFETY: ConvertSidToStringSidW returned a LocalAlloc string, kept alive until copied.
+    let _text = unsafe { Owned::new(HLOCAL(text.0.cast())) };
+    // SAFETY: text is the NUL-terminated string returned by ConvertSidToStringSidW.
+    unsafe { text.to_string() }.is_ok_and(|owner| owner == sid)
 }
 
 /// An item [`place`] moved into the bin.
@@ -1587,6 +1653,19 @@ mod tests {
     use super::test_support::{Sandbox, purge, recycled_from};
     use super::*;
     use crate::types::{FileOp, OpOutcome, PutBack, Undo};
+
+    #[test]
+    fn regression_arke_checks_bin_ownership_and_pins_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let directory = tmp.path().join("bin");
+        fs::create_dir(&directory).unwrap();
+        let handle = open_bin_dir(&directory).unwrap();
+        assert!(owned_by(&handle, &user_sid().unwrap()));
+        assert!(!owned_by(&handle, "S-1-0-0"));
+        assert!(fs::rename(&directory, tmp.path().join("other")).is_err());
+        drop(handle);
+        fs::rename(&directory, tmp.path().join("other")).unwrap();
+    }
 
     #[test]
     fn bin_names_keep_the_name_from_the_last_dot() {

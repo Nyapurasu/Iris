@@ -713,6 +713,14 @@ pub(crate) fn run_menu_verb(
 
 pub(crate) type BitLockerSession<'a> = Box<dyn FnMut(&str) -> Result<bool, ShellError> + 'a>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecentFilesVisibility {
+    Shown,
+    Hidden,
+    /// Windows policy disables recent documents for this user or machine.
+    Managed,
+}
+
 pub(crate) trait Shell: Send + Sync + 'static {
     /// Last access time and space on disk of an item. Reads attributes only: a cloud file that is
     /// not on this device is never downloaded. Background thread.
@@ -1290,17 +1298,29 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = (sources, dest);
         Err(ShellError::Unsupported)
     }
-    /// Whether File Explorer's "Show recently used files" is on (not `ShowRecent` = 0 and not
-    /// turned off by the "no recent documents history" policy). Home hides its recent files
-    /// when it is off. Reads the registry only. Background thread.
-    fn recent_files_enabled(&self) -> bool {
-        true
+    /// File Explorer's "Show recently used files" setting. Background thread.
+    fn recent_files_visibility(&self) -> RecentFilesVisibility {
+        RecentFilesVisibility::Shown
+    }
+    /// Changes the current user's File Explorer setting. Background thread.
+    fn set_recent_files_visible(&self, visible: bool) -> Result<(), ShellError> {
+        let _ = visible;
+        Err(ShellError::Unsupported)
     }
     /// Recent files from the Windows recent list, newest first, at most `limit`; folders excluded.
     /// Reads the stored link targets without touching them, so network files do not hang. Background thread.
     fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
         let _ = limit;
         Vec::new()
+    }
+    /// File Favorites from Explorer Home. Background thread.
+    fn file_favorites(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
+    /// Adds or removes a file from Explorer Home's Favorites. Background thread.
+    fn set_file_favorite(&self, path: &Path, favorite: bool) -> Result<(), ShellError> {
+        let _ = (path, favorite);
+        Err(ShellError::Unsupported)
     }
     /// Which physical drive `path` is on, for the operation queue: jobs on the same key run one
     /// after another. The default is the volume (`E:`, or `\\server\share` for network shares). Background thread.

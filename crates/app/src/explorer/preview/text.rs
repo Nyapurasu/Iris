@@ -45,6 +45,8 @@ const CACHE_BLOCKS: usize = 32;
 const CACHE_BYTES: usize = 8 << 20;
 /// Longest line shown, in bytes: the head's size, the most any line showed before.
 const LINE_MAX: usize = 64 * 1024;
+/// Bound the shaping and wrapping cost of a single physical line independently of file size.
+const DISPLAY_LINE_BYTES: usize = 8 * 1024;
 /// Rows laid out above and below the screen.
 const OVERSCAN: u64 = 4;
 /// Rows laid out while the view's height isn't known yet (its first frame).
@@ -220,9 +222,12 @@ impl TextDoc {
             return match file.index.encoding() {
                 TextEncoding::Utf16Le | TextEncoding::Utf16Be => len / 2,
                 TextEncoding::Utf8 | TextEncoding::Legacy => len,
-            };
+            }
+            .min(DISPLAY_LINE_BYTES);
         }
-        self.head.get(ix).map_or(0, |l| l.text.len())
+        self.head
+            .get(ix)
+            .map_or(0, |l| l.text.len().min(DISPLAY_LINE_BYTES))
     }
 
     /// Line `ix` to draw; `None` while its block is being read.
@@ -879,16 +884,24 @@ fn line_row(
         .relative()
         .when(look.wrap, |d| d.flex_1().min_w_0())
         .when(!look.wrap, |d| d.flex_none().whitespace_nowrap());
-    if let Some((line, marks)) = line {
-        let marks = marks.into_iter().map(|(range, token)| {
-            (
-                range,
-                gpui::HighlightStyle {
-                    color: Some(theme::code_color(token).into()),
-                    ..gpui::HighlightStyle::default()
-                },
-            )
-        });
+    if let Some((mut line, marks)) = line {
+        let cut = line.floor_char_boundary(DISPLAY_LINE_BYTES);
+        let shortened = cut < line.len();
+        if shortened {
+            line = SharedString::from(line[..cut].to_owned());
+        }
+        let marks = marks
+            .into_iter()
+            .filter(|(range, _)| range.start < cut)
+            .map(|(range, token)| {
+                (
+                    range.start..range.end.min(cut),
+                    gpui::HighlightStyle {
+                        color: Some(theme::code_color(token).into()),
+                        ..gpui::HighlightStyle::default()
+                    },
+                )
+            });
         let styled = gpui::StyledText::new(line.clone()).with_highlights(marks);
         let face = if let Some(selection) = selection {
             let geometry = styled.layout().clone();
@@ -896,7 +909,9 @@ fn line_row(
         } else {
             styled.into_any_element()
         };
-        text = text.child(face);
+        text = text.child(face).when(shortened, |d| {
+            d.child(div().text_color(theme::text_disabled()).child("…"))
+        });
         if !look.wrap {
             text = text.child(widest_probe(Rc::clone(layout)));
         }

@@ -3,6 +3,27 @@
 use super::*;
 
 #[gpui::test]
+fn regression_arke_hidden_extensions_strip_trailing_spaces_from_the_stem(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\r", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\r");
+    wait_until(cx, &view, "load", loaded(r"C:\r"));
+    view.update(cx, |v, _| v.display.show_extensions = false);
+    cx.simulate_keystrokes("home f2");
+    cx.simulate_input("summary   ");
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "rename", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Rename {
+            path: PathBuf::from(r"C:\r\a.txt"),
+            new_name: "summary.txt".into(),
+        }]
+    );
+}
+
+#[gpui::test]
 fn inline_rename_validates_names(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let dir_path = Path::new(r"C:\r");

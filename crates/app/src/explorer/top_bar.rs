@@ -36,6 +36,8 @@ fn path_min_split() -> gpui::Pixels {
 #[derive(Default)]
 pub(crate) struct TopRow {
     pub(super) draft: Option<super::search_draft::DraftSearch>,
+    pub(super) address_formats: Vec<iris_core::index_query::FileFormat>,
+    pub(super) format_bar: crate::search_formats::Bar,
     pub(super) draft_generation: u64,
     pub(super) dropdown: super::search_dropdown::SearchDropdown,
     pub(super) address_popup: Rc<Cell<Bounds<Pixels>>>,

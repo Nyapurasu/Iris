@@ -187,6 +187,27 @@ fn escape_ends_a_right_drag_and_the_next_drag_does_not_ask(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+fn regression_arke_escape_cancels_a_drag_even_with_control_held(cx: &mut TestAppContext) {
+    let (shell, _, cx, on_sub, on_file) = obsidian_folder(cx);
+    cx.simulate_click(on_file, Modifiers::none());
+    cx.run_until_parked();
+    press(cx, on_file, MouseButton::Left, 1);
+    hover(
+        cx,
+        on_file + point(px(30.), px(4.)),
+        Some(MouseButton::Left),
+    );
+    hover(cx, on_sub, Some(MouseButton::Left));
+    assert!(dragging(cx));
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_keystrokes("ctrl-escape");
+    assert!(!dragging(cx));
+    release(cx, on_sub, MouseButton::Left, 1);
+    settle(cx);
+    assert!(shell.ops().is_empty());
+}
+
 /// A right press whose release went elsewhere opens no menu later and leaves nothing armed.
 #[gpui::test]
 fn a_right_press_whose_release_was_lost_opens_no_menu(cx: &mut TestAppContext) {

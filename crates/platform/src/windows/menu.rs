@@ -70,6 +70,20 @@ mod stuck;
 
 pub use stuck::{StuckRead, whole_read_stuck};
 
+/// Runs Explorer's registered file Favorite verb without building a context menu.
+pub fn set_file_favorite(path: &Path, favorite: bool) -> Result<(), PlatformError> {
+    let (class, verb) = if favorite {
+        ("*", "pintohomefile")
+    } else {
+        ("PinnedRecentDocument", "unpinfromhomefile")
+    };
+    let _com = super::fileops::Com::init()?;
+    let shown = super::long_path::shell_form(path);
+    let folder = shown.parent().unwrap_or_else(|| shown.as_ref());
+    one::run_verb(class, verb, &shown, folder, HWND::default())?;
+    Ok(())
+}
+
 const CMIC_MASK_UNICODE: u32 = 0x0000_4000;
 /// Submenu depth and total item limits; some extensions add very long lists.
 const MAX_DEPTH: usize = 4;

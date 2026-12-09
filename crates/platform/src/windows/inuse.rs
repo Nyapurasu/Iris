@@ -261,15 +261,16 @@ pub(super) fn foreground_file_process(path: &Path) -> Option<std::os::windows::i
     use std::os::windows::io::FromRawHandle as _;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    // SAFETY: this only queries the active window handle.
-    let window = unsafe { GetForegroundWindow() };
     let mut pid = 0;
+    // SAFETY: fetching the foreground window has no pointer arguments.
+    let window = unsafe { GetForegroundWindow() };
     // SAFETY: the optional output points to pid and a vanished window returns zero.
     unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
     if pid == 0 || pid == std::process::id() {
         return None;
     }
-    // SAFETY: only requests synchronization access to keep the PID valid during verification.
+    // SAFETY: opens a handle by PID without pointers, for synchronization only.
+    // Holding it during verification also prevents Windows from recycling the PID.
     let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
     // SAFETY: OpenProcess returned a new handle which this wrapper closes on all paths.
     let process = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(process.0) };

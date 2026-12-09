@@ -55,7 +55,7 @@ const SANDBOX_ENV: &str = "ARKE_UNINSTALL_SANDBOX";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "the command-line switches are independent"
+    reason = "models independent command-line options"
 )]
 pub(crate) struct Options {
     pub(crate) keep_settings: bool,
@@ -246,7 +246,6 @@ fn running_copies() -> Vec<PathBuf> {
     let session = |pid: u32| {
         let mut id = 0u32;
         // SAFETY: valid out pointer.
-        // SAFETY: this query writes to the live output slot above.
         unsafe { ProcessIdToSessionId(pid, &raw mut id) }
             .is_ok()
             .then_some(id)
@@ -526,7 +525,7 @@ fn same_exe_processes(exe: &Path, terminate: bool) -> usize {
     let me = std::process::id();
     let session = |pid| {
         let mut id = 0;
-        // SAFETY: this query writes to the live output slot above.
+        // SAFETY: Windows writes the session ID into this valid out parameter.
         unsafe { ProcessIdToSessionId(pid, &raw mut id) }
             .ok()
             .map(|()| id)
@@ -616,81 +615,11 @@ fn io_error(err: &std::io::Error) -> Outcome {
     Outcome::Failed(err.to_string())
 }
 
-fn quit_for_removal(
-    exe: &Path,
-    force: &mut bool,
-    keep_open_edits: &mut bool,
-    interactive: bool,
-) -> Outcome {
-    if !*force {
-        match busy::decide(true, interactive, || busy::Busy::read(true)) {
-            busy::Choice::Ready => {}
-            busy::Choice::Force => {
-                *keep_open_edits |= busy::Work::Editor.active();
-                *force = true;
-            }
-            busy::Choice::Cancel => {
-                return Outcome::Failed(t!("remove_busy.declined").into_owned());
-            }
-        }
-    }
-    loop {
-        if *force {
-            *keep_open_edits |= busy::Work::Editor.active();
-        }
-        let quit = crate::platform::windows::quit_for_uninstall(exe, *force);
-        if same_exe_processes(exe, false) == 0 {
-            return match quit {
-                crate::instance::Quit::OtherCopy(other) => Outcome::Skipped(
-                    t!(
-                        "uninstall.other_running",
-                        path = other.display().to_string()
-                    )
-                    .into_owned(),
-                ),
-                crate::instance::Quit::StillRunning => {
-                    Outcome::Failed(t!("uninstall.still_running").into_owned())
-                }
-                crate::instance::Quit::Gone => Outcome::Done(None),
-            };
-        }
-        if !*force && busy::Busy::read(true) != busy::Busy::default() {
-            // A new operation raced the conditional quit. Wait for it, then ask the
-            // resident to exit again while idle.
-            match busy::decide(true, interactive, || busy::Busy::read(true)) {
-                busy::Choice::Cancel => {
-                    return Outcome::Failed(t!("remove_busy.declined").into_owned());
-                }
-                busy::Choice::Force => *force = true,
-                busy::Choice::Ready => {}
-            }
-            continue;
-        }
-        // A standalone window or helper may not own the resident pipe. Only an explicit
-        // force choice here may terminate another process from this session and executable.
-        match busy::decide(true, interactive, || busy::Busy {
-            process: same_exe_processes(exe, false) > 0,
-            ..busy::Busy::read(true)
-        }) {
-            busy::Choice::Ready => {}
-            busy::Choice::Cancel => {
-                return Outcome::Failed(t!("remove_busy.declined").into_owned());
-            }
-            busy::Choice::Force => {
-                *force = true;
-                *keep_open_edits |= busy::Work::Editor.active();
-                same_exe_processes(exe, true);
-                return if same_exe_processes(exe, false) == 0 {
-                    Outcome::Done(None)
-                } else {
-                    Outcome::Failed(t!("uninstall.still_running").into_owned())
-                };
-            }
-        }
-    }
-}
-
 /// Runs one step. Blocking.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps uninstall step dispatch together"
+)]
 fn run_step(
     step: &Step,
     exe: &Path,
@@ -700,7 +629,74 @@ fn run_step(
     interactive: bool,
 ) -> Outcome {
     match step {
-        Step::QuitArke => quit_for_removal(exe, force, keep_open_edits, interactive),
+        Step::QuitArke => {
+            if !*force {
+                match busy::decide(true, interactive, || busy::Busy::read(true)) {
+                    busy::Choice::Ready => {}
+                    busy::Choice::Force => {
+                        *keep_open_edits |= busy::Work::Editor.active();
+                        *force = true;
+                    }
+                    busy::Choice::Cancel => {
+                        return Outcome::Failed(t!("remove_busy.declined").into_owned());
+                    }
+                }
+            }
+            loop {
+                if *force {
+                    *keep_open_edits |= busy::Work::Editor.active();
+                }
+                let quit = crate::platform::windows::quit_for_uninstall(exe, *force);
+                if same_exe_processes(exe, false) == 0 {
+                    return match quit {
+                        crate::instance::Quit::OtherCopy(other) => Outcome::Skipped(
+                            t!(
+                                "uninstall.other_running",
+                                path = other.display().to_string()
+                            )
+                            .into_owned(),
+                        ),
+                        crate::instance::Quit::StillRunning => {
+                            Outcome::Failed(t!("uninstall.still_running").into_owned())
+                        }
+                        crate::instance::Quit::Gone => Outcome::Done(None),
+                    };
+                }
+                if !*force && busy::Busy::read(true) != busy::Busy::default() {
+                    // A new operation raced the conditional quit. Wait for it, then ask the
+                    // resident to exit again while idle.
+                    match busy::decide(true, interactive, || busy::Busy::read(true)) {
+                        busy::Choice::Cancel => {
+                            return Outcome::Failed(t!("remove_busy.declined").into_owned());
+                        }
+                        busy::Choice::Force => *force = true,
+                        busy::Choice::Ready => {}
+                    }
+                    continue;
+                }
+                // A standalone window or helper may not own the resident pipe. Only an explicit
+                // force choice here may terminate another process from this session and executable.
+                match busy::decide(true, interactive, || busy::Busy {
+                    process: same_exe_processes(exe, false) > 0,
+                    ..busy::Busy::read(true)
+                }) {
+                    busy::Choice::Ready => {}
+                    busy::Choice::Cancel => {
+                        return Outcome::Failed(t!("remove_busy.declined").into_owned());
+                    }
+                    busy::Choice::Force => {
+                        *force = true;
+                        *keep_open_edits |= busy::Work::Editor.active();
+                        same_exe_processes(exe, true);
+                        return if same_exe_processes(exe, false) == 0 {
+                            Outcome::Done(None)
+                        } else {
+                            Outcome::Failed(t!("uninstall.still_running").into_owned())
+                        };
+                    }
+                }
+            }
+        }
         Step::RemoveService => {
             let Some(sid) = crate::platform::sys::current_user_sid() else {
                 return Outcome::Failed("Cannot identify the Windows user".into());
@@ -1330,6 +1326,46 @@ mod tests {
     }
 
     #[test]
+    fn installed_cleanup_removes_video_runtime_with_settings_retained() {
+        let root = tempfile::tempdir().unwrap();
+        let m = machine(root.path());
+        let local_profile = m
+            .local_appdata
+            .as_ref()
+            .unwrap()
+            .join(crate::paths::APP_DIR);
+        let settings = m.appdata.as_ref().unwrap().join(crate::paths::APP_DIR);
+        let video = put_video_runtime(&local_profile);
+        std::fs::create_dir_all(&settings).unwrap();
+        let config = settings.join("settings.json");
+        std::fs::write(&config, b"{}").unwrap();
+        let output = root.path().join("converted.mp4");
+        std::fs::write(&output, b"user output").unwrap();
+
+        let steps = plan(&m, true);
+        assert!(steps.contains(&Step::DeleteData(local_profile.clone())));
+        assert!(steps.contains(&Step::KeepSettings(settings)));
+        assert_eq!(delete_folder(&local_profile), Outcome::Done(None));
+        assert!(!video.exists());
+        assert!(config.exists());
+        assert!(output.exists());
+    }
+
+    fn put_video_runtime(profile: &Path) -> PathBuf {
+        let cache = crate::extensions::video_tools::cache_dir(profile);
+        let tools = cache.join("ffmpeg-x64");
+        std::fs::create_dir_all(&tools).unwrap();
+        for path in [
+            tools.join("ffmpeg.exe"),
+            tools.join("ffprobe.exe"),
+            cache.join("operation.lock"),
+        ] {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        cache
+    }
+
+    #[test]
     fn portable_cleanup_never_targets_installed_profile_or_shared_service() {
         let root = tempfile::tempdir().unwrap();
         let mut m = machine(root.path());
@@ -1346,11 +1382,11 @@ mod tests {
                 | Step::RemoveService
                 | Step::RestoreFolderHandler { .. }
         )));
-        std::fs::create_dir_all(data.join("extensions")).unwrap();
-        std::fs::write(data.join("extensions/test.dll"), b"test").unwrap();
+        let video = put_video_runtime(&data);
         std::fs::write(data.join("settings.json"), b"{}").unwrap();
         std::fs::write(data.join("my-notes.txt"), b"mine").unwrap();
         cleanup::portable(&m.exe, &data, true).unwrap();
+        assert!(!video.exists());
         assert!(!data.join("extensions").exists());
         assert!(data.join("settings.json").exists());
         cleanup::portable(&m.exe, &data, false).unwrap();

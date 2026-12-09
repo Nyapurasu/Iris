@@ -59,6 +59,9 @@ impl Explorer {
                 .map_or_default(|p| p.display().to_string())
         };
         self.edit_address(text, window, cx);
+        if !self.top_row.address_formats.is_empty() {
+            self.refresh_address(window, cx);
+        }
     }
 
     pub(super) fn edit_address(
@@ -70,6 +73,9 @@ impl Explorer {
         self.clear_suggestions();
         self.path_bar.close_bookmark();
         self.path_bar.editing = true;
+        self.top_row.format_bar.close();
+        let (formats, text) = iris_core::index_query::split_file_formats(&text);
+        self.top_row.address_formats = formats;
         self.path_bar.begin_edit(text, cx);
 
         cx.emit(super::ExplorerEvent::AddressTabs);
@@ -117,6 +123,8 @@ impl Explorer {
 
     pub(super) fn stop_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.path_bar.editing = false;
+        self.top_row.address_formats.clear();
+        self.top_row.format_bar.close();
         self.cancel_search_draft(cx);
         self.clear_dropdown();
         self.clear_suggestions();

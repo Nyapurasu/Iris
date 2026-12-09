@@ -2,9 +2,9 @@ param(
     [ValidateSet('x86_64', 'aarch64')]
     [string] $Architecture = 'x86_64',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $Version = '1.4.0',
+    [string] $Version = '1.4.1',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $IrisMin = '0.1.3',
+    [string] $IrisMin = '0.1.4',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string] $IrisMaxExclusive = '0.2.0',
     [string] $Prebuilt,
@@ -58,7 +58,7 @@ try {
     [IO.File]::WriteAllText($manifest, ($release | ConvertTo-Json -Compress))
 
     if ($Sign) {
-        # Publish the DLL, manifest and signature as assets of the iris-components-v2 release.
+        # Publish the DLL, manifest and signature together.
         cargo xtask sign-file $manifest "$asset.json" 1 "$manifest.minisig"
         if ($LASTEXITCODE -ne 0) { throw 'Archive component signing failed' }
     }

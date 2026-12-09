@@ -75,6 +75,9 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::OpenFolder(path) => self.navigate(path, NavKind::New, cx),
+            AppEvent::FolderShortcutResolved(generation, path, target) => {
+                self.finish_folder_shortcut(generation, path, target, cx);
+            }
             AppEvent::OpenArchive(path) => cx.emit(ExplorerEvent::OpenArchive(path)),
             AppEvent::RevealPath(path) => match (path.parent(), path.file_name()) {
                 (Some(parent), Some(name)) => self.navigate_selecting(
@@ -254,13 +257,14 @@ impl Explorer {
             }
             IoEvent::Delta { generation, delta } if generation == current => {
                 self.folder_contents_changed(cx);
+                self.look_folder_upserts(&delta.upserts);
                 self.apply_folder_delta(generation, delta, cx);
             }
             IoEvent::IsFile { generation, path } if generation == current => {
                 self.arrived_at_file(path, cx);
             }
             IoEvent::FolderShortcut { generation, path } if generation == current => {
-                self.arrived_at_folder_shortcut(path, cx);
+                self.arrived_at_folder_shortcut(generation, path);
             }
             IoEvent::NeedsRescan { generation } if generation == current => {
                 self.folder_contents_changed(cx);
@@ -556,7 +560,67 @@ impl Explorer {
     /// The folder navigated to is a Windows folder shortcut (`desktop.ini` + `target.lnk`):
     /// resolve `target.lnk` in the background and open its target, or hand non-filesystem targets
     /// (e.g. `ftp://`, `http://`) to the shell.
-    fn arrived_at_folder_shortcut(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn arrived_at_folder_shortcut(&self, generation: iris_core::service::Gen, path: PathBuf) {
+        let fs = Arc::clone(&self.services.fs);
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        spawn_thread("folder-shortcut", move || {
+            let mut visited = std::collections::HashSet::new();
+            let mut current = path.clone();
+            let target = loop {
+                if !visited.insert(iris_core::path::key(&current)) || visited.len() > 32 {
+                    break Some(path.clone());
+                }
+                let lnk = current.join("target.lnk");
+                let Some((target, is_dir)) = shell.shortcut_target(&lnk) else {
+                    if let Err(error) = shell.open(&lnk, None) {
+                        let _ = tx.send(AppEvent::OpenFailed { path: lnk, error });
+                    }
+                    break None;
+                };
+                if !is_dir
+                    || !fs
+                        .read(&target.join("desktop.ini"), 64 * 1024)
+                        .is_ok_and(|bytes| {
+                            iris_core::folder_shortcut::is_folder_shortcut_bytes(&bytes)
+                        })
+                    || fs.stat(&target.join("target.lnk")).is_err()
+                {
+                    break Some(target);
+                }
+                current = target;
+            };
+            let _ = tx.send(AppEvent::FolderShortcutResolved(generation, path, target));
+        });
+    }
+
+    fn finish_folder_shortcut(
+        &mut self,
+        generation: iris_core::service::Gen,
+        path: PathBuf,
+        target: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dir_service.current_gen() != generation {
+            return;
+        }
+        if target
+            .as_ref()
+            .is_some_and(|target| super::same_folder(target, &path))
+        {
+            let generation = self.dir_service.navigate_unresolved(
+                path,
+                iris_core::service::ListOptions {
+                    sort: self.list_sort(),
+                    show_hidden: self.display.show_hidden,
+                    watch: true,
+                },
+            );
+            if let Some(pending) = self.pending.as_mut() {
+                pending.generation = generation;
+            }
+            return;
+        }
         self.refresh_failed();
         let pending = self.pending.take();
         let restore = pending.as_ref().is_some_and(|p| p.kind != NavKind::Refresh);
@@ -565,19 +629,11 @@ impl Explorer {
         }
         self.show_loading = false;
         self.loading_task = None;
-        if restore && let Some(back) = self.current_path().map(Path::to_path_buf) {
+        if let Some(target) = target {
+            self.navigate(target, NavKind::New, cx);
+        } else if restore && let Some(back) = self.current_path().map(Path::to_path_buf) {
             self.navigate(back, NavKind::Refresh, cx);
         }
-        let lnk = path.join("target.lnk");
-        let shell = Arc::clone(&self.services.shell);
-        let tx = self.events_tx.clone();
-        spawn_thread("folder-shortcut", move || {
-            if let Some((target, _)) = shell.shortcut_target(&lnk) {
-                let _ = tx.send(AppEvent::OpenFolder(target));
-            } else if let Err(error) = shell.open(&lnk, None) {
-                let _ = tx.send(AppEvent::OpenFailed { path: lnk, error });
-            }
-        });
         cx.notify();
     }
 

@@ -393,6 +393,13 @@ enum PreviewFilter {
     Problems,
 }
 
+type VisiblePlan = (
+    PreviewFilter,
+    std::rc::Rc<BatchPlan>,
+    Arc<Vec<usize>>,
+    usize,
+);
+
 impl PreviewFilter {
     fn includes(self, status: &PreviewStatus) -> bool {
         match self {
@@ -416,13 +423,6 @@ pub(super) struct BatchPlan {
     pub(super) changed_count: usize,
     pub(super) problem_count: usize,
 }
-
-type VisiblePreview = (
-    PreviewFilter,
-    std::rc::Rc<BatchPlan>,
-    Arc<Vec<usize>>,
-    usize,
-);
 
 /// Live state of the Batch Rename dialog on an [`Explorer`].
 pub(crate) struct BatchRenameDialog {
@@ -457,7 +457,7 @@ pub(crate) struct BatchRenameDialog {
     scrollbar: ScrollbarDrag,
     pending: Option<(BatchOptions, Task<()>, CancelPreview)>,
     loaded: MetaNeed,
-    visible: Option<VisiblePreview>,
+    visible: Option<VisiblePlan>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1034,7 +1034,7 @@ fn transform_sequential(item: &BatchItem, options: &BatchOptions, index: usize) 
 /// checking collisions against both the batch itself and unselected `siblings`.
 #[expect(
     clippy::expect_used,
-    reason = "a locally owned false cancellation flag cannot cancel the plan"
+    reason = "the synchronous plan never requests cancellation"
 )]
 pub(super) fn build_plan(
     items: &[BatchItem],

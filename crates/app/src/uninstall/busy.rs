@@ -64,7 +64,7 @@ impl Work {
             )
         } {
             Ok(h) => {
-                // SAFETY: OpenEventW returned a new handle owned by this caller.
+                // SAFETY: OpenEventW returned a handle owned by this caller.
                 drop(unsafe { OwnedHandle::from_raw_handle(h.0) });
                 true
             }
@@ -82,7 +82,7 @@ pub(crate) fn work_active() -> bool {
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "multiple independent kinds of work may be active together"
+    reason = "independent kinds of activity can coexist"
 )]
 pub(crate) struct Busy {
     pub files: bool,
@@ -145,8 +145,8 @@ fn clipboard_live() -> bool {
         return false;
     }
     let seq = clipboard_seq();
-    let cached = *LAST.lock();
-    if let Some((_, active)) = cached.filter(|(previous, _)| seq != 0 && *previous == seq) {
+    let cached = (*LAST.lock()).filter(|(previous, _)| seq != 0 && *previous == seq);
+    if let Some((_, active)) = cached {
         return active;
     }
     let Ok(files) = clipboard_files() else {
@@ -197,7 +197,7 @@ unsafe extern "system" fn callback(
         timer.last = Instant::now();
         if (timer.probe)() != timer.initial {
             timer.changed = true;
-            // SAFETY: TaskDialogIndirect supplied this live window handle to the callback.
+            // SAFETY: hwnd belongs to this dialog and the button message carries no pointers.
             let _ = unsafe {
                 PostMessageW(
                     Some(hwnd),
@@ -267,11 +267,10 @@ pub(crate) fn decide(app: bool, interactive: bool, mut probe: impl FnMut() -> Bu
         {
             return Choice::Cancel;
         }
-        if answer == FORCE && probe() == initial {
-            return Choice::Force;
-        }
-        if answer != WAIT && answer != FORCE {
-            return Choice::Cancel;
+        match answer {
+            FORCE if probe() == initial => return Choice::Force,
+            WAIT | FORCE => {}
+            _ => return Choice::Cancel,
         }
     }
 }

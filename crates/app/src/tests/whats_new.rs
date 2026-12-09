@@ -383,10 +383,9 @@ fn the_english_notes_stay_when_the_translation_cant_be_fetched(cx: &mut TestAppC
     );
 }
 
-/// The corner cards stay in the bottom right while they slide in: the slide sets `left` and `top`,
-/// which on the placed box itself pinned it to the top left, as tall as the window.
+/// The update card stays in the bottom right while it slides in.
 #[gpui::test]
-fn corner_cards_stay_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
+fn update_notice_stays_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
@@ -410,13 +409,6 @@ fn corner_cards_stay_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
     };
     cx.update(|_, cx| UpdateState::set_for_test(cx, UpdateState::Available(release("0.4.0"))));
     in_corner(cx, "update-notice");
-    cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| {
-            s.set_first_run_for_test(true);
-            cx.notify();
-        });
-    });
-    in_corner(cx, "welcome");
     crate::motion::force_for_test(false);
 }
 

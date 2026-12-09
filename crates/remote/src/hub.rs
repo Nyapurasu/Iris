@@ -3,6 +3,7 @@
 //! passwords typed this session, and a download cache for previews and opened files.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -502,13 +503,32 @@ impl Remotes {
             async move { c.create(&path).await }
         })?;
         let mut buf = vec![0u8; CHUNK];
+        let mut sent = 0;
         let result = loop {
             if sink.cancelled() {
                 break Err(RemoteError::Cancelled);
             }
-            let n = reader.read(&mut buf)?;
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(error) => break Err(error.into()),
+            };
             if n == 0 {
-                break Ok(());
+                if sent == len {
+                    break Ok(());
+                }
+                break Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Source changed during upload",
+                )
+                .into());
+            }
+            sent += n as u64;
+            if sent > len {
+                break Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Source changed during upload",
+                )
+                .into());
             }
             if let Err(e) = self.block_on(timed(
                 CHUNK_TIMEOUT,
@@ -519,6 +539,7 @@ impl Remotes {
             sink.add_bytes(n as u64);
         };
         let closed = self.block_on(timed(CHUNK_TIMEOUT, sftp::finish(file)));
+        let result = result.and(closed);
         if result.is_err() {
             // Don't leave half a file behind.
             let _ = self.with_sftp(url, |c| {
@@ -526,7 +547,7 @@ impl Remotes {
                 async move { c.remove_file(&path).await }
             });
         }
-        result.and(closed)
+        result
     }
 
     /// A local copy of a remote file in the download cache, fetched only if the server's copy

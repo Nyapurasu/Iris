@@ -50,10 +50,10 @@ pub(crate) fn current_logon() -> Option<Logon> {
     CURRENT
         .get_or_init(|| {
             let mut token = HANDLE::default();
-            // SAFETY: this returns a pseudo-handle for the current process.
-            let current = unsafe { GetCurrentProcess() };
+            // SAFETY: this returns a pseudo-handle for the calling process.
+            let process = unsafe { GetCurrentProcess() };
             // SAFETY: the pseudo-handle names this process and the out pointer is valid.
-            unsafe { OpenProcessToken(current, TOKEN_QUERY, &raw mut token) }.ok()?;
+            unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.ok()?;
             // SAFETY: the token was just returned by OpenProcessToken.
             let token = unsafe { Owned::new(token) };
             let mut stats = TOKEN_STATISTICS::default();

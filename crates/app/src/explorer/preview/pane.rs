@@ -40,6 +40,9 @@ use crate::theme;
 pub(crate) struct PreviewProps {
     /// Quick Look is open.
     pub(crate) look_open: bool,
+    pub(crate) look_dialog_open: bool,
+    pub(crate) empty_after_delete: bool,
+    pub(crate) video_suspended: bool,
     /// Quick Look was dismissed and fades out: the animation id of its ghost.
     pub(crate) look_leaving: Option<gpui::ElementId>,
     /// The window's size and scale factor.
@@ -104,13 +107,13 @@ pub(crate) enum PreviewEvent {
 }
 
 #[derive(Clone, Copy)]
-struct NeighborFade {
+struct OverlayFade {
     started: std::time::Instant,
     from: f32,
     to: f32,
 }
 
-impl NeighborFade {
+impl OverlayFade {
     const DURATION: std::time::Duration = std::time::Duration::from_millis(200);
 
     fn sample(self, now: std::time::Instant) -> (f32, bool) {
@@ -130,7 +133,7 @@ pub(crate) struct PreviewPane {
     pub(super) props: PreviewProps,
     pub(super) neighbors_visible: bool,
     pub(super) neighbors_hovered: bool,
-    neighbor_fade: Option<NeighborFade>,
+    neighbor_fade: Option<OverlayFade>,
     neighbors_timeout: Option<gpui::Task<()>>,
     pub(super) neighbor_owner: gpui::WeakEntity<super::super::Explorer>,
     pub(super) neighbor_scroll: gpui::UniformListScrollHandle,
@@ -138,6 +141,7 @@ pub(crate) struct PreviewPane {
     pub(super) neighbor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) neighbor_reveal: Option<(usize, gpui::ScrollStrategy)>,
     pub(super) neighbor_scroll_motion: Option<(std::time::Instant, Pixels, Pixels)>,
+    pub(super) neighbor_highlight: crate::motion::Glide<usize>,
     pub(super) text_selection: super::selection::TextSelection,
     pub(super) text_copy: Option<gpui::Task<()>>,
     /// The file system and the shell, which the reads go through.
@@ -159,6 +163,11 @@ pub(crate) struct PreviewPane {
 impl gpui::EventEmitter<PreviewEvent> for PreviewPane {}
 
 impl PreviewPane {
+    #[cfg(test)]
+    pub(crate) fn neighbor_glide_from(&self) -> Option<Bounds<Pixels>> {
+        self.neighbor_highlight.moving_from()
+    }
+
     pub(in crate::explorer) fn new(
         neighbor_owner: gpui::WeakEntity<super::super::Explorer>,
         services: Services,
@@ -177,6 +186,7 @@ impl PreviewPane {
             neighbor_bounds: Rc::default(),
             neighbor_reveal: None,
             neighbor_scroll_motion: None,
+            neighbor_highlight: crate::motion::Glide::default(),
             text_selection: super::selection::TextSelection::default(),
             text_copy: None,
             services,
@@ -211,6 +221,7 @@ impl PreviewPane {
                 self.neighbor_reveal = None;
                 self.neighbor_scroll_motion = None;
                 self.neighbor_bounds.set(None);
+                self.neighbor_highlight = crate::motion::Glide::default();
             }
             cx.notify();
         }
@@ -248,8 +259,11 @@ impl PreviewPane {
             let (from, _) = self.neighbor_opacity(started);
             let to = f32::from(u8::from(visible));
             self.neighbor_fade = (crate::motion::enabled() && (from - to).abs() > f32::EPSILON)
-                .then_some(NeighborFade { started, from, to });
+                .then_some(OverlayFade { started, from, to });
             self.neighbors_visible = visible;
+            if !visible {
+                self.neighbor_highlight = crate::motion::Glide::default();
+            }
             if !visible && let Some(mut bounds) = self.neighbor_bounds.get() {
                 let edge = theme::s_16().min(bounds.size.width);
                 bounds.origin.x += bounds.size.width - edge;

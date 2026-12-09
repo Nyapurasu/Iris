@@ -205,21 +205,40 @@ pub(crate) fn send(req: &Request, timeout: Duration) -> SendOutcome {
 
 fn send_to(name: Vec<u16>, req: &Request, timeout: Duration) -> SendOutcome {
     let message = encode(req);
+    let window_request = matches!(req, Request::Open(_) | Request::Search(_));
+    let claimed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = std::sync::Arc::clone(&claimed);
     let (tx, rx) = flume::bounded(1);
     let spawned = std::thread::Builder::new()
         .name("arke-instance-client".into())
         .spawn(move || {
-            let _ = tx.send(exchange(&name, &message));
+            let _ = tx.send(exchange(
+                &name,
+                &message,
+                window_request.then_some(&*writer),
+            ));
         });
     if spawned.is_err() {
         return SendOutcome::Failed;
     }
-    rx.recv_timeout(timeout).unwrap_or(SendOutcome::Failed)
+    rx.recv_timeout(timeout).unwrap_or_else(|_| {
+        if window_request && claimed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            // The resident process already has a writer. A slow acknowledgement must not
+            // cause this process to open the same window a second time.
+            SendOutcome::Delivered
+        } else {
+            SendOutcome::Failed
+        }
+    })
 }
 
-fn exchange(name: &[u16], message: &[u8]) -> SendOutcome {
+fn exchange(
+    name: &[u16],
+    message: &[u8],
+    claim: Option<&std::sync::atomic::AtomicBool>,
+) -> SendOutcome {
     match connect(name) {
-        Ok(pipe) => talk(&pipe, message),
+        Ok(pipe) => talk(&pipe, message, claim),
         Err(outcome) => outcome,
     }
 }
@@ -281,7 +300,7 @@ fn server_pid(pipe: &Pipe) -> Option<u32> {
 }
 
 /// Sends one message on a connected pipe and reads the reply.
-fn talk(pipe: &Pipe, message: &[u8]) -> SendOutcome {
+fn talk(pipe: &Pipe, message: &[u8], claim: Option<&std::sync::atomic::AtomicBool>) -> SendOutcome {
     // This process was just launched by the user and holds foreground rights; pass them to the
     // resident process so its new window can come to front.
     if let Some(pid) = server_pid(pipe) {
@@ -291,6 +310,10 @@ fn talk(pipe: &Pipe, message: &[u8]) -> SendOutcome {
         let _ = unsafe { AllowSetForegroundWindow(pid) };
     }
 
+    if claim.is_some_and(|claim| claim.swap(true, std::sync::atomic::Ordering::AcqRel)) {
+        // The launcher timed out before the write started and can open its own window.
+        return SendOutcome::Failed;
+    }
     let mut written = 0u32;
     // SAFETY: message is valid for the call; written is a valid out pointer.
     if unsafe { WriteFile(*pipe.0, Some(message), Some(&raw mut written), None) }.is_err() {
@@ -416,7 +439,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration, request: Request) -> Qui
                 .and_then(process_exe)
                 .filter(|server| !same_file(server, &exe));
             if other.is_none() {
-                let _ = talk(&pipe, &encode(&request));
+                let _ = talk(&pipe, &encode(&request), None);
             }
             // Dropping the pipe without a message makes the other copy log one warning.
             let _ = tx.send(other);
@@ -517,6 +540,26 @@ mod tests {
             );
         }
         assert!(listen_at(name).is_none());
+    }
+
+    #[test]
+    fn regression_arke_a_slow_window_reply_does_not_trigger_a_second_window() {
+        let name = test_pipe("slow-window");
+        let (seen, received) = flume::bounded(1);
+        let (finish, wait) = flume::bounded(1);
+        serve(listen_at(name.clone()).unwrap(), move |request| {
+            seen.send(request).unwrap();
+            wait.recv().unwrap();
+            true
+        });
+        let sender =
+            std::thread::spawn(move || send_to(name, &open_req(1), Duration::from_secs(1)));
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            open_req(1)
+        );
+        assert_eq!(sender.join().unwrap(), SendOutcome::Delivered);
+        finish.send(()).unwrap();
     }
 
     /// `--quit` from one copy of Iris leaves another copy's resident process running.

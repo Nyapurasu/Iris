@@ -57,6 +57,7 @@ pub(super) enum AreaPart {
 #[derive(Default)]
 pub(super) struct TabLayoutCache {
     slots: HashMap<u64, Bounds<Pixels>>,
+    rail: HashMap<u64, Bounds<Pixels>>,
     area: HashMap<AreaPart, Bounds<Pixels>>,
 }
 
@@ -64,11 +65,16 @@ impl TabLayoutCache {
     /// Forgets the last frame; the next one records what it draws.
     pub(super) fn clear(&mut self) {
         self.slots.clear();
+        self.rail.clear();
         self.area.clear();
     }
 
     pub(super) fn tab_bounds(&self, id: u64) -> Option<Bounds<Pixels>> {
         self.slots.get(&id).copied()
+    }
+
+    pub(super) fn rail_bounds(&self, id: u64) -> Option<Bounds<Pixels>> {
+        self.rail.get(&id).copied()
     }
 
     /// The tab area: the strip, or the vertical list from its heading to the bottom.
@@ -98,6 +104,12 @@ fn recorder(
 pub(super) fn slot_recorder(cache: &Rc<RefCell<TabLayoutCache>>, id: u64) -> AnyElement {
     recorder(cache, move |cache, bounds| {
         cache.slots.insert(id, bounds);
+    })
+}
+
+pub(super) fn rail_recorder(cache: &Rc<RefCell<TabLayoutCache>>, id: u64) -> AnyElement {
+    recorder(cache, move |cache, bounds| {
+        cache.rail.insert(id, bounds);
     })
 }
 

@@ -95,6 +95,7 @@ mod op_queue;
 mod open_request;
 mod page_filter;
 mod palette;
+mod video_conversion;
 // Where Iris keeps its files; part of the platform layer (`platform/src/paths.rs`)
 use platform::paths;
 mod place_names;
@@ -111,6 +112,7 @@ mod remote_shell;
 mod resident;
 mod resident_service;
 mod saved_workspaces;
+mod search_formats;
 mod search_history;
 mod session;
 mod settings;
@@ -224,6 +226,9 @@ pub fn run() -> std::process::ExitCode {
     if let Some(target) = args.path.as_deref().and_then(Path::to_str) {
         match iris_core::takeover::route_argument(target) {
             iris_core::takeover::Route::Explorer(target) => {
+                crashlog::init();
+                log::info!("folder routing: Windows handles this Shell location");
+                crashlog::flush(Duration::from_millis(200));
                 platform::sys::open_in_explorer(&target);
                 return std::process::ExitCode::SUCCESS;
             }
@@ -231,6 +236,9 @@ pub fn run() -> std::process::ExitCode {
             // taskbar: File Explorer started on purpose stays File Explorer unless Win+E is meant to
             // open Iris too.
             iris_core::takeover::Route::Arke(Target::Home) if !settings::home_opens_arke() => {
+                crashlog::init();
+                log::info!("folder routing: the Win+E and File Explorer icon override is off");
+                crashlog::flush(Duration::from_millis(200));
                 platform::sys::open_in_explorer(target);
                 return std::process::ExitCode::SUCCESS;
             }
@@ -593,6 +601,14 @@ fn app_main(mut args: Args) {
             .detach();
         }
         let benchmarking = bench.is_some();
+        if let Some(listener) = listener {
+            start_resident_service(cx, listener, services.clone(), api_queue);
+            quit_with_last_window_unless_resident(cx);
+            resident::watch(cx);
+            if background {
+                resident::enter(cx);
+            }
+        }
         let first_window_opened = if background {
             true
         } else if let Some(page) = start_page {
@@ -606,14 +622,6 @@ fn app_main(mut args: Args) {
         }
         if let Some(text) = start_search.filter(|_| first_window_opened) {
             search_computer(cx, text);
-        }
-        if let Some(listener) = listener {
-            start_resident_service(cx, listener, services, api_queue);
-            quit_with_last_window_unless_resident(cx);
-            resident::watch(cx);
-            if background {
-                resident::enter(cx);
-            }
         }
         if !benchmarking {
             prewarm_shell_host();

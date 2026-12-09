@@ -57,6 +57,12 @@ pub(crate) const MENU: Duration = Duration::from_millis(80);
 pub(crate) const BASE: Duration = Duration::from_millis(180);
 /// A dismissed surface leaving.
 pub const EXIT: Duration = Duration::from_millis(120);
+/// How long a pointer rests on a collapsed edge before its panel opens.
+pub const PEEK_OPEN_DELAY: Duration = Duration::from_millis(45);
+/// How long a pointer can leave an open panel before it closes.
+pub const PEEK_CLOSE_DELAY: Duration = Duration::from_millis(65);
+/// The expansion of a panel opened from a collapsed edge.
+pub const PEEK_ENTER_DURATION: Duration = Duration::from_millis(165);
 /// A one-off highlight fading out.
 pub const FLASH: Duration = Duration::from_millis(1600);
 
@@ -211,7 +217,7 @@ pub fn fade_in<E: Styled>(el: E, t: f32) -> E {
 /// A card in the window's bottom right corner (the first-run card, the update notice), 360 px wide.
 /// The box is placed here; the card inside it may slide in, since its offsets move it within the box.
 pub fn corner_card(card: impl IntoElement) -> AnyElement {
-    gpui::div()
+    let corner = gpui::div()
         .absolute()
         .bottom(notification_inset())
         .left(crate::theme::s_16())
@@ -223,8 +229,8 @@ pub fn corner_card(card: impl IntoElement) -> AnyElement {
                 .w(crate::theme::scaled_px(360.))
                 .max_w_full()
                 .child(card),
-        )
-        .into_any_element()
+        );
+    gpui::deferred(corner).with_priority(2).into_any_element()
 }
 
 /// Leaves room for the footer's controls and for the card to rise into place.

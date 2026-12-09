@@ -473,9 +473,9 @@ impl PopupState {
 
     /// After the panel was laid out at `bounds` in its window: moves the window where it goes.
     fn drawn(self: &Rc<Self>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
-        if matches!(
+        if !matches!(
             self.visibility.get(),
-            PopupVisibility::Dismissed | PopupVisibility::Closing
+            PopupVisibility::Preparing | PopupVisibility::Visible
         ) {
             return;
         }
@@ -501,6 +501,9 @@ impl PopupState {
         self.left.set(left);
         if let Some(hwnd) = hwnd_of(window) {
             self.hwnd.set(Some(hwnd));
+            if is_first_placement {
+                crate::win_popup::disable_popup_system_transition(hwnd);
+            }
             let opening_dropdown =
                 matches!(self.anchor, Anchor::Below { .. }) && is_first_placement;
             if self.blur
@@ -531,7 +534,6 @@ impl PopupState {
                 if state.visibility.get() != PopupVisibility::Preparing {
                     return;
                 }
-                crate::win_popup::disable_dropdown_system_transition(hwnd);
                 crate::win_popup::size_popup(hwnd, state.frame.get().unwrap_or(frame));
                 let ready = handle.update(cx, |_, window, cx| {
                     // Fitting the window replaces the swap chain buffers. Fill the new buffer
@@ -552,7 +554,7 @@ impl PopupState {
                         {
                             from = transition.sample(now);
                         }
-                        old.finish(cx);
+                        old.dismiss(cx);
                     }
                     let motion = DropdownTransition {
                         from,
@@ -603,14 +605,17 @@ impl PopupState {
         applied
     }
 
-    fn finish(self: &Rc<Self>, cx: &mut App) {
-        self.visibility.set(PopupVisibility::Dismissed);
+    /// Hide the entire native window now, even when GPUI has to defer removing it until dispatch ends.
+    pub fn dismiss(&self, cx: &mut App) {
+        if self.visibility.replace(PopupVisibility::Dismissed) == PopupVisibility::Dismissed {
+            return;
+        }
         self.transition.set(None);
+        if let Some(hwnd) = self.hwnd.take() {
+            crate::win_popup::hide_popup(hwnd);
+        }
         let Some(handle) = self.window() else { return };
         let close = |_: gpui::AnyView, window: &mut Window, _: &mut App| {
-            if let Some(hwnd) = hwnd_of(window) {
-                crate::win_popup::hide_popup(hwnd);
-            }
             window.remove_window();
         };
         if handle.update(cx, close).is_err() {
@@ -654,7 +659,7 @@ impl PopupState {
                     cx.default_global::<ClosingDropdowns>().0.retain(|_, old| {
                         old.strong_count() != 0 && !old.ptr_eq(&Rc::downgrade(&state))
                     });
-                    state.finish(cx);
+                    state.dismiss(cx);
                 }
             });
         })
@@ -988,7 +993,7 @@ impl Single {
             || !crate::motion::enabled()
             || state.visibility.get() != PopupVisibility::Visible
         {
-            state.finish(cx);
+            state.dismiss(cx);
             return;
         }
         state.visibility.set(PopupVisibility::Closing);
@@ -1014,11 +1019,11 @@ impl Single {
                 .insert(state.main, Rc::downgrade(&state))
                 .and_then(|p| p.upgrade())
             {
-                previous.finish(cx);
+                previous.dismiss(cx);
             }
             state.finish_after(motion, cx);
         } else {
-            state.finish(cx);
+            state.dismiss(cx);
         }
     }
 
@@ -1130,7 +1135,10 @@ pub struct PopupView {
 
 impl Render for PopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.state.visibility.get() == PopupVisibility::Closing {
+        if matches!(
+            self.state.visibility.get(),
+            PopupVisibility::Closing | PopupVisibility::Dismissed
+        ) {
             return div().into_any_element();
         }
         // GPUI takes the last window that drew a view for the window it lives in: events it emits
@@ -1142,11 +1150,10 @@ impl Render for PopupView {
             });
         }
         let Some(content) = (self.content)(self.state.max_height(), window, cx) else {
-            if matches!(self.state.anchor, Anchor::Below { .. }) {
-                self.state.visibility.set(PopupVisibility::Dismissed);
-                if let Some(hwnd) = hwnd_of(window) {
-                    crate::win_popup::hide_popup(hwnd);
-                }
+            self.state.visibility.set(PopupVisibility::Dismissed);
+            self.state.hwnd.take();
+            if let Some(hwnd) = hwnd_of(window) {
+                crate::win_popup::hide_popup(hwnd);
             }
             window.remove_window();
             return div().into_any_element();

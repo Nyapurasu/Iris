@@ -218,9 +218,6 @@ impl Workspace {
         if self.sidebar.read(cx).focus.is_focused(window) {
             return Region::Sidebar;
         }
-        if self.page_search_focused(window, cx) {
-            return Region::Search;
-        }
         let view = self.active_view().read(cx);
         if view.toolbar_held(window) {
             return Region::Toolbar;
@@ -281,9 +278,6 @@ impl Workspace {
         if self.sidebar.read(cx).focus.is_focused(window) {
             return Some(Stop::Sidebar);
         }
-        if self.page_search_focused(window, cx) {
-            return Some(Stop::Search);
-        }
         let view = self.active_view().read(cx);
         if view.toolbar_held(window) {
             return Some(Stop::Toolbar);
@@ -327,11 +321,6 @@ impl Workspace {
             ring.extend([Stop::PathBar, Stop::Toolbar]);
         }
         ring
-    }
-
-    /// Whether the keyboard is in the search box of the page the active tab shows.
-    fn page_search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.settings_toolbar_focused(window, cx)
     }
 
     /// Tab (`forward`) or Shift+Tab: one stop on. `false` when the keyboard isn't on a stop, so
@@ -480,24 +469,17 @@ impl Workspace {
                 window.focus(&focus, cx);
                 cx.notify();
             }
-            Region::PathBar => {
-                if self.focus_settings_toolbar(window, cx) {
-                    return;
-                }
-                match self.page_focus(cx) {
-                    Some(page) => view.update(cx, |explorer, cx| {
-                        explorer.edit_path_on_home(page, window, cx);
-                    }),
-                    None => view.update(cx, |explorer, cx| {
-                        explorer.focus_path_bar(&crate::explorer::FocusPathBar, window, cx);
-                    }),
-                }
-            }
+            Region::PathBar => match self.page_focus(cx) {
+                Some(page) => view.update(cx, |explorer, cx| {
+                    explorer.edit_path_on_home(page, window, cx);
+                }),
+                None => view.update(cx, |explorer, cx| {
+                    explorer.focus_path_bar(&crate::explorer::FocusPathBar, window, cx);
+                }),
+            },
             Region::Toolbar => view.update(cx, |e, cx| e.focus_toolbar(window, cx)),
             Region::Search => {
-                if !self.focus_settings_toolbar(window, cx)
-                    && !self.focus_virtual_search(window, cx)
-                {
+                if !self.focus_virtual_search(window, cx) {
                     view.update(cx, |e, cx| {
                         e.focus_filter(&crate::explorer::FocusFilter, window, cx);
                     });

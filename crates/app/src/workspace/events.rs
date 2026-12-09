@@ -176,6 +176,7 @@ impl Workspace {
             return;
         };
         match event {
+            ExplorerEvent::ConvertVideos(files) => self.show_video_conversion(files, window, cx),
             ExplorerEvent::OpenArchive(path) => {
                 if tab_ix != self.active || pane_ix != self.tabs[tab_ix].active_pane {
                     self.activate_pane(tab_ix, pane_ix, window, cx);

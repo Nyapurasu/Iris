@@ -20,6 +20,12 @@ use crate::shell::{MenuHandler, ShellMenu, ShellMenuEntry};
 /// Windows Terminal's "Open in Terminal" (its packaged command's class id): the same as Iris's
 /// own row (#735).
 const WINDOWS_TERMINAL: &str = "{9F156763-7844-4DC4-B2B1-901F640F5155}";
+const WINDOWS_FILE_FAVORITES: &[&str] = &[
+    "pintohomefile",
+    "unpinfromhomefile",
+    "{B455F46E-E4AF-4035-B0A4-CF18D2F6F28E}",
+    "{D1BBB611-641B-4B9C-9A7F-030E0CB6845E}",
+];
 
 fn has_iris_terminal(entries: &[MenuEntry]) -> bool {
     entries.iter().any(
@@ -29,6 +35,18 @@ fn has_iris_terminal(entries: &[MenuEntry]) -> bool {
 
 fn is_system_terminal(entry: &MenuEntry) -> bool {
     matches!(entry, MenuEntry::Item(item) if item.verb.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(WINDOWS_TERMINAL)))
+}
+
+fn has_iris_file_favorite(entries: &[MenuEntry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(entry, MenuEntry::Item(item) if matches!(item.command, MenuCommand::SetFileFavorite(_)))
+    })
+}
+
+fn is_system_file_favorite(entry: &MenuEntry) -> bool {
+    matches!(entry, MenuEntry::Item(item) if item.verb.as_deref().is_some_and(|name| {
+        WINDOWS_FILE_FAVORITES.iter().any(|verb| name.eq_ignore_ascii_case(verb))
+    }))
 }
 
 impl ContextMenu {
@@ -260,6 +278,7 @@ impl ContextMenu {
         let start = slot - self.pinned_rows;
         let whole_in = self.shell_session.is_some() && !self.whole_partial;
         let own_terminal = has_iris_terminal(&self.entries);
+        let own_file_favorite = has_iris_file_favorite(&self.entries);
         let mut found: Vec<MenuEntry> = Vec::new();
         if self.expanded {
             self.pinned_keys = pinned.to_vec();
@@ -274,7 +293,9 @@ impl ContextMenu {
                         .iter()
                         .find_map(|(_, entries)| find_pinned(entries, key))
                 }) {
-                    if own_terminal && is_system_terminal(entry) {
+                    if own_terminal && is_system_terminal(entry)
+                        || own_file_favorite && is_system_file_favorite(entry)
+                    {
                         continue;
                     }
                     remember_pin(key, entry);
@@ -696,17 +717,24 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
             C::Properties => &["properties"][..],
             C::OpenInNewWindow => &["opennewwindow"][..],
             C::OpenTerminal => &[WINDOWS_TERMINAL][..],
+            C::SetFileFavorite(_) => WINDOWS_FILE_FAVORITES,
             _ => &[][..],
         })
         .copied()
         .chain(EXPLORER_ONLY_VERBS.iter().copied())
         .collect();
+    let mut seen = std::collections::HashSet::new();
     let kept = shell
         .into_iter()
         .filter(|e| match e {
             ShellMenuEntry::Item {
-                verb: Some(verb), ..
-            } => !verbs.iter().any(|v| v.eq_ignore_ascii_case(verb)),
+                verb: Some(verb),
+                label,
+                ..
+            } => {
+                !verbs.iter().any(|v| v.eq_ignore_ascii_case(verb))
+                    && seen.insert((verb.to_ascii_lowercase(), label.trim().to_lowercase()))
+            }
             ShellMenuEntry::Submenu { label, .. } if has_new => !is_windows_new_submenu(label),
             _ => true,
         })
@@ -772,14 +800,23 @@ fn is_blocked(clsid: &str, blocked: &[String]) -> bool {
     clsid.len() == 36 && blocked.iter().any(|b| bare(b) == clsid)
 }
 
-/// Whether a Windows menu has a row with canonical verb `verb`, at any level.
-fn has_verb_in(entries: &[MenuEntry], verb: &str) -> bool {
+/// A command may be registered both as a packaged app and as a classic extension, in which
+/// case the verb can differ. A matching caption and bitmap identify that copy of the command.
+fn has_command_in(entries: &[MenuEntry], candidate: &MenuItem) -> bool {
     entries.iter().any(|e| match e {
-        MenuEntry::Item(item) => item
-            .verb
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case(verb)),
-        MenuEntry::Submenu { children, .. } => has_verb_in(children, verb),
+        MenuEntry::Item(item) => {
+            item.verb
+                .as_deref()
+                .zip(candidate.verb.as_deref())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                || same_label(&item.label, &candidate.label)
+                    && item
+                        .icon
+                        .as_ref()
+                        .zip(candidate.icon.as_ref())
+                        .is_some_and(|(a, b)| a.same_bitmap(b))
+        }
+        MenuEntry::Submenu { children, .. } => has_command_in(children, candidate),
         MenuEntry::Actions(_) | MenuEntry::Separator => false,
     })
 }
@@ -799,6 +836,7 @@ impl ContextMenu {
         }
         let hint = self.pin_hint;
         let own_terminal = has_iris_terminal(&self.entries);
+        let own_file_favorite = has_iris_file_favorite(&self.entries);
         let Some(children) = shell_rows_mut(
             self.expanded,
             self.shell_slot,
@@ -811,17 +849,19 @@ impl ContextMenu {
         for (_, rows) in self.packaged.drain(..) {
             for row in rows {
                 let there = match &row {
-                    MenuEntry::Item(item) => item
-                        .verb
-                        .as_deref()
-                        .is_some_and(|verb| has_verb_in(children, verb)),
+                    MenuEntry::Item(item) => {
+                        has_command_in(children, item) || has_command_in(&added, item)
+                    }
                     MenuEntry::Submenu { label, .. } => children.iter().any(|c| match c {
                         MenuEntry::Submenu { label: l, .. } => same_label(l, label),
                         _ => false,
                     }),
                     MenuEntry::Actions(_) | MenuEntry::Separator => true,
                 };
-                if !(there || own_terminal && is_system_terminal(&row)) {
+                if !(there
+                    || own_terminal && is_system_terminal(&row)
+                    || own_file_favorite && is_system_file_favorite(&row))
+                {
                     added.push(row);
                 }
             }

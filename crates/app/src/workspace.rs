@@ -54,10 +54,12 @@ mod session_save;
 pub(crate) mod settings_panel;
 mod shelf_view;
 mod sidebar;
+mod video_conversion;
 pub(crate) use sidebar::location_name as history_location_name;
 mod sidebar_edge;
 pub(crate) mod sidebar_keys;
 mod tab_lifecycle;
+mod tab_preview;
 mod tabdrag;
 mod tabghost;
 mod tabmove;
@@ -345,6 +347,10 @@ const MENU_KEYS: &[&str] = &[
 
 pub(crate) struct Workspace {
     layout_editor: Option<edit_layout::Editor>,
+    settings_dialog: Option<settings_panel::SettingsDialog>,
+    video_conversion: Option<Entity<video_conversion::Conversion>>,
+    preview_delete_held: bool,
+    settings_closing: Option<crate::motion::Leaving<Entity<settings_panel::SettingsPanel>>>,
     welcome_closing: Option<crate::motion::Leaving<welcome::ClosingGuide>>,
     services: Services,
     tabs: Vec<Tab>,
@@ -396,6 +402,7 @@ pub(crate) struct Workspace {
     tab_drag: tabdrag::TabDrag,
     /// Where the tabs were drawn last, for a tab dropped here from another window.
     tab_layout: Rc<std::cell::RefCell<tabmove::TabLayoutCache>>,
+    tab_preview: tab_preview::TabPreview,
     /// Tabs on top: the strip's scroll and hover (`tabstrip.rs` keeps it).
     strip: tabstrip::Strip,
     tab_lifecycle: tab_lifecycle::TabLifecycle,
@@ -512,6 +519,8 @@ impl Workspace {
         // On window activation, recheck visible network folders once. No polling; watchers cover the rest.
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !window.is_window_active() {
+                this.preview_delete_held = false;
+                this.hide_tab_preview(cx);
                 return;
             }
             crate::session::activated(window.window_handle(), cx);
@@ -521,7 +530,12 @@ impl Workspace {
             // "Follow Windows" accent: the system color may have just changed.
             this.sync_look(window, cx);
             this.recycle_refresh(cx);
-            this.home_refresh(cx);
+            if let Some(recent) = crate::home::RecentFiles::existing(cx) {
+                recent.update(cx, crate::home::RecentFiles::refresh);
+            }
+            if let Some(favorites) = crate::home::FileFavorites::existing(cx) {
+                favorites.update(cx, crate::home::FileFavorites::refresh);
+            }
             // A folder pinned to Quick Access in File Explorer shows up in the favorites (#45).
             let places = this.active_view().read(cx).places.to_vec();
             crate::quick_access::refresh(&this.services.shell, places, cx);
@@ -582,6 +596,10 @@ impl Workspace {
             dialogs: dialogs::Dialogs::default(),
             saved: saved::Saved::new(),
             pages: pages::Pages::default(),
+            settings_dialog: None,
+            video_conversion: None,
+            preview_delete_held: false,
+            settings_closing: None,
             startup: if start_default {
                 Startup::Default
             } else {
@@ -594,6 +612,7 @@ impl Workspace {
             tab_ghost: None,
             tab_drag: tabdrag::TabDrag::default(),
             tab_layout: Rc::default(),
+            tab_preview: tab_preview::TabPreview::default(),
             strip: tabstrip::Strip::default(),
             tab_lifecycle: tab_lifecycle::TabLifecycle::default(),
             sidebar_width_motion: None,
@@ -614,6 +633,11 @@ impl Workspace {
         };
         let pane = this.make_pane(start_path, bench, started_at, window, cx);
         this.tabs.push(Tab::new(pane));
+        if crate::home::RecentFiles::existing(cx).is_none() {
+            let recent = crate::home::RecentFiles::global(Arc::clone(&this.services.shell), cx);
+            recent.update(cx, crate::home::RecentFiles::refresh);
+        }
+        crate::home::FileFavorites::global(Arc::clone(&this.services.shell), cx);
         if let Some(session) = restore {
             this.restore_session(&session, window, cx);
         }

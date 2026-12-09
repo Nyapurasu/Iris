@@ -2030,16 +2030,16 @@ fn folder_keys_work_on_home(cx: &mut TestAppContext) {
     wait_until(cx, &view, "up", loaded(r"C:\t"));
     assert_eq!(shown_page(cx), None);
 
-    // The other pages over a tab do the same. Settings opens in a tab of its own: Ctrl+K closes
-    // that tab and searches from the folder tab it was opened from.
+    // Ctrl+K keeps the search inside Settings while the dialog is open.
     cx.simulate_keystrokes("escape");
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    assert!(shown_page(cx).is_some());
-    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 2);
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 1);
     cx.simulate_keystrokes("ctrl-k");
     cx.run_until_parked();
-    assert_eq!(shown_page(cx), None);
+    assert!(cx.debug_bounds("settings-search").is_some());
+    close_settings(cx);
     assert_eq!(
         ws.update(cx, |ws, _| ws.tab_views().count()),
         1,
@@ -2047,7 +2047,6 @@ fn folder_keys_work_on_home(cx: &mut TestAppContext) {
     );
     let shown = ws.update(cx, |ws, _| ws.active_view().clone());
     assert_eq!(shown.entity_id(), view.entity_id());
-    shown.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
 }
 
 /// Enter on a folder found from the search box opens it with the cursor in the list, as a click
@@ -2118,31 +2117,24 @@ fn a_page_over_a_folder_does_not_mark_the_folder_in_the_sidebar(cx: &mut TestApp
 
     // Clicking the folder under a page in the sidebar shows it: the page gives way, the tab
     // stays.
-    for settings in [false, true] {
-        if settings {
-            cx.dispatch_action(crate::workspace::OpenSettings);
-        } else {
-            open_home(cx, false);
-        }
-        assert!(shown_page(cx).is_some());
-        let tabs = tab_names(cx);
-        click_drawn(cx, "tile Downloads");
-        wait_until(
-            cx,
-            &view,
-            "downloads again",
-            loaded(r"C:\Users\me\Downloads"),
-        );
-        assert_eq!(shown_page(cx), None);
-        assert_eq!(here(cx), downloads);
-        assert_eq!(tab_names(cx).len(), tabs.len(), "the tab stays");
-    }
+    open_home(cx, false);
+    assert!(shown_page(cx).is_some());
+    let tabs = tab_names(cx);
+    click_drawn(cx, "tile Downloads");
+    wait_until(
+        cx,
+        &view,
+        "downloads again",
+        loaded(r"C:\Users\me\Downloads"),
+    );
+    assert_eq!(shown_page(cx), None);
+    assert_eq!(here(cx), downloads);
+    assert_eq!(tab_names(cx).len(), tabs.len(), "the tab stays");
 }
 
-/// A page that opened its own tab (Settings) closes back to the tab it was opened from, not to
-/// whichever tab is next to it.
+/// Closing Settings gives focus back to the active tab, even if the original tab closed.
 #[gpui::test]
-fn closing_a_page_tab_returns_to_the_tab_it_came_from(cx: &mut TestAppContext) {
+fn closing_settings_returns_focus_to_the_current_tab(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     for dir in [r"C:\a", r"C:\b"] {
         fs.insert_many(dir, 1);
@@ -2153,20 +2145,20 @@ fn closing_a_page_tab_returns_to_the_tab_it_came_from(cx: &mut TestAppContext) {
     open_tabs(&ws, cx, &[r"C:\b"]);
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
 
-    // Settings opens at the end, after b.
     cx.dispatch_action(crate::workspace::OpenSettings);
-    assert_eq!(active(&ws, cx), 2);
-    close_settings(cx);
-    assert_eq!(active(&ws, cx), 0, "back on a, not b");
+    assert_eq!(active(&ws, cx), 0);
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-dialog").is_none());
+    assert_eq!(active(&ws, cx), 0);
     assert_eq!(tab_names(cx).len(), 2);
 
     // The tab it came from was closed meanwhile: the next tab shows, as before.
     cx.dispatch_action(crate::workspace::OpenSettings);
     ws.update_in(cx, |ws, window, cx| ws.close_tab(0, window, cx));
-    let settings_tab = active(&ws, cx);
     close_settings(cx);
     assert_eq!(tab_names(cx), ["b"]);
-    assert_eq!(active(&ws, cx), 0, "settings was tab {settings_tab}");
+    assert_eq!(active(&ws, cx), 0);
 }
 
 /// #116: a window opened with no path after the settings were already read (a resident Iris, or
@@ -3657,8 +3649,7 @@ fn a_pinned_split_tab_keeps_both_sides(cx: &mut TestAppContext) {
     assert_eq!(at(&right, cx), Some(p(r"C:\r")));
 }
 
-/// Home or Settings over a pinned tab: a folder chosen from Home or the sidebar opens in a new
-/// tab and the pinned one keeps its folder.
+/// Home and sidebar folder choices respect a pinned tab's folder.
 #[gpui::test]
 fn a_page_over_a_pinned_tab_opens_folders_beside_it(cx: &mut TestAppContext) {
     let fs = folders(&[r"C:\p", r"C:\other", r"C:\third"]);
@@ -3676,7 +3667,6 @@ fn a_page_over_a_pinned_tab_opens_folders_beside_it(cx: &mut TestAppContext) {
 
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     favorite_tiles(cx, &[r"C:\third"]);
-    cx.dispatch_action(crate::workspace::OpenSettings);
     click_tile(cx, "third", gpui::Modifiers::none());
     cx.run_until_parked();
     ws.update(cx, |ws, cx| {
@@ -3863,6 +3853,142 @@ fn a_tab_tooltip_is_the_full_path(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn tab_preview_slides_in_and_eases_between_tabs_in_both_layouts(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+    use gpui::{Modifiers, px, size};
+    use std::time::Duration;
+
+    struct ResetMotion;
+    impl Drop for ResetMotion {
+        fn drop(&mut self) {
+            crate::motion::force_for_test(false);
+        }
+    }
+
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\active", vec![file("active-only.txt", 1)]);
+    fs.insert_dir(r"C:\first", vec![file("first-only.txt", 1)]);
+    fs.insert_dir(
+        r"C:\second",
+        vec![file("second-only.txt", 1), file("extra.txt", 1)],
+    );
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\active");
+    settle(cx);
+    open_tabs(&ws, cx, &[r"C:\first", r"C:\second"]);
+    ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+    cx.simulate_resize(size(px(1200.), px(760.)));
+    let _reset = ResetMotion;
+    let advance = |cx: &mut VisualTestContext, millis| {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        settle(cx);
+    };
+    let hover = |cx: &mut VisualTestContext, tab: &'static str| {
+        let at = cx.debug_bounds(tab).unwrap().center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        settle(cx);
+    };
+
+    for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
+        change(cx, move |s| s.tab_layout = layout);
+        settle(cx);
+        crate::motion::force_for_test(true);
+        let horizontal = layout == TabLayout::Horizontal;
+        let preview = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("tab-preview")
+                .expect("preview after the hover delay")
+        };
+        let reveal_axis = |b: gpui::Bounds<gpui::Pixels>| {
+            if horizontal { b.top() } else { b.left() }
+        };
+        let travel_axis = |b: gpui::Bounds<gpui::Pixels>| {
+            if horizontal { b.left() } else { b.top() }
+        };
+        hover(cx, "tab-1");
+        advance(cx, 300);
+        assert!(cx.debug_bounds("tab-preview").is_none());
+        advance(cx, 130);
+        let opening = reveal_axis(preview(cx));
+        let tab = cx.debug_bounds("tab-1").unwrap();
+        let edge = if horizontal {
+            tab.bottom()
+        } else {
+            tab.right()
+        };
+        assert!(opening >= edge - px(1.));
+        advance(cx, 55);
+        let reveal_quarter = reveal_axis(preview(cx));
+        advance(cx, 55);
+        let reveal_half = reveal_axis(preview(cx));
+        advance(cx, 110);
+        let first = preview(cx);
+        assert!(opening < reveal_quarter && reveal_quarter < reveal_half);
+        assert!(reveal_half < reveal_axis(first));
+        assert!(reveal_quarter - opening > reveal_half - reveal_quarter);
+        assert!(cx.debug_bounds("tab-preview-file-first-only.txt").is_some());
+
+        hover(cx, "tab-2");
+        assert!(cx.debug_bounds("tab-preview-file-first-only.txt").is_none());
+        assert!(
+            cx.debug_bounds("tab-preview-file-second-only.txt")
+                .is_some()
+        );
+        assert_eq!(preview(cx), first, "switching starts at the previous pose");
+        advance(cx, 55);
+        let quarter = preview(cx);
+        advance(cx, 55);
+        let mid = preview(cx);
+        advance(cx, 110);
+        let second = preview(cx);
+        let (a, b, c, d) = (
+            travel_axis(first),
+            travel_axis(quarter),
+            travel_axis(mid),
+            travel_axis(second),
+        );
+        assert!(a < b && b < c && c < d);
+        assert!(b - a > c - b);
+        assert!(first.size.height < mid.size.height && mid.size.height < second.size.height);
+        assert_eq!(active(&ws, cx), 0);
+
+        hover(cx, "tab-0");
+        advance(cx, 450);
+        assert!(cx.debug_bounds("tab-preview").is_none());
+    }
+}
+
+#[gpui::test]
+fn tab_preview_shows_both_split_panes_from_the_collapsed_sidebar(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    use std::time::Duration;
+
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\left", vec![file("left.txt", 1)]);
+    fs.insert_dir(r"C:\right", vec![file("right.txt", 1)]);
+    fs.insert_dir(r"C:\other", vec![file("other.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\left");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "left", loaded(r"C:\left"));
+    split_to(&ws, cx, r"C:\right");
+    open_tabs(&ws, cx, &[r"C:\other"]);
+    change(cx, |s| {
+        s.tab_layout = crate::settings::TabLayout::Vertical;
+        s.set_sidebar_collapsed(true);
+        s.sidebar_peek = false;
+    });
+    settle(cx);
+    let anchor = cx.debug_bounds("rail-tab-0").expect("the collapsed tab");
+    cx.simulate_mouse_move(anchor.center(), None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(420));
+    settle(cx);
+    assert!(cx.debug_bounds("tab-preview").unwrap().left() >= anchor.right());
+    assert!(cx.debug_bounds("tab-preview-file-left.txt").is_some());
+    assert!(cx.debug_bounds("tab-preview-file-right.txt").is_some());
+    assert!(cx.debug_bounds("tab-preview-file-other.txt").is_none());
+    assert_eq!(active(&ws, cx), 1);
+}
+
 /// #530: "+" or Ctrl+T set to Home while the tab shows Home: both tabs show Home, the first one
 /// doesn't fall back to the folder under it.
 #[gpui::test]
@@ -4045,10 +4171,9 @@ fn session_restore_brings_back_several_home_tabs(cx: &mut TestAppContext) {
     assert_eq!(tab_names(cx), [home.clone(), home, "r".to_owned()]);
 }
 
-/// #598: Settings and the Recycle Bin were tabs of their own: a restored session brings them back
-/// as page tabs in their place, and saves them again.
+/// Older sessions can contain Settings tabs. Restore the file tabs and the Recycle Bin.
 #[gpui::test]
-fn session_restore_brings_back_settings_and_recycle_bin_tabs(cx: &mut TestAppContext) {
+fn session_restore_skips_legacy_settings_tabs(cx: &mut TestAppContext) {
     use crate::settings::{Session, SessionPage, SessionTab};
     let fs = folders(&[r"C:\p", r"C:\q", r"C:\r"]);
     iris_core::fs::mark_ui_thread();
@@ -4101,29 +4226,21 @@ fn session_restore_brings_back_settings_and_recycle_bin_tabs(cx: &mut TestAppCon
             .iter()
             .map(|t| t.page)
             .collect();
-        assert_eq!(
-            saved,
-            [
-                None,
-                Some(SessionPage::Settings),
-                Some(SessionPage::Recycle),
-                None
-            ]
-        );
+        assert_eq!(saved, [None, Some(SessionPage::Recycle), None]);
+        assert_eq!(ws.active, 0);
     });
     assert_eq!(
         tab_names(cx),
         [
             "p".to_owned(),
-            t!("settings.title").into_owned(),
             t!("recycle.title").into_owned(),
             "r".to_owned()
         ]
     );
+    assert!(cx.debug_bounds("settings-dialog").is_none());
 }
 
-/// #599: a middle click on Settings or the Recycle Bin opens the page in a new tab behind the
-/// active one; the tab shown stays shown, and a page that is open already isn't opened again.
+/// Middle click opens the Recycle Bin in the background. Settings opens from a normal click.
 #[gpui::test]
 fn middle_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -4134,27 +4251,19 @@ fn middle_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
     middle_click_drawn(cx, "open-settings");
     cx.run_until_parked();
     assert_eq!(active(&ws, cx), 0, "the tab shown stays shown");
-    assert_eq!(
-        tab_names(cx),
-        ["a".to_owned(), t!("settings.title").into_owned()]
-    );
+    assert_eq!(tab_names(cx), ["a"]);
+    assert!(cx.debug_bounds("settings-dialog").is_none());
     middle_click_drawn(cx, "open-recycle");
     middle_click_drawn(cx, "open-settings");
     cx.run_until_parked();
     assert_eq!(active(&ws, cx), 0);
     assert_eq!(
         tab_names(cx),
-        [
-            "a".to_owned(),
-            t!("settings.title").into_owned(),
-            t!("recycle.title").into_owned()
-        ],
-        "Settings, already open, isn't opened twice"
+        ["a".to_owned(), t!("recycle.title").into_owned()]
     );
 }
 
-/// #591: Ctrl+middle click on Home, the Recycle Bin or Settings opens the page in a new tab and
-/// switches to it, as it does for a folder; Ctrl+click on an open Settings keeps it open.
+/// #591: Ctrl+middle click opens Home or the Recycle Bin in a new tab and switches to it.
 #[gpui::test]
 fn ctrl_middle_click_opens_pages_in_front_tabs(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
@@ -4188,27 +4297,14 @@ fn ctrl_middle_click_opens_pages_in_front_tabs(cx: &mut TestAppContext) {
     );
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     ctrl_middle(cx, "open-settings");
-    assert_eq!(
-        active(&ws, cx),
-        3,
-        "Ctrl+middle click on Settings switches to it"
-    );
-    // Settings is open and shown: Ctrl+click on its button doesn't close it.
+    assert_eq!(active(&ws, cx), 0);
     click_drawn_with(cx, "open-settings", Modifiers::control());
-    assert_eq!(
-        tab_names(cx).len(),
-        4,
-        "Ctrl+click on an open Settings closes nothing"
-    );
-    assert_eq!(active(&ws, cx), 3);
-    // Ctrl+middle click on a page open in another tab switches to that tab.
-    ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
-    ctrl_middle(cx, "open-settings");
-    assert_eq!(active(&ws, cx), 3, "the open Settings comes to the front");
-    assert_eq!(tab_names(cx).len(), 4, "and isn't opened twice");
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 3);
+    assert_eq!(active(&ws, cx), 0);
 }
 
-/// #591: Ctrl+click on Home, the Recycle Bin or Settings opens the page in a new tab behind the
+/// #591: Ctrl+click on Home or the Recycle Bin opens the page in a new tab behind the
 /// one shown, as it does for a folder; Ctrl+Shift+click opens it in front.
 #[gpui::test]
 fn ctrl_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
@@ -4218,7 +4314,7 @@ fn ctrl_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
-    for selector in ["open-home", "open-recycle", "open-settings"] {
+    for selector in ["open-home", "open-recycle"] {
         click_drawn_with(cx, selector, Modifiers::control());
         assert_eq!(
             active(&ws, cx),
@@ -4232,20 +4328,15 @@ fn ctrl_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
             "a".to_owned(),
             t!("home.title").into_owned(),
             t!("recycle.title").into_owned(),
-            t!("settings.title").into_owned()
         ]
     );
-    // Settings is open already: Ctrl+click flashes its tab, as a middle click does.
-    click_drawn_with(cx, "open-settings", Modifiers::control());
-    assert_eq!(active(&ws, cx), 0);
-    assert_eq!(tab_names(cx).len(), 4, "Settings isn't opened twice");
     click_drawn_with(cx, "open-home", Modifiers::control_shift());
     assert_eq!(
         active(&ws, cx),
-        4,
+        3,
         "Ctrl+Shift+click switches to the new Home tab"
     );
-    assert_eq!(tab_names(cx).len(), 5);
+    assert_eq!(tab_names(cx).len(), 4);
 }
 
 /// A split pane drops the Type column only when its columns leave Name less than its minimum:
@@ -4420,10 +4511,9 @@ fn the_home_row_lines_up_with_the_row_beside_it(cx: &mut TestAppContext) {
     );
 }
 
-/// #599, #657: a middle click on Home or Settings opens the page in a new tab behind the active
-/// one, on the sidebar's rows and on the collapsed sidebar's buttons alike.
+/// #599, #657: middle click opens Home in the background, on the full or collapsed sidebar.
 #[gpui::test]
-fn middle_click_on_home_and_settings_opens_a_background_tab(cx: &mut TestAppContext) {
+fn middle_click_on_home_opens_a_background_tab(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
     let fs = FakeFs::new();
     fs.insert_many(r"C:\a", 1);
@@ -4464,10 +4554,8 @@ fn middle_click_on_home_and_settings_opens_a_background_tab(cx: &mut TestAppCont
         assert_eq!(active(&ws, cx), 0, "the tab shown stays shown");
         set_collapsed(cx, false);
         let titles = tab_names(cx);
-        assert!(
-            titles.len() > before && titles.contains(&settings),
-            "collapsed: {collapsed}: {titles:?}"
-        );
+        assert_eq!(titles.len(), before + 1);
+        assert!(!titles.contains(&settings));
         assert!(titles.contains(&home), "collapsed: {collapsed}: {titles:?}");
         // Back to one folder tab for the next round.
         ws.update_in(cx, Workspace::close_all_tabs);
@@ -4475,7 +4563,7 @@ fn middle_click_on_home_and_settings_opens_a_background_tab(cx: &mut TestAppCont
     }
 }
 
-/// #660: closing a Home, Settings or Recycle Bin tab and pressing Ctrl+Shift+T brings that page
+/// #660: closing a Home or Recycle Bin tab and pressing Ctrl+Shift+T brings that page
 /// back in a tab at its old place; a closed folder tab still comes back as a folder.
 #[gpui::test]
 fn reopening_a_closed_tab_brings_its_page_back(cx: &mut TestAppContext) {
@@ -4486,18 +4574,16 @@ fn reopening_a_closed_tab_brings_its_page_back(cx: &mut TestAppContext) {
     wait_until(cx, &first, "load", loaded(r"C:\a"));
     middle_click_drawn(cx, "open-home");
     middle_click_drawn(cx, "open-recycle");
-    middle_click_drawn(cx, "open-settings");
     cx.run_until_parked();
     // Page tabs opened from the sidebar go to the end, in the order they were opened (#656).
     let expected = [
         "a".to_owned(),
         t!("home.title").into_owned(),
         t!("recycle.title").into_owned(),
-        t!("settings.title").into_owned(),
     ];
     assert_eq!(tab_names(cx), expected);
     // Each page's tab, closed from the end, comes back in the same place showing its page.
-    for ix in (1..=3).rev() {
+    for ix in (1..=2).rev() {
         ws.update_in(cx, |ws, window, cx| ws.close_tab(ix, window, cx));
         cx.run_until_parked();
         assert_eq!(tab_names(cx).len(), expected.len() - 1);

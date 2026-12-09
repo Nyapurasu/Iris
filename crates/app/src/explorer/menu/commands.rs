@@ -49,6 +49,7 @@ impl Explorer {
         let Some(menu) = self.context_menu.open.take() else {
             return;
         };
+        menu.dismiss_popups(cx);
         window.focus(&self.list_focus, cx);
         if self.archive_location.is_some() && self.run_archive_command(&command, window, cx) {
             cx.notify();
@@ -89,6 +90,16 @@ impl Explorer {
             C::ArchiveExtractSelected | C::ArchiveTest | C::ArchiveSelectAll | C::ArchiveDelete => {
             }
             C::Open => self.open_targets(&targets, cx),
+            C::ConvertVideos => {
+                if targets
+                    .iter()
+                    .all(|(path, folder)| !folder && crate::video_conversion::is_video(path))
+                {
+                    cx.emit(ExplorerEvent::ConvertVideos(
+                        targets.into_iter().map(|(path, _)| path).collect(),
+                    ));
+                }
+            }
             C::OpenInSplit => {
                 if let Some((path, true)) = targets.first() {
                     cx.emit(ExplorerEvent::OpenInSplit { path: path.clone() });
@@ -348,6 +359,18 @@ impl Explorer {
                     })
                     .detach();
                 }
+            }
+            C::SetFileFavorite(favorite) => {
+                let favorites =
+                    crate::home::FileFavorites::global(Arc::clone(&self.services.shell), cx);
+                let paths = targets
+                    .into_iter()
+                    .filter_map(|(path, folder)| (!folder).then_some(path))
+                    .collect();
+                favorites.update(cx, |favorites, cx| favorites.set(paths, favorite, cx));
+            }
+            C::SetRecentExcluded(excluded) => {
+                crate::home::set_recent_exclusions(targets, excluded, cx);
             }
             C::TogglePin => {
                 let path = match targets.first() {

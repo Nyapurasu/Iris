@@ -276,7 +276,15 @@ fn a_recorded_key_is_stored_and_works_at_once(cx: &mut TestAppContext) {
         Overrides::from([("go_up".to_owned(), vec!["ctrl-shift-u".to_owned()])])
     );
 
-    // The folder keys work over Settings: the new key goes up, the old one no longer does.
+    // The file view is insulated from its shortcuts while Settings has focus.
+    cx.simulate_keystrokes("alt-up");
+    cx.run_until_parked();
+    assert_eq!(current(&ws, cx), PathBuf::from(r"C:\a\sub"));
+    cx.simulate_keystrokes("ctrl-shift-u");
+    cx.run_until_parked();
+    assert_eq!(current(&ws, cx), PathBuf::from(r"C:\a\sub"));
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    close_settings(cx);
     cx.simulate_keystrokes("alt-up");
     cx.run_until_parked();
     assert_eq!(current(&ws, cx), PathBuf::from(r"C:\a\sub"));
@@ -295,7 +303,7 @@ fn a_recorded_key_is_stored_and_works_at_once(cx: &mut TestAppContext) {
                 &[gpui::Keystroke::parse("ctrl-shift-u").unwrap()],
                 &[
                     gpui::KeyContext::parse("Workspace").unwrap(),
-                    gpui::KeyContext::parse("SettingsPage").unwrap(),
+                    gpui::KeyContext::parse("Explorer").unwrap(),
                 ],
             )
             .0
@@ -305,7 +313,6 @@ fn a_recorded_key_is_stored_and_works_at_once(cx: &mut TestAppContext) {
         (current(&ws, cx), page, up),
         (PathBuf::from(r"C:\a"), None, 1)
     );
-    // Settings is a tab of its own: it closed, and the folder tab under it went up.
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\a"));
 
@@ -340,7 +347,7 @@ fn escape_stops_recording_and_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(recording(cx), None);
     assert!(shortcuts(cx).is_empty());
     // Settings is still open: Esc only ended the recording.
-    assert_eq!(shown_page(cx), Some(t!("settings.title").into_owned()));
+    assert!(cx.debug_bounds("settings-dialog").is_some());
 }
 
 /// How many keys are bound to Go up (Backspace in the list is not one that can be changed).
@@ -453,7 +460,8 @@ fn a_key_another_command_has_can_be_swapped(cx: &mut TestAppContext) {
         ])
     );
 
-    // Both work in their new place.
+    // Both work in their new place once the modal closes.
+    close_settings(cx);
     cx.simulate_keystrokes("alt-up");
     cx.run_until_parked();
     assert!(
@@ -641,10 +649,10 @@ fn ctrl_n_opens_a_new_window_at_the_start_location(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(crate::instance::take_new_windows(), [None]);
 
-    // On a page there is no folder: the new window starts where new windows do.
+    // Settings also allows opening a new window at the usual start location.
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    assert!(shown_page(cx).is_some());
+    assert!(cx.debug_bounds("settings-dialog").is_some());
     cx.dispatch_action(crate::workspace::NewWindow);
     cx.run_until_parked();
     assert_eq!(crate::instance::take_new_windows(), [None]);

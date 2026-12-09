@@ -60,7 +60,7 @@ fn settings_omnibox_can_start_a_file_search_in_both_tab_directions(cx: &mut Test
         });
         cx.dispatch_action(crate::workspace::OpenSettings);
         let _ = search(cx, "a.txt");
-        assert!(cx.debug_bounds("home-path-row").is_some());
+        assert!(cx.debug_bounds("settings-dialog").is_some());
         assert!(cx.debug_bounds("settings-search-results").is_some());
         assert!(cx.debug_bounds("search-matches").is_none());
         let footer = cx
@@ -77,10 +77,7 @@ fn settings_omnibox_can_start_a_file_search_in_both_tab_directions(cx: &mut Test
     }
     cx.dispatch_action(crate::workspace::OpenSettings);
     settle(cx);
-    let back = cx
-        .debug_bounds("back")
-        .expect("settings uses file toolbar back");
-    cx.simulate_click(back.center(), gpui::Modifiers::none());
+    close_settings(cx);
     settle(cx);
     assert!(cx.debug_bounds("settings-search").is_none());
 }
@@ -633,15 +630,18 @@ fn escape_clears_then_leaves(cx: &mut TestAppContext) {
     assert_eq!(typed(cx), "");
     assert!(cx.debug_bounds("settings-search-results").is_none());
     assert!(in_box(cx), "the cursor stays in the box");
-    assert!(shown_page(cx).is_some());
+    assert!(cx.debug_bounds("settings-dialog").is_some());
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!in_box(cx));
-    assert!(shown_page(cx).is_some(), "Settings stays open");
+    assert!(
+        cx.debug_bounds("settings-dialog").is_some(),
+        "Settings stays open"
+    );
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert_eq!(shown_page(cx), None);
+    assert!(cx.debug_bounds("settings-dialog").is_none());
 }
 
 /// Picking a category while searching shows that page (the box empties); nothing matching shows
@@ -759,8 +759,8 @@ fn launcher_excluded_items_are_children_and_can_be_restored(cx: &mut TestAppCont
         let item = &nodes[child.as_str().unwrap()];
         item["aria"]["role"] == "ListItem" && item["aria"]["label"] == name
     }));
-    let restore = cx.debug_bounds("launcher-restore").expect("restore entry");
-    cx.simulate_click(restore.center(), gpui::Modifiers::none());
+    scroll_setting_into_view(cx, "launcher-restore");
+    click_drawn(cx, "launcher-restore");
     settle(cx);
     assert!(store.update(cx, |s, _| s.settings.launcher_excluded.is_empty()));
     assert!(cx.debug_bounds("launcher-restore").is_none());

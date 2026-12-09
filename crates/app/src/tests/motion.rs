@@ -23,6 +23,14 @@ impl Drop for Motion {
     }
 }
 
+struct ResetMaterial;
+impl Drop for ResetMaterial {
+    fn drop(&mut self) {
+        crate::theme::set_mica_available(false);
+        crate::theme::set_acrylic(false);
+    }
+}
+
 /// Past the exit fade (and the ghost's frame of slack).
 fn after_exit(cx: &mut VisualTestContext) {
     cx.executor()
@@ -30,13 +38,149 @@ fn after_exit(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn menu_state(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> (bool, bool) {
-    view.update(cx, |v, _| {
-        (
-            v.context_menu.open.is_some(),
-            v.context_menu.closing.is_some(),
-        )
-    })
+fn menu_is_open(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> bool {
+    view.update(cx, |v, _| v.context_menu.open.is_some())
+}
+
+#[gpui::test]
+fn quick_look_selection_glides_between_files(cx: &mut TestAppContext) {
+    let _motion = Motion::on();
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("a.txt", 1), file("b.txt", 2)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let first = cx.debug_bounds("ql-neighbor-0").unwrap();
+
+    click_drawn(cx, "ql-neighbor-1");
+    assert_eq!(view.update(cx, |v, _| v.quick_look.index), Some(1));
+    assert_eq!(
+        view.update(cx, |v, cx| v.preview.read(cx).neighbor_glide_from()),
+        Some(first),
+    );
+}
+
+#[gpui::test]
+fn quick_look_keeps_its_title_above_a_rounded_acrylic_stage(cx: &mut TestAppContext) {
+    let _motion = Motion::on();
+    let _material = ResetMaterial;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("a.txt", 1), file("b.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    crate::theme::set_mica_available(true);
+    let set_material = |cx: &mut VisualTestContext, material| {
+        cx.update(|_, cx| {
+            crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+                store.update(|settings| settings.material = material, cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    set_material(cx, crate::settings::Material::Solid);
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(350));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let card = cx.debug_bounds("quick-look").unwrap();
+    let title = cx.debug_bounds("ql-title-bar").unwrap();
+    let stage = cx.debug_bounds("ql-stage").unwrap();
+    let drawer = cx.debug_bounds("ql-neighbors").unwrap();
+    assert!(stage.top() > title.bottom() && drawer.top() >= stage.top());
+    assert!(stage.left() > card.left() && stage.right() < card.right());
+    assert!(stage.bottom() < card.bottom());
+    cx.simulate_mouse_move(stage.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("ql-title-bar"), Some(title));
+
+    for acrylic in [false, true] {
+        set_material(
+            cx,
+            if acrylic {
+                crate::settings::Material::Acrylic
+            } else {
+                crate::settings::Material::Solid
+            },
+        );
+        assert_eq!(cx.debug_bounds("ql-stage"), Some(stage));
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let matches_card = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+                (bounds.origin.x.0 - f32::from(card.origin.x) * scale).abs() <= 1.
+                    && (bounds.origin.y.0 - f32::from(card.origin.y) * scale).abs() <= 1.
+                    && (bounds.size.width.0 - f32::from(card.size.width) * scale).abs() <= 1.
+                    && (bounds.size.height.0 - f32::from(card.size.height) * scale).abs() <= 1.
+            };
+            let quads = window.painted_quads();
+            let shell = quads
+                .iter()
+                .find(|quad| matches_card(quad.bounds) && quad.corner_radii.top_left.0 > 0.)
+                .expect("the card has a rounded fill");
+            let corners = shell.corner_radii;
+            assert_eq!(corners.top_left, corners.top_right);
+            assert_eq!(corners.top_left, corners.bottom_left);
+            assert_eq!(corners.top_left, corners.bottom_right);
+            let opacity = shell.background.as_solid().unwrap().a;
+            let backdrop = window
+                .painted_backdrop_blurs()
+                .iter()
+                .find(|blur| matches_card(blur.bounds));
+            if acrylic {
+                assert!((0.8..1.).contains(&opacity));
+                assert_eq!(backdrop.unwrap().corner_radii, corners);
+            } else {
+                assert_eq!(opacity, 1.);
+                assert!(backdrop.is_none());
+            }
+        });
+    }
+    click_drawn(cx, "quick-look-close");
+    assert!(!view.update(cx, |v, _| v.quick_look.open));
+}
+
+#[gpui::test]
+fn settings_fades_out_after_returning_focus_and_can_reopen_during_its_exit(
+    cx: &mut TestAppContext,
+) {
+    let _motion = Motion::on();
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-dialog").is_none());
+    assert!(cx.debug_bounds("settings-dialog-closing").is_some());
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        view.update(cx, |v, _| selected_name(v)),
+        Some("a.txt".into())
+    );
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert!(cx.debug_bounds("settings-dialog-closing").is_none());
+
+    close_settings(cx);
+    assert!(cx.debug_bounds("settings-dialog-closing").is_some());
+    after_exit(cx);
+    assert!(cx.debug_bounds("settings-dialog-closing").is_none());
 }
 
 /// The Menu key opens the context menu like Shift+F10: it's the key most keyboard and screen
@@ -48,50 +192,51 @@ fn the_menu_key_opens_the_context_menu(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
     wait_until(cx, &view, "load", loaded(r"C:\m"));
     cx.simulate_keystrokes("home menu");
-    assert!(menu_state(&view, cx).0, "the menu is open");
+    assert!(menu_is_open(&view, cx));
 }
 
-/// Escape fades the context menu out (it is closed for everything else at once); a new menu
-/// replaces the ghost; running a command closes it without one.
 #[gpui::test]
-fn dismissed_menu_fades_out_and_a_command_closes_it_at_once(cx: &mut TestAppContext) {
+fn context_menu_windows_close_without_waiting_for_an_animation(cx: &mut TestAppContext) {
     let _motion = Motion::on();
+    let _material = ResetMaterial;
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\m", vec![file("a.txt", 1), file("b.txt", 1)]);
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
     wait_until(cx, &view, "load", loaded(r"C:\m"));
+    crate::theme::set_mica_available(true);
 
-    cx.simulate_keystrokes("home shift-f10");
-    assert_eq!(menu_state(&view, cx), (true, false));
-    cx.simulate_keystrokes("escape");
-    assert_eq!(
-        menu_state(&view, cx),
-        (false, true),
-        "closed for keys and clicks at once, still fading out"
-    );
-    // Keys reach the list right away.
-    cx.simulate_keystrokes("down");
-    assert_eq!(
-        view.update(cx, |v, _| selected_name(v)),
-        Some("b.txt".into())
-    );
-    after_exit(cx);
-    assert_eq!(menu_state(&view, cx), (false, false), "gone after the fade");
+    let open_popup = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("home shift-f10");
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            view.context_menu
+                .open
+                .as_ref()
+                .unwrap()
+                .popup_for_test(0)
+                .unwrap()
+                .0
+        })
+    };
+    for acrylic in [false, true] {
+        crate::theme::set_acrylic(acrylic);
+        let popup = open_popup(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!menu_is_open(&view, cx));
+        assert!(cx.update(|_, cx| popup.update(cx, |_, _, _| ()).is_err()));
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            view.update(cx, |v, _| selected_name(v)),
+            Some("b.txt".into())
+        );
 
-    // Reopening while one fades: the new menu is what stays.
-    cx.simulate_keystrokes("shift-f10 escape shift-f10");
-    assert!(menu_state(&view, cx).0);
-    after_exit(cx);
-    assert!(menu_state(&view, cx).0, "the new menu stays open");
-
-    // A command: no ghost.
-    view.update(cx, |v, _| v.context_menu.closing = None);
-    run_command(&view, cx, MenuCommand::Open);
-    assert_eq!(
-        menu_state(&view, cx),
-        (false, false),
-        "a choice closes it instantly"
-    );
+        let reopened = open_popup(cx);
+        after_exit(cx);
+        assert!(cx.update(|_, cx| reopened.update(cx, |_, _, _| ()).is_ok()));
+        run_command(&view, cx, MenuCommand::Open);
+        assert!(!menu_is_open(&view, cx));
+        assert!(cx.update(|_, cx| reopened.update(cx, |_, _, _| ()).is_err()));
+    }
 }
 
 /// Closing Quick Look fades it out; the item stays loaded until the fade is over, then goes (the
@@ -320,7 +465,7 @@ fn reduced_motion_leaves_no_ghosts(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\r");
     wait_until(cx, &view, "load", loaded(r"C:\r"));
     cx.simulate_keystrokes("home shift-f10 escape");
-    assert_eq!(menu_state(&view, cx), (false, false));
+    assert!(!menu_is_open(&view, cx));
     cx.simulate_keystrokes("home shift-delete escape");
     assert!(view.update(cx, |v, _| !v.confirm_dialog.dialog.is_dismissing()));
     cx.simulate_keystrokes("space escape");

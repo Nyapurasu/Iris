@@ -51,6 +51,7 @@ impl Directory {
     fn new(list: ArchiveListing, sort: SortSpec) -> Self {
         let mut directory = Self {
             encrypted: list.encrypted,
+            read_only: list.split,
             truncated: !list.complete || list.items.len() < list.files.saturating_add(list.dirs),
             ..Self::default()
         };
@@ -214,7 +215,7 @@ impl ArchivePage {
             .map(|list| {
                 let mut directory = Directory::new(list, sort);
                 if let Ok(after) = std::fs::metadata(&path) {
-                    directory.read_only = after.permissions().readonly();
+                    directory.read_only |= after.permissions().readonly();
                     directory.stamp = before.and_then(|before| {
                         let modified = after.modified().ok()?;
                         (before.len() == after.len() && before.modified().ok() == Some(modified))

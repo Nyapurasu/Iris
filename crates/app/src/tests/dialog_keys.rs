@@ -44,6 +44,150 @@ fn purged_a() -> [FileOp; 1] {
     }]
 }
 
+#[gpui::test]
+fn delete_in_quick_look_only_recycles_the_previewed_item(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\d", vec![file("a.txt", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (workspace, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\d");
+    let view = workspace.update(cx, |workspace, _| workspace.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\d"));
+    wait_watcher(&fs, Path::new(r"C:\d"));
+    cx.simulate_keystrokes("down space down");
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.txt"]);
+    assert_eq!(
+        view.update(cx, |v, cx| {
+            v.preview.read(cx).shown().unwrap().path.clone()
+        }),
+        PathBuf::from(r"C:\d\b.txt")
+    );
+
+    cx.simulate_keystrokes("delete delete");
+    wait_until(cx, &view, "b recycled", |v| names(v) == ["a.txt"]);
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths: vec![r"C:\d\b.txt".into()],
+            recycle: true
+        }]
+    );
+    assert!(quick_look_open(&view, cx));
+    assert_eq!(
+        view.update(cx, |v, cx| v.preview.read(cx).shown().unwrap().path.clone()),
+        PathBuf::from(r"C:\d\a.txt")
+    );
+    release(cx, "delete");
+    cx.simulate_keystrokes("delete");
+    wait_until(cx, &view, "a recycled", |v| names(v).is_empty());
+    assert_eq!(shell.ops().len(), 2);
+    assert!(quick_look_open(&view, cx));
+    assert!(cx.debug_bounds("quick-look-empty").is_some());
+}
+
+#[gpui::test]
+fn cancelling_delete_keeps_the_current_quick_look(cx: &mut TestAppContext) {
+    let (view, shell, cx) = folder(cx);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.confirm_recycle = true, cx);
+        });
+    });
+    cx.simulate_keystrokes("down space delete");
+    assert!(asking(&view, cx));
+    assert!(quick_look_open(&view, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!asking(&view, cx));
+    assert!(quick_look_open(&view, cx));
+    assert_eq!(
+        view.update(cx, |v, cx| v.preview.read(cx).shown().unwrap().path.clone()),
+        PathBuf::from(r"C:\d\a.txt")
+    );
+    assert!(shell.ops().is_empty());
+}
+
+#[gpui::test]
+fn quick_look_picks_up_undo_and_its_notification_is_clickable(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir = Path::new(r"C:\undo-look");
+    fs.insert_dir(dir, vec![file("note.txt", 3)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    *shell.on_undo.lock() = Some(Box::new({
+        let fs = Arc::clone(&fs);
+        move |undo| match undo {
+            crate::shell::Undo::PutBack(items) => {
+                for item in items {
+                    // Exercise the refresh fallback when Windows hasn't sent a watch event.
+                    fs.add_file(&item.parent, &item.name, 3);
+                }
+            }
+            crate::shell::Undo::Remove(_) => panic!("expected an undo of recycle"),
+        }
+    }));
+    let (workspace, cx) = setup_workspace_with(
+        cx,
+        Arc::clone(&fs),
+        Arc::clone(&shell),
+        dir.to_str().unwrap(),
+    );
+    let view = workspace.update(cx, |workspace, _| workspace.active_view().clone());
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    wait_watcher(&fs, dir);
+    cx.simulate_keystrokes("down space");
+
+    for undo_with_toast in [false, true] {
+        if undo_with_toast {
+            wait_watcher(&fs, dir);
+            fs.add_file(dir, "z.txt", 1);
+            fs.emit_changed(dir, &["z.txt"]);
+            wait_until(cx, &view, "neighbor appeared", |v| {
+                names(v) == ["note.txt", "z.txt"]
+            });
+        }
+        cx.simulate_keystrokes("delete");
+        release(cx, "delete");
+        wait_until(cx, &view, "previewed file recycled", |v| {
+            v.running.count() == 0 && !names(v).iter().any(|name| name == "note.txt")
+        });
+        if undo_with_toast {
+            assert!(cx.debug_bounds("quick-look").is_some());
+            click_drawn(cx, "toast-notice-action-0");
+            wait_until(cx, &view, "restored file beside its neighbor", |v| {
+                names(v) == ["note.txt", "z.txt"]
+            });
+            cx.simulate_keystrokes("up");
+        } else {
+            assert!(cx.debug_bounds("quick-look-empty").is_some());
+            cx.simulate_keystrokes("ctrl-z");
+            wait_until(cx, &view, "Ctrl+Z ran the undo", |_| {
+                shell.undone.lock().len() == 1
+            });
+            wait_until(cx, &view, "Ctrl+Z relisted the folder", |v| {
+                names(v) == ["note.txt"]
+            });
+        }
+        assert!(
+            quick_look_open(&view, cx),
+            "undo via toast: {undo_with_toast}"
+        );
+        let description = if undo_with_toast {
+            "arrow reaches the restored neighbor"
+        } else {
+            "empty preview picks up the restored file"
+        };
+        wait_until_app(cx, &view, description, |v, cx| {
+            v.quick_look.open
+                && names(v).first().is_some_and(|name| name == "note.txt")
+                && v.preview
+                    .read(cx)
+                    .shown()
+                    .is_some_and(|p| p.path == dir.join("note.txt"))
+        });
+    }
+    assert_eq!(shell.undone.lock().len(), 2);
+}
+
 /// Space acts when it is released, not when it goes down (#564): held down, the dialog still asks;
 /// a Space that went down before the dialog was there and is released in it does nothing.
 #[gpui::test]

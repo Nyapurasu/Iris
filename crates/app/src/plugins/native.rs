@@ -304,12 +304,13 @@ fn run(
         .path()
         .file_name()
         .ok_or_else(|| broken("invalid sandbox path"))?;
-    let plugin_data = sessions
-        .parent()
-        .ok_or_else(|| broken("invalid plugin data path"))?;
     let profile = format!(
         "{}{}",
-        super::profile_prefix(plugin_data),
+        super::profile_prefix(
+            sessions
+                .parent()
+                .ok_or_else(|| broken("invalid sessions path"))?
+        ),
         name.to_string_lossy()
     );
     let (_process, input, mut output) =

@@ -30,17 +30,15 @@ impl SessionSave {
 }
 
 impl Workspace {
-    /// The Settings or Recycle Bin page tab `ix` shows, which it comes back as (#598).
+    /// Whether tab `ix` should come back as the Recycle Bin.
     pub(super) fn tab_page(&self, ix: usize) -> Option<crate::settings::SessionPage> {
         use crate::settings::SessionPage;
         let here = |owner: &super::pages::Owner| self.tab_of(owner) == Some(ix);
-        if self.pages.settings.as_ref().is_some_and(|p| here(&p.owner)) {
-            Some(SessionPage::Settings)
-        } else if self.pages.recycle.as_ref().is_some_and(|p| here(&p.owner)) {
-            Some(SessionPage::Recycle)
-        } else {
-            None
-        }
+        self.pages
+            .recycle
+            .as_ref()
+            .filter(|p| here(&p.owner))
+            .map(|_| SessionPage::Recycle)
     }
 
     /// Snapshot of this window's tabs for the last session. Panes without a path are skipped.

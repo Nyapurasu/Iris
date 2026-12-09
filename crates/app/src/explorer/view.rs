@@ -164,13 +164,11 @@ fn accept_drops_into(
 }
 
 impl Explorer {
-    /// Floating layers over the list: path bar menus, context menu, Quick Look.
+    /// Floating menus and dialogs over the file view.
     fn render_floating(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         [
             self.render_path_overlays(window, cx),
             self.render_context_menu(cx),
-            self.preview
-                .update(cx, |p, cx| p.render_quick_look(window, cx)),
             self.render_confirm(window, cx),
             self.render_conflicts(window, cx),
             self.render_batch_rename(window, cx),
@@ -323,6 +321,8 @@ impl Render for Explorer {
                     div().mr(layout::paper_margin()).child(self.render_pane_row(window, cx)),
                 )
             })
+            // Corner notifications queued by the paper draw above Quick Look on the same layer.
+            .children(self.preview.update(cx, |p, cx| p.render_quick_look(window, cx)))
             .child(
                 // The paper: the single sheet holding the list
                 div()

@@ -121,7 +121,7 @@ impl Workspace {
 
     fn on_recycle_event(
         &mut self,
-        _: &Entity<RecycleBin>,
+        source: &Entity<RecycleBin>,
         event: &RecycleEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -129,6 +129,27 @@ impl Workspace {
         match event {
             RecycleEvent::Close => self.close_recycle(window, cx),
             RecycleEvent::Changed => self.refresh_disk_space(cx),
+            RecycleEvent::Purged { paths, removed } => {
+                if let Some(page) = self
+                    .pages
+                    .recycle
+                    .as_ref()
+                    .filter(|page| &page.view == source)
+                    && let Some(pane) = self
+                        .tabs
+                        .iter()
+                        .flat_map(|tab| tab.panes.iter())
+                        .find(|pane| pane.view.entity_id() == page.owner.view)
+                {
+                    pane.view.update(cx, |explorer, cx| {
+                        explorer.look_delete_finished(
+                            paths,
+                            if *removed { paths } else { &[] },
+                            cx,
+                        );
+                    });
+                }
+            }
             RecycleEvent::Properties(item) => {
                 let services = self.services.clone();
                 let item = item.clone();

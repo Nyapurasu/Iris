@@ -3,6 +3,38 @@
 use super::screen::{Node, Screen};
 use super::*;
 
+#[gpui::test]
+fn regression_arke_a_self_referencing_folder_shortcut_opens_as_a_folder(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let path = PathBuf::from(r"C:\share");
+    fs.insert_dir(
+        &path,
+        vec![
+            file("desktop.ini", 64),
+            file("target.lnk", 128),
+            file("report.txt", 1),
+        ],
+    );
+    fs.set_content(
+        path.join("desktop.ini"),
+        b"[.ShellClassInfo]\r\nCLSID2={0AFACED1-E828-11D1-9187-B532F1E9575D}\r\nFlags=2\r\n"
+            .to_vec(),
+    );
+    let shell = Arc::new(FakeShell::default());
+    shell
+        .shortcuts
+        .lock()
+        .push((path.join("target.lnk"), path, true));
+    let (view, cx) = setup(cx, fs, shell, r"C:\share");
+    wait_until(cx, &view, "the real folder was listed", loaded(r"C:\share"));
+    assert!(view.update(cx, |v, _| {
+        v.view()
+            .unwrap()
+            .iter()
+            .any(|entry| &*entry.name == "report.txt")
+    }));
+}
+
 /// The control labelled `name` in the open dialog.
 fn in_dialog<'a>(screen: &'a Screen, name: &str) -> Option<Node<'a>> {
     screen

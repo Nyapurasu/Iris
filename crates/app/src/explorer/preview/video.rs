@@ -66,6 +66,7 @@ static NEXT_RING: AtomicU64 = AtomicU64::new(1);
 /// The video Quick Look plays (or tried to), with its session in the host.
 pub(super) struct VideoView {
     pub(super) path: PathBuf,
+    generation: u64,
     /// `None` once it failed (the host was told to close it).
     session: Option<VideoSession>,
     status: Status,
@@ -204,18 +205,22 @@ fn ring(handles: Vec<u64>, width: u32, height: u32) -> gpui::SharedTexture {
 
 impl PreviewPane {
     /// Called on every render: starts the video Quick Look shows, or closes the one it no longer
-    /// shows, and makes the window's fullscreen follow the player's. Compares two paths when
-    /// nothing changed.
+    /// shows, and makes the window's fullscreen follow the player's. A new preview generation
+    /// also restarts playback when the video changes under the same name.
     pub(in crate::explorer) fn sync_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self
             .preview
             .as_ref()
-            .filter(|_| self.props.look_open)
+            .filter(|_| self.props.look_open && !self.props.video_suspended)
             .filter(|p| plays(&p.path, &p.entry))
-            .map(|p| p.path.as_path());
-        let current = self.previewer.video.as_ref().map(|v| v.path.as_path());
+            .map(|p| (p.path.as_path(), self.previewer.generation));
+        let current = self
+            .previewer
+            .video
+            .as_ref()
+            .map(|v| (v.path.as_path(), v.generation));
         if wanted != current {
-            let wanted = wanted.map(Path::to_path_buf);
+            let wanted = wanted.map(|(path, _)| path.to_path_buf());
             // Closes the one before, in the host too; fullscreen ends with it.
             self.previewer.video = None;
             self.previewer.full.wanted = false;
@@ -223,6 +228,12 @@ impl PreviewPane {
                 self.start_video(path, window, cx);
             }
         }
+        self.sync_fullscreen(window);
+    }
+
+    pub(super) fn stop_video(&mut self, window: &mut Window) {
+        self.previewer.video = None;
+        self.previewer.full.wanted = false;
         self.sync_fullscreen(window);
     }
 
@@ -262,8 +273,10 @@ impl PreviewPane {
             device(theme::ql_max_h().max(screen.height)),
         );
         let now = cx.background_executor().now();
+        let generation = self.previewer.generation;
         let view = |status, session, reports, watchdog| VideoView {
             path: path.clone(),
+            generation,
             session,
             status,
             _reports: reports,

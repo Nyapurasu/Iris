@@ -58,6 +58,7 @@ enum Validation {
 
 struct AddressPreview {
     typed: String,
+    has_formats: bool,
     checked: Validation,
     locations: Vec<SharedString>,
     scope: std::borrow::Cow<'static, str>,
@@ -257,9 +258,13 @@ impl Explorer {
             self.query.clone()
         };
         self.edit_address(query, window, cx);
-        self.path_bar.address.open = true;
-        self.panel.dismissed = false;
-        cx.notify();
+        if self.top_row.address_formats.is_empty() {
+            self.path_bar.address.open = true;
+            self.panel.dismissed = false;
+            cx.notify();
+        } else {
+            self.refresh_address(window, cx);
+        }
     }
 
     pub(super) fn on_address_event(
@@ -271,11 +276,16 @@ impl Explorer {
         match event {
             InputEvent::Changed => self.refresh_address(window, cx),
             InputEvent::Confirm => self.confirm_address(window, cx),
+            InputEvent::Cancel if self.top_row.format_bar.is_open() => {
+                self.top_row.format_bar.close();
+                cx.notify();
+            }
             InputEvent::Cancel
                 if self.path_bar.address.open
                     && (self.panel.strip_open || self.top_row.draft.is_some()) =>
             {
                 self.cancel_search_draft(cx);
+                self.top_row.format_bar.close();
                 self.clear_dropdown();
                 self.path_bar.address.clear();
                 self.panel.dismiss();
@@ -307,7 +317,7 @@ impl Explorer {
         clippy::too_many_lines,
         reason = "snapshot, validate on a worker, and publish one result"
     )]
-    fn refresh_address(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_address(&mut self, window: &Window, cx: &mut Context<Self>) {
         let input = self.path_bar.input.read(cx).committed_text();
         let text = input.trim();
         self.clear_dropdown();
@@ -316,13 +326,21 @@ impl Explorer {
         address.open = true;
         self.panel.dismissed = false;
         if text.is_empty() || text.starts_with('>') {
-            address.open = false;
-            self.cancel_search_draft(cx);
+            address.open = !text.starts_with('>');
+            if text.is_empty() && !self.top_row.address_formats.is_empty() {
+                let query =
+                    iris_core::index_query::with_file_formats("", &self.top_row.address_formats);
+                self.stage_search(query, self.path_bar.on_home(), cx);
+            } else {
+                self.cancel_search_draft(cx);
+            }
             cx.notify();
             return;
         }
         let archive_tools = crate::archive_tools::available(cx);
-        let local_archive_name = archive_tools
+        let file_formats = !self.top_row.address_formats.is_empty();
+        let local_archive_name = !file_formats
+            && archive_tools
             && crate::archive_tools::archive_kind(iris_core::path::unquote(text)).is_some()
             && self.model.as_ref().is_some_and(|model| {
                 model.entries.iter().any(|entry| {
@@ -336,7 +354,13 @@ impl Explorer {
         if path_input {
             self.cancel_search_draft(cx);
         } else {
-            self.stage_search(input.clone(), self.path_bar.on_home(), cx);
+            let query =
+                iris_core::index_query::with_file_formats(&input, &self.top_row.address_formats);
+            self.stage_search(query, self.path_bar.on_home(), cx);
+            if file_formats {
+                cx.notify();
+                return;
+            }
         }
         let address = &mut self.path_bar.address;
         let tabs = Arc::clone(&address.tabs);
@@ -553,13 +577,10 @@ impl Explorer {
                 .get(row - usize::from(exact.is_some()))
                 .map(|item| item.location.clone())
         };
-        let query = self
-            .path_bar
-            .input
-            .read(cx)
-            .committed_text()
-            .trim()
-            .to_owned();
+        let query = iris_core::index_query::with_file_formats(
+            self.path_bar.input.read(cx).committed_text().trim(),
+            &self.top_row.address_formats,
+        );
         let home = self.path_bar.on_home();
         self.stop_edit_path(window, cx);
         match location {
@@ -618,10 +639,17 @@ impl Explorer {
         bar: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let query = self.query.clone();
+        let (_, query) = iris_core::index_query::split_file_formats(&self.query);
         bar.gap(theme::s_6())
             .child(glyph(Icon::Search))
             .child(div().flex_1().min_w_0().truncate().child(query))
+            .when(self.search.mode, |d| {
+                d.child(
+                    self.result_format_row(cx)
+                        .flex_none()
+                        .max_w(gpui::relative(0.82)),
+                )
+            })
             .child(
                 crate::components::IconButton::new(
                     "address-clear",
@@ -660,7 +688,7 @@ impl Explorer {
         let editing = self.path_bar.editing && address.open;
         let text = editing.then(|| input.committed_text());
         let typed = text.as_deref().unwrap_or_default().trim();
-        let live = editing && (!typed.is_empty() || self.panel.strip_open);
+        let live = editing;
         let Some(((), frame)) = address.motion.frame(live.then_some(()), window, cx) else {
             address.preview.borrow_mut().take();
             return None;
@@ -668,6 +696,7 @@ impl Explorer {
         if live {
             *address.preview.borrow_mut() = Some(AddressPreview {
                 typed: typed.to_owned(),
+                has_formats: !self.top_row.address_formats.is_empty(),
                 checked: address.checked.clone(),
                 locations: address
                     .locations
@@ -692,8 +721,14 @@ impl Explorer {
         let preview = preview.as_ref()?;
         let width = super::scope::panel_width(bar.size.width)
             .min(window.viewport_size().width - theme::s_8() * 2.);
+        let rows = div()
+            .when(
+                live && input_intent(&preview.typed) == InputIntent::Search,
+                |d| d.child(self.draft_format_row(cx).pb(theme::s_4())),
+            )
+            .child(Self::render_address_candidates(preview, cx));
         let panel = if preview.strip {
-            let rows = Self::render_address_candidates(preview, cx).into_any_element();
+            let rows = rows.into_any_element();
             self.render_search_panel(width, Some(rows), window, cx)
         } else if let Some(search) = &preview.search {
             div()
@@ -706,13 +741,12 @@ impl Explorer {
                         .max_h(window.viewport_size().height * 0.24)
                         .id("search-locations")
                         .overflow_y_scroll()
-                        .child(Self::render_address_candidates(preview, cx)),
+                        .child(rows),
                 )
                 .child(Self::render_dropdown(search, width, window, cx))
                 .into_any_element()
         } else {
-            Self::render_address_candidates(preview, cx)
-                .id("address-candidates")
+            rows.id("address-candidates")
                 .w(width)
                 .max_h(window.viewport_size().height * 0.55)
                 .overflow_y_scroll()
@@ -798,9 +832,10 @@ impl Explorer {
                 row += 1;
             }
         }
-        if !typed.is_empty() {
-            candidates = candidates.child(super::scope::panel_heading(t!("address.search"), None));
-            let label = if matches!(address.checked, Validation::Missing) {
+        if !typed.is_empty() || address.has_formats {
+            let label = if typed.is_empty() {
+                t!("address.search_by_format", scope = scope_label.as_ref())
+            } else if matches!(address.checked, Validation::Missing) {
                 t!(
                     "address.search_instead",
                     text = typed,

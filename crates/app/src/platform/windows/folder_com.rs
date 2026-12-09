@@ -257,10 +257,12 @@ pub(crate) fn forward_until_idle() {
 fn open(name: &str) {
     let (path, page) = match iris_core::takeover::route_argument(name) {
         Route::Explorer(target) => {
+            log::info!("folder COM: Windows handles this Shell location");
             crate::platform::windows::open_in_explorer(&target);
             return;
         }
         Route::Arke(Target::Home) if !crate::settings::home_opens_arke() => {
+            log::info!("folder COM: the Win+E and File Explorer icon override is off");
             crate::platform::windows::open_in_explorer(name);
             return;
         }

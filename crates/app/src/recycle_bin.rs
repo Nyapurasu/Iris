@@ -25,7 +25,7 @@ pub(crate) use search::{RecycleCatalog, recycled_matches};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +113,10 @@ pub(crate) enum RecycleEvent {
     Properties(RecycledItem),
     /// Restore or permanent delete finished (drive capacity changed)
     Changed,
+    Purged {
+        paths: Vec<PathBuf>,
+        removed: bool,
+    },
 }
 
 /// A row of the context menu.
@@ -617,8 +621,9 @@ impl RecycleBin {
         let sort = self.sort;
         let count: usize = chunks.iter().map(|chunk| chunk.len()).sum();
         let order = move |mut chunks: Vec<Arc<Vec<RecycledItem>>>| {
-            let single_chunk = (chunks.len() == 1).then(|| chunks.pop()).flatten();
-            let mut items = if let Some(chunk) = single_chunk {
+            let mut items = if chunks.len() == 1
+                && let Some(chunk) = chunks.pop()
+            {
                 Arc::unwrap_or_clone(chunk)
             } else {
                 chunks
@@ -1011,6 +1016,18 @@ impl RecycleBin {
         ))
     }
 
+    pub(crate) fn preview_len(&self) -> usize {
+        self.row_count()
+    }
+
+    pub(crate) fn preview_purge_pending(&self, cx: &App) -> bool {
+        self.purge_confirmation_open() || Self::busy(cx) == Some(Job::Purge)
+    }
+
+    pub(crate) fn purge_confirmation_open(&self) -> bool {
+        self.ask.is_open()
+    }
+
     fn move_cursor(&mut self, down: bool, cx: &mut Context<Self>) {
         let rows = self.row_count();
         if rows == 0 || self.ask.is_open() {
@@ -1067,6 +1084,26 @@ impl RecycleBin {
         self.ask(Job::Purge, items, false, cx);
     }
 
+    pub(crate) fn ask_purge_preview(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self
+            .items
+            .iter()
+            .find(|item| Path::new(&item.now) == path)
+            .cloned()
+        {
+            self.ask(Job::Purge, vec![item], false, cx);
+            if self.ask.is_open() {
+                self.ask_keys.taken = true;
+                window.focus(&self.ask_keys.ok, cx);
+            }
+        }
+    }
+
     fn ask(&mut self, job: Job, items: Vec<RecycledItem>, all: bool, cx: &mut Context<Self>) {
         if items.is_empty() || Self::busy(cx).is_some() {
             cx.notify();
@@ -1105,6 +1142,8 @@ impl RecycleBin {
         let shell = Arc::clone(&self.shell);
         let owner = self.owner;
         let count = items.len();
+        let purge_paths = (job == Job::Purge)
+            .then(|| items.iter().map(|item| PathBuf::from(&item.now)).collect());
         let catalog_shell = std::sync::Arc::clone(&self.shell);
         let (center_job, progress) = if job == Job::Purge {
             let subject = items.first().map(|item| (item.name.clone(), count));
@@ -1141,6 +1180,12 @@ impl RecycleBin {
                 }
             });
             let _ = this.update(cx, |this, cx| {
+                if let Some(paths) = purge_paths {
+                    cx.emit(RecycleEvent::Purged {
+                        paths,
+                        removed: matches!(&result, Ok(OpOutcome::Done)),
+                    });
+                }
                 this.notice = match &result {
                     Ok(OpOutcome::Done) => Some(
                         match job {
@@ -1879,9 +1924,12 @@ impl RecycleBin {
                     .alert(true)
                     .focus_scope(&self.ask_keys.scope)
                     .message(body)
-                    .on_dismiss(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.dismiss_ask(cx);
-                    }))
+                    .on_cancel({
+                        let this = cx.weak_entity();
+                        move |_, cx| {
+                            let _ = this.update(cx, Self::dismiss_ask);
+                        }
+                    })
                     .buttons(
                         DialogButtons::new(
                             Button::new("recycle-ask-cancel", t!("confirm.cancel").into_owned())

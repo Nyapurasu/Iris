@@ -128,7 +128,7 @@ pub(crate) fn hide_popup(hwnd: isize) {
 }
 
 /// Iris already animates this popup. A second DWM transition can keep the old frame on screen.
-pub(crate) fn disable_dropdown_system_transition(hwnd: isize) {
+pub(crate) fn disable_popup_system_transition(hwnd: isize) {
     let disabled = BOOL(1);
     // SAFETY: DWM copies the BOOL during this call.
     let _ = unsafe {

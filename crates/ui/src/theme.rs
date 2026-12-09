@@ -1329,15 +1329,14 @@ pub fn frame_solid() -> Rgba {
     }
 }
 
-/// The highlight of the current place in the sidebar (a favorite tile, the active tab): the
-/// paper, as if the list showed through, or the neutral selection when the frame is the paper
-/// already and the paper wouldn't show on it.
-pub fn here_fill() -> Rgba {
-    if frame_is_paper() {
-        selection()
-    } else {
-        paper()
-    }
+/// The active tab is a lighter surface, including when the frame already matches the file list.
+pub fn active_tab_fill() -> Rgba {
+    active_tab_fill_on(surface(), is_dark())
+}
+
+fn active_tab_fill_on(surface: Rgba, dark: bool) -> Rgba {
+    // An opaque fill keeps the highlight consistent over dark Acrylic and Mica backdrops.
+    mix(surface, hex(0xffffff), if dark { 0.15 } else { 0.80 })
 }
 
 /// Paper (list, preview): a translucent layer over the material under Mica (like WinUI's Layer), solid surface otherwise.
@@ -1415,7 +1414,7 @@ pub fn acrylic_blur() -> Pixels {
 }
 /// Translucent tint for the sidebar when it opens over the content.
 pub fn sidebar_acrylic_tint() -> Rgba {
-    alpha(frame(), if is_dark() { 0.65 } else { 0.60 })
+    alpha(frame(), if is_dark() { 0.62 } else { 0.58 })
 }
 /// Fill of an Acrylic floating menu, dropdown, or popover (`80%`/`84%` over Gaussian blur when
 /// Acrylic is active, solid [`overlay`] otherwise).
@@ -2238,6 +2237,16 @@ fn to_oklch(color: Rgba) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_tab_is_lighter_than_the_frame_and_paper() {
+        for (dark, palette) in [(false, &LIGHT), (true, &DARK), (true, &GRAY)] {
+            let fill = active_tab_fill_on(palette.surface, dark);
+            assert!(luminance(fill) > luminance(palette.ground));
+            assert!(luminance(fill) > luminance(palette.surface));
+            assert!(contrast(palette.ink, fill) >= 7.0);
+        }
+    }
 
     /// Inner corners follow the outer ones: a menu's rows, inset from its sides, round off with
     /// it; and a dialog's button bar, with the space above it, keeps the dialog's padding.

@@ -14,6 +14,13 @@ pub(super) const fn width(preview: bool) -> f32 {
     if preview { 832. } else { 640. }
 }
 
+const SEARCH_HEIGHT: f32 = 52.;
+const FORMATS_HEIGHT: f32 = 34.;
+
+pub(super) const fn search_height(formats: bool) -> f32 {
+    SEARCH_HEIGHT + if formats { FORMATS_HEIGHT } else { 0. }
+}
+
 impl Launcher {
     fn px(&self, value: f32) -> Pixels {
         theme::scaled_px(value * zoom(self.prefs.launcher_size))
@@ -39,7 +46,12 @@ impl Launcher {
             };
             (50. * n as f32 + 4.).max(minimum)
         };
-        let height = 52. + panel;
+        let panel = if self.show_formats() && self.format_bar.is_open() {
+            panel.max(crate::search_formats::MENU_HEIGHT)
+        } else {
+            panel
+        };
+        let height = search_height(self.show_formats()) + panel;
         let height = if self.confirm.is_some() {
             height.max(184.)
         } else {
@@ -683,7 +695,8 @@ impl Launcher {
     ) {
         let key = &event.keystroke;
         let mods = key.modifiers;
-        if mods.alt
+        if !self.format_bar.is_open()
+            && mods.alt
             && !mods.control
             && !mods.shift
             && !mods.platform
@@ -707,7 +720,7 @@ impl Launcher {
             .items_center()
             .gap(self.px(12.))
             .px(self.px(16.))
-            .h(self.px(52.))
+            .h(self.px(SEARCH_HEIGHT))
             .border_b_1()
             .border_color(if empty {
                 gpui::transparent_black().into()
@@ -763,7 +776,8 @@ impl Render for Launcher {
         reason = "keeps the layout and its interaction handlers together"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.input.read(cx).committed_text().trim().is_empty();
+        let empty =
+            self.input.read(cx).committed_text().trim().is_empty() && !self.formats_active();
         self.geometry(empty, window, cx);
         if !self.rows.is_empty() && self.visuals.is_none() {
             self.visuals = visuals::Visuals::new(cx);
@@ -805,7 +819,25 @@ impl Render for Launcher {
                     cx,
                 );
             }))
-            .child(self.search_bar(empty));
+            .child(self.search_bar(empty || self.show_formats()))
+            .when(self.show_formats(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .h(self.px(FORMATS_HEIGHT))
+                        .px(self.px(16.))
+                        .border_b_1()
+                        .border_color(if empty { theme::clear() } else { theme::line() })
+                        .child(crate::search_formats::row(
+                            "launcher-file-formats",
+                            &self.format_bar,
+                            &crate::search_formats::recommended(cx),
+                            &self.formats,
+                            cx,
+                            Self::change_formats,
+                        )),
+                )
+            });
         if !empty && !self.rows.is_empty() {
             let list = uniform_list(
                 "launcher-list",

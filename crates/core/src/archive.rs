@@ -29,6 +29,10 @@ pub enum ArchiveKind {
     /// `.rar` (RAR4 and RAR5, and the first volume of a `.partN.rar` set), read by Windows'
     /// libarchive.
     Rar,
+    /// A ZIP archive divided into numbered byte ranges starting at `.zip.001`.
+    SplitZip,
+    /// A 7z archive divided into numbered byte ranges starting at `.7z.001`.
+    SplitSevenZip,
 }
 
 impl ArchiveKind {
@@ -36,19 +40,27 @@ impl ArchiveKind {
     /// path, and multi-volume sets need the sibling files), so [`list_path`] is needed instead of
     /// [`list`].
     pub const fn needs_path(self) -> bool {
-        matches!(self, Self::TarXz | Self::TarBz2 | Self::TarZst | Self::Rar)
+        matches!(
+            self,
+            Self::TarXz
+                | Self::TarBz2
+                | Self::TarZst
+                | Self::Rar
+                | Self::SplitZip
+                | Self::SplitSevenZip
+        )
     }
 
     /// Short format name for messages.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Zip => "zip",
+            Self::Zip | Self::SplitZip => "zip",
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
             Self::TarXz => "tar.xz",
             Self::TarBz2 => "tar.bz2",
             Self::TarZst => "tar.zst",
-            Self::SevenZip => "7z",
+            Self::SevenZip | Self::SplitSevenZip => "7z",
             Self::Rar => "RAR",
         }
     }
@@ -56,6 +68,8 @@ impl ArchiveKind {
 
 /// Supported extensions, longest first (`.tar.gz` must match before `.tar`).
 const SUFFIXES: &[(&str, ArchiveKind)] = &[
+    (".zip.001", ArchiveKind::SplitZip),
+    (".7z.001", ArchiveKind::SplitSevenZip),
     (".tar.gz", ArchiveKind::TarGz),
     (".tar.xz", ArchiveKind::TarXz),
     (".tar.bz2", ArchiveKind::TarBz2),
@@ -440,6 +454,9 @@ pub struct ArchiveListing {
     /// The archive contains encrypted entries.
     #[serde(default)]
     pub encrypted: bool,
+    /// The archive uses several files and cannot be rewritten in place.
+    #[serde(default)]
+    pub split: bool,
     /// First `max` items in archive order ([`Self::into_tree_order`] sorts them for display).
     pub items: Vec<ArchiveItem>,
     /// Files counted (all of them only if `complete`).

@@ -192,12 +192,12 @@ unsafe extern "C" fn seek(
         2 => SeekFrom::End(offset),
         _ => return false,
     };
-    let position_after_seek = host
+    let result = host
         .stream
         .lock()
         .as_mut()
         .and_then(|stream| stream.seek(offset).ok());
-    if let Some(value) = position_after_seek {
+    if let Some(value) = result {
         // SAFETY: The peer supplies a writable position out parameter.
         unsafe { position.write(value) };
         true

@@ -1017,6 +1017,15 @@ impl MenuIcon {
         }
     }
 
+    pub(crate) fn same_bitmap(&self, other: &Self) -> bool {
+        self.image.size(0) == other.image.size(0)
+            && self
+                .image
+                .as_bytes(0)
+                .zip(other.image.as_bytes(0))
+                .is_some_and(|(a, b)| a == b)
+    }
+
     /// The image to draw in the current theme.
     pub(crate) fn shown(&self) -> Arc<RenderImage> {
         match &self.light_on_dark {

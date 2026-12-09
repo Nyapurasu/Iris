@@ -52,6 +52,30 @@ fn wait_text(cx: &mut VisualTestContext, view: &Entity<Explorer>, want: &'static
     });
 }
 
+#[gpui::test]
+fn quick_look_follows_file_changes_without_switching_to_a_new_row(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir = Path::new(r"C:\r");
+    let (view, cx) = previewed_note(cx, &fs, "before");
+    wait_watcher(&fs, dir);
+    cx.simulate_keystrokes("space");
+    assert!(view.update(cx, |v, _| v.quick_look.open));
+
+    fs.add_file(dir, "ahead.txt", 1);
+    fs.set_content(dir.join("note.txt"), b"after".to_vec());
+    fs.add_entry(dir, note(5, 1));
+    fs.emit_changed(dir, &["ahead.txt", "note.txt"]);
+    wait_text(cx, &view, "after");
+    view.update(cx, |v, cx| {
+        assert_eq!(names(v), ["ahead.txt", "note.txt"]);
+        assert_eq!(v.quick_look.index, Some(1));
+        assert_eq!(
+            v.preview.read(cx).shown().unwrap().path,
+            dir.join("note.txt")
+        );
+    });
+}
+
 /// Written in place (Notepad): same name, new size and write time.
 #[gpui::test]
 fn written_in_place_updates_the_preview_and_the_size(cx: &mut TestAppContext) {

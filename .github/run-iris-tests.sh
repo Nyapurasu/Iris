@@ -29,6 +29,8 @@ IRIS_TEST_FILTER='
           | test(/^explorer::drop_policy::/)
           | test(/^explorer::gestures::/)
           | test(/^extensions::/)
+          | test(/^video_conversion::/)
+          | test(/^tests::top_bar::omnibox_file_formats_follow_the_query_to_results_and_can_be_edited$/)
           | test(/^uninstall::/)
           | test(/^tests::archive_password::/)
           | test(/^home::tests::/)

@@ -212,7 +212,12 @@ impl<'a> Reader<'a> {
             ArchiveKind::TarXz => &[api.support_format_tar, api.support_filter_xz],
             ArchiveKind::TarBz2 => &[api.support_format_tar, api.support_filter_bzip2],
             ArchiveKind::TarZst => &[api.support_format_tar, api.support_filter_zstd],
-            ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZip => &[],
+            ArchiveKind::Zip
+            | ArchiveKind::Tar
+            | ArchiveKind::TarGz
+            | ArchiveKind::SevenZip
+            | ArchiveKind::SplitZip
+            | ArchiveKind::SplitSevenZip => &[],
         };
         for support in enable {
             // SAFETY: `raw` is a fresh, unopened read handle.

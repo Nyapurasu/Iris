@@ -11,13 +11,13 @@
 //! window would page it back in. The GPU device stays too: making it again costs 0.2–0.6 s, and
 //! with no window the vsync thread already sleeps (third_party/README.md).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use gpui::App;
+use parking_lot::Mutex;
 
 use crate::workspace::Workspace;
 
-static RESIDENT: AtomicBool = AtomicBool::new(false);
+// The pipe can request foreground priority while the UI thread closes its last window.
+static RESIDENT: Mutex<bool> = Mutex::new(false);
 
 /// Enters background mode when the last window closes, and leaves it when one opens.
 pub(crate) fn watch(cx: &mut App) {
@@ -32,18 +32,24 @@ pub(crate) fn watch(cx: &mut App) {
 
 /// No window is open: free caches and lower the process's priority.
 pub(crate) fn enter(cx: &mut App) {
-    if RESIDENT.swap(true, Ordering::AcqRel) {
-        return;
+    {
+        let mut resident = RESIDENT.lock();
+        if *resident {
+            return;
+        }
+        crate::platform::sys::set_background_priority(true);
+        *resident = true;
     }
     crate::media::MediaStore::release_all(cx);
-    crate::platform::sys::set_background_priority(true);
-    log::info!("no window open: freed caches, lowered memory priority, EcoQoS on");
+    log::info!("no window open: freed caches");
 }
 
 /// A window opens: back to normal priority. Caches refill as the window asks for them.
 pub(crate) fn leave() {
-    if RESIDENT.swap(false, Ordering::AcqRel) {
+    let mut resident = RESIDENT.lock();
+    if *resident {
         crate::platform::sys::set_background_priority(false);
+        *resident = false;
         log::info!("window open: normal priority");
     }
 }
@@ -51,5 +57,5 @@ pub(crate) fn leave() {
 /// Whether Iris is in background mode (tests).
 #[cfg(test)]
 pub(crate) fn is_resident() -> bool {
-    RESIDENT.load(Ordering::Acquire)
+    *RESIDENT.lock()
 }

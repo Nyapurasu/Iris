@@ -21,6 +21,23 @@ use windows::core::{BOOL, Owned};
 /// No console window for a console process.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Local civil time for diagnostic logs.
+pub fn local_log_time() -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: Gets the current local time without taking any pointers from the caller.
+    let time = unsafe { GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
+        time.wYear,
+        time.wMonth,
+        time.wDay,
+        time.wHour,
+        time.wMinute,
+        time.wSecond,
+        time.wMilliseconds
+    )
+}
 /// No console at all for the new process, not even an inherited one.
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 

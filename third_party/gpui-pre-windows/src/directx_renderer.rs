@@ -28,6 +28,7 @@ use gpui::*;
 
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+const BLUR_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 pub(crate) struct FontInfo {
@@ -128,12 +129,9 @@ struct BlurResources {
     aligned_h: u32,
     half_w: u32,
     half_h: u32,
-    qtr_w: u32,
-    qtr_h: u32,
     src: BlurTexture,
     half_a: BlurTexture,
-    qtr_a: BlurTexture,
-    qtr_b: BlurTexture,
+    half_b: BlurTexture,
 }
 
 struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
@@ -991,8 +989,8 @@ impl DirectXRenderer {
         let depth_stencil_view = resources.depth_stencil_view.clone();
         let main_viewport = resources.viewport;
 
-        let aligned_w = self.width.div_ceil(4) * 4;
-        let aligned_h = self.height.div_ceil(4) * 4;
+        let aligned_w = self.width.div_ceil(2) * 2;
+        let aligned_h = self.height.div_ceil(2) * 2;
         if self
             .blur
             .as_ref()
@@ -1017,12 +1015,13 @@ impl DirectXRenderer {
             if clipped.is_empty() || blur.opacity <= 0. || blur.blur_radius.0 <= 0. {
                 continue;
             }
-            let pad = (blur.blur_radius.0 * 1.25).ceil().clamp(8., 32.) as i32;
-            let cl = ((clipped.origin.x.0.floor() as i32) - pad).clamp(0, w) & !3;
-            let ct = ((clipped.origin.y.0.floor() as i32) - pad).clamp(0, h) & !3;
-            let cr = (((clipped.origin.x.0 + clipped.size.width.0).ceil() as i32) + pad + 3).min(w);
-            let cb =
-                (((clipped.origin.y.0 + clipped.size.height.0).ceil() as i32) + pad + 3).min(h);
+            // The farthest Gaussian tap is about 23 physical pixels at scale 1.
+            let blur_scale = (blur.blur_radius.0 / 24.0).clamp(0.4, 1.5);
+            let pad = (24.0 * blur_scale).ceil() as i32 + 2;
+            let cl = ((clipped.origin.x.0.floor() as i32) - pad).max(0) & !1;
+            let ct = ((clipped.origin.y.0.floor() as i32) - pad).max(0) & !1;
+            let cr = (((clipped.right().0.ceil() as i32) + pad + 1) & !1).min(w);
+            let cb = (((clipped.bottom().0.ceil() as i32) + pad + 1) & !1).min(h);
             if cr <= cl || cb <= ct {
                 continue;
             }
@@ -1052,10 +1051,6 @@ impl DirectXRenderer {
             let ht = (ct / 2) as f32;
             let hr = ((cr + 1) / 2) as f32;
             let hb = ((cb + 1) / 2) as f32;
-            let ql = (cl / 4) as f32;
-            let qt = (ct / 4) as f32;
-            let qr = ((cr + 3) / 4) as f32;
-            let qb = ((cb + 3) / 4) as f32;
 
             let uv_full = [
                 (cl as f32 + 0.5) / blur_res.aligned_w as f32,
@@ -1069,16 +1064,16 @@ impl DirectXRenderer {
                 (hr - 0.5).max(hl + 0.5) / blur_res.half_w as f32,
                 (hb - 0.5).max(ht + 0.5) / blur_res.half_h as f32,
             ];
-            let uv_qtr = [
-                (ql + 0.5) / blur_res.qtr_w as f32,
-                (qt + 0.5) / blur_res.qtr_h as f32,
-                (qr - 0.5).max(ql + 0.5) / blur_res.qtr_w as f32,
-                (qb - 0.5).max(qt + 0.5) / blur_res.qtr_h as f32,
-            ];
+            let half_viewport = D3D11_VIEWPORT {
+                Width: blur_res.half_w as f32,
+                Height: blur_res.half_h as f32,
+                MaxDepth: 1.0,
+                ..Default::default()
+            };
+            let half_rect = [hl, ht, hr - hl, hb - ht];
+            let half_size = [half_viewport.Width, half_viewport.Height];
 
-            let blur_scale = (blur.blur_radius.0 / 24.0).clamp(0.4, 1.5);
-
-            // Pass 1: src -> half_a
+            // Pass 1: downsample the copied pixels by 2 onto a floating-point target.
             run_blur_pass(
                 ctx,
                 &self.pipelines.blur_downsample,
@@ -1088,119 +1083,62 @@ impl DirectXRenderer {
                 &[],
                 slice::from_ref(&blur_res.half_a.rtv),
                 None,
-                D3D11_VIEWPORT {
-                    TopLeftX: 0.0,
-                    TopLeftY: 0.0,
-                    Width: blur_res.half_w as f32,
-                    Height: blur_res.half_h as f32,
-                    MinDepth: 0.0,
-                    MaxDepth: 1.0,
-                },
+                half_viewport,
                 &BlurParams {
-                    dst_rect: [hl, ht, hr - hl, hb - ht],
-                    dst_viewport: [blur_res.half_w as f32, blur_res.half_h as f32],
-                    src_texel: [
-                        1.0 / blur_res.aligned_w as f32,
-                        1.0 / blur_res.aligned_h as f32,
-                    ],
+                    dst_rect: half_rect,
+                    dst_viewport: half_size,
                     uv_bounds: uv_full,
                     ..Default::default()
                 },
             )?;
 
-            // Pass 2: half_a -> qtr_a
-            run_blur_pass(
-                ctx,
-                &self.pipelines.blur_downsample,
-                blur_buf,
-                sampler,
-                slice::from_ref(&blur_res.half_a.srv),
-                &[],
-                slice::from_ref(&blur_res.qtr_a.rtv),
-                None,
-                D3D11_VIEWPORT {
-                    TopLeftX: 0.0,
-                    TopLeftY: 0.0,
-                    Width: blur_res.qtr_w as f32,
-                    Height: blur_res.qtr_h as f32,
-                    MinDepth: 0.0,
-                    MaxDepth: 1.0,
-                },
-                &BlurParams {
-                    dst_rect: [ql, qt, qr - ql, qb - qt],
-                    dst_viewport: [blur_res.qtr_w as f32, blur_res.qtr_h as f32],
-                    src_texel: [1.0 / blur_res.half_w as f32, 1.0 / blur_res.half_h as f32],
-                    uv_bounds: uv_half,
-                    ..Default::default()
-                },
-            )?;
+            // Passes 2 and 3: horizontal and vertical Gaussian at half resolution.
+            let gaussian = BlurParams {
+                dst_rect: half_rect,
+                dst_viewport: half_size,
+                src_texel: [1.0 / half_size[0], 1.0 / half_size[1]],
+                uv_bounds: uv_half,
+                // Anchor the fade to the whole surface, even when the visible region is clipped.
+                panel_bounds: [
+                    blur.bounds.origin.x.0 / 2.0,
+                    blur.bounds.origin.y.0 / 2.0,
+                    blur.bounds.size.width.0 / 2.0,
+                    blur.bounds.size.height.0 / 2.0,
+                ],
+                scale: blur_scale,
+                feather_right: blur.feather_right.0 / 2.0,
+                feather_bottom: blur.feather_bottom.0 / 2.0,
+                ..Default::default()
+            };
+            for (src, dst, step_dir) in [
+                (&blur_res.half_a, &blur_res.half_b, [1.0, 0.0]),
+                (&blur_res.half_b, &blur_res.half_a, [0.0, 1.0]),
+            ] {
+                run_blur_pass(
+                    ctx,
+                    &self.pipelines.blur_separable,
+                    blur_buf,
+                    sampler,
+                    slice::from_ref(&src.srv),
+                    &[],
+                    slice::from_ref(&dst.rtv),
+                    None,
+                    half_viewport,
+                    &BlurParams {
+                        step_dir,
+                        ..gaussian
+                    },
+                )?;
+            }
 
-            // Pass 3: horizontal Gaussian qtr_a -> qtr_b
-            run_blur_pass(
-                ctx,
-                &self.pipelines.blur_separable,
-                blur_buf,
-                sampler,
-                slice::from_ref(&blur_res.qtr_a.srv),
-                &[],
-                slice::from_ref(&blur_res.qtr_b.rtv),
-                None,
-                D3D11_VIEWPORT {
-                    TopLeftX: 0.0,
-                    TopLeftY: 0.0,
-                    Width: blur_res.qtr_w as f32,
-                    Height: blur_res.qtr_h as f32,
-                    MinDepth: 0.0,
-                    MaxDepth: 1.0,
-                },
-                &BlurParams {
-                    dst_rect: [ql, qt, qr - ql, qb - qt],
-                    dst_viewport: [blur_res.qtr_w as f32, blur_res.qtr_h as f32],
-                    src_texel: [1.0 / blur_res.qtr_w as f32, 1.0 / blur_res.qtr_h as f32],
-                    uv_bounds: uv_qtr,
-                    step_dir: [1.0, 0.0],
-                    scale: blur_scale,
-                    ..Default::default()
-                },
-            )?;
-
-            // Pass 4: vertical Gaussian qtr_b -> qtr_a
-            run_blur_pass(
-                ctx,
-                &self.pipelines.blur_separable,
-                blur_buf,
-                sampler,
-                slice::from_ref(&blur_res.qtr_b.srv),
-                &[],
-                slice::from_ref(&blur_res.qtr_a.rtv),
-                None,
-                D3D11_VIEWPORT {
-                    TopLeftX: 0.0,
-                    TopLeftY: 0.0,
-                    Width: blur_res.qtr_w as f32,
-                    Height: blur_res.qtr_h as f32,
-                    MinDepth: 0.0,
-                    MaxDepth: 1.0,
-                },
-                &BlurParams {
-                    dst_rect: [ql, qt, qr - ql, qb - qt],
-                    dst_viewport: [blur_res.qtr_w as f32, blur_res.qtr_h as f32],
-                    src_texel: [1.0 / blur_res.qtr_w as f32, 1.0 / blur_res.qtr_h as f32],
-                    uv_bounds: uv_qtr,
-                    step_dir: [0.0, 1.0],
-                    scale: blur_scale,
-                    ..Default::default()
-                },
-            )?;
-
-            // Pass 5: composite rounded blurred region back onto render_target
+            // Pass 4: composite the rounded region back onto the render target.
             run_blur_pass(
                 ctx,
                 &self.pipelines.blur_composite,
                 blur_buf,
                 sampler,
                 slice::from_ref(&blur_res.src.srv),
-                slice::from_ref(&blur_res.qtr_a.srv),
+                slice::from_ref(&blur_res.half_a.srv),
                 slice::from_ref(&render_target_view),
                 depth_stencil_view.as_ref(),
                 D3D11_VIEWPORT {
@@ -1233,12 +1171,9 @@ impl DirectXRenderer {
                         blur.corner_radii.bottom_right.0,
                         blur.corner_radii.bottom_left.0,
                     ],
-                    step_dir: [
-                        2.0 / blur_res.aligned_w as f32,
-                        2.0 / blur_res.aligned_h as f32,
-                    ],
                     opacity: blur.opacity.clamp(0.0, 1.0),
                     feather_right: blur.feather_right.0,
+                    feather_bottom: blur.feather_bottom.0,
                     tint: [blur.tint.r, blur.tint.g, blur.tint.b, blur.tint.a],
                     ..Default::default()
                 },
@@ -2073,7 +2008,8 @@ struct BlurParams {
     scale: f32,
     tint: [f32; 4],
     feather_right: f32,
-    _padding: [f32; 3],
+    feather_bottom: f32,
+    _padding: [f32; 2],
 }
 
 impl BlurTexture {
@@ -2087,7 +2023,12 @@ impl BlurTexture {
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: RENDER_TARGET_FORMAT,
+            // The source copy matches the swap chain. Keep gradient precision in later passes.
+            Format: if with_rtv {
+                BLUR_TARGET_FORMAT
+            } else {
+                RENDER_TARGET_FORMAT
+            },
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -2117,19 +2058,14 @@ impl BlurResources {
     fn new(device: &ID3D11Device, aligned_w: u32, aligned_h: u32) -> Result<Self> {
         let half_w = (aligned_w / 2).max(1);
         let half_h = (aligned_h / 2).max(1);
-        let qtr_w = (aligned_w / 4).max(1);
-        let qtr_h = (aligned_h / 4).max(1);
         Ok(Self {
             aligned_w,
             aligned_h,
             half_w,
             half_h,
-            qtr_w,
-            qtr_h,
             src: BlurTexture::new(device, aligned_w, aligned_h, false)?,
             half_a: BlurTexture::new(device, half_w, half_h, true)?,
-            qtr_a: BlurTexture::new(device, qtr_w, qtr_h, true)?,
-            qtr_b: BlurTexture::new(device, qtr_w, qtr_h, true)?,
+            half_b: BlurTexture::new(device, half_w, half_h, true)?,
         })
     }
 }

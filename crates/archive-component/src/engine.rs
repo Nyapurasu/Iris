@@ -34,6 +34,7 @@ mod bsdtar;
 mod libarchive;
 mod sevenz;
 mod system;
+mod volumes;
 mod zip_parallel;
 mod zstd;
 
@@ -85,12 +86,26 @@ pub fn extract(
         path: dest.to_path_buf(),
         source,
     })?;
-    let file = File::open(archive).map_err(|source| ArchiveError::Open {
+    let mut file = File::open(archive).map_err(|source| ArchiveError::Open {
         path: archive.to_path_buf(),
         source,
     })?;
     match kind {
-        ArchiveKind::Zip => extract_zip(file, archive, dest, opts),
+        ArchiveKind::Zip => {
+            if let Some(parts) = open_volumes(archive, volumes::Volumes::zip(archive, &mut file))? {
+                extract_zip(parts, None, dest, opts)
+            } else {
+                extract_zip(file, Some(archive), dest, opts)
+            }
+        }
+        ArchiveKind::SplitZip | ArchiveKind::SplitSevenZip => {
+            let parts = open_volumes(archive, volumes::Volumes::numbered(archive))?;
+            if kind == ArchiveKind::SplitZip {
+                extract_zip(parts, None, dest, opts)
+            } else {
+                sevenz::extract(parts, dest, opts)
+            }
+        }
         ArchiveKind::Tar => {
             let total = file.metadata().map_or(0, |m| m.len());
             extract_tar(CountingReader::new(file), total, dest, opts)
@@ -109,6 +124,13 @@ pub fn extract(
             system::extract(kind, archive, dest, opts)
         }
     }
+}
+
+fn open_volumes<T>(path: &Path, result: io::Result<T>) -> Result<T, ArchiveError> {
+    result.map_err(|source| ArchiveError::Open {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 // ───────────────────────── Compress ─────────────────────────
@@ -731,15 +753,32 @@ pub fn list_path_with_password(
     password: Option<&str>,
 ) -> Result<ArchiveListing, ArchiveError> {
     iris_core::fs::debug_assert_not_ui_thread("list_path", path);
+    if matches!(kind, ArchiveKind::SplitZip | ArchiveKind::SplitSevenZip) {
+        let parts = BufReader::new(open_volumes(path, volumes::Volumes::numbered(path))?);
+        let mut listing = if kind == ArchiveKind::SplitZip {
+            list(ArchiveKind::Zip, parts, max, decode_legacy)?
+        } else {
+            sevenz::list(parts, max, decode_legacy, password)?
+        };
+        listing.split = true;
+        return Ok(listing);
+    }
     if kind.needs_path() {
         return system::list(kind, path, max, decode_legacy);
     }
-    let file = File::open(path).map_err(|source| ArchiveError::Open {
+    let mut file = File::open(path).map_err(|source| ArchiveError::Open {
         path: path.to_path_buf(),
         source,
     })?;
     if kind == ArchiveKind::SevenZip {
         return sevenz::list(BufReader::new(file), max, decode_legacy, password);
+    }
+    if kind == ArchiveKind::Zip
+        && let Some(parts) = open_volumes(path, volumes::Volumes::zip(path, &mut file))?
+    {
+        let mut listing = list(kind, BufReader::new(parts), max, decode_legacy)?;
+        listing.split = true;
+        return Ok(listing);
     }
     list(kind, BufReader::new(file), max, decode_legacy)
 }
@@ -783,7 +822,12 @@ pub fn list(
             return list_tar(flate2::read::GzDecoder::new(reader), max, decode_legacy);
         }
         ArchiveKind::SevenZip => return sevenz::list(reader, max, decode_legacy, None),
-        ArchiveKind::TarXz | ArchiveKind::TarBz2 | ArchiveKind::TarZst | ArchiveKind::Rar => {
+        ArchiveKind::TarXz
+        | ArchiveKind::TarBz2
+        | ArchiveKind::TarZst
+        | ArchiveKind::Rar
+        | ArchiveKind::SplitZip
+        | ArchiveKind::SplitSevenZip => {
             return Err(ArchiveError::NeedsFile {
                 format: kind.label(),
             });
@@ -983,8 +1027,8 @@ impl ZipOutcome {
 }
 
 fn extract_zip(
-    file: File,
-    archive: &Path,
+    file: impl Read + io::Seek,
+    archive: Option<&Path>,
     dest: &Path,
     opts: &ExtractOptions<'_>,
 ) -> Result<ExtractSummary, ArchiveError> {
@@ -1034,7 +1078,9 @@ fn extract_zip(
     }
     (opts.progress)(progress);
     let workers = zip_parallel::workers(&entries, opts.workers);
-    if workers > 1 {
+    if workers > 1
+        && let Some(archive) = archive
+    {
         return zip_parallel::extract(zip, archive, &entries, dest, opts, progress, workers);
     }
     let mut summary = ExtractSummary::default();
@@ -1755,6 +1801,107 @@ mod tests {
             ]
         );
         assert!(!sb.0.join("dir").exists(), "listing extracts nothing");
+    }
+
+    #[test]
+    fn numbered_zip_parts_list_extract_and_report_a_gap() {
+        let sb = Sandbox::new("numbered-zip");
+        let file = sb.0.join("完整.zip");
+        write_zip(&file, &[("报告.txt".as_bytes(), b"hello from both parts")]);
+        let zipped = fs::read(file).unwrap();
+        let first = sb.0.join("报告.zip.001");
+        let second = sb.0.join("报告.zip.002");
+        let third = sb.0.join("报告.zip.003");
+        let cut = zipped.len() / 3;
+        fs::write(&first, &zipped[..cut]).unwrap();
+        fs::write(&second, &zipped[cut..cut * 2]).unwrap();
+        fs::write(&third, &zipped[cut * 2..]).unwrap();
+        let kind = archive_kind("报告.zip.001").unwrap();
+        let listing = list_path(kind, &first, 10, &fake_big5).unwrap();
+        assert!(listing.split);
+        assert_eq!(listing.items[0].path, "报告.txt");
+        let cancel = AtomicBool::new(false);
+        let destination = sb.0.join("out");
+        extract(&first, &destination, kind, &opts(&cancel, &|_| {})).unwrap();
+        assert_eq!(
+            fs::read(destination.join("报告.txt")).unwrap(),
+            b"hello from both parts"
+        );
+        fs::remove_file(second).unwrap();
+        assert!(matches!(
+            list_path(kind, &first, 10, &fake_big5),
+            Err(ArchiveError::Open { source, .. }) if source.kind() == io::ErrorKind::NotFound
+        ));
+    }
+
+    #[test]
+    fn numbered_seven_zip_uses_the_existing_password_reader() {
+        let sb = Sandbox::new("numbered-seven-zip");
+        let archive = include_bytes!("engine/tests/fixtures/aes.7z");
+        let first = sb.0.join("backup.7z.001");
+        fs::write(&first, &archive[..archive.len() / 2]).unwrap();
+        fs::write(sb.0.join("backup.7z.002"), &archive[archive.len() / 2..]).unwrap();
+        let kind = archive_kind("backup.7z.001").unwrap();
+        assert!(matches!(
+            list_path(kind, &first, 10, &fake_big5),
+            Err(ArchiveError::Encrypted)
+                | Ok(ArchiveListing {
+                    split: true,
+                    encrypted: true,
+                    ..
+                })
+        ));
+        let cancel = AtomicBool::new(false);
+        let options = ExtractOptions {
+            password: Some("secret"),
+            ..opts(&cancel, &|_| {})
+        };
+        let out = sb.0.join("out");
+        extract(&first, &out, kind, &options).unwrap();
+        assert!(fs::metadata(out.join("a.txt")).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn disk_numbered_zip_normalizes_offsets_and_extracts_across_disks() {
+        let sb = Sandbox::new("disk-numbered-zip");
+        let file = sb.0.join("original.zip");
+        write_zip(
+            &file,
+            &[(b"first.txt", b"first"), (b"second.txt", b"second")],
+        );
+        let mut zipped = fs::read(file).unwrap();
+        let signature_at = |bytes: &[u8], signature| {
+            bytes
+                .windows(4)
+                .position(|bytes| bytes == signature)
+                .unwrap()
+        };
+        let directory = signature_at(&zipped, b"PK\x01\x02");
+        let second_header = signature_at(&zipped[5..directory], b"PK\x03\x04") + 5;
+        let cut = second_header - 2;
+        let second_entry = directory + 1 + signature_at(&zipped[directory + 1..], b"PK\x01\x02");
+        let end = signature_at(&zipped[directory..], b"PK\x05\x06") + directory;
+        zipped[second_entry + 34..second_entry + 36].copy_from_slice(&1u16.to_le_bytes());
+        zipped[second_entry + 42..second_entry + 46].copy_from_slice(&2u32.to_le_bytes());
+        zipped[end + 4..end + 6].copy_from_slice(&1u16.to_le_bytes());
+        zipped[end + 6..end + 8].copy_from_slice(&1u16.to_le_bytes());
+        zipped[end + 16..end + 20]
+            .copy_from_slice(&u32::try_from(directory - cut).unwrap().to_le_bytes());
+        zipped[end + 20..end + 22].copy_from_slice(&3u16.to_le_bytes());
+        zipped.extend_from_slice(b"abc");
+        let last = sb.0.join("volume.zip");
+        fs::write(sb.0.join("volume.z01"), &zipped[..cut]).unwrap();
+        fs::write(&last, &zipped[cut..]).unwrap();
+        assert!(
+            list_path(ArchiveKind::Zip, &last, 10, &fake_big5)
+                .unwrap()
+                .split
+        );
+        let cancel = AtomicBool::new(false);
+        let dest = sb.0.join("out");
+        extract(&last, &dest, ArchiveKind::Zip, &opts(&cancel, &|_| {})).unwrap();
+        assert_eq!(fs::read(dest.join("first.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(dest.join("second.txt")).unwrap(), b"second");
     }
 
     #[test]

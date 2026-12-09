@@ -245,11 +245,10 @@ fn ctrl_f_elsewhere_is_unchanged(cx: &mut TestAppContext) {
 
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    let settings = shown_page(cx);
-    assert!(settings.is_some());
+    assert!(cx.debug_bounds("settings-dialog").is_some());
     cx.simulate_keystrokes("ctrl-f");
     cx.run_until_parked();
-    assert_eq!(shown_page(cx), settings);
+    assert!(cx.debug_bounds("settings-dialog").is_some());
     assert!(
         in_page_box(cx, &t!("settings.find_setting")),
         "Ctrl+F is in Settings' own search box"

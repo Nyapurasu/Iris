@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "component": "video-conversion",
+  "version": "9.1",
+  "runtime_architecture": "x86_64-windows",
+  "provider": "Gyan Doshi",
+  "download": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.7z",
+  "archive_dir": "ffmpeg-9.1-essentials_build",
+  "package_size": 36671021,
+  "archive_hash": "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c",
+  "ffmpeg_hash": "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07",
+  "ffprobe_hash": "df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08",
+  "source": "https://github.com/FFmpeg/FFmpeg/commit/74e4393595",
+  "provider_info": "https://www.gyan.dev/ffmpeg/builds/"
+}

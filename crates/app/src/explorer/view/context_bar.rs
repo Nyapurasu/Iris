@@ -597,7 +597,7 @@ impl Explorer {
     /// stays put instead of moving up a level. Other files take none (the list's folder does).
     pub(in crate::explorer) fn drop_dir(&self, ix: usize) -> Option<(PathBuf, bool)> {
         if self.search.mode {
-            return None;
+            return self.path_at(ix).filter(|(_, is_dir)| *is_dir);
         }
         let model = self.model.as_ref()?;
         let entry = self.view()?.get(ix)?.clone();

@@ -167,8 +167,8 @@ impl Shared {
 /// Extracts `entries` of `zip` (its central directory read, the password checked) under `dest`
 /// on `workers` threads, this one included; the others open `archive` again. `progress`: the
 /// totals reported so far.
-pub(super) fn extract(
-    mut zip: zip::ZipArchive<BufReader<File>>,
+pub(super) fn extract<R: Read + Seek>(
+    mut zip: zip::ZipArchive<R>,
     archive: &Path,
     entries: &[ZipEntryInfo],
     dest: &Path,

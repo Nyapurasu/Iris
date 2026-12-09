@@ -101,7 +101,7 @@ impl super::sidebar::Sidebar {
 
 impl Workspace {
     pub(super) fn focus_virtual_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(home) = self.page_focus(cx).filter(|_| !self.settings_open()) else {
+        let Some(home) = self.page_focus(cx) else {
             return false;
         };
         let view = self.active_view().clone();
@@ -306,12 +306,19 @@ impl Workspace {
                 return;
             }
             HomeEvent::FileMenu { path, position } => {
-                let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
-                let pinned = settings
-                    .home_pinned_files
-                    .iter()
-                    .any(|file| iris_core::path::same(file, path));
-                let items = super::sidebar::file_menu(path, pinned);
+                let pinned = crate::home::is_file_favorite(path, cx);
+                let show_recent = crate::home::RecentFiles::existing(cx).is_some_and(|recent| {
+                    recent.read(cx).visibility == Some(crate::shell::RecentFilesVisibility::Shown)
+                });
+                let exclusions = show_recent.then(|| {
+                    (
+                        crate::home::is_recent_exclusion(path, false, cx),
+                        path.parent().is_some_and(|folder| {
+                            crate::home::is_recent_exclusion(folder, true, cx)
+                        }),
+                    )
+                });
+                let items = super::sidebar::file_menu(path, pinned, exclusions);
                 self.open_sidebar_menu(*position, items, cx);
                 return;
             }
@@ -568,13 +575,6 @@ impl Workspace {
             .zip(images)
             .filter_map(|((path, _), image)| Some((path.clone(), image?)))
             .collect()
-    }
-
-    /// Reloads on window activation; recent files may have changed.
-    pub(super) fn home_refresh(&self, cx: &mut App) {
-        for page in &self.pages.homes {
-            page.view.update(cx, HomePage::reload);
-        }
     }
 
     /// Home's favorite card `path` during a drag: whether it is the one lifted, and where it

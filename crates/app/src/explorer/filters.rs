@@ -34,6 +34,7 @@ use super::scope::{PanelItem, Scope};
 use super::{Explorer, spawn_thread};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::search_formats::type_label;
 use crate::theme;
 
 /// Minimum time between list updates while matches stream in.
@@ -151,19 +152,6 @@ fn measure(geometry: &Rc<RefCell<PanelGeometry>>, what: Measured) -> impl IntoEl
 /// Records the panel's bounds (place it inside the panel).
 pub(crate) fn panel_measure(geometry: &Rc<RefCell<PanelGeometry>>) -> impl IntoElement {
     measure(geometry, Measured::Panel)
-}
-
-fn type_label(t: TypeFilter) -> Cow<'static, str> {
-    match t {
-        TypeFilter::Folder => t!("filter.type_folder"),
-        TypeFilter::Document => t!("filter.type_document"),
-        TypeFilter::Image => t!("filter.type_image"),
-        TypeFilter::Audio => t!("filter.type_audio"),
-        TypeFilter::Video => t!("filter.type_video"),
-        TypeFilter::Archive => t!("filter.type_archive"),
-        TypeFilter::Code => t!("filter.type_code"),
-        TypeFilter::Executable => t!("filter.type_app"),
-    }
 }
 
 fn size_label(p: SizePreset) -> Cow<'static, str> {
@@ -297,9 +285,15 @@ impl Explorer {
             self.edit_address(text.clone(), window, cx);
         }
         self.path_bar.address.open = true;
+        let (formats, visible_text) = iq::split_file_formats(&text);
+        self.top_row.address_formats = formats;
         self.path_bar.input.update(cx, |input, cx| {
-            let at = text.floor_char_boundary(caret.unwrap_or(text.len()).min(text.len()));
-            input.replace_text(text.clone(), cx);
+            let at = if visible_text == text {
+                text.floor_char_boundary(caret.unwrap_or(text.len()).min(text.len()))
+            } else {
+                visible_text.len()
+            };
+            input.replace_text(visible_text, cx);
             input.select_range(at..at, cx);
         });
         self.stage_search(text, self.path_bar.on_home(), cx);
@@ -334,7 +328,8 @@ impl Explorer {
 
     /// Removes every filter (the name text stays; content text becomes name text again).
     pub(crate) fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut text = iq::set_content_search(self.editing_query(), false);
+        let (_, text) = iq::split_file_formats(self.editing_query());
+        let mut text = iq::set_content_search(&text, false);
         for facet in FACETS {
             text = iq::set_facet(&text, facet, None);
         }
@@ -377,6 +372,7 @@ impl Explorer {
     pub(crate) fn any_filter(&self) -> bool {
         FACETS.iter().any(|f| self.facet_value(*f).is_some())
             || iq::has_content_term(self.editing_query())
+            || !iq::split_file_formats(self.editing_query()).0.is_empty()
     }
 
     /// Rows of `facet`'s menu for the current text.

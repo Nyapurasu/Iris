@@ -5,6 +5,7 @@ use gpui::{Modifiers, MouseButton, point, px};
 
 use super::*;
 use crate::settings::{LastTabAction, Settings, SettingsStore};
+use crate::shell::RecentFilesVisibility;
 
 fn single_click(on: bool, cx: &TestAppContext) {
     cx.update(|cx| {
@@ -134,30 +135,95 @@ fn home_hides_recent_files_when_windows_does(cx: &mut TestAppContext) {
         .recent_off
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let (_ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
-    screen::connect(cx);
+    let pinned = PathBuf::from(r"C:\docs\pinned.txt");
+    cx.update(|_, cx| crate::home::set_file_pinned(&pinned, true, cx));
     open_home(cx, false);
-    let heading = |screen: &screen::Screen, title: &str| {
-        screen.with_role("Heading").any(|n| n.label() == title)
-    };
-    // The section is drawn (with "Loading") until the answer comes back, then goes.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let screen = loop {
-        let screen = screen::Screen::read(cx);
-        if heading(&screen, t!("home.drives").as_ref())
-            && !heading(&screen, t!("home.recent").as_ref())
-        {
-            break screen;
-        }
-        assert!(Instant::now() < deadline, "the recent files never went");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    wait_for_recent(cx, RecentFilesVisibility::Hidden);
+    assert!(cx.debug_bounds("home-files-favorites-tab").is_some());
+    assert!(cx.debug_bounds("home-files-recent-tab").is_none());
     assert!(
-        !screen
-            .nodes()
-            .any(|n| n.element().contains("\"home-recent\"")),
-        "no recent file is listed"
+        cx.debug_bounds("home-recent-row-0").is_some(),
+        "the pinned file is still available"
     );
     assert_eq!(*shell.recent_limit.lock(), None, "the list wasn't read");
+    assert_eq!(settings(cx).home_pinned_files, [pinned]);
+}
+
+fn wait_for_recent(cx: &mut VisualTestContext, visibility: RecentFilesVisibility) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|_, cx| {
+            crate::home::RecentFiles::existing(cx)
+                .is_some_and(|recent| recent.read(cx).visibility == Some(visibility))
+        }) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "recent visibility never became {visibility:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn recent_files_switch_updates_home_and_follows_file_explorer(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\t", 1);
+    let shell = Arc::new(FakeShell::default());
+    shell.recent.lock().push(crate::home::RecentFile {
+        path: PathBuf::from(r"C:\t\recent.txt"),
+        used: SystemTime::now(),
+    });
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
+    cx.simulate_resize(gpui::size(px(1200.), px(1400.)));
+    open_home(cx, false);
+    wait_for_recent(cx, RecentFilesVisibility::Shown);
+    assert!(cx.debug_bounds("home-files-recent-tab").is_some());
+    let home = ws.update(cx, |ws, _| ws.active_view().entity_id());
+
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().entity_id()), home);
+    scroll_setting_into_view(cx, "recent-files");
+    click_drawn(cx, "recent-files");
+    wait_for_recent(cx, RecentFilesVisibility::Hidden);
+    assert!(shell.recent_off.load(Ordering::Relaxed));
+    assert_eq!(shell.recent_writes.lock().as_slice(), [false]);
+
+    close_settings(cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-files-recent-tab").is_none());
+
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    scroll_setting_into_view(cx, "recent-files");
+    click_drawn(cx, "recent-files");
+    wait_for_recent(cx, RecentFilesVisibility::Shown);
+    assert!(!shell.recent_off.load(Ordering::Relaxed));
+    assert_eq!(shell.recent_writes.lock().as_slice(), [false, true]);
+
+    close_settings(cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-files-recent-tab").is_some());
+
+    // A change made outside Iris takes effect when Home rereads File Explorer's setting.
+    shell.recent_off.store(true, Ordering::Relaxed);
+    click_drawn(cx, "refresh");
+    wait_for_recent(cx, RecentFilesVisibility::Hidden);
+    assert!(cx.debug_bounds("home-files-recent-tab").is_none());
+
+    shell.recent_managed.store(true, Ordering::Relaxed);
+    click_drawn(cx, "refresh");
+    wait_for_recent(cx, RecentFilesVisibility::Managed);
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    scroll_setting_into_view(cx, "recent-files");
+    click_drawn(cx, "recent-files");
+    assert_eq!(shell.recent_writes.lock().as_slice(), [false, true]);
 }
 
 /// Ctrl+F opens the search box where the setting says (#513); the default is this folder, and

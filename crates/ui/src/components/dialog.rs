@@ -188,6 +188,7 @@ pub struct Dialog {
     on_dismiss: Option<DismissHandler>,
     on_cancel: Option<CancelHandler>,
     viewport: Option<Size<Pixels>>,
+    panel_slide: Pixels,
     leaving: Option<ElementId>,
     appear: bool,
     appear_id: ElementId,
@@ -209,6 +210,7 @@ impl Dialog {
             on_dismiss: None,
             on_cancel: None,
             viewport: None,
+            panel_slide: Pixels::ZERO,
             leaving: None,
             appear: true,
             appear_id: "dialog-appear".into(),
@@ -272,6 +274,12 @@ impl Dialog {
         self
     }
 
+    /// Move the panel vertically as the veil fades. The veil stays in place.
+    pub fn panel_slide(mut self, offset: Pixels) -> Self {
+        self.panel_slide = offset;
+        self
+    }
+
     /// The dialog was dismissed and is fading out (a [`motion::Leaving`] ghost, `id` its
     /// animation id): its veil lets presses through, and nothing in it can be used.
     pub fn leaving(mut self, id: Option<ElementId>) -> Self {
@@ -325,6 +333,7 @@ impl RenderOnce for Dialog {
             on_dismiss,
             on_cancel,
             viewport,
+            panel_slide,
             leaving,
             appear,
             appear_id,
@@ -378,6 +387,27 @@ impl RenderOnce for Dialog {
             .children(children)
             .children(buttons);
         panel.style().refine(&refine);
+        let panel = if panel_slide == Pixels::ZERO || !motion::enabled() {
+            panel.into_any_element()
+        } else if let Some(id) = &leaving {
+            panel
+                .with_animation(
+                    (id.clone(), "panel-slide"),
+                    motion::exit(),
+                    move |panel, t| panel.top(panel_slide * motion::ease_in(t)),
+                )
+                .into_any_element()
+        } else if appear {
+            panel
+                .with_animation(
+                    (appear_id.clone(), "panel-slide"),
+                    motion::enter(),
+                    move |panel, t| panel.top(panel_slide * (1. - t)),
+                )
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        };
         let press_veil = on_dismiss.or_else(|| {
             on_cancel.clone().map(|cancel| {
                 Box::new(
@@ -422,6 +452,19 @@ impl RenderOnce for Dialog {
                                 },
                             )
                         })
+                        .child(
+                            div()
+                                .id("modal-window-drag")
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(theme::s_24())
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.start_window_move();
+                                    cx.stop_propagation();
+                                }),
+                        )
                         .child(panel)
                 }
             });

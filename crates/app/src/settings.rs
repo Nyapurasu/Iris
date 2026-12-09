@@ -414,6 +414,7 @@ pub(crate) struct SessionTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SessionPage {
+    /// Read from older sessions, where Settings was a separate tab.
     Settings,
     Recycle,
 }
@@ -464,7 +465,11 @@ pub(crate) struct SessionWindow {
 impl SessionWindow {
     /// The folder its first tab opens on; `None` for a window with nothing to restore.
     pub(crate) fn first_folder(&self) -> Option<&PathBuf> {
-        self.session.tabs.first().and_then(|t| t.panes.first())
+        let tabs = &self.session.tabs;
+        tabs.iter()
+            .filter(|tab| tab.page != Some(SessionPage::Settings))
+            .find_map(|tab| tab.panes.first())
+            .or_else(|| tabs.iter().find_map(|tab| tab.panes.first()))
     }
 
     /// Takes the unknown keys of the saved windows these were restored from. A window is matched
@@ -1211,6 +1216,7 @@ pub(crate) struct Settings {
     /// Files explicitly pinned to Home, most recently pinned first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) home_pinned_files: Vec<PathBuf>,
+    pub(crate) recent_exclusions: Vec<crate::home::RecentExclusion>,
     /// Preferred width of Home's recent files pane, at 100% interface scale.
     pub(crate) home_recent_width: u32,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1567,6 +1573,10 @@ pub(crate) struct Settings {
     pub(crate) onboarding_done: bool,
     /// What's new has shown, once, the entry offering the setup guide to someone who updated.
     pub(crate) onboarding_offered: bool,
+    /// Which file-format shortcuts search and the launcher offer.
+    pub(crate) search_industry: crate::search_formats::Industry,
+    /// The user-defined shortcuts, encoded as a file-format search group.
+    pub(crate) search_custom_formats: String,
     /// The tabs of the window used last (the first of `session_windows`), which versions before
     /// 0.7 read as the whole last session.
     pub(crate) session: Session,
@@ -1595,6 +1605,7 @@ impl Default for Settings {
             recycle_pinned: true,
             recent: Vec::new(),
             home_pinned_files: Vec::new(),
+            recent_exclusions: Vec::new(),
             home_recent_width: crate::home::RECENT_WIDTH_DEFAULT,
             batch_rename_templates: std::collections::BTreeMap::default(),
             tab_layout: TabLayout::default(),
@@ -1748,6 +1759,8 @@ impl Default for Settings {
             start_menu_offered: false,
             onboarding_done: false,
             onboarding_offered: false,
+            search_industry: crate::search_formats::Industry::default(),
+            search_custom_formats: String::new(),
             session: Session::default(),
             session_windows: Vec::new(),
             window: None,
@@ -2462,7 +2475,11 @@ pub(crate) fn turn_off_takeover(path: &Path) -> bool {
 /// file before anything else starts (the folder handler deciding where Home goes). Off when the
 /// file is missing or unreadable; nothing is written.
 pub(crate) fn home_opens_arke() -> bool {
-    file_switch("win_e_opens_iris")
+    default_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .is_some_and(|bytes| {
+            switch(&bytes, "open_folders_in_iris") && switch(&bytes, "win_e_opens_iris")
+        })
 }
 
 /// `redirection_guard_by_policy`, read straight from the settings file like [`home_opens_arke`]:

@@ -1,14 +1,12 @@
-//! Settings page (Ctrl+,, the sidebar Settings entry, or the title bar context menu).
+//! Settings dialog (Ctrl+,, the sidebar Settings entry, or the title bar context menu).
 //!
-//! Like Files and Windows 11 Settings it lives in the content area with the sidebar still visible.
-//! Categories on the left of the paper, the selected category on the right. Each setting is a card
+//! The dialog sits over the current workspace. Categories are on the left and the selected
+//! category is on the right. Each setting is a card
 //! (icon, name and description, control on the right). Controls are a switch, a dropdown, or an
 //! expander for choices that need a preview.
 //!
 //! Every change applies immediately and autosaves (`SettingsStore`); there is no Apply button.
 //! Toggles found elsewhere (tab layout, density, preview pane, whole-PC search) are mirrored here.
-//!
-//! Switching tabs or navigating from the sidebar closes the page.
 //!
 //! The page is a view of its own, [`SettingsPanel`]: it keeps what it shows (the category, the
 //! expanded cards, the dropdown, the text boxes, the search) and watches the settings itself.
@@ -32,12 +30,13 @@ use rust_i18n::t;
 use super::Workspace;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::home::RecentFiles;
 use crate::keynav::KeyStop as _;
 use crate::redraw::Stores;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{Accent, Settings, SettingsStore};
 use crate::text_input::TextInput;
-use crate::theme;
+use crate::theme::{self, UiFont as _};
 
 mod about;
 mod appearance;
@@ -97,6 +96,10 @@ fn page_max_w() -> gpui::Pixels {
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("SettingsPage")),
+        KeyBinding::new("ctrl-w", super::CloseTab, Some("SettingsPage")),
+        KeyBinding::new("ctrl-f4", super::CloseTab, Some("SettingsPage")),
+        KeyBinding::new("ctrl-n", super::NewWindow, Some("SettingsPage")),
         KeyBinding::new("escape", CloseSettings, Some("SettingsPage")),
         KeyBinding::new("up", DropdownUp, Some("SettingsPage")),
         KeyBinding::new("down", DropdownDown, Some("SettingsPage")),
@@ -108,14 +111,13 @@ pub(super) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The Settings page open in a tab: which tab owns it (it closes if that tab's folder changes)
-/// and the view that draws it.
-pub(super) struct SettingsPage {
-    /// Settings is a tab, as in Files; this is the owning tab.
-    pub(super) owner: super::pages::Owner,
+/// The window's Settings dialog and where to return keyboard focus when it closes.
+pub(super) struct SettingsDialog {
     pub(super) panel: Entity<SettingsPanel>,
-    /// The panel's focus, for the window's focus moves without reading the panel.
-    pub(super) focus: FocusHandle,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+    previous_view: gpui::EntityId,
+    entrance: crate::motion::Cue,
     /// What the panel asks of the window.
     _events: Subscription,
 }
@@ -154,8 +156,11 @@ struct CardMotion {
 
 /// The Settings page's own state, drawn as a view of its own (see the module docs).
 pub(crate) struct SettingsPanel {
+    /// Only drawn for the exit animation after Settings gives up focus.
+    dismissing: bool,
     /// The window's file system, which the background image's thumbnail is read from.
     fs: Arc<dyn iris_core::Fs>,
+    recent_files: Entity<RecentFiles>,
     pub(super) focus: FocusHandle,
     /// The categories, one tab stop: Up and Down pick the category (#322).
     nav_focus: FocusHandle,
@@ -283,9 +288,9 @@ impl Browse {
     }
 }
 
-/// Below this window width the category list shows icons only.
+/// Below this dialog width the category list shows icons only.
 fn nav_compact_below() -> gpui::Pixels {
-    crate::theme::scaled_px(1040.)
+    crate::theme::scaled_px(760.)
 }
 fn nav_w() -> gpui::Pixels {
     crate::theme::scaled_px(208.)
@@ -451,24 +456,9 @@ impl super::sidebar::Sidebar {
             .child(t!("settings.title").into_owned())
             // Update badge when a new version is available.
             .children(super::update_page::sidebar_badge(cx))
-            .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
-                // Ctrl: a new tab behind, as for a folder (#591), and never closes it.
-                if this.ctrl_clicked_page(super::pages::PageKind::Settings, e.modifiers(), window, cx) {
-                    return;
-                }
-                if open {
-                    this.close_settings(&CloseSettings, window, cx);
-                } else {
-                    this.open_settings(&OpenSettings, window, cx);
-                }
+            .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+                this.open_settings(&OpenSettings, window, cx);
             }))
-            // Middle click opens it in a new tab behind (#599).
-            .on_mouse_down(
-                gpui::MouseButton::Middle,
-                self.on_window(|this, e: &gpui::MouseDownEvent, window, cx| {
-                    this.open_page_in_background(super::pages::PageKind::Settings, e.modifiers.control, window, cx);
-                }),
-            )
     }
 }
 
@@ -484,7 +474,7 @@ impl Workspace {
 
     pub(crate) fn open_search_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(&OpenSettings, window, cx);
-        if let Some(page) = &self.pages.settings {
+        if let Some(page) = &self.settings_dialog {
             let search = PAGES
                 .iter()
                 .position(|page| page.title == "settings.search");
@@ -501,30 +491,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Already open: switch to that tab.
-        let existing = self.pages.settings.as_ref().map(|p| p.owner.clone());
-        if self.go_to_page(existing.as_ref(), window, cx) {
+        if self.layout_editor.is_some() {
             return;
         }
-        // Open in a new tab as Files does, keeping the folder tab.
-        self.open_page_tab(window, cx);
-        self.show_settings(window, cx);
-    }
-
-    /// Draws the Settings page over the active tab, which was opened for it (a new tab, or one the
-    /// last session had it in).
-    pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.settings_dialog {
+            window.focus(&dialog.focus, cx);
+            return;
+        }
+        self.settings_closing = None;
+        self.dismiss_sidebar_peek(cx);
+        let previous_focus = window.focused(cx);
+        let previous_view = self.active_view().entity_id();
         let fs = Arc::clone(&self.services.fs);
+        let shell = Arc::clone(&self.services.shell);
         let popup = Rc::clone(&self.dropdown_window);
-        let panel = cx.new(|cx| SettingsPanel::new(fs, popup, window, cx));
+        let panel = cx.new(|cx| SettingsPanel::new(fs, shell, popup, window, cx));
         let focus = panel.read(cx).focus.clone();
         window.focus(&focus, cx);
-        let owner = self.owner_here(true, cx);
         let events = cx.subscribe_in(&panel, window, Self::on_settings_event);
-        self.pages.settings = Some(SettingsPage {
-            owner,
+        let mut entrance = crate::motion::Cue::default();
+        entrance.fire();
+        self.settings_dialog = Some(SettingsDialog {
             panel,
             focus,
+            previous_focus,
+            previous_view,
+            entrance,
             _events: events,
         });
         cx.notify();
@@ -539,10 +531,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SettingsEvent::Close => self.close_settings(&CloseSettings, window, cx),
+            SettingsEvent::Close => self.dismiss_settings(window, cx),
             SettingsEvent::EditLayout => self.open_layout_editor(window, cx),
             SettingsEvent::Reveal(path) => self.reveal_in_tab(path, window, cx),
             SettingsEvent::SearchFiles(query) => {
+                self.dismiss_settings(window, cx);
                 while let Some(owner) = self.take_shown_page() {
                     self.dismiss_page(&owner, window, cx);
                 }
@@ -553,7 +546,10 @@ impl Workspace {
                 cx.notify();
             }
             SettingsEvent::Browse(what) => self.browse(*what, window, cx),
-            SettingsEvent::WhatsNew(mode) => self.open_whats_new(mode.clone(), window, cx),
+            SettingsEvent::WhatsNew(mode) => {
+                self.dismiss_settings(window, cx);
+                self.open_whats_new(mode.clone(), window, cx);
+            }
             SettingsEvent::Export => self.export_settings(cx),
             SettingsEvent::Report(action) => self.report(*action, cx),
         }
@@ -604,7 +600,7 @@ impl Workspace {
             Browse::ImportSettings => backup::import_settings(path, self.settings_view(), cx),
             Browse::ImportFavorites => {
                 let res = favorites::import_json_file(&path, cx);
-                if let Some(page) = &self.pages.settings {
+                if let Some(page) = &self.settings_dialog {
                     page.panel.update(cx, |panel, cx| {
                         panel.favorites.status = Some(match res {
                             Ok(count) => (
@@ -621,9 +617,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Settings view, while a tab has it open.
+    /// The Settings view, while the dialog is open.
     fn settings_view(&self) -> Option<WeakEntity<SettingsPanel>> {
-        self.pages.settings.as_ref().map(|p| p.panel.downgrade())
+        self.settings_dialog.as_ref().map(|p| p.panel.downgrade())
     }
 
     pub(super) fn close_settings(
@@ -632,14 +628,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Esc closes the dropdown first; a second Esc leaves the page.
-        if let Some(page) = &self.pages.settings
-            && page.panel.update(cx, SettingsPanel::close_dropdown)
-        {
-            return;
+        if let Some(dialog) = &self.settings_dialog {
+            dialog
+                .panel
+                .update(cx, |panel, cx| panel.close(&CloseSettings, window, cx));
         }
-        if let Some(page) = self.pages.settings.take() {
-            self.dismiss_page(&page.owner, window, cx);
+    }
+
+    fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.settings_dialog.take() {
+            let animate = crate::motion::enabled();
+            dialog.panel.update(cx, |panel, cx| {
+                panel.close_dropdown(cx);
+                panel.dismissing = animate;
+                if animate {
+                    cx.notify();
+                }
+            });
+            if let Some(focus) = dialog.previous_focus
+                && dialog.previous_view == self.active_view().entity_id()
+            {
+                window.focus(&focus, cx);
+            } else {
+                self.focus_active(window, cx);
+            }
+            crate::motion::Leaving::start(
+                self,
+                dialog.panel,
+                |this| &mut this.settings_closing,
+                cx,
+            );
+            cx.notify();
         }
     }
 
@@ -649,7 +668,7 @@ impl Workspace {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return;
         };
-        self.close_settings(&CloseSettings, window, cx);
+        self.dismiss_settings(window, cx);
         let name = Arc::from(name.to_string_lossy().as_ref());
         let dir = dir.to_path_buf();
         self.active_view().clone().update(cx, |v, cx| {
@@ -657,88 +676,119 @@ impl Workspace {
         });
     }
 
-    /// Whether the active tab is showing Settings.
+    /// Whether Settings is visible. The layout editor temporarily takes its place.
     pub(super) fn settings_open(&self) -> bool {
-        self.pages
-            .settings
+        self.settings_dialog.is_some() && self.layout_editor.is_none()
+    }
+
+    pub(super) fn settings_overlay_visible(&self) -> bool {
+        self.settings_open() || self.settings_closing.is_some() && crate::motion::enabled()
+    }
+
+    pub(super) fn settings_focus(&self) -> Option<FocusHandle> {
+        self.settings_dialog
             .as_ref()
-            .is_some_and(|p| self.shows(&p.owner))
+            .filter(|_| self.settings_open())
+            .map(|dialog| dialog.focus.clone())
     }
 
-    /// Called before paint: closes Settings once its tab is gone or has navigated elsewhere.
-    pub(super) fn settings_follow_navigation(&mut self, cx: &App) {
-        let Some(page) = &self.pages.settings else {
-            return;
-        };
-        // Only closing the tab or navigating counts, not switching to another tab.
-        if !self.owner_alive(&page.owner, cx) {
-            self.pages.settings = None;
-        }
-    }
-
-    pub(super) fn settings_toolbar_focused(&self, window: &Window, cx: &App) -> bool {
-        self.pages
-            .settings
-            .as_ref()
-            .filter(|page| self.shows(&page.owner))
-            .is_some_and(|page| {
-                page.panel
-                    .read(cx)
-                    .search
-                    .input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-            })
-    }
-
-    pub(super) fn focus_settings_toolbar(
+    pub(super) fn render_settings_dialog(
         &self,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(page) = self
-            .pages
-            .settings
+    ) -> Option<AnyElement> {
+        let Some(dialog) = self
+            .settings_dialog
             .as_ref()
-            .filter(|page| self.shows(&page.owner))
+            .filter(|_| self.settings_open())
         else {
-            return false;
+            return self.render_closing_settings();
         };
-        page.panel.update(cx, |panel, cx| {
-            panel.focus_settings_search(&crate::explorer::FocusFilter, window, cx);
-        });
-        true
+        let panel = dialog.entrance.slide(
+            div().occlude().child(dialog.panel.clone()),
+            window,
+            crate::motion::ease_out_soft,
+            0.,
+            f32::from(theme::s_12()),
+        );
+        let backdrop = dialog.entrance.slide(
+            div()
+                .id("settings-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(theme::veil())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_settings(&CloseSettings, window, cx);
+                })),
+            window,
+            crate::motion::ease_out_soft,
+            0.,
+            0.,
+        );
+        Some(
+            div()
+                .id("settings-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_action(
+                    cx.listener(|this, _: &super::edit_layout::EditLayout, window, cx| {
+                        this.open_layout_editor(window, cx);
+                    }),
+                )
+                .on_action(cx.listener(Self::new_window))
+                .child(backdrop)
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
-    pub(super) fn render_settings_page(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, AnyElement)> {
-        let page = self
-            .pages
-            .settings
+    fn render_closing_settings(&self) -> Option<AnyElement> {
+        let ghost = self
+            .settings_closing
             .as_ref()
-            .filter(|page| self.shows(&page.owner))?;
-
-        let search = page.panel.update(cx, |panel, cx| {
-            search::search_box(&panel.search, window, cx)
-        });
-        let width = self.page_toolbar_width(window, cx);
-        let path = self.active_view().clone().update(cx, |view, cx| {
-            view.render_page_toolbar(width, page.focus.clone(), Some(search), None, window, cx)
-        });
-        let toolbar = self.page_toolbar(path, window, cx);
-        Some((toolbar, page.panel.clone().into_any_element()))
+            .filter(|_| crate::motion::enabled())?;
+        let content = div()
+            .size_full()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().absolute().inset_0().bg(theme::veil()))
+            .child(ghost.value.clone())
+            .with_animation(ghost.id("settings-exit"), crate::motion::exit(), |el, t| {
+                // The padding shifts the centered panel down, and one opacity fades its shadow
+                // and the backdrop on the same timeline.
+                el.pt(theme::s_12() * crate::motion::ease_in(t))
+                    .opacity(1. - crate::motion::ease_out_soft(t))
+            });
+        Some(
+            div()
+                .id("settings-closing")
+                .a11y_node(gpui::accesskit::Node::set_hidden)
+                .absolute()
+                .inset_0()
+                .child(content)
+                .child(
+                    div()
+                        .id("settings-exit-cover")
+                        .absolute()
+                        .inset_0()
+                        .occlude(),
+                )
+                .into_any_element(),
+        )
     }
 }
 
 #[cfg(test)]
 impl Workspace {
-    /// The Settings view, while a tab has it open.
+    /// The Settings view, while the dialog is open.
     pub(crate) fn settings_panel_for_test(&self) -> Option<Entity<SettingsPanel>> {
-        self.pages.settings.as_ref().map(|p| p.panel.clone())
+        self.settings_dialog.as_ref().map(|p| p.panel.clone())
     }
 }
 
@@ -749,6 +799,7 @@ impl SettingsPanel {
     )]
     fn new(
         fs: Arc<dyn iris_core::Fs>,
+        shell: Arc<dyn crate::shell::Shell>,
         dropdown_window: Rc<Cell<Option<gpui::AnyWindowHandle>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -756,6 +807,9 @@ impl SettingsPanel {
         crate::components::Switch::settle();
         let settings = SettingsStore::global(cx).read(cx).settings.clone();
         let mut subscriptions = Vec::new();
+        let recent_files = RecentFiles::global(shell, cx);
+        subscriptions.push(cx.observe(&recent_files, |_, _, cx| cx.notify()));
+        recent_files.update(cx, RecentFiles::refresh);
         let accent_input = cx.new(|cx| {
             let mut input = TextInput::new("#RRGGBB", cx).key_stop();
             input.set_text(Accent::hex(appearance::accent_color(settings.accent)), cx);
@@ -906,7 +960,9 @@ impl SettingsPanel {
         })
         .detach();
         let mut this = Self {
+            dismissing: false,
             fs,
+            recent_files,
             focus: cx.focus_handle(),
             nav_focus: stop_handle(cx),
             radios: std::array::from_fn(|_| stop_handle(cx)),
@@ -1200,13 +1256,13 @@ impl SettingsPanel {
     /// Tab: the next control on the page; an open list closes first, as in Windows.
     fn next_control(&mut self, _: &NextControl, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dropdown(cx);
-        crate::keynav::next(window, cx);
+        crate::keynav::next_within(&self.focus, window, cx);
     }
 
     /// Shift+Tab: the previous control on the page.
     fn prev_control(&mut self, _: &PrevControl, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dropdown(cx);
-        crate::keynav::prev(window, cx);
+        crate::keynav::prev_within(&self.focus, window, cx);
     }
 
     /// F6 and Shift+F6: between the categories and the page's controls.
@@ -1214,7 +1270,7 @@ impl SettingsPanel {
         self.close_dropdown(cx);
         if self.nav_focus.is_focused(window) {
             // The categories come first in Tab order: the next stop is the page's first control.
-            crate::keynav::next(window, cx);
+            crate::keynav::next_within(&self.focus, window, cx);
         } else {
             window.focus(&self.nav_focus, cx);
         }
@@ -1304,7 +1360,8 @@ impl SettingsPanel {
             .flex_col()
             .gap(theme::s_2())
             .border_r_1()
-            .border_color(theme::line())
+            .border_color(theme::line_strong())
+            .bg(theme::wash())
             .child(self.category_glide.layer(self.category_bounds.clone()))
             .children(
                 PAGES
@@ -1350,7 +1407,7 @@ impl SettingsPanel {
                                     .text_color(if on {
                                         theme::text()
                                     } else {
-                                        theme::text_subtle()
+                                        theme::text_muted()
                                     }),
                             )
                             .when(!compact, |d| {
@@ -1457,12 +1514,16 @@ impl Render for SettingsPanel {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
-        self.tick_card_motion(window, cx);
-        self.sync_dropdown_popup(window, cx);
+        let dismissing = self.dismissing;
+        if !dismissing {
+            self.tick_card_motion(window, cx);
+            self.sync_dropdown_popup(window, cx);
+        }
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let query = self.search.query(cx);
-        // Reschedule on paint so a hidden Settings tab does not keep polling the index.
-        if self.category == SEARCH
+        // Reschedule on paint only while Settings is visible.
+        if !dismissing
+            && self.category == SEARCH
             && query.is_empty()
             && !self.activity_refresh_pending
             && crate::global_search::GlobalSearch::global(cx).is_some()
@@ -1486,10 +1547,14 @@ impl Render for SettingsPanel {
         let uninstall_dialog = self.render_uninstall_dialog(cx);
         #[cfg(not(windows))]
         let uninstall_dialog: Option<AnyElement> = None;
-        let compact = window.viewport_size().width < nav_compact_below();
+        let viewport = window.viewport_size();
+        let margin = theme::s_24() * 2.;
+        let width = (viewport.width - margin).clamp(px(1.), theme::scaled_px(1120.));
+        let height = (viewport.height - margin).clamp(px(1.), theme::scaled_px(780.));
+        let compact = width < nav_compact_below();
         // The control with the focus went (a row's button that closed with what it did): the page
         // takes the focus, so the keys keep working (#322).
-        if window.focused(cx).is_none() {
+        if !dismissing && window.focused(cx).is_none() {
             let focus = self.focus.clone();
             cx.defer_in(window, move |_, window, cx| {
                 if window.focused(cx).is_none() {
@@ -1497,12 +1562,50 @@ impl Render for SettingsPanel {
                 }
             });
         }
-        crate::keynav::set_view(Some(self.scroll.clone()));
+        if !dismissing {
+            crate::keynav::set_view(Some(self.scroll.clone()));
+        }
         let nav = self.render_nav(compact, window, cx);
         let content = self.render_content(&s, window, cx);
         let accent_dialog = appearance::accent_dialog(self, window, cx);
+        let close = t!("props.close").into_owned();
+        let header = div()
+            .flex_none()
+            .h(theme::h_ctl() + theme::s_20())
+            .px(theme::s_16())
+            .flex()
+            .items_center()
+            .gap(theme::s_16())
+            .bg(theme::wash())
+            .border_b_1()
+            .border_color(theme::line_strong())
+            .child(
+                div()
+                    .flex_none()
+                    .map(theme::type_dialog_title)
+                    .child(t!("settings.title").into_owned()),
+            )
+            .child(
+                div().flex_1().min_w_0().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .max_w(theme::scaled_px(440.))
+                        .child(search::search_box(&self.search, window, cx)),
+                ),
+            )
+            .child(
+                crate::components::IconButton::new("settings-close", Icon::Close, close.clone())
+                    .quiet()
+                    .key_stop()
+                    .into_div()
+                    .tooltip(crate::workspace::tooltip(close))
+                    .on_click(cx.listener(|panel, _: &ClickEvent, window, cx| {
+                        panel.close(&CloseSettings, window, cx);
+                    })),
+            );
         let body = div()
             .id("settings-scroll")
+            .debug_selector(|| "settings-scroll".to_owned())
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1531,10 +1634,29 @@ impl Render for SettingsPanel {
             );
         div()
             .id("settings-page")
-            .a11y(gpui::Role::Group, t!("settings.title"))
+            .debug_selector(move || {
+                if dismissing {
+                    "settings-dialog-closing"
+                } else {
+                    "settings-dialog"
+                }
+                .to_owned()
+            })
+            .a11y(gpui::Role::Dialog, t!("settings.title"))
             .key_context("SettingsPage")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(|panel, _: &super::CloseTab, window, cx| {
+                panel.close(&CloseSettings, window, cx);
+            }))
+            .on_action(
+                cx.listener(|panel, _: &crate::explorer::GoBack, window, cx| {
+                    panel.close(&CloseSettings, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|panel, _: &OpenSettings, window, cx| {
+                window.focus(&panel.focus, cx);
+            }))
             .on_action(cx.listener(Self::dropdown_up))
             .on_action(cx.listener(Self::dropdown_down))
             .on_action(cx.listener(Self::dropdown_accept))
@@ -1542,13 +1664,36 @@ impl Render for SettingsPanel {
             .on_action(cx.listener(Self::prev_control))
             .on_action(cx.listener(Self::other_area))
             .on_action(cx.listener(Self::focus_settings_search))
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .on_action(
+                cx.listener(|panel, _: &crate::explorer::FocusSearch, window, cx| {
+                    panel.focus_settings_search(&crate::explorer::FocusFilter, window, cx);
+                }),
+            )
+            .on_action(cx.listener(
+                |panel, _: &crate::explorer::FocusComputerSearch, window, cx| {
+                    panel.focus_settings_search(&crate::explorer::FocusFilter, window, cx);
+                },
+            ))
+            .on_action(
+                cx.listener(|panel, _: &crate::explorer::FocusPathBar, window, cx| {
+                    panel.focus_settings_search(&crate::explorer::FocusFilter, window, cx);
+                }),
+            )
+            .w(width)
+            .h(height)
             .flex()
             .flex_col()
+            .text_color(theme::text())
+            .ui_font()
+            .text_size(theme::fs_14())
+            .rounded(theme::r_paper())
+            .bg(theme::overlay())
+            .border_1()
+            .border_color(theme::line_strong())
+            .shadow(theme::elev_float())
+            .overflow_hidden()
+            .child(header)
             .child(
-                // Same paper surface as the file list.
                 div()
                     .debug_selector(|| "settings-paper".to_owned())
                     .relative()
@@ -1556,11 +1701,6 @@ impl Render for SettingsPanel {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .mr(theme::paper_gap())
-                    .mb(theme::paper_gap())
-                    .rounded(theme::r_paper())
-                    .bg(theme::paper())
-                    .shadow(theme::elev_2())
                     .overflow_hidden()
                     .child(
                         div().size_full().flex().child(nav).child(
@@ -1627,8 +1767,15 @@ mod tests {
     fn the_settings_category_highlight_glides_only_with_motion(cx: &mut gpui::TestAppContext) {
         crate::motion::force_for_test(true);
         let fs = iris_core::fake::FakeFs::new();
-        let (panel, cx) =
-            cx.add_window_view(|window, cx| SettingsPanel::new(fs, Rc::default(), window, cx));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            SettingsPanel::new(
+                fs,
+                Arc::new(crate::tests::FakeShell::default()),
+                Rc::default(),
+                window,
+                cx,
+            )
+        });
         cx.run_until_parked();
         let first = cx
             .debug_bounds("settings-category-0")
@@ -1655,8 +1802,15 @@ mod tests {
     fn expander_card_animates_both_open_and_close(cx: &mut gpui::TestAppContext) {
         cx.update(|_| crate::motion::force_for_test(true));
         let fs = iris_core::fake::FakeFs::new();
-        let (panel, cx) =
-            cx.add_window_view(|window, cx| SettingsPanel::new(fs, Rc::default(), window, cx));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            SettingsPanel::new(
+                fs,
+                Arc::new(crate::tests::FakeShell::default()),
+                Rc::default(),
+                window,
+                cx,
+            )
+        });
         // "tint" starts collapsed; toggling it starts an opening transition.
         panel.update(cx, |this, cx| {
             assert!(!this.expanded.contains("tint"));

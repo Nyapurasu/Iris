@@ -111,6 +111,18 @@ pub(crate) fn flush(wait: Duration) -> bool {
 pub(crate) fn init() {
     let mut builder =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    #[cfg(windows)]
+    builder.format(|out, record| {
+        writeln!(
+            out,
+            "[{} {:5} {}] {}",
+            iris_platform::windows::process::local_log_time(),
+            record.level(),
+            record.target(),
+            record.args(),
+        )
+    });
+    #[cfg(not(windows))]
     builder.format_timestamp_millis();
     // The PDF parser logs every oddity of the files a content search reads.
     if std::env::var_os("RUST_LOG").is_none() {

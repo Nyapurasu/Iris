@@ -325,7 +325,7 @@ impl ClosedTabVisual {
             .gap(theme::s_8())
             .px(theme::s_8())
             .rounded(theme::r_8())
-            .when(self.active, |d| d.bg(theme::selection()))
+            .when(self.active, |d| d.bg(theme::active_tab_fill()))
             .child(
                 svg()
                     .path(self.icon.path())

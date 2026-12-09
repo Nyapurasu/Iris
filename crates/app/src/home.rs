@@ -40,10 +40,20 @@ use crate::explorer::{DropPlace, TakesDrops as _, kind_icon, spawn_thread};
 use crate::page_filter::{FilterPage, FilterTarget, SearchBox, SearchBoxEvent};
 use crate::press_guard::is_double_click;
 use crate::settings::{Density, SettingsStore, SidebarSection};
-use crate::shell::{Place, PlaceKind, Shell};
+use crate::shell::{Place, PlaceKind, RecentFilesVisibility, Shell};
 use crate::splitter::{DragEnd, Splitter};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
+
+mod favorites;
+pub(crate) use favorites::{FileFavorites, is_file_favorite};
+mod recent;
+pub(crate) use recent::RecentFiles;
+mod recent_rules;
+pub(crate) use recent_rules::{
+    RecentExclusion, apply_recent_exclusions, is_recent_exclusion, recent_excluded,
+    set_recent_exclusions,
+};
 
 actions!(
     home,
@@ -517,12 +527,19 @@ enum HomeFavTab {
     Group(String),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FileTab {
+    #[default]
+    Favorites,
+    Recent,
+}
+
 pub(crate) struct HomePage {
     shell: Arc<dyn Shell>,
-    /// `None` while loading
-    recent: Option<Vec<RecentFile>>,
-    /// File Explorer's "Show recently used files" is on; off hides the recent section.
-    show_recent: bool,
+    recent: Entity<RecentFiles>,
+    file_favorites: Entity<FileFavorites>,
+    file_tab: FileTab,
+    file_tab_cue: crate::motion::Cue,
     content_width: Rc<Cell<Pixels>>,
     recent_resize: Option<RecentResize>,
     /// The sidebar's places, shared with the pane they come from (see `Explorer::places`).
@@ -718,10 +735,17 @@ impl HomePage {
         let page = cx.weak_entity();
         let search = cx.new(|cx| SearchBox::new(page, window, cx));
         let searched = cx.subscribe_in(&search, window, Self::on_search);
+        let recent = RecentFiles::global(Arc::clone(&shell), cx);
+        let file_favorites = FileFavorites::global(Arc::clone(&shell), cx);
+        let mut redraw = crate::redraw::follow(crate::redraw::Stores::SETTINGS, cx);
+        redraw.push(cx.observe(&recent, |_, _, cx| cx.notify()));
+        redraw.push(cx.observe(&file_favorites, |_, _, cx| cx.notify()));
         let mut this = Self {
             shell,
-            recent: None,
-            show_recent: true,
+            recent,
+            file_favorites,
+            file_tab: FileTab::Favorites,
+            file_tab_cue: crate::motion::Cue::default(),
             content_width: Rc::default(),
             recent_resize: None,
             places,
@@ -747,7 +771,7 @@ impl HomePage {
             reveal: Rc::new(Cell::new(false)),
             page_search: search,
             _search: searched,
-            _redraw: crate::redraw::follow(crate::redraw::Stores::SETTINGS, cx),
+            _redraw: redraw,
             drop_tab: None,
             cards_origin: None,
         };
@@ -803,29 +827,8 @@ impl HomePage {
 
     /// Reload recent files (when the home page opens or Iris regains focus).
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
-        let shell = Arc::clone(&self.shell);
-        let (tx, rx) = flume::bounded::<(bool, Vec<RecentFile>)>(1);
-        spawn_thread("home-recent", move || {
-            // Off in Windows: the list isn't even read.
-            let enabled = shell.recent_files_enabled();
-            let files = if enabled {
-                shell.recent_files(RECENT_MAX)
-            } else {
-                Vec::new()
-            };
-            let _ = tx.send((enabled, files));
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok((enabled, mut recent)) = rx.recv_async().await {
-                recent.truncate(RECENT_MAX);
-                let _ = this.update(cx, |this, cx| {
-                    this.show_recent = enabled;
-                    this.recent = Some(recent);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.recent.update(cx, RecentFiles::refresh);
+        self.file_favorites.update(cx, FileFavorites::refresh);
     }
 
     /// Drives or network locations changed (plugged, connected): swap in the new list.
@@ -1449,49 +1452,107 @@ impl HomePage {
             .into_any_element()
     }
 
-    /// Recent files: icon, name over a short folder, how long ago, and a reveal button on hover.
+    fn file_tabs(&self, show_recent: bool, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = [
+            (
+                FileTab::Favorites,
+                "home-files-favorites-tab",
+                t!("home.favorites_tab"),
+            ),
+            (
+                FileTab::Recent,
+                "home-files-recent-tab",
+                t!("home.recent_tab"),
+            ),
+        ];
+        div()
+            .id("home-file-tabs")
+            .role(gpui::Role::TabList)
+            .flex()
+            .gap(theme::s_4())
+            .mb(theme::s_8())
+            .pt(theme::s_16())
+            .children(
+                buttons
+                    .into_iter()
+                    .filter(|(tab, _, _)| show_recent || *tab == FileTab::Favorites)
+                    .map(|(tab, id, name)| {
+                        let selected = self.file_tab == tab;
+                        div()
+                            .id(id)
+                            .debug_selector(move || id.to_owned())
+                            .a11y(gpui::Role::Tab, name.clone().into_owned())
+                            .aria_selected(selected)
+                            .cursor_pointer()
+                            .px(theme::s_12())
+                            .py(theme::s_6())
+                            .rounded(theme::r_8())
+                            .text_size(theme::fs_13())
+                            .when(selected, |d| {
+                                d.bg(theme::active_tab_fill()).text_color(theme::text())
+                            })
+                            .when(!selected, |d| {
+                                d.text_color(theme::text_muted())
+                                    .hover(|s| s.bg(theme::wash()))
+                            })
+                            .child(name.into_owned())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if this.file_tab != tab {
+                                    this.file_tab = tab;
+                                    this.selected_recent = None;
+                                    this.launched_recent = None;
+                                    this.file_tab_cue.fire();
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Files on Home: icon, name over a short folder, timestamp in Recent, and a reveal button.
     #[expect(
         clippy::too_many_lines,
         reason = "Row layout kept together for easy comparison"
     )]
-    fn render_recent(
+    fn render_files(
         &self,
         pinned: &[PathBuf],
+        recent: &[RecentFile],
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
         let note = |text: String| {
             div()
                 .px(theme::s_4())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_subtle())
                 .child(text)
-                .into_any_element()
         };
-        let mut recent_by_path = HashMap::new();
-        let recent = self.recent.as_deref().unwrap_or_default();
-        for file in recent {
-            recent_by_path.insert(iris_core::path::key(&file.path), file.used);
-        }
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
-        for path in pinned {
-            let key = iris_core::path::key(path);
-            if seen.insert(key.clone()) {
-                rows.push((path, recent_by_path.get(&key).copied(), true));
+        if self.file_tab == FileTab::Favorites {
+            for path in pinned {
+                if seen.insert(iris_core::path::key(path)) {
+                    rows.push((path, None, true));
+                }
             }
-        }
-        for file in recent {
-            if seen.insert(iris_core::path::key(&file.path)) {
-                rows.push((&file.path, Some(file.used), false));
+        } else {
+            for file in recent {
+                if !recent_excluded(&file.path) && seen.insert(iris_core::path::key(&file.path)) {
+                    let favorite = pinned
+                        .iter()
+                        .any(|path| iris_core::path::same(path, &file.path));
+                    rows.push((&file.path, Some(file.used), favorite));
+                }
             }
         }
         if rows.is_empty() {
             return note(
-                if self.recent.is_none() {
-                    t!("home.loading")
-                } else {
+                if self.file_tab == FileTab::Recent {
                     t!("home.no_recent")
+                } else {
+                    t!("home.no_file_favorites")
                 }
                 .into_owned(),
             );
@@ -1528,7 +1589,9 @@ impl HomePage {
             let reveal = path.clone();
             let menu_path = path.clone();
             let pin_path = path.clone();
-            let pin_label = if pinned { t!("home.unpin_file") } else { t!("home.pin_file") };
+            let pin_label = if pinned { t!("home.remove_file_favorite") } else { t!("home.add_file_favorite") };
+            let star = if pinned { Icon::StarFilled } else { Icon::Star };
+            let favorites = self.file_favorites.clone();
             let parent = path.parent().map(Path::to_path_buf);
             let group = SharedString::from(format!("home-recent-{ix}"));
             let row = div()
@@ -1569,15 +1632,15 @@ impl HomePage {
                     d.child(div().flex_none().text_color(theme::text_subtle()).text_size(theme::fs_12()).child(self.time_label(used)))
                 })
                 .child(
-                    IconButton::new(("home-pin", ix), Icon::Pin, pin_label.clone())
+                    IconButton::new(("home-pin", ix), star, pin_label.clone())
                         .quiet()
-                        .selected(pinned)
+                        .when(pinned, |d| d.icon_color(theme::signal()))
                         .into_div()
                         .debug_selector(move || format!("home-pin-file-{ix}"))
                         .tooltip(crate::workspace::tooltip(pin_label))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            set_file_pinned(&pin_path, !pinned, cx);
+                            favorites.update(cx, |favorites, cx| favorites.set(vec![pin_path.clone()], !pinned, cx));
                         }),
                 )
                 // Shown on hover: go to the file's folder.
@@ -1667,7 +1730,6 @@ impl HomePage {
             .border_color(theme::line())
             .overflow_hidden()
             .children(rows)
-            .into_any_element()
     }
 
     /// Click opens (a double click, unless "Single click to open"; the first click of a double
@@ -2440,13 +2502,24 @@ impl Render for HomePage {
             !favorites_hidden && (!quick.is_empty() || !self.favorite_groups.is_empty());
         let store = SettingsStore::global(cx);
         let settings = &store.read(cx).settings;
-        let pinned = settings.home_pinned_files.clone();
+        let pinned = self
+            .file_favorites
+            .read(cx)
+            .paths(&settings.home_pinned_files);
         let preferred_width = settings.home_recent_width;
-        let has_recent = self.show_recent || !pinned.is_empty();
+        let recent = self.recent.read(cx);
+        let has_recent = recent.visibility == Some(RecentFilesVisibility::Shown);
+        if !has_recent && self.file_tab == FileTab::Recent {
+            self.file_tab = FileTab::Favorites;
+            self.file_tab_cue = crate::motion::Cue::default();
+            self.selected_recent = None;
+            self.launched_recent = None;
+        }
+        let recent = Arc::clone(&recent.files);
         let min_recent = theme::scaled_px(RECENT_WIDTH_MIN);
         let max_recent =
             self.content_width.get() - theme::scaled_px(FOLDERS_WIDTH_MIN) - theme::s_24();
-        let side_by_side = has_recent && max_recent >= min_recent;
+        let side_by_side = max_recent >= min_recent;
         if !side_by_side {
             self.recent_resize = None;
         }
@@ -2519,19 +2592,29 @@ impl Render for HomePage {
         let folders = folders.when(!net.is_empty(), |d| {
             d.child(Self::section(t!("home.network"))).child(cards(net))
         });
-        let recent = has_recent.then(|| {
+        let files = {
+            let direction = if self.file_tab == FileTab::Recent {
+                1.
+            } else {
+                -1.
+            };
+            let list = self.file_tab_cue.slide(
+                self.render_files(&pinned, &recent, window, cx)
+                    .relative()
+                    .debug_selector(|| "home-file-list".to_owned()),
+                window,
+                crate::motion::ease_out_soft,
+                direction * f32::from(theme::s_16()),
+                0.,
+            );
             let mut section = div()
-                .debug_selector(|| "home-recent-column".to_owned())
+                .debug_selector(|| "home-files-column".to_owned())
                 .relative()
                 .flex_none()
                 .flex()
                 .flex_col()
-                .child(Self::section(if self.show_recent {
-                    t!("home.recent")
-                } else {
-                    t!("home.pinned_files")
-                }))
-                .child(self.render_recent(&pinned, window, cx));
+                .child(self.file_tabs(has_recent, cx))
+                .child(div().overflow_hidden().child(list));
             if side_by_side {
                 let width = self
                     .recent_resize
@@ -2548,7 +2631,7 @@ impl Render for HomePage {
                 section = section.w_full();
             }
             section
-        });
+        };
         let content_width = std::rc::Rc::clone(&self.content_width);
         let measure = canvas(
             move |bounds, window, _| {
@@ -2597,7 +2680,7 @@ impl Render for HomePage {
                             .gap_x(theme::s_24())
                             .child(measure)
                             .child(folders)
-                            .children(recent),
+                            .child(files),
                     ),
             );
         // The picked card is gone (a favorite removed, a drive unplugged): the ring goes back to

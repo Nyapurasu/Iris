@@ -114,13 +114,17 @@ impl DirectXDevices {
     /// buffers the driver keeps to speed up later work (Microsoft asks apps to call it when they
     /// go idle). The next frame makes those again as it needs them.
     pub(crate) fn release_idle_memory(&self) {
-        unsafe {
-            self.device_context.ClearState();
-            self.device_context.Flush();
-        }
+        self.flush_released_resources();
         match self.device.cast::<IDXGIDevice3>() {
             Ok(dxgi_device) => unsafe { dxgi_device.Trim() },
             Err(error) => log::debug!("can't trim the DirectX device: {error}"),
+        }
+    }
+
+    pub(crate) fn flush_released_resources(&self) {
+        unsafe {
+            self.device_context.ClearState();
+            self.device_context.Flush();
         }
     }
 }

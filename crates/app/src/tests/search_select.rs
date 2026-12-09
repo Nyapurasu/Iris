@@ -54,6 +54,48 @@ const BETA: &str = r"b\beta_x.txt";
 const DELTA: &str = r"b\deep\delta_x.txt";
 const GAMMA: &str = r"c\gamma_x.txt";
 
+#[gpui::test]
+fn regression_arke_drop_targets_the_folder_in_search_results(cx: &mut TestAppContext) {
+    use gpui::{ExternalPaths, FileDropEvent};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![dir("nested")]);
+    fs.insert_dir(r"C:\s\nested", vec![dir("target-folder")]);
+    fs.insert_dir(r"C:\s\nested\target-folder", vec![]);
+    fs.insert_dir(r"D:\from", vec![file("drop.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = search(cx, fs, Arc::clone(&shell), "target", 1);
+    assert_eq!(
+        view.update(cx, |v, _| v.selected_hit_items()),
+        [(PathBuf::from(r"C:\s\nested\target-folder"), true)]
+    );
+    let row = cx.debug_bounds("row-0").expect("the search row is drawn");
+    let position = point(row.left() + px(60.), row.center().y);
+    let over = position + point(px(1.), px(0.));
+    let source = PathBuf::from(r"D:\from\drop.txt");
+    let _ = crate::platform::sys::take_shown_drop_effect();
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths([source.clone()].into_iter().collect()),
+    });
+    cx.simulate_event(FileDropEvent::Pending { position: over });
+    cx.run_until_parked();
+    assert_eq!(
+        crate::platform::sys::take_shown_drop_effect(),
+        Some(Some(crate::platform::DropEffect::Copy))
+    );
+    cx.simulate_event(FileDropEvent::Submit { position: over });
+    wait_shell_in(cx, "the search row accepted the drop", || {
+        !shell.ops().is_empty()
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Copy {
+            sources: vec![source],
+            dest: PathBuf::from(r"C:\s\nested\target-folder"),
+        }]
+    );
+}
+
 /// The same name in two folders, and one more hit: `docs\report.txt`, `notes\report.txt`,
 /// `report_top.txt`.
 fn same_names() -> Arc<FakeFs> {

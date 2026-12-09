@@ -398,7 +398,7 @@ impl SftpConn {
     }
 
     pub(crate) async fn rename(&self, from: &str, to: &str) -> RemoteResult<()> {
-        if self.sftp.try_exists(to).await.unwrap_or(false) {
+        if self.sftp.try_exists(to).await.map_err(sftp_error)? {
             return Err(RemoteError::Exists);
         }
         self.sftp.rename(from, to).await.map_err(sftp_error)

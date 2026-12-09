@@ -177,14 +177,12 @@ fn a_found_update_downloads_quietly_and_the_badge_restarts(cx: &mut TestAppConte
         "the badge offers the restart"
     );
 
-    let settings_open =
-        |cx: &mut VisualTestContext| shown_page(cx).is_some_and(|p| p == t!("settings.title"));
     let bounds = cx.debug_bounds("update-badge-restart").unwrap();
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(host.applied(), [(file, Launch::Window)]);
     assert!(
-        !settings_open(cx),
+        cx.debug_bounds("settings-dialog").is_none(),
         "the click restarts; it doesn't open Settings"
     );
 }

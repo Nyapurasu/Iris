@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::{
     AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, Context, ElementId, HighlightStyle,
     InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, UnderlineStyle, WeakEntity, Window, canvas,
-    div, img, prelude::FluentBuilder, px, svg,
+    StatefulInteractiveElement, Styled, StyledText, UnderlineStyle, WeakEntity, canvas, div, img,
+    prelude::FluentBuilder, px, svg,
 };
 use rust_i18n::t;
 
@@ -134,9 +134,9 @@ impl Explorer {
         {
             let content: crate::popup::Content = {
                 let (this, path) = (this.clone(), path.clone());
-                Rc::new(move |max_h, window, cx| {
+                Rc::new(move |max_h, _, cx| {
                     this.update(cx, |this, cx| {
-                        this.render_menu_popup(serial, &path, max_h, window, cx)
+                        this.render_menu_popup(serial, &path, max_h, cx)
                     })
                     .ok()
                     .flatten()
@@ -225,18 +225,20 @@ impl Explorer {
         true
     }
 
-    /// What the window of the level at `path` of menu `serial` draws: the level, or the level
-    /// fading out once the menu was dismissed. `None` once it is gone, and the window closes.
+    /// Draw the open level of menu `serial`. A stale window closes when it has no content.
     fn render_menu_popup(
         &self,
         serial: u64,
         path: &[usize],
         max_h: Pixels,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let level = path.len();
-        let shows = |m: &&ContextMenu| m.serial == serial && m.open.starts_with(path);
+        let menu = self
+            .context_menu
+            .open
+            .as_ref()
+            .filter(|menu| menu.serial == serial && menu.open.starts_with(path))?;
         let pinned = SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -247,34 +249,16 @@ impl Explorer {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(".");
-        if let Some(menu) = self.context_menu.open.as_ref().filter(shows) {
-            // Fades in; replays when switching submenus.
-            let panel = Self::render_menu_panel(menu, level, &pinned, max_h, cx);
-            return Some(
-                panel
-                    .with_animation(
-                        ElementId::Name(format!("menu-{serial}-{id}").into()),
-                        crate::motion::menu_enter(),
-                        crate::motion::fade_in,
-                    )
-                    .into_any_element(),
-            );
-        }
-        let ghost = self
-            .context_menu
-            .closing
-            .as_ref()
-            .map(|g| &g.value)
-            .filter(shows)?;
-        // Dismissed: presses already go to what is below while it fades.
-        crate::popup::pass_mouse_through(window);
-        let panel = Self::render_menu_panel(ghost, level, &pinned, max_h, cx);
-        Some(crate::motion::leave(
-            panel,
-            ElementId::Name(format!("menu-{serial}-{id}-leave").into()),
-            0.,
-            0.,
-        ))
+        let panel = Self::render_menu_panel(menu, level, &pinned, max_h, cx);
+        Some(
+            panel
+                .with_animation(
+                    ElementId::Name(format!("menu-{serial}-{id}").into()),
+                    crate::motion::menu_enter(),
+                    crate::motion::fade_in,
+                )
+                .into_any_element(),
+        )
     }
 
     /// One menu level: frame and rows. Row and frame bounds are recorded in `geometry` after paint
@@ -554,6 +538,11 @@ impl Explorer {
                 .bg(theme::line())
                 .into_any_element();
         };
+        let trailing_access = access.filter(|_| command == Some(MenuCommand::RevealInExplorer));
+        let label_access = access.filter(|_| trailing_access.is_none());
+        let key_hint = shortcut
+            .map(SharedString::from)
+            .or_else(|| trailing_access.map(|access| access_key_text(access).into()));
         let key = level * LEVEL_STRIDE + ix;
         let geometry = Rc::clone(&menu.geometry);
         let popups = menu.group.clone();
@@ -578,6 +567,9 @@ impl Explorer {
                 )
             })
             .when_some(shortcut, gpui::StatefulInteractiveElement::aria_keyshortcuts)
+            .when_some(trailing_access, |d, access| {
+                d.aria_access_key(access_key_text(access))
+            })
             .group(group)
             .relative()
             .h(theme::h_ctl_sm() + theme::s_4())
@@ -649,10 +641,11 @@ impl Explorer {
                     .min_w_0()
                     .truncate()
                     .when(bold, |d| d.font_weight(theme::FW_STRONG))
-                    .child(access_text(label, access, menu.cues)),
+                    .child(access_text(label, label_access, menu.cues)),
             )
-            .children(shortcut.map(|s| {
+            .children(key_hint.map(|s| {
                 div()
+                    .debug_selector(move || format!("menu-key-hint-{command:?}"))
                     .flex_none()
                     .pl(theme::s_16())
                     .text_size(theme::fs_12())

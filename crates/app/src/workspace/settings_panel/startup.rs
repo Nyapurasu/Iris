@@ -7,9 +7,10 @@ use super::rows::{card, choice, expander, group, nested, nested_row, switch};
 use super::{Page, SettingsPanel, backup, search};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::components::{Segmented, segment, segment_radius, uac_shield};
+use crate::components::{Segmented, Switch, segment, segment_radius, uac_shield};
 use crate::keynav::KeyStop as _;
 use crate::settings::{Language, LastTabAction, NewTabAction, StartLocation};
+use crate::shell::RecentFilesVisibility;
 use crate::theme;
 
 #[expect(
@@ -171,6 +172,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         ));
     }
     integration.push(tray);
+    integration.push(recent_files_card(p.panel, cx));
     let language = card(
         Icon::Globe,
         t!("settings.language"),
@@ -213,6 +215,32 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         group(Some(t!("settings.group_system_integration")), integration),
         group(None, vec![data]),
     ]
+}
+
+fn recent_files_card(panel: &SettingsPanel, cx: &App) -> AnyElement {
+    let recent = &panel.recent_files;
+    let state = recent.read(cx);
+    let description = if state.visibility == Some(RecentFilesVisibility::Managed) {
+        t!("settings.recent_files_managed")
+    } else if state.change_failed {
+        t!("settings.recent_files_failed")
+    } else {
+        t!("settings.recent_files_desc")
+    };
+    let enabled = state.visibility == Some(RecentFilesVisibility::Shown);
+    let action = recent.clone();
+    card(
+        Icon::History,
+        t!("home.recent"),
+        Some(description),
+        Switch::new("recent-files", enabled)
+            .key_stop()
+            .disabled(!state.can_change())
+            .on_toggle(move |visible, _, cx| {
+                action.update(cx, |recent, cx| recent.set_visible(visible, cx));
+            })
+            .into_any_element(),
+    )
 }
 
 fn bitlocker_choice(enabled: bool) -> AnyElement {
@@ -317,8 +345,8 @@ fn takeover_card(on: bool, win_e: bool, cx: &App) -> AnyElement {
         Icon::Keyboard,
         t!("settings.win_e"),
         Some(t!("settings.win_e_desc")),
-        switch("win-e", win_e, |st| {
-            st.win_e_opens_iris = !st.win_e_opens_iris;
+        switch("win-e", on && win_e, move |st| {
+            st.win_e_opens_iris = !(on && win_e);
             // Only means something while Iris opens folders.
             if st.win_e_opens_iris {
                 st.open_folders_in_iris = true;

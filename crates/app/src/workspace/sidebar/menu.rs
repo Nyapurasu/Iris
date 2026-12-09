@@ -41,10 +41,10 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => Icon::TabOpen,
-        A::TogglePin(_)
-        | A::SetHomeFilePinned(..)
-        | A::SetRecyclePinned(_)
-        | A::TogglePinTab(_) => Icon::Pin,
+        A::TogglePin(_) | A::SetRecyclePinned(_) | A::TogglePinTab(_) => Icon::Pin,
+        A::SetHomeFilePinned(_, true) => Icon::Star,
+        A::SetHomeFilePinned(_, false) => Icon::StarFilled,
+        A::SetRecentExcluded { .. } => Icon::History,
         A::MoveToList(_) => Icon::ViewList,
         A::MoveToTiles(_) => Icon::ViewGrid,
         A::RenamePlace(_) | A::RenameFavorite(_) => Icon::Rename,
@@ -137,6 +137,7 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::OpenSettings => "settings",
         A::MapDrive
         | A::SetHomeFilePinned(..)
+        | A::SetRecentExcluded { .. }
         | A::SetSidebarPeek(_)
         | A::SetTabLayout(..)
         | A::HistoryCurrent
@@ -182,6 +183,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::ShelfReveal(_) => 0,
         A::TogglePin(_)
         | A::SetHomeFilePinned(..)
+        | A::SetRecentExcluded { .. }
         | A::SetRecyclePinned(_)
         | A::MoveToList(_)
         | A::MoveToTiles(_)
@@ -230,9 +232,13 @@ fn is_system_drive(path: &Path) -> bool {
 
 /// The menu of a recent file on Home. "Open file location" goes to it in Iris, as the same row
 /// does for a shortcut in the file list (File Explorer's rows say "Windows File Explorer").
-pub(in crate::workspace) fn file_menu(path: &Path, pinned: bool) -> Vec<SidebarRow> {
+pub(in crate::workspace) fn file_menu(
+    path: &Path,
+    pinned: bool,
+    exclusions: Option<(bool, bool)>,
+) -> Vec<SidebarRow> {
     let path = path.to_path_buf();
-    vec![
+    let mut rows = vec![
         row(t!("menu.open"), SidebarAction::OpenFile(path.clone())),
         row(
             t!("menu.open_file_location"),
@@ -240,18 +246,49 @@ pub(in crate::workspace) fn file_menu(path: &Path, pinned: bool) -> Vec<SidebarR
         ),
         row(
             if pinned {
-                t!("home.unpin_file")
+                t!("home.remove_file_favorite")
             } else {
-                t!("home.pin_file")
+                t!("home.add_file_favorite")
             },
             SidebarAction::SetHomeFilePinned(path.clone(), !pinned),
         ),
+    ];
+    if let Some((file, folder)) = exclusions {
+        rows.push(row(
+            if file {
+                t!("home.include_recent_file")
+            } else {
+                t!("home.exclude_recent_file")
+            },
+            SidebarAction::SetRecentExcluded {
+                path: path.clone(),
+                folder: false,
+                excluded: !file,
+            },
+        ));
+        if let Some(parent) = path.parent() {
+            rows.push(row(
+                if folder {
+                    t!("home.include_recent_folder")
+                } else {
+                    t!("home.exclude_recent_folder")
+                },
+                SidebarAction::SetRecentExcluded {
+                    path: parent.to_path_buf(),
+                    folder: true,
+                    excluded: !folder,
+                },
+            ));
+        }
+    }
+    rows.extend([
         row(t!("menu.copy_path"), SidebarAction::CopyPath(path.clone())),
         row(
             t!("menu.properties"),
             SidebarAction::Properties(path, false),
         ),
-    ]
+    ]);
+    rows
 }
 
 pub(in crate::workspace) struct SidebarMenu {

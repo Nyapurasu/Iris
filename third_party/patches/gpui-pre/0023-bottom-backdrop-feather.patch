@@ -1,0 +1,79 @@
+Add a bottom feather to the tinted Gaussian backdrop.
+
+diff --git a/src/window.rs b/src/window.rs
+index 440908d..1882ebb 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -5019,7 +5019,7 @@ impl Window {
+             bounds,
+             corner_radii,
+             blur_radius,
+-            Pixels::ZERO,
++            Size::default(),
+             Rgba::default(),
+             1.,
+         );
+@@ -5034,12 +5034,31 @@ impl Window {
+         tint: Rgba,
+         feather_right: Pixels,
+         opacity: f32,
++    ) {
++        self.paint_frosted_backdrop_edges(
++            bounds,
++            blur_radius,
++            tint,
++            size(feather_right, Pixels::ZERO),
++            opacity,
++        );
++    }
++
++    /// Paint a tinted Gaussian backdrop, fading the blur and tint to zero along its edges.
++    /// `feather.width` fades the right edge and `feather.height` fades the bottom edge.
++    pub fn paint_frosted_backdrop_edges(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        blur_radius: Pixels,
++        tint: Rgba,
++        feather: Size<Pixels>,
++        opacity: f32,
+     ) {
+         self.paint_backdrop(
+             bounds,
+             Corners::default(),
+             blur_radius,
+-            feather_right,
++            feather,
+             tint,
+             opacity,
+         );
+@@ -5050,7 +5069,7 @@ impl Window {
+         bounds: Bounds<Pixels>,
+         corner_radii: Corners<Pixels>,
+         blur_radius: Pixels,
+-        feather_right: Pixels,
++        feather: Size<Pixels>,
+         tint: Rgba,
+         opacity: f32,
+     ) {
+@@ -5072,7 +5091,8 @@ impl Window {
+             content_mask: self.snapped_content_mask(),
+             corner_radii: corner_radii.scale(scale_factor),
+             opacity,
+-            feather_right: feather_right.scale(scale_factor),
++            feather_right: feather.width.scale(scale_factor),
++            feather_bottom: feather.height.scale(scale_factor),
+             tint,
+         });
+     }
+diff --git a/src/scene.rs b/src/scene.rs
+index ac119bc..83c2d93 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -907,6 +907,7 @@ pub struct BackdropBlur {
+     pub corner_radii: Corners<ScaledPixels>,
+     pub opacity: f32,
+     pub feather_right: ScaledPixels,
++    pub feather_bottom: ScaledPixels,
+     pub tint: Rgba,
+ }
+ 
