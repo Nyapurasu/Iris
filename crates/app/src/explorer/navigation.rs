@@ -317,7 +317,7 @@ impl Explorer {
         match action {
             ErrorAction::Retry(path) => self.retry(path, cx),
             ErrorAction::RetryOp(op) => self.retry_op(*op, cx),
-            ErrorAction::OpenDefault(path) => self.open_file(path, cx),
+            ErrorAction::OpenDefault(path) => self.open_file_with_handlers(path, false, cx),
             ErrorAction::UnlockDrive(request) => {
                 self.error = shown;
                 self.error_action = Some(ErrorAction::UnlockDrive(request.clone()));

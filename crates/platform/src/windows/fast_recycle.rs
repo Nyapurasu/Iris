@@ -296,9 +296,9 @@ impl Drive {
             return None;
         }
         let shared = root.join("$Recycle.Bin");
-        let shared_handle = open_bin_dir(&shared)?;
+        let shared_handle = open_bin_dir(&shared, false)?;
         let bin = shared.join(sid);
-        let bin_handle = open_bin_dir(&bin)?;
+        let bin_handle = open_bin_dir(&bin, true)?;
         if !owned_by(&bin_handle, sid) || !layout_is_known(&bin) {
             return None;
         }
@@ -363,16 +363,22 @@ impl Drive {
     }
 }
 
-fn open_bin_dir(path: &Path) -> Option<fs::File> {
+fn open_bin_dir(path: &Path, read_owner: bool) -> Option<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, READ_CONTROL,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
     };
 
+    let access = if read_owner {
+        FILE_READ_ATTRIBUTES | READ_CONTROL
+    } else {
+        FILE_READ_ATTRIBUTES
+    };
+    // Other processes can continue using the directory. Omitting delete sharing pins its name.
     let file = fs::OpenOptions::new()
-        .access_mode((FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL).0)
-        .share_mode(FILE_SHARE_READ.0)
+        .access_mode(access.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
         .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
         .open(path)
         .ok()?;
@@ -1659,7 +1665,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let directory = tmp.path().join("bin");
         fs::create_dir(&directory).unwrap();
-        let handle = open_bin_dir(&directory).unwrap();
+        let handle = open_bin_dir(&directory, true).unwrap();
         assert!(owned_by(&handle, &user_sid().unwrap()));
         assert!(!owned_by(&handle, "S-1-0-0"));
         assert!(fs::rename(&directory, tmp.path().join("other")).is_err());

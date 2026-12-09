@@ -1279,6 +1279,7 @@ impl Render for RecycleBin {
         div()
             .id("recycle-bin")
             .a11y_list(|| t!("recycle.title").into_owned(), self.row_count())
+            .a11y_key("recycle-bin")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &RecycleClose, _, cx| this.close(cx)))
@@ -1404,7 +1405,14 @@ impl RecycleBin {
             return None;
         }
         Some(crate::motion::corner_card(
-            div().flex().flex_col().gap(theme::s_8()).children(toasts),
+            div()
+                .id("recycle-toasts")
+                .a11y(gpui::Role::Group, "")
+                .a11y_parent("recycle-bin")
+                .flex()
+                .flex_col()
+                .gap(theme::s_8())
+                .children(toasts),
         ))
     }
 

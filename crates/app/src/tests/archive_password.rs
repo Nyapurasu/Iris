@@ -593,12 +593,15 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
     screen::click(cx, "UTF-8");
     assert!(Screen::read(cx).find("UTF-8").is_some());
     screen::click(cx, &t!("nav.up"));
+    wait_screen(cx, "parent archive directory", |cx| {
+        file_row_visible(cx, "docs")
+    });
     assert!(!file_row_visible(cx, "readme.txt"));
-    assert!(file_row_visible(cx, "docs"));
     assert!(!sandbox.join("docs").exists());
     cx.simulate_keystrokes("alt-left");
-    cx.run_until_parked();
-    assert!(file_row_visible(cx, "readme.txt"));
+    wait_screen(cx, "previous archive directory", |cx| {
+        file_row_visible(cx, "readme.txt")
+    });
     let stroke = |cx: &mut VisualTestContext, dx: f32| {
         let row = cx.debug_bounds("archive-member-0").unwrap();
         let from = row.center() + gpui::point(gpui::px(40.), row.size.height * 4.);
@@ -609,15 +612,13 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     stroke(cx, -115.);
-    assert!(
-        file_row_visible(cx, "docs"),
-        "right-button forward follows history"
-    );
+    wait_screen(cx, "right-button forward follows history", |cx| {
+        file_row_visible(cx, "docs")
+    });
     stroke(cx, 115.);
-    assert!(
-        file_row_visible(cx, "readme.txt"),
-        "right-button back follows history"
-    );
+    wait_screen(cx, "right-button back follows history", |cx| {
+        file_row_visible(cx, "readme.txt")
+    });
     for _ in 0..4 {
         cx.simulate_keystrokes("alt-left");
         cx.run_until_parked();
@@ -632,7 +633,9 @@ fn archive_browser_navigates_members_in_folder_views(cx: &mut TestAppContext) {
     );
     assert!(file_row_visible(cx, "browse.zip"));
     cx.simulate_keystrokes("alt-right");
-    assert!(file_row_visible(cx, "docs"));
+    wait_screen(cx, "forward restores the archive directory", |cx| {
+        file_row_visible(cx, "docs")
+    });
 }
 
 #[gpui::test]
@@ -816,6 +819,11 @@ fn archive_drop_confirms_before_writing_and_targets_the_folder_row(cx: &mut Test
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(std::fs::read(&input).unwrap(), b"confirmed");
+    wait_screen(cx, "archive refreshed after the write", |cx| {
+        Screen::read(cx)
+            .with_role("Button")
+            .any(|node| node.label() == t!("op.extract") && node.json()["aria"]["disabled"] != true)
+    });
     // The archive's file drag extracts to the real directory behind the fixed left column.
     let from = cx.debug_bounds("archive-member-0").unwrap().center();
     let outer = cx.debug_bounds("parent-column").unwrap();

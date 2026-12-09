@@ -549,9 +549,9 @@ mod tests {
         let cx = open(cx, ask(&cancels, &oks, None));
         click(cx, "ask-ok");
         assert_eq!((cancels.get(), oks.get()), (0, 1));
-        // The window's corner is on the veil, outside the panel.
+        // The left edge below the window drag strip is on the veil.
         cx.simulate_click(
-            gpui::point(gpui::px(2.), gpui::px(2.)),
+            gpui::point(gpui::px(2.), gpui::px(48.)),
             gpui::Modifiers::none(),
         );
         redraw(cx);
@@ -578,7 +578,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(cancels.get(), 1);
         cx.simulate_click(
-            gpui::point(gpui::px(2.), gpui::px(2.)),
+            gpui::point(gpui::px(2.), gpui::px(48.)),
             gpui::Modifiers::none(),
         );
         assert_eq!(cancels.get(), 2);
