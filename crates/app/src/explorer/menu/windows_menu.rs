@@ -106,6 +106,14 @@ impl ContextMenu {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn more_options_command(&self, label: &str) -> Option<MenuCommand> {
+        self.shell_children()?.iter().find_map(|entry| match entry {
+            MenuEntry::Item(item) if item.label.as_ref() == label => Some(item.command),
+            _ => None,
+        })
+    }
+
     /// [`Self::shell_children`], to change.
     pub(super) fn shell_children_mut(&mut self) -> Option<&mut Vec<MenuEntry>> {
         shell_rows_mut(
@@ -450,10 +458,14 @@ impl Explorer {
                 menu.left_filling.clone_from(&filling);
                 menu.shell_session = Some(shell_menu.session);
                 menu.whole_partial = shell_menu.partial;
-                let entries: Vec<MenuEntry> = without_duplicates(shell_menu.entries, &menu.entries)
-                    .into_iter()
-                    .map(|e| MenuEntry::from_shell_in(e, &[], None))
-                    .collect();
+                let entries: Vec<MenuEntry> = without_duplicates(
+                    shell_menu.entries,
+                    &menu.entries,
+                    &SettingsStore::global(cx).read(cx).settings.menu_pinned,
+                )
+                .into_iter()
+                .map(|e| MenuEntry::from_shell_in(e, &[], None))
+                .collect();
                 if entries.is_empty() {
                     vec![placeholder(t!("menu.no_more_options"))]
                 } else if hint {
@@ -685,17 +697,12 @@ fn is_windows_new_submenu(label: &str) -> bool {
 /// Drops items from "Show more options" that Iris's menu already has (open, cut, copy, delete,
 /// New, ...), matched by standard Windows verbs like Files does, and the ones only File Explorer
 /// may run. Only the top level is filtered.
-fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<ShellMenuEntry> {
+fn without_duplicates(
+    shell: Vec<ShellMenuEntry>,
+    ours: &[MenuEntry],
+    pinned: &[String],
+) -> Vec<ShellMenuEntry> {
     use MenuCommand as C;
-    let has_new = ours.iter().any(|e| {
-        matches!(
-            e,
-            MenuEntry::Submenu {
-                key: Some("new"),
-                ..
-            }
-        )
-    });
     let verbs: Vec<&str> = ours
         .iter()
         // The icon button row holds Iris commands too.
@@ -723,6 +730,18 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
         .copied()
         .chain(EXPLORER_ONLY_VERBS.iter().copied())
         .collect();
+    let classic: Vec<String> = shell
+        .iter()
+        .filter_map(|e| match e {
+            ShellMenuEntry::Item {
+                label,
+                verb,
+                enabled: true,
+                ..
+            } if !is_class_id(verb.as_deref()) => Some(label.clone()),
+            _ => None,
+        })
+        .collect();
     let mut seen = std::collections::HashSet::new();
     let kept = shell
         .into_iter()
@@ -732,14 +751,75 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
                 label,
                 ..
             } => {
-                !verbs.iter().any(|v| v.eq_ignore_ascii_case(verb))
-                    && seen.insert((verb.to_ascii_lowercase(), label.trim().to_lowercase()))
+                let duplicate = verbs.iter().any(|v| v.eq_ignore_ascii_case(verb))
+                    || (is_class_id(Some(verb)) && classic.iter().any(|l| same_label(l, label)));
+                !duplicate && seen.insert((verb.to_ascii_lowercase(), label.trim().to_lowercase()))
             }
-            ShellMenuEntry::Submenu { label, .. } if has_new => !is_windows_new_submenu(label),
+            ShellMenuEntry::Submenu {
+                label, children, ..
+            } => {
+                !is_duplicate_submenu(label, children, ours, pinned)
+                    && !repeats_rows(label, children, &classic, pinned)
+            }
             _ => true,
         })
         .collect();
     crate::shell::tidy_separators(kept)
+}
+
+/// Whether a submenu only repeats rows that are beside it, as Bandizip adds its commands both ways
+/// (#941): then the rows are enough. Not when something in it is pinned, which is read from it.
+pub(super) fn repeats_rows(
+    label: &str,
+    children: &[ShellMenuEntry],
+    rows: &[String],
+    pinned: &[String],
+) -> bool {
+    let mut items = 0;
+    let repeated = children.iter().all(|child| match child {
+        ShellMenuEntry::Item { label, .. } => {
+            items += 1;
+            rows.iter().any(|row| same_label(row, label))
+        }
+        ShellMenuEntry::Submenu { .. } => false,
+        ShellMenuEntry::Separator => true,
+    });
+    let inside = pin_key(&[label, ""]);
+    repeated && items > 0 && !pinned.iter().any(|key| key.starts_with(inside.as_str()))
+}
+
+/// Whether `verb` is a packaged app's command (its class id, `{...}`).
+fn is_class_id(verb: Option<&str>) -> bool {
+    verb.is_some_and(|v| v.len() == 38 && v.starts_with('{') && v.ends_with('}'))
+}
+
+pub(super) fn is_duplicate_submenu(
+    label: &str,
+    children: &[ShellMenuEntry],
+    ours: &[MenuEntry],
+    pinned: &[String],
+) -> bool {
+    let is_new = is_windows_new_submenu(label) || children.iter().any(|entry| {
+        matches!(entry, ShellMenuEntry::Item { verb: Some(verb), .. } if verb.eq_ignore_ascii_case("NewFolder"))
+    });
+    if !is_new
+        || !ours.iter().any(|entry| {
+            matches!(
+                entry,
+                MenuEntry::Submenu {
+                    key: Some("new"),
+                    ..
+                }
+            )
+        })
+    {
+        return false;
+    }
+    let key = pin_key(&[label]);
+    let below = format!("{key} › ");
+    !pinned
+        .iter()
+        .any(|pin| *pin == key || pin.starts_with(&below))
 }
 
 /// The Windows menu without what is blocked for File Explorer (`Shell Extensions\Blocked`,
@@ -850,12 +930,18 @@ impl ContextMenu {
             for row in rows {
                 let there = match &row {
                     MenuEntry::Item(item) => {
-                        has_command_in(children, item) || has_command_in(&added, item)
+                        has_command_in(children, item) || has_classic_row(children, &item.label)
                     }
-                    MenuEntry::Submenu { label, .. } => children.iter().any(|c| match c {
-                        MenuEntry::Submenu { label: l, .. } => same_label(l, label),
-                        _ => false,
-                    }),
+                    MenuEntry::Submenu {
+                        label,
+                        children: inside,
+                        ..
+                    } => {
+                        children.iter().any(|c| match c {
+                            MenuEntry::Submenu { label: l, .. } => same_label(l, label),
+                            _ => false,
+                        }) || repeats_classic_rows(inside, children)
+                    }
                     MenuEntry::Actions(_) | MenuEntry::Separator => true,
                 };
                 if !(there
@@ -887,6 +973,48 @@ impl ContextMenu {
         };
         children.splice(end..end, std::iter::once(MenuEntry::Separator).chain(added));
     }
+}
+
+/// Whether `row` of the Windows menu is a classic row (not a packaged command) that can be run.
+fn is_classic(row: &MenuEntry) -> bool {
+    matches!(row, MenuEntry::Item(i) if i.enabled && !is_class_id(i.verb.as_deref()))
+}
+
+/// Whether the Windows menu's `rows` have a classic row named `label`: the same program adds its
+/// command both ways (#941).
+fn has_classic_row(rows: &[MenuEntry], label: &str) -> bool {
+    rows.iter().any(|row| match row {
+        MenuEntry::Item(i) => is_classic(row) && same_label(&i.label, label),
+        _ => false,
+    })
+}
+
+/// The labels of the classic rows among the Windows menu's `rows`, which [`repeats_rows`] looks
+/// for in a submenu filled after the menu came.
+pub(super) fn classic_labels(rows: &[MenuEntry]) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| match row {
+            MenuEntry::Item(i) if is_classic(row) => Some(i.label.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a packaged app's submenu read on its own only repeats classic rows of the Windows
+/// menu (`rows`), as [`repeats_rows`] finds in the whole menu: Bandizip's submenu, which the
+/// first menu after Iris starts reads on its own, came at the bottom beside its own rows (#941).
+/// One still to be filled, or with a submenu inside, isn't.
+fn repeats_classic_rows(submenu: &[MenuEntry], rows: &[MenuEntry]) -> bool {
+    let mut items = 0;
+    let repeated = submenu.iter().all(|child| match child {
+        MenuEntry::Item(item) => {
+            items += 1;
+            has_classic_row(rows, &item.label)
+        }
+        MenuEntry::Separator => true,
+        MenuEntry::Submenu { .. } | MenuEntry::Actions(_) => false,
+    });
+    repeated && items > 0
 }
 
 impl Explorer {
@@ -1129,7 +1257,7 @@ mod duplicate_tests {
             iris_new(),
         ];
         // The Windows app picker remains available; Iris already provides New and Terminal.
-        let kept = without_duplicates(windows_menu(), &ours);
+        let kept = without_duplicates(windows_menu(), &ours, &[]);
         assert_eq!(
             labels(&kept),
             [
@@ -1146,7 +1274,7 @@ mod duplicate_tests {
     fn rows_iris_hasnt_stay() {
         // A file's menu: no "New" of Iris's, so Windows' stays whatever it is called; Open in
         // Terminal and Open with hidden in Settings, so Windows' stay too.
-        let kept = without_duplicates(windows_menu(), &[]);
+        let kept = without_duplicates(windows_menu(), &[], &[]);
         assert_eq!(
             labels(&kept),
             [

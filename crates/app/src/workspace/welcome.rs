@@ -30,7 +30,7 @@ use super::settings_panel::{self as panel, OnPick, TileLook};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
-use crate::onboarding::{Connect, Source, Takeover};
+use crate::onboarding::{Connect, Item, Source, Takeover};
 use crate::search_formats::{self, Industry};
 use crate::settings::{
     Density, IndexScheduleMode, IndexUpdates, LauncherResults, Material, Settings, SettingsStore,
@@ -1556,7 +1556,7 @@ fn selected_industry(cx: &App) -> Industry {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "keeps the industry choices and previews in the guide card"
+    reason = "keeps the industry picker layout and navigation together"
 )]
 fn search_industry_box(window: &Window, cx: &Context<Workspace>) -> gpui::Div {
     let industry = selected_industry(cx);
@@ -2177,63 +2177,247 @@ fn source_step(window: &Window, cx: &App) -> AnyElement {
         .flex_col()
         .gap(theme::s_12())
         .child(group)
-        .children(current(cx).map(|settings| changes(picked, settings)))
+        .children(current(cx).map(|settings| preset_preview(picked, settings)))
         .into_any_element()
 }
 
-/// What the picked preset will change, before its Next applies it.
-fn changes(picked: Option<Source>, settings: &Settings) -> AnyElement {
-    let note = |text: std::borrow::Cow<'static, str>| {
-        div()
-            .text_size(theme::fs_12())
-            .text_color(theme::text_muted())
-            .child(text.into_owned())
-            .into_any_element()
-    };
-    let Some(source) = picked else {
-        return note(t!("onboarding.pick_hint"));
-    };
+/// Illustrates the current file view and the result of applying the previewed preset.
+fn preset_preview(picked: Option<Source>, settings: &Settings) -> AnyElement {
+    let source = picked.unwrap_or(Source::Explorer);
     let items = source.changes(settings);
-    if items.is_empty() {
-        return note(t!("onboarding.no_changes"));
-    }
+    let mut preview = settings.clone();
+    source.apply(&mut preview);
     div()
         .id("welcome-changes")
         .debug_selector(|| "welcome-changes".to_owned())
-        .p(theme::s_12())
         .flex()
         .flex_col()
-        .gap(theme::s_4())
-        .rounded(theme::r_8())
-        .bg(theme::card())
-        .border_1()
-        .border_color(theme::line())
+        .gap(theme::s_8())
         .text_size(theme::fs_12())
         .child(
             div()
-                .font_weight(theme::FW_STRONG)
-                .child(t!("onboarding.changes").into_owned()),
-        )
-        .children(items.into_iter().map(|item| {
-            div()
                 .flex()
                 .gap(theme::s_8())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(theme::text_muted())
-                        .child(item.name().into_owned()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(theme::scaled_px(180.))
-                        .text_right()
-                        .child(item.value().into_owned()),
-                )
-        }))
+                .child(preset_sample(
+                    "welcome-preset-before",
+                    t!("onboarding.preview_current").into_owned(),
+                    settings,
+                ))
+                .child(preset_sample(
+                    "welcome-preset-after",
+                    t!("onboarding.preview_preset", name = source.label()).into_owned(),
+                    &preview,
+                )),
+        )
+        .when(!items.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(theme::s_4())
+                    .children(items.into_iter().map(|item| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .min_w_0()
+                            .gap(theme::s_4())
+                            .px(theme::s_8())
+                            .py(theme::s_2())
+                            .rounded(theme::r_4())
+                            .bg(theme::signal_wash())
+                            .child(
+                                div()
+                                    .text_color(theme::text_muted())
+                                    .child(item.name().into_owned()),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(theme::FW_STRONG)
+                                    .child(item.value().into_owned()),
+                            )
+                    })),
+            )
+        })
+        .when(picked.is_none(), |d| {
+            d.child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(t!("onboarding.pick_hint").into_owned()),
+            )
+        })
         .into_any_element()
+}
+
+/// A short sample directory using the view, folder order and extension display of a preset.
+#[expect(
+    clippy::too_many_lines,
+    reason = "draws sample headers and rows from the same column definitions"
+)]
+fn preset_sample(id: &'static str, title: String, settings: &Settings) -> gpui::Div {
+    use crate::explorer::ViewMode;
+    use crate::settings::FolderOrder;
+
+    let layout = settings.default_view;
+    let c = colors();
+    let mut entries = [
+        (
+            Icon::Folder,
+            t!("place.documents").into_owned(),
+            "",
+            "",
+            "D",
+            t!("filter.type_folder"),
+        ),
+        (
+            Icon::FtDoc,
+            "Budget".to_owned(),
+            "txt",
+            "4 KB",
+            "A",
+            t!("filter.type_document"),
+        ),
+        (
+            Icon::FtImage,
+            "Photo".to_owned(),
+            "png",
+            "2 MB",
+            "A",
+            t!("filter.type_image"),
+        ),
+    ];
+    if settings.folders == FolderOrder::Mixed {
+        entries.swap(0, 1);
+    }
+    if settings.sort_descending {
+        let sorted = if settings.folders == FolderOrder::AlwaysFirst {
+            &mut entries[1..]
+        } else {
+            &mut entries[..]
+        };
+        sorted.reverse();
+    }
+    let details = layout == ViewMode::Details;
+    let columns = [
+        (settings.show_extension, t!("col.extension")),
+        (settings.show_attributes, t!("col.attributes")),
+        (settings.show_type, t!("col.type")),
+        (settings.show_size, t!("col.size")),
+    ];
+    let cell = |value: String| {
+        div()
+            .w(theme::scaled_px(49.))
+            .flex_none()
+            .truncate()
+            .text_size(theme::fs_11())
+            .text_color(theme::text_muted())
+            .child(value)
+    };
+    let sample = paper(c)
+        .h(theme::scaled_px(78.))
+        .overflow_hidden()
+        .when(details, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_4())
+                    .font_weight(theme::FW_STRONG)
+                    .border_b_1()
+                    .border_color(theme::line())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(t!("col.name").into_owned()),
+                    )
+                    .children(
+                        columns
+                            .iter()
+                            .filter(|(show, _)| *show)
+                            .map(|(_, label)| cell(label.to_string())),
+                    ),
+            )
+        })
+        .when(layout == ViewMode::Icons, |d| d.flex_row().items_start())
+        .children(entries.into_iter().map(
+            |(icon, mut name, extension, size, attributes, kind)| {
+                if settings.show_extensions && !extension.is_empty() {
+                    name.push('.');
+                    name.push_str(extension);
+                }
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap(theme::s_4())
+                    .when(layout == ViewMode::Icons, |d| {
+                        d.flex_col().flex_1().text_center()
+                    })
+                    .when(
+                        icon == Icon::Folder && settings.folders == FolderOrder::AlwaysFirst,
+                        |d| d.rounded(theme::r_4()).bg(theme::signal_wash()),
+                    )
+                    .child(
+                        svg()
+                            .path(icon.path())
+                            .size(if layout == ViewMode::Icons {
+                                theme::s_24()
+                            } else {
+                                theme::icon_sm()
+                            })
+                            .flex_none()
+                            .text_color(if icon == Icon::Folder {
+                                c.accent
+                            } else {
+                                c.ink
+                            }),
+                    )
+                    .child(
+                        div()
+                            .when(details, gpui::Styled::flex_1)
+                            .min_w_0()
+                            .truncate()
+                            .child(name),
+                    )
+                    .when(details, |d| {
+                        d.children(
+                            columns
+                                .iter()
+                                .zip([extension, attributes, kind.as_ref(), size])
+                                .filter(|((show, _), _)| *show)
+                                .map(|(_, value)| cell(value.to_owned())),
+                        )
+                    })
+            },
+        ));
+    option_box(
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(theme::s_4())
+            .child(div().font_weight(theme::FW_STRONG).child(title))
+            .child(
+                div()
+                    .p(theme::s_4())
+                    .rounded(theme::r_4())
+                    .bg(c.frame)
+                    .child(sample),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(theme::s_4())
+                    .text_color(theme::text_muted())
+                    .child(Item::View(layout).value().into_owned())
+                    .child(Item::Folders(settings.folders).value().into_owned()),
+            ),
+    )
+    .debug_selector(move || id.to_owned())
+    .flex_1()
+    .min_w_0()
 }
 
 fn look_step(window: &Window, cx: &App) -> AnyElement {
@@ -2863,6 +3047,10 @@ fn layout_preview(layout: TabLayout, (width, height): (f32, f32)) -> gpui::Div {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps the four preset diagrams beside one another"
+)]
 fn source_preview(source: Source, (width, height): (f32, f32)) -> gpui::Div {
     let c = colors();
     let frame = div()
@@ -2889,15 +3077,42 @@ fn source_preview(source: Source, (width, height): (f32, f32)) -> gpui::Div {
             .children((0..4).map(|row| list_row(widths, row == 1, c)))
     };
     match source {
-        // Tabs on top, the navigation pane, details.
-        Source::Explorer => frame.child(tab_strip(c)).child(
-            div()
-                .flex_1()
-                .flex()
-                .gap(px(5.))
-                .child(nav_pane(c, false))
-                .child(details(&[46., 22., 16.])),
-        ),
+        // A breadcrumb field above the places and file list.
+        Source::Explorer => frame
+            .child(tab_strip(c))
+            .child(
+                div()
+                    .h(px(11.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(4.))
+                    .rounded(px(3.))
+                    .bg(c.paper)
+                    .child(
+                        svg()
+                            .path(Icon::KfHome.path())
+                            .size(px(7.))
+                            .text_color(c.accent),
+                    )
+                    .child(bar(24., c.ink))
+                    .child(
+                        svg()
+                            .path(Icon::ChevronRight.path())
+                            .size(px(6.))
+                            .text_color(c.faint),
+                    )
+                    .child(bar(36., c.faint)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap(px(5.))
+                    .child(nav_pane(c))
+                    .child(details(&[46., 22., 16.])),
+            ),
         // Two panels, each with its tabs and columns, the function key bar below.
         Source::Commander => {
             let panel = || {
@@ -2924,14 +3139,38 @@ fn source_preview(source: Source, (width, height): (f32, f32)) -> gpui::Div {
                     ),
                 )
         }
-        // Tabs, a folder tree and details.
-        Source::Opus => frame.child(tab_strip(c)).child(
+        // Put the folder tree up front and distinguish folders from the rest of the list.
+        Source::Opus => frame.child(
             div()
                 .flex_1()
                 .flex()
                 .gap(px(5.))
-                .child(nav_pane(c, true))
-                .child(details(&[42., 20., 18.])),
+                .child(
+                    paper(c)
+                        .w(px(57.))
+                        .flex_none()
+                        .child(list_row(&[24.], false, c))
+                        .child(
+                            div()
+                                .ml(px(5.))
+                                .pl(px(3.))
+                                .border_l_1()
+                                .border_color(theme::line())
+                                .child(list_row(&[26.], true, c))
+                                .child(list_row(&[14.], false, c))
+                                .child(list_row(&[21.], false, c)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(tab_strip(c))
+                        .child(details(&[42., 20., 18.])),
+                ),
         ),
         // Window buttons, the sidebar, and icons.
         Source::Finder => {
@@ -2944,20 +3183,15 @@ fn source_preview(source: Source, (width, height): (f32, f32)) -> gpui::Div {
                         .flex_1()
                         .flex()
                         .gap(px(5.))
-                        .child(nav_pane(c, false))
+                        .child(nav_pane(c))
                         .child(icon_grid(c)),
                 )
         }
     }
 }
 
-/// The sidebar: place names, or a tree (indented).
-fn nav_pane(c: TileLook, tree: bool) -> gpui::Div {
-    let lines: &[(f32, f32)] = if tree {
-        &[(0., 24.), (4., 20.), (8., 16.), (8., 18.), (4., 20.)]
-    } else {
-        &[(0., 24.), (0., 18.), (0., 22.), (0., 16.)]
-    };
+/// A flat list of places.
+fn nav_pane(c: TileLook) -> gpui::Div {
     div()
         .w(px(32.))
         .flex_none()
@@ -2965,11 +3199,7 @@ fn nav_pane(c: TileLook, tree: bool) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(5.))
-        .children(
-            lines
-                .iter()
-                .map(|&(indent, w)| div().pl(px(indent)).child(bar(w, c.faint))),
-        )
+        .children([24., 18., 22., 16.].map(|w| bar(w, c.faint)))
 }
 
 /// Large icons: folders with a name under each, one selected.
@@ -3053,7 +3283,7 @@ fn material_preview(material: Material, (width, height): (f32, f32)) -> gpui::Di
                     a: frame_alpha,
                     ..frame
                 })
-                .child(nav_pane(c, false).w(px(28.)))
+                .child(nav_pane(c).w(px(28.)))
                 .child(
                     paper(c)
                         .child(list_row(&[40.], true, c))

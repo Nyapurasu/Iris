@@ -397,6 +397,8 @@ pub(crate) struct Previewer {
     pub(crate) look_scroll: gpui::ScrollHandle,
     pub(super) look_scrollbar: ScrollbarDrag,
     pub(super) look_hscrollbar: ScrollbarDrag,
+    /// Previous picture while Quick Look is loading the next item.
+    pub(super) leaving: Option<Preview>,
 }
 
 impl Previewer {
@@ -420,6 +422,7 @@ impl Previewer {
             look_scroll: gpui::ScrollHandle::new(),
             look_scrollbar: ScrollbarDrag::default(),
             look_hscrollbar: ScrollbarDrag::default(),
+            leaving: None,
         }
     }
 

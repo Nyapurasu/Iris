@@ -895,8 +895,81 @@ impl Written {
     }
 }
 
+/// Checks existing entries below the chosen destination without following links.
+fn clear_archive_path(dest: &Path, relative: &Path) -> bool {
+    let mut at = dest.to_path_buf();
+    for part in relative {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() || is_reparse_point(&meta) => return false,
+            Ok(_) => {}
+            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::core::PCWSTR;
+
+    let dir = iris_core::wide(dir.as_os_str());
+    let mut free = 0;
+    // SAFETY: dir is NUL-terminated and the output pointer is valid.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(dir.as_ptr()), Some(&raw mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+#[cfg(not(windows))]
+fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+type FreeSpaceProbe = fn(&Path) -> Option<u64>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FREE_SPACE: std::cell::Cell<Option<FreeSpaceProbe>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+/// Room an extraction leaves on its drive: it stops rather than fill the drive, which would leave
+/// Windows and every other program without room.
+const SPACE_RESERVE: u64 = 256 * 1024 * 1024;
+/// How often the room left is asked about while writing: each thread after this many bytes,
+/// whichever entries they went to. Asking for every one of many small files would slow them down.
+const SPACE_CHECK_EVERY: u64 = 64 * 1024 * 1024;
+
+thread_local! {
+    /// Bytes this thread wrote since it last asked about the room left.
+    static SINCE_SPACE_CHECK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the drive holding `dir` has room for `more` bytes and [`SPACE_RESERVE`] besides;
+/// `true` when that isn't known.
+fn has_room(dir: &Path, more: u64) -> bool {
+    #[cfg(test)]
+    let available = TEST_FREE_SPACE
+        .get()
+        .map_or_else(|| free_space(dir), |test| test(dir));
+    #[cfg(not(test))]
+    let available = free_space(dir);
+    available.is_none_or(|free| free >= more.saturating_add(SPACE_RESERVE))
+}
+
+/// The system's "disk full" error, in the system's words.
+fn disk_full() -> io::Error {
+    /// `ERROR_DISK_FULL` on Windows, `ENOSPC` elsewhere.
+    const DISK_FULL: i32 = if cfg!(windows) { 112 } else { 28 };
+    io::Error::from_raw_os_error(DISK_FULL)
+}
+
 /// Writes a file, skipping it if the destination exists. `expected`: the entry's size, when the
-/// archive states it reliably; fewer bytes means it broke off.
+/// archive states it reliably; fewer bytes means it broke off, more that it isn't what it says.
+/// Stops when the drive would be left without room ([`has_room`]).
 fn write_new_file(
     path: &Path,
     mut reader: impl Read,
@@ -912,6 +985,15 @@ fn write_new_file(
             path: parent.to_path_buf(),
             source,
         })?;
+        // A big entry is asked about before it starts; smaller ones as they are written.
+        if expected.is_some_and(|size| size >= SPACE_CHECK_EVERY)
+            && !has_room(parent, expected.unwrap_or(0))
+        {
+            return Err(ArchiveError::Write {
+                path: path.to_path_buf(),
+                source: disk_full(),
+            });
+        }
     }
     // create_new: atomic create-if-absent, never overwrites the user's file.
     let file = match File::options().write(true).create_new(true).open(path) {
@@ -954,6 +1036,7 @@ fn copy_entry(
     let mut out = BufWriter::new(file);
     let mut buf = vec![0u8; 256 * 1024];
     let mut written = 0u64;
+    let dir = path.parent().unwrap_or(path);
     loop {
         if cancelled(opts) {
             return Ok(Written::Cancelled);
@@ -964,6 +1047,27 @@ fn copy_entry(
         })?;
         if n == 0 {
             break;
+        }
+        if expected.is_some_and(|size| written + n as u64 > size) {
+            return Err(ArchiveError::Read {
+                path: path.to_path_buf(),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the item is bigger than the archive says",
+                ),
+            });
+        }
+        let since = SINCE_SPACE_CHECK.get() + n as u64;
+        if since >= SPACE_CHECK_EVERY {
+            SINCE_SPACE_CHECK.set(0);
+            if !has_room(dir, 0) {
+                return Err(ArchiveError::Write {
+                    path: path.to_path_buf(),
+                    source: disk_full(),
+                });
+            }
+        } else {
+            SINCE_SPACE_CHECK.set(since);
         }
         out.write_all(&buf[..n])
             .map_err(|source| ArchiveError::Write {
@@ -1129,7 +1233,7 @@ fn extract_zip_entry<R: Read + io::Seek>(
     let Some(rel) = &info.rel else {
         return Ok(ZipOutcome::Unsafe);
     };
-    if entry.is_symlink() {
+    if entry.is_symlink() || (!opts.test_only && !clear_archive_path(dest, rel)) {
         return Ok(ZipOutcome::Unsafe);
     }
     let target = dest.join(rel);
@@ -1247,7 +1351,9 @@ fn extract_tar_with_counter(
         if !matches_member(&entry.path_bytes(), opts) {
             continue;
         }
-        let Some(rel) = safe_relative_path(&entry.path_bytes(), opts.decode_legacy) else {
+        let Some(rel) = safe_relative_path(&entry.path_bytes(), opts.decode_legacy)
+            .filter(|rel| opts.test_only || clear_archive_path(dest, rel))
+        else {
             summary.skipped_unsafe += 1;
             continue;
         };

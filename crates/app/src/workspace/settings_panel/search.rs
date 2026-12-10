@@ -341,6 +341,11 @@ fn matches(rows: &[Row], query: &str, english: &dyn Fn(&str) -> Vec<String>) -> 
             out.push('\n');
             out.push_str(&en);
         }
+        if text == t!("settings.start") {
+            out.push('\n');
+            out.push_str(&t!("settings.start_words").to_lowercase());
+            out.push_str("\nstartup session");
+        }
         out
     };
     let mut seen = std::collections::HashSet::new();

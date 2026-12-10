@@ -1,0 +1,18 @@
+diff --git a/src/window.rs b/src/window.rs
+index cc7ef131f6393cd50a657f2374e78e74a5d63129..4217fc8a79be26d1d6309e3015d47842bcb42db9 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -6269,6 +6269,13 @@ impl Window {
+         self.last_input_modality = match &event {
+             PlatformInput::KeyDown(_) => InputModality::Keyboard,
+             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
++            // A drag from another program moves the pointer too, without mouse moves of this
++            // window's own: else a drop right after typing hovers nothing and lands nowhere.
++            PlatformInput::FileDrop(
++                FileDropEvent::Entered { .. }
++                | FileDropEvent::Pending { .. }
++                | FileDropEvent::Submit { .. },
++            ) => InputModality::Mouse,
+             PlatformInput::Touch(_) => InputModality::Touch,
+             _ => self.last_input_modality,
+         };

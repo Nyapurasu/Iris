@@ -459,7 +459,9 @@ pub(super) fn extract(
         if !super::matches_member(&header.name, opts) {
             continue;
         }
-        let Some(rel) = safe_relative_path(&header.name, opts.decode_legacy) else {
+        let Some(rel) = safe_relative_path(&header.name, opts.decode_legacy)
+            .filter(|rel| opts.test_only || super::clear_archive_path(dest, rel))
+        else {
             summary.skipped_unsafe += 1;
             continue;
         };

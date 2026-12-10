@@ -36,7 +36,8 @@ pub(crate) fn resolved_dark(
         _ => match mode {
             crate::settings::ThemeMode::Light => false,
             crate::settings::ThemeMode::Dark => true,
-            crate::settings::ThemeMode::System => is_dark(appearance),
+            crate::settings::ThemeMode::System => crate::platform::sys::desktop_user_light_theme()
+                .map_or_else(|| is_dark(appearance), |light| !light),
         },
     }
 }

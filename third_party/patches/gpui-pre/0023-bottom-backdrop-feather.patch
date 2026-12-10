@@ -1,10 +1,22 @@
 Add a bottom feather to the tinted Gaussian backdrop.
 
+diff --git a/src/scene.rs b/src/scene.rs
+index ac119bc63035c10c95c61d1c3e0543bbaaca13de..83c2d933826b93a62eb4dda8bf7b84ecd37c6279 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -907,6 +907,7 @@ pub struct BackdropBlur {
+     pub corner_radii: Corners<ScaledPixels>,
+     pub opacity: f32,
+     pub feather_right: ScaledPixels,
++    pub feather_bottom: ScaledPixels,
+     pub tint: Rgba,
+ }
+ 
 diff --git a/src/window.rs b/src/window.rs
-index 440908d..1882ebb 100644
+index 45d21c7e95d97c429ebc97576dfc87d77b51f0df..cc7ef131f6393cd50a657f2374e78e74a5d63129 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -5019,7 +5019,7 @@ impl Window {
+@@ -5013,7 +5013,7 @@ impl Window {
              bounds,
              corner_radii,
              blur_radius,
@@ -13,7 +25,7 @@ index 440908d..1882ebb 100644
              Rgba::default(),
              1.,
          );
-@@ -5034,12 +5034,31 @@ impl Window {
+@@ -5028,12 +5028,31 @@ impl Window {
          tint: Rgba,
          feather_right: Pixels,
          opacity: f32,
@@ -46,7 +58,7 @@ index 440908d..1882ebb 100644
              tint,
              opacity,
          );
-@@ -5050,7 +5069,7 @@ impl Window {
+@@ -5044,7 +5063,7 @@ impl Window {
          bounds: Bounds<Pixels>,
          corner_radii: Corners<Pixels>,
          blur_radius: Pixels,
@@ -55,7 +67,7 @@ index 440908d..1882ebb 100644
          tint: Rgba,
          opacity: f32,
      ) {
-@@ -5072,7 +5091,8 @@ impl Window {
+@@ -5066,7 +5085,8 @@ impl Window {
              content_mask: self.snapped_content_mask(),
              corner_radii: corner_radii.scale(scale_factor),
              opacity,
@@ -65,15 +77,3 @@ index 440908d..1882ebb 100644
              tint,
          });
      }
-diff --git a/src/scene.rs b/src/scene.rs
-index ac119bc..83c2d93 100644
---- a/src/scene.rs
-+++ b/src/scene.rs
-@@ -907,6 +907,7 @@ pub struct BackdropBlur {
-     pub corner_radii: Corners<ScaledPixels>,
-     pub opacity: f32,
-     pub feather_right: ScaledPixels,
-+    pub feather_bottom: ScaledPixels,
-     pub tint: Rgba,
- }
- 

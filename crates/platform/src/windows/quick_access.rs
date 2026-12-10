@@ -42,7 +42,7 @@ fn read_home_pins(files: bool) -> Option<Vec<PathBuf>> {
     } else {
         w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}")
     };
-    // SAFETY: the name is a NUL-terminated literal.
+    // SAFETY: COM is initialized and the name is a NUL-terminated literal.
     let home: IShellItem = unsafe { SHCreateItemFromParsingName(folder, None) }.ok()?;
     // SAFETY: as above.
     let items = unsafe { home.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }.ok()?;

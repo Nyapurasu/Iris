@@ -1,0 +1,95 @@
+Flush GPU resources after a window closes while other windows are still open.
+
+diff --git a/src/directx_devices.rs b/src/directx_devices.rs
+index a18a05e9a390161ca31df2b539e559fb06f5b515..29e107b27ef40c5e95b6539120c5c8066b38c891 100644
+--- a/src/directx_devices.rs
++++ b/src/directx_devices.rs
+@@ -114,15 +114,19 @@ impl DirectXDevices {
+     /// buffers the driver keeps to speed up later work (Microsoft asks apps to call it when they
+     /// go idle). The next frame makes those again as it needs them.
+     pub(crate) fn release_idle_memory(&self) {
+-        unsafe {
+-            self.device_context.ClearState();
+-            self.device_context.Flush();
+-        }
++        self.flush_released_resources();
+         match self.device.cast::<IDXGIDevice3>() {
+             Ok(dxgi_device) => unsafe { dxgi_device.Trim() },
+             Err(error) => log::debug!("can't trim the DirectX device: {error}"),
+         }
+     }
++
++    pub(crate) fn flush_released_resources(&self) {
++        unsafe {
++            self.device_context.ClearState();
++            self.device_context.Flush();
++        }
++    }
+ }
+ 
+ /// Arke: DirectX devices being made on a thread of their own.
+diff --git a/src/platform.rs b/src/platform.rs
+index d8789b2e019759c6f4835934bf9e8ebe5b1f2aaf..5e22c9cf1a64bb352c41db8e6b67d48d4cbb34a4 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1380,10 +1380,8 @@ impl WindowsPlatformInner {
+         }
+         match message {
+             WM_GPUI_CLOSE_ONE_WINDOW => {
+-                // Arke: with no window left, the GPU memory they used is given back shortly.
+-                if self.close_one_window(HWND(lparam.0 as _)) {
+-                    self.schedule_idle_gpu_release(handle);
+-                }
++                self.close_one_window(HWND(lparam.0 as _));
++                self.schedule_idle_gpu_release(handle);
+                 Some(0)
+             }
+             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD => self.run_foreground_task(),
+@@ -1436,8 +1434,8 @@ impl WindowsPlatformInner {
+         Some(0)
+     }
+ 
+-    /// Arke: starts (or starts over) the wait before [`Self::release_idle_gpu`], counted from the
+-    /// last window closing. Not at once: the closed window's renderer can still be on its way out
++    /// Starts the wait before [`Self::release_idle_gpu`] after a window closes.
++    /// The closed window's renderer can still be on its way out
+     /// (its `HWND` is destroyed by a task that runs after this message), and a window opened
+     /// again right away (a folder opened from the desktop just after closing Arke) reuses what is
+     /// still there.
+@@ -1470,10 +1468,11 @@ impl WindowsPlatformInner {
+             .raw_window_handles
+             .upgrade()
+             .is_some_and(|windows| windows.read().is_empty());
+-        if !no_window {
+-            return Some(0);
+-        }
+         if let Some(devices) = self.state.directx_devices.borrow().as_ref() {
++            if !no_window {
++                devices.flush_released_resources();
++                return Some(0);
++            }
+             let started = std::time::Instant::now();
+             devices.release_idle_memory();
+             log::info!(
+@@ -1484,10 +1483,10 @@ impl WindowsPlatformInner {
+         Some(0)
+     }
+ 
+-    fn close_one_window(&self, target_window: HWND) -> bool {
++    fn close_one_window(&self, target_window: HWND) {
+         let Some(all_windows) = self.raw_window_handles.upgrade() else {
+             log::error!("Failed to upgrade raw window handles");
+-            return false;
++            return;
+         };
+         let mut lock = all_windows.write();
+         let index = lock
+@@ -1495,8 +1494,6 @@ impl WindowsPlatformInner {
+             .position(|handle| handle.as_raw() == target_window)
+             .unwrap();
+         lock.remove(index);
+-
+-        lock.is_empty()
+     }
+ 
+     #[inline]

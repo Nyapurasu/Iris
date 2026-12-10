@@ -53,7 +53,8 @@ mod frame;
 mod gestures;
 pub(crate) mod groups;
 mod icons;
-pub(crate) mod layout;
+pub(crate) mod late_files;
+mod layout;
 mod localized_names;
 mod markdown_view;
 pub(crate) mod marquee;
@@ -138,6 +139,7 @@ pub(crate) use view::toasts::comparison_toast;
 pub(crate) use view::toasts::error_toast_keyed;
 #[cfg(feature = "plugins")]
 pub(crate) use view::toasts::plugin_notification_toast;
+pub(crate) use view::toasts::{Progress as NotificationProgress, extension_install_toast};
 
 use crate::bench::Bench;
 use crate::media::MediaStore;
@@ -162,6 +164,14 @@ actions!(
         ExtendPageDown,
         ExtendFirst,
         ExtendLast,
+        /// Ctrl+arrows, Ctrl+Home and Ctrl+End: move the cursor and leave the selection as it is,
+        /// to pick items that aren't next to each other with Ctrl+Space (D#1160).
+        CursorPrev,
+        CursorNext,
+        CursorLeft,
+        CursorRight,
+        CursorFirst,
+        CursorLast,
         SelectAll,
         ToggleCursor,
         Escape,
@@ -238,6 +248,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-pagedown", ExtendPageDown, list),
         KeyBinding::new("shift-home", ExtendFirst, list),
         KeyBinding::new("shift-end", ExtendLast, list),
+        // Ctrl+PageUp and Ctrl+PageDown stay the tab switch.
+        KeyBinding::new("ctrl-up", CursorPrev, list),
+        KeyBinding::new("ctrl-down", CursorNext, list),
+        KeyBinding::new("ctrl-left", CursorLeft, list),
+        KeyBinding::new("ctrl-right", CursorRight, list),
+        KeyBinding::new("ctrl-home", CursorFirst, list),
+        KeyBinding::new("ctrl-end", CursorLast, list),
         KeyBinding::new("ctrl-a", SelectAll, list),
         KeyBinding::new("ctrl-space", ToggleCursor, list),
         KeyBinding::new("escape", Escape, list),

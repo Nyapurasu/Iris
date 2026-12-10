@@ -10,8 +10,8 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::Sidebar;
 use super::sections::{section_id, section_label, section_rule};
+use super::{PlaceHighlight, Sidebar};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::drop_policy::Target as DropTarget;
@@ -37,8 +37,7 @@ pub(in crate::workspace) fn scrolling(
     scrolling_over(None, list, items, scroll, frame)
 }
 
-/// [`scrolling`], with `under` drawn before the list, under its rows (the highlight travelling
-/// to the current row, [`crate::motion::Glide::layer`]).
+/// Draws an optional highlight beneath the scrolling rows.
 fn scrolling_over(
     under: Option<AnyElement>,
     list: Stateful<Div>,
@@ -111,6 +110,43 @@ fn scroll_shadow() -> AnyElement {
 }
 
 impl Sidebar {
+    /// Home is fixed above the scrolling folder rows. They share the same selection highlight
+    /// when the tab strip is at the top.
+    pub(in crate::workspace) fn render_home_and_places(
+        &self,
+        excluded: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let include_home =
+            !self.props.vertical && !self.section_hidden_live(SidebarSection::Home, cx);
+        let destination = if include_home && self.props.home_open {
+            Some(PlaceHighlight::Home)
+        } else {
+            self.here(cx).map(PlaceHighlight::Folder)
+        };
+        self.places_glide.target_with_fade(destination.as_ref());
+
+        let scroll = self.places_scroll.clone();
+        let layer = self.places_glide.layer_with_clip(move |frame| {
+            let mut clip = scroll.bounds();
+            if include_home {
+                let bottom = clip.bottom();
+                clip.origin.y = frame.top();
+                clip.size.height = (bottom - frame.top()).max(px(0.));
+            }
+            clip
+        });
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(layer)
+            .children(self.render_home_button(cx))
+            .child(self.render_places_and_tabs(true, excluded, cx))
+    }
+
     /// The places, then the tabs with their heading (with tabs in the sidebar).
     #[expect(
         clippy::too_many_lines,
@@ -164,8 +200,6 @@ impl Sidebar {
         self.favorite_drag
             .rows
             .frame(self.favorite_drag.pin_dragging);
-        // The current folder's highlight travels to its row (or tile) when it changes (#605).
-        self.places_glide.target(current.as_ref());
         let (mut items, favorites_start, favorite_counts) =
             self.render_pins(current.as_deref(), cx);
         // The Shelf's rows, under the favorites unless they are folded (#648) or it is hidden
@@ -270,8 +304,7 @@ impl Sidebar {
                 cx,
             )
         };
-        let places_area = scrolling_over(
-            Some(self.places_glide.layer(self.places_scroll.clone())),
+        let places_area = scrolling(
             places,
             items,
             &self.places_scroll,
@@ -318,6 +351,7 @@ impl Sidebar {
             .on_action(self.on_window(Workspace::sidebar_open))
             .on_action(self.on_window(Workspace::sidebar_leave))
             .on_action(self.on_window(Workspace::sidebar_menu))
+            .on_action(self.on_window(Workspace::sidebar_rename))
             .relative()
             .children(self.pin_out_watch(cx))
             .flex()

@@ -1271,10 +1271,10 @@ fn favorite_default(names: &crate::place_names::Names, places: &[Place], path: &
 
 /// A favorite being renamed in place, and the box it is typed in.
 pub(in crate::workspace) struct FavoriteRename {
-    path: PathBuf,
+    pub(in crate::workspace) path: PathBuf,
     /// Its name without one of its own; typing it (or nothing) brings it back.
     default: String,
-    input: Entity<TextInput>,
+    pub(in crate::workspace) input: Entity<TextInput>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -1404,7 +1404,7 @@ impl Workspace {
 
     /// Starts renaming a favorite in its tile or row. The name is Iris's own and shows only for
     /// the favorite; the folder keeps its name everywhere else.
-    pub(super) fn start_favorite_rename(
+    pub(in crate::workspace) fn start_favorite_rename(
         &mut self,
         path: &Path,
         window: &mut Window,
@@ -1412,8 +1412,11 @@ impl Workspace {
     ) {
         let places = Arc::clone(&self.active_view().read(cx).places);
         let settings = &SettingsStore::global(cx).read(cx).settings;
-        // The box is drawn in the full sidebar, so it has to show.
-        if settings.sidebar_is_collapsed() && !self.sidebar.read(cx).peek.is_open() {
+        // The edit box needs either the full sidebar or the favorite's Home card.
+        if settings.sidebar_is_collapsed()
+            && !self.sidebar.read(cx).peek.is_open()
+            && !self.home_open()
+        {
             return;
         }
         let on_tiles = settings.tiles(&places).iter().any(|p| p == path);

@@ -147,17 +147,6 @@ fn common_dir(git: &Path) -> PathBuf {
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=IRIS_FFMPEG_BUNDLE");
-    println!("cargo:rustc-check-cfg=cfg(iris_ffmpeg_bundle)");
-    if let Some(bundle) = std::env::var_os("IRIS_FFMPEG_BUNDLE") {
-        let Ok(bundle) = PathBuf::from(bundle).canonicalize() else {
-            println!("cargo::error=IRIS_FFMPEG_BUNDLE must point to a readable FFmpeg archive");
-            return;
-        };
-        println!("cargo:rerun-if-changed={}", bundle.display());
-        println!("cargo:rustc-env=IRIS_FFMPEG_BUNDLE={}", bundle.display());
-        println!("cargo:rustc-cfg=iris_ffmpeg_bundle");
-    }
     // Arke uses Windows APIs throughout: say so up front instead of failing deep in the build.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         println!(

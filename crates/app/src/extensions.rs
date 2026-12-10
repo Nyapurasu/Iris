@@ -4,6 +4,7 @@
 //! and SHA-256. Publish the versioned binary before updating the manifest and signature.
 //! The existing `cargo xtask sign-file <manifest> <asset> 1 <asset>.minisig` signs the manifest.
 
+pub(crate) mod download_notice;
 mod store;
 pub(crate) mod video_tools;
 
@@ -19,7 +20,7 @@ pub(crate) use store::{Error, Release};
 use store::{Snapshot, Store};
 
 // Publish the manifest, its .minisig, and the versioned payload as assets of this release.
-const ASSETS: &str = "https://github.com/Nyapurasu/Iris/releases/download/iris-archive-tools-1.4.1";
+const ASSETS: &str = "https://github.com/Nyapurasu/Iris/releases/download/iris-archive-tools-1.4.2";
 const ARCH: &str = std::env::consts::ARCH;
 const MANIFEST_FORMAT: &str = "1";
 const MAX_MANIFEST: usize = 8192;
@@ -149,9 +150,23 @@ pub(crate) fn start(component: Component, action: Action, cx: &mut App) {
     state.busy = Some(action.clone());
     state.error = None;
     set(component, state.clone(), cx);
+    let install = matches!(action, Action::InstallLatest | Action::Install(_))
+        .then(|| download_notice::begin(component.id(), component.title(), cx));
     let (tx, rx) = flume::bounded(1);
     crate::platform::spawn_thread("iris-component", move || {
-        if let Err(error) = run(component, action, &mut state) {
+        let latest = matches!(action, Action::InstallLatest);
+        let result = run(component, action, &mut state, install.as_ref());
+        if let Some(install) = install {
+            install.finish(
+                result.is_ok()
+                    && (!latest
+                        || state
+                            .available
+                            .as_ref()
+                            .is_some_and(|release| release.compatible(component))),
+            );
+        }
+        if let Err(error) = result {
             state.error = Some(Arc::new(error));
         }
         state.busy = None;
@@ -172,7 +187,12 @@ pub(crate) fn start(component: Component, action: Action, cx: &mut App) {
     .detach();
 }
 
-fn run(component: Component, action: Action, status: &mut Status) -> Result<(), Error> {
+fn run(
+    component: Component,
+    action: Action,
+    status: &mut Status,
+    install: Option<&download_notice::Install>,
+) -> Result<(), Error> {
     let store = Store::local(component)?;
     let changed = matches!(
         action,
@@ -190,12 +210,12 @@ fn run(component: Component, action: Action, status: &mut Status) -> Result<(), 
                         .as_ref()
                         .filter(|r| r.compatible(component))
                 {
-                    install_release(component, &store, release)?;
+                    install_release(component, &store, release, install)?;
                 }
                 Ok(())
             })
         }
-        Action::Install(release) => install_release(component, &store, &release),
+        Action::Install(release) => install_release(component, &store, &release, install),
         Action::Remove => remove_archive(&store, false).map(|path| status.recovered = path),
     };
     if changed && result.is_ok() && component == Component::ArchiveTools {
@@ -267,15 +287,26 @@ fn install_release(
     component: Component,
     store: &Store<'_>,
     release: &Release,
+    install: Option<&download_notice::Install>,
 ) -> Result<(), Error> {
     let url = format!("{ASSETS}/{}", release.asset(component));
     store.install(release, |file, size| {
+        let mut progress = install.map(|install| install.download(size));
         crate::platform::http::get_resumed_via(
             &url,
             file,
-            &mut |done, total| done <= size && total.is_none_or(|total| total <= size),
+            &mut |done, total| {
+                if let Some(report) = &mut progress {
+                    report(done);
+                }
+                done <= size && total.is_none_or(|total| total <= size)
+            },
             None,
-        )
+        )?;
+        if let Some(install) = install {
+            install.installing();
+        }
+        Ok(())
     })
 }
 

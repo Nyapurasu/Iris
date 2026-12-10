@@ -484,6 +484,12 @@ pub(crate) fn apply(settings: &Settings, cx: &mut App) {
     }
 }
 
+/// Formats a sample of a file-list timestamp using the PC's regional settings.
+pub(crate) fn date_example(format: DateTimeFormat, time: std::time::SystemTime) -> String {
+    use crate::shell::Shell as _;
+    crate::platform::SystemShell.format_time_with(time, format)
+}
+
 /// Normalized path -> Iris-only custom favorite folder color (`0xRRGGBB`).
 static FAVORITE_COLORS: std::sync::LazyLock<
     parking_lot::RwLock<std::collections::HashMap<String, u32>>,

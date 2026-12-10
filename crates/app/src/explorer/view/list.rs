@@ -829,7 +829,7 @@ impl Explorer {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "keeps tile layout and its handlers together"
+        reason = "draws the visible icon rows and their loading states"
     )]
     pub(in crate::explorer) fn render_tile_rows(
         &mut self,
@@ -950,7 +950,7 @@ impl Explorer {
                     .collect();
                 div()
                     .flex()
-                    .px(theme::s_8())
+                    .pl(self.measured.grid_left)
                     .children(tiles)
                     .into_any_element()
             })
@@ -966,7 +966,9 @@ impl Explorer {
             - scrollbar_gutter()
             - layout::list_gutter();
         let tile = self.tile();
-        self.measured.grid_cols = ((avail / tile.w).floor() as usize).max(1);
+        let cols = ((avail / tile.w).floor() as usize).max(1);
+        self.measured.grid_cols = cols;
+        self.measured.grid_left = ((avail - tile.w * cols as f32) / 2.).max(px(0.)) + theme::s_8();
         if let Some(anchor) = self.icons.zoom_anchor.take() {
             self.icons.recenter = false;
             self.scroll_to_index(anchor, gpui::ScrollStrategy::Nearest);
@@ -979,12 +981,7 @@ impl Explorer {
         // explorer/groups.rs.
         let (count, item_h) = self.grid_groups().map_or_else(
             || (len.div_ceil(self.measured.grid_cols), tile.h),
-            |g| {
-                (
-                    g.slots.len(),
-                    tile.h / super::super::groups::TILE_SLOTS as f32,
-                )
-            },
+            |g| (g.slots.len(), super::super::groups::slot_height(tile.h)),
         );
         let list = uniform_list(
             "grid",
@@ -1712,6 +1709,12 @@ impl Explorer {
             .on_action(cx.listener(Self::extend_page_down))
             .on_action(cx.listener(Self::extend_first))
             .on_action(cx.listener(Self::extend_last))
+            .on_action(cx.listener(Self::cursor_prev))
+            .on_action(cx.listener(Self::cursor_next))
+            .on_action(cx.listener(Self::cursor_left))
+            .on_action(cx.listener(Self::cursor_right))
+            .on_action(cx.listener(Self::cursor_first))
+            .on_action(cx.listener(Self::cursor_last))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::toggle_cursor))
             .on_action(cx.listener(Self::escape))

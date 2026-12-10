@@ -34,6 +34,7 @@ pub fn perform_undoable(
     owner: Option<WindowRef>,
     silent: bool,
 ) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
+    let _watches = iris_core::watches::hold(op.leaving());
     let (result, undo) = perform_recorded(op, owner, silent, None, None, false);
     (result, undo.recorded())
 }
@@ -54,6 +55,7 @@ pub fn perform_tracked(
     if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
         return perform_settled(&SettledOp::unchecked(op.clone()), owner, progress);
     }
+    let _watches = iris_core::watches::hold(op.leaving());
     // Permanent deletes are done by Iris (no Windows error UI, links removed without touching
     // their targets; see windows/purge.rs). Nothing to undo.
     if let FileOp::Delete {
@@ -76,7 +78,7 @@ pub fn perform_tracked(
         } => {
             use fast_recycle::Outcome;
             let mut left = Vec::new();
-            let mut batch = fast_recycle::enabled().then(fast_recycle::Batch::default);
+            let mut batch = fast_recycle::Batch::tracked(progress);
             let mut limits = fast_recycle::Limits::default();
             let mut cancelled = false;
             for path in paths {
@@ -101,6 +103,12 @@ pub fn perform_tracked(
                     Some(Outcome::Engine { measured }) => measured,
                     None => false,
                 };
+                // Cancelled while the fast path waited for the bin to be counted (#1163): this
+                // item stays where it is too.
+                if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
                 if !measured && limits.exceeds_bin(path) {
                     too_big.push(path.clone());
                 } else {
@@ -414,6 +422,7 @@ fn move_tracked(
     owner: Option<WindowRef>,
     progress: &std::sync::Arc<crate::types::OpProgress>,
 ) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
+    let _watches = hold_watches(op);
     let mut fast = Vec::new();
     let mut left: Vec<Placed> = Vec::new();
     // The items going under their own names, by the folder they go into, in order.
@@ -458,8 +467,18 @@ fn move_tracked(
     (result, with_fast(undo, fast))
 }
 
-/// Removes each of `folders` (deepest first) that a move left empty. One that still holds
-/// anything (an item skipped or refused) stays as it is: only an empty folder can be removed.
+/// Closes Iris's own folder watches inside what a settled operation takes away until the guard
+/// drops: its items, and the folders a merging move empties and removes. A directory handle open
+/// anywhere inside a folder, even one that shares delete, makes Windows refuse to move, rename or
+/// delete the folder ("in use", #1131). See `iris_core::watches`.
+fn hold_watches(op: &SettledOp) -> iris_core::watches::Hold<'static> {
+    let emptied = op.emptied.iter().map(PathBuf::as_path);
+    iris_core::watches::hold(op.op.leaving().into_iter().chain(emptied))
+}
+
+/// Removes each of `folders` (deepest first) that a move left empty, and tells the shell which
+/// went. One that still holds anything (an item skipped or refused) stays as it is: only an empty
+/// folder can be removed.
 fn remove_emptied(folders: &[PathBuf]) {
     for folder in folders {
         if let Err(error) = std::fs::remove_dir(iris_core::path::verbatim(folder)) {
@@ -519,6 +538,7 @@ pub fn perform_elevated(
     owner: Option<WindowRef>,
     progress: &Arc<crate::types::OpProgress>,
 ) -> Result<OpOutcome, PlatformError> {
+    let _watches = hold_watches(op);
     let mut too_big = Vec::new();
     let kept;
     let op = match &op.op {

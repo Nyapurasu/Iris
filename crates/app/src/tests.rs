@@ -464,6 +464,12 @@ pub(crate) struct FakeShell {
     native_properties: Mutex<Vec<Vec<PathBuf>>>,
     /// Drives holding a blank disc.
     blank_discs: Mutex<Vec<PathBuf>>,
+    /// Drives that can be ejected (USB sticks); ejecting one fails as a drive in use does.
+    ejectable: Mutex<Vec<PathBuf>>,
+    /// Drives Iris asked to eject itself, in order.
+    ejects: Mutex<Vec<PathBuf>>,
+    /// Drives handed to Windows' own eject (`eject_with_windows`), in order.
+    windows_ejects: Mutex<Vec<PathBuf>>,
     /// Drives handed to File Explorer (`hand_drive_to_explorer`).
     pub(crate) handed_drives: Mutex<Vec<PathBuf>>,
     /// Operations run as administrator ("Continue as administrator", #586).
@@ -1493,6 +1499,23 @@ impl Shell for FakeShell {
         self.blank_discs.lock().iter().any(|d| d == root)
     }
 
+    fn is_ejectable(&self, root: &Path) -> bool {
+        self.ejectable.lock().iter().any(|d| d == root)
+    }
+
+    fn eject_drive(&self, root: &Path) -> Result<(), ShellError> {
+        self.ejects.lock().push(root.to_path_buf());
+        Err(crate::shell::EjectError::BusyBy {
+            name: "Notepad".into(),
+        }
+        .into())
+    }
+
+    fn eject_with_windows(&self, root: &Path) -> Result<(), ShellError> {
+        self.windows_ejects.lock().push(root.to_path_buf());
+        Ok(())
+    }
+
     fn disc_media(&self, root: &Path) -> crate::shell::DiscMedia {
         assert!(!iris_core::fs::is_ui_thread());
         if self.blank_discs.lock().iter().any(|d| d == root) {
@@ -1764,13 +1787,13 @@ impl Shell for FakeShell {
     fn set_file_favorite(&self, path: &Path, favorite: bool) -> Result<(), ShellError> {
         assert!(!iris_core::fs::is_ui_thread());
         {
-            let mut guard = self.file_favorites.lock();
-            let files = guard.as_mut().ok_or(ShellError::Unsupported)?;
+            let mut favorites = self.file_favorites.lock();
+            let files = favorites.as_mut().ok_or(ShellError::Unsupported)?;
             files.retain(|file| !iris_core::path::same(file, path));
             if favorite {
                 files.insert(0, path.to_path_buf());
             }
-            drop(guard);
+            drop(favorites);
         }
         self.file_favorite_writes
             .lock()

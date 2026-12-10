@@ -254,9 +254,15 @@ fn each_preset_applies_exactly_its_settings_on_next(cx: &mut TestAppContext) {
         let before = chosen(cx);
         click(cx, tile);
         assert_eq!(chosen(cx), before, "{source:?}: nothing until Next");
+        let current = cx
+            .debug_bounds("welcome-preset-before")
+            .expect("current view");
+        let preview = cx
+            .debug_bounds("welcome-preset-after")
+            .expect("preset preview");
         assert!(
-            source.changes(&before).is_empty() || cx.debug_bounds("welcome-changes").is_some(),
-            "{source:?}: what it changes is listed"
+            preview.left() >= current.right(),
+            "{source:?}: preview beside current view"
         );
         click(cx, "welcome-next");
         assert_eq!(step(cx), Some(WINDOWS));
@@ -272,6 +278,10 @@ fn no_program_picked_changes_nothing(cx: &mut TestAppContext) {
     let (_ws, cx) = start(cx);
     first_run(cx);
     advance_to(cx, MIGRATION);
+    assert!(
+        cx.debug_bounds("welcome-preset-after").is_some(),
+        "Explorer preview on entry"
+    );
     let before = chosen(cx);
     click(cx, "welcome-next");
     assert_eq!(step(cx), Some(WINDOWS));

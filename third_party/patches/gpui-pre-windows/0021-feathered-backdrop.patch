@@ -1,7 +1,7 @@
 Fade the tint and blur together along the hover sidebar edge.
 
 diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
-index 4bff9f6..b67ba22 100644
+index 4bff9f65ede9c069ef494f13c9f97da46ff36c4e..b67ba22d1693ae9457597138c09d346d5a302269 100644
 --- a/src/directx_renderer.rs
 +++ b/src/directx_renderer.rs
 @@ -1238,7 +1238,9 @@ impl DirectXRenderer {
@@ -26,7 +26,7 @@ index 4bff9f6..b67ba22 100644
  
  impl BlurTexture {
 diff --git a/src/shaders.hlsl b/src/shaders.hlsl
-index b59b1e3..738da0d 100644
+index b59b1e38bcd5e4d910094318c1dd98472512a58b..738da0db7d895e95f8b9b2c0e7f18c71d12eb123 100644
 --- a/src/shaders.hlsl
 +++ b/src/shaders.hlsl
 @@ -1387,6 +1387,8 @@ cbuffer BlurParams: register(b2) {

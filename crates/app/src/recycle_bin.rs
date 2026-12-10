@@ -200,7 +200,7 @@ struct FailureKeys {
     take: bool,
 }
 
-type PendingSort = (Vec<Arc<Vec<RecycledItem>>>, gpui::Task<()>);
+type RecycleChunks = Vec<Arc<Vec<RecycledItem>>>;
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -212,7 +212,7 @@ pub(crate) struct RecycleBin {
     owner: Option<WindowRef>,
     items: Arc<Vec<RecycledItem>>,
     shown_bytes: u64,
-    pending_sort: Option<PendingSort>,
+    pending_sort: Option<(RecycleChunks, gpui::Task<()>)>,
     /// A listing has finished (don't say "empty" before that)
     loaded: bool,
     /// `items` is a whole listing, not the first part of one still coming in or cut short.
@@ -620,7 +620,7 @@ impl RecycleBin {
         }
         let sort = self.sort;
         let count: usize = chunks.iter().map(|chunk| chunk.len()).sum();
-        let order = move |mut chunks: Vec<Arc<Vec<RecycledItem>>>| {
+        let order = move |mut chunks: RecycleChunks| {
             let mut items = if chunks.len() == 1
                 && let Some(chunk) = chunks.pop()
             {
@@ -1279,7 +1279,6 @@ impl Render for RecycleBin {
         div()
             .id("recycle-bin")
             .a11y_list(|| t!("recycle.title").into_owned(), self.row_count())
-            .a11y_key("recycle-bin")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &RecycleClose, _, cx| this.close(cx)))
@@ -1404,16 +1403,26 @@ impl RecycleBin {
         if toasts.is_empty() {
             return None;
         }
-        Some(crate::motion::corner_card(
+        // Keep the alerts and their buttons within the page's accessibility tree.
+        Some(
             div()
-                .id("recycle-toasts")
-                .a11y(gpui::Role::Group, "")
-                .a11y_parent("recycle-bin")
+                .absolute()
+                .bottom(theme::h_ctl() + theme::s_16())
+                .left(theme::s_16())
+                .right(theme::s_16())
                 .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .children(toasts),
-        ))
+                .justify_end()
+                .child(
+                    div()
+                        .w(theme::scaled_px(360.))
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_8())
+                        .children(toasts),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Command bar: status on the left, actions on the right.

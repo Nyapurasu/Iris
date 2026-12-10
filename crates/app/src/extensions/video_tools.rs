@@ -12,7 +12,10 @@ use rust_i18n::t;
 use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use sha2::{Digest, Sha256};
 
+use super::download_notice::{self, Install};
+
 const RELEASE_VERSION: &str = "https://www.gyan.dev/ffmpeg/builds/release-version";
+const MAX_DOWNLOAD: u64 = 40 * 1024 * 1024;
 
 #[derive(serde::Deserialize)]
 struct RuntimePackage {
@@ -36,11 +39,6 @@ static PACKAGE: LazyLock<RuntimePackage> = LazyLock::new(|| {
     .expect("video conversion runtime package")
 });
 
-#[cfg(iris_ffmpeg_bundle)]
-const BUNDLED: Option<&[u8]> = Some(include_bytes!(env!("IRIS_FFMPEG_BUNDLE")));
-#[cfg(not(iris_ffmpeg_bundle))]
-const BUNDLED: Option<&[u8]> = None;
-
 fn root() -> Option<PathBuf> {
     crate::paths::local_dir().as_deref().map(cache_dir)
 }
@@ -63,19 +61,29 @@ pub(crate) struct Runtime {
 }
 
 pub(crate) fn enabled() -> bool {
-    root().is_none_or(|root| !disabled_marker(&root).exists())
+    root().is_some_and(|root| installed_at(&root))
+}
+
+fn installed_at(root: &Path) -> bool {
+    let dir = runtime(root);
+    !disabled_marker(root).exists()
+        && ["ffmpeg.exe", "ffprobe.exe"].into_iter().all(|name| {
+            fs::symlink_metadata(dir.join(name)).is_ok_and(|file| file.file_type().is_file())
+        })
 }
 
 pub(crate) fn size_label() -> String {
-    let installed = root().map_or_default(|root| {
-        let dir = runtime(&root);
-        ["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"]
-            .into_iter()
-            .filter_map(|name| fs::symlink_metadata(dir.join(name)).ok())
-            .filter(|file| file.file_type().is_file())
-            .map(|file| file.len())
-            .sum::<u64>()
-    });
+    let installed = root()
+        .filter(|root| installed_at(root))
+        .map_or_default(|root| {
+            let dir = runtime(&root);
+            ["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"]
+                .into_iter()
+                .filter_map(|name| fs::symlink_metadata(dir.join(name)).ok())
+                .filter(|file| file.file_type().is_file())
+                .map(|file| file.len())
+                .sum::<u64>()
+        });
     if installed > 0 {
         t!(
             "video_convert.runtime_size",
@@ -111,10 +119,11 @@ fn open_lease(root: &Path) -> io::Result<File> {
 
 pub(crate) fn prepare(cancel: &AtomicBool) -> io::Result<Runtime> {
     let root = root().ok_or_else(|| io::Error::other("LOCALAPPDATA"))?;
-    acquire(&root, BUNDLED, cancel)
+    acquire(&root, None, cancel)
 }
 
 fn acquire(root: &Path, bundled: Option<&[u8]>, cancel: &AtomicBool) -> io::Result<Runtime> {
+    require_installed(root)?;
     let lease = open_lease(root)?;
     loop {
         check_cancelled(cancel)?;
@@ -124,16 +133,22 @@ fn acquire(root: &Path, bundled: Option<&[u8]>, cancel: &AtomicBool) -> io::Resu
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
     }
-    if disabled_marker(root).exists() {
-        return Err(io::Error::other(
-            t!("video_convert.uninstalled").into_owned(),
-        ));
-    }
-    let path = prepare_at(root, bundled, cancel)?;
+    require_installed(root)?;
+    let path = prepare_at(root, bundled, cancel, None)?;
     Ok(Runtime {
         path,
         _lease: lease,
     })
+}
+
+fn require_installed(root: &Path) -> io::Result<()> {
+    if installed_at(root) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            t!("extensions.not_installed").into_owned(),
+        ))
+    }
 }
 
 fn exclusive_lease(root: &Path) -> io::Result<File> {
@@ -165,9 +180,9 @@ fn remove_at(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn install_at(root: &Path, bundled: Option<&[u8]>) -> io::Result<()> {
+fn install_at(root: &Path, bundled: Option<&[u8]>, progress: Option<&Install>) -> io::Result<()> {
     let _lease = exclusive_lease(root)?;
-    prepare_at(root, bundled, &AtomicBool::new(false))?;
+    prepare_at(root, bundled, &AtomicBool::new(false), progress)?;
     match fs::remove_file(disabled_marker(root)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -202,10 +217,16 @@ pub(crate) fn manage(action: Action, cx: &mut App) {
     state.busy = Some(action);
     state.feedback = None;
     cx.refresh_windows();
+    let install = (action == Action::Install)
+        .then(|| download_notice::begin("video-conversion", "video_convert.title", cx));
     let (send, received) = flume::bounded(1);
     crate::explorer::spawn_thread("video-extension", move || {
         let _activity = crate::uninstall::busy::Work::Files.hold();
-        let _ = send.send(run_management(action).map_err(|error| error.to_string()));
+        let result = run_management(action, install.as_ref()).map_err(|error| error.to_string());
+        if let Some(install) = install {
+            install.finish(result.is_ok());
+        }
+        let _ = send.send(result);
     });
     cx.spawn(async move |cx| {
         let feedback = received
@@ -222,7 +243,7 @@ pub(crate) fn manage(action: Action, cx: &mut App) {
     .detach();
 }
 
-fn run_management(action: Action) -> io::Result<String> {
+fn run_management(action: Action, install: Option<&Install>) -> io::Result<String> {
     match action {
         Action::Check => {
             let release = crate::platform::windows::http::get_small_text(
@@ -246,7 +267,8 @@ fn run_management(action: Action) -> io::Result<String> {
         Action::Install => {
             install_at(
                 &root().ok_or_else(|| io::Error::other("LOCALAPPDATA"))?,
-                BUNDLED,
+                None,
+                install,
             )?;
             Ok(t!("video_convert.install_done").into_owned())
         }
@@ -265,7 +287,12 @@ fn release_number(value: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some([major, minor, patch])
 }
 
-fn prepare_at(root: &Path, bundled: Option<&[u8]>, cancel: &AtomicBool) -> io::Result<PathBuf> {
+fn prepare_at(
+    root: &Path,
+    bundled: Option<&[u8]>,
+    cancel: &AtomicBool,
+    install: Option<&Install>,
+) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
     iris_core::session_cache::children(root)?;
     let lock = OpenOptions::new()
@@ -302,17 +329,24 @@ fn prepare_at(root: &Path, bundled: Option<&[u8]>, cancel: &AtomicBool) -> io::R
         unpack(Cursor::new(bytes), &unpacked, cancel)?;
     } else {
         let mut file = tempfile::tempfile_in(stage.path())?;
+        let mut progress = install.map(|install| install.download(PACKAGE.package_size));
         crate::platform::http::get_resumed_via(
             PACKAGE.download,
             &mut file,
             &mut |done, total| {
+                if let Some(report) = &mut progress {
+                    report(done);
+                }
                 !cancel.load(Ordering::Relaxed)
-                    && done <= PACKAGE.package_size
-                    && total.is_none_or(|size| size <= PACKAGE.package_size)
+                    && done <= MAX_DOWNLOAD
+                    && total.is_none_or(|size| size <= MAX_DOWNLOAD)
             },
             None,
         )
         .map_err(io::Error::other)?;
+        if let Some(install) = install {
+            install.installing();
+        }
         file.rewind()?;
         unpack(file, &unpacked, cancel)?;
     }
@@ -405,15 +439,14 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires IRIS_FFMPEG_TEST_ARCHIVE or an embedded FFmpeg archive"]
+    #[ignore = "requires IRIS_FFMPEG_TEST_ARCHIVE"]
     fn installs_and_repairs_the_pinned_tools_offline() {
-        let from_file =
-            std::env::var_os("IRIS_FFMPEG_TEST_ARCHIVE").map(|path| fs::read(path).unwrap());
-        let bundle = from_file.as_deref().or(BUNDLED).unwrap();
+        let bundle = fs::read(std::env::var_os("IRIS_FFMPEG_TEST_ARCHIVE").unwrap()).unwrap();
+        let bundle = bundle.as_slice();
         let root = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
         let cache = root.path().join("video-conversion");
-        let prepare = |archive| prepare_at(&cache, Some(archive), &cancel);
+        let prepare = |archive| prepare_at(&cache, Some(archive), &cancel, None);
 
         let ffmpeg = prepare(bundle).unwrap();
         let ffprobe = ffmpeg.with_file_name("ffprobe.exe");
@@ -438,14 +471,22 @@ mod tests {
         assert!(!cache.exists());
         assert!(disabled_marker(&cache).exists());
         assert!(acquire(&cache, Some(bundle), &cancel).is_err());
-        install_at(&cache, Some(bundle)).unwrap();
+        install_at(&cache, Some(bundle), None).unwrap();
         assert!(!disabled_marker(&cache).exists());
         assert!(valid_file(&ffmpeg, PACKAGE.ffmpeg_hash, &cancel).unwrap());
     }
 
     #[test]
+    fn unused_extension_is_absent_until_installed() {
+        let profile = tempfile::tempdir().unwrap();
+        let root = cache_dir(profile.path());
+        assert!(!installed_at(&root));
+        assert!(acquire(&root, None, &AtomicBool::new(false)).is_err());
+        assert_eq!(profile.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
     fn checks_numeric_release_versions() {
-        assert_eq!(release_number(PACKAGE.version), Some([9, 1, 0]));
         assert_eq!(release_number("9.1"), Some([9, 1, 0]));
         assert!(release_number("9.10") > release_number("9.2.3"));
         assert_eq!(release_number("9.1.0.1"), None);

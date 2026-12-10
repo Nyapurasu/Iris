@@ -804,6 +804,20 @@ impl PreviewPane {
     /// browsing images.
     pub(super) fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
         let changed = self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path);
+        let loading = preview
+            .as_ref()
+            .is_some_and(|p| matches!(p.body, PreviewBody::Loading(_)));
+        let keep_picture = self.props.look_open && loading;
+        let showing_picture = self
+            .preview
+            .as_ref()
+            .is_some_and(|p| matches!(p.body, PreviewBody::Image { .. }));
+        if !keep_picture || showing_picture {
+            release_preview(self.previewer.leaving.take(), cx);
+        }
+        if keep_picture && showing_picture {
+            self.previewer.leaving = self.preview.take();
+        }
         release_preview(self.preview.take(), cx);
         self.text_selection.reset();
         self.text_copy = None;
@@ -837,6 +851,7 @@ impl PreviewPane {
         let Some(data) = self.handle_sheet(data, cx) else {
             return;
         };
+        release_preview(self.previewer.leaving.take(), cx);
         if let Some(preview) = self.preview.as_mut() {
             preview.apply_data(
                 generation,

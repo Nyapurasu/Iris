@@ -55,7 +55,7 @@ fn video_actions(cx: &App) -> AnyElement {
             .map(|result| match result {
                 Ok(message) | Err(message) => message.clone(),
             })
-            .or_else(|| (!enabled).then(|| t!("video_convert.uninstalled").into_owned())),
+            .or_else(|| (!enabled).then(|| t!("extensions.not_installed").into_owned())),
     };
     let button = |id, label, action| {
         crate::components::Button::new(id, label)
@@ -122,7 +122,7 @@ fn video_actions(cx: &App) -> AnyElement {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "keeps extension state and its available actions together"
+    reason = "keeps extension actions and their status together"
 )]
 fn actions(component: Component, state: &Status) -> AnyElement {
     let local = &state.local;

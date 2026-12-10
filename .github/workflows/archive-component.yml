@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  COMPONENT_RELEASE: iris-archive-tools-1.4.1
+  COMPONENT_RELEASE: iris-archive-tools-1.4.2
 
 concurrency:
   group: iris-archive-tools
@@ -76,7 +76,7 @@ jobs:
           $tag = $env:COMPONENT_RELEASE
           $assets = @(Get-ChildItem components -File | Select-Object -ExpandProperty FullName)
           if ($assets.Count -ne 6) { throw 'Expected three Archive Tools assets per architecture' }
-          gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Iris Archive Tools 1.4.1' --notes 'Archive Tools for Iris 0.1.4 on Windows x64 and ARM64, with split ZIP and 7z support.' --draft --prerelease --latest=false
+          gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Iris Archive Tools 1.4.2' --notes 'Archive Tools for Iris 0.1.5 on Windows x64 and ARM64. Extracts complete RAR streams with nonfatal Windows tar warnings, checks free space and entry sizes, and skips destination paths that traverse symbolic links or junctions.' --draft --prerelease --latest=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -121,7 +121,9 @@ pub(super) fn extract(
             return Ok(EntryDecision::Continue);
         }
         let rel = safe_relative_path(entry.name.as_bytes(), opts.decode_legacy);
-        let Some(rel) = rel.filter(|_| !is_link(entry)) else {
+        let Some(rel) = rel.filter(|rel| {
+            !is_link(entry) && (opts.test_only || super::clear_archive_path(dest, rel))
+        }) else {
             summary.skipped_unsafe += 1;
             // Skipped data is still decoded (and the bar must reach the end).
             progress.done = progress.done.saturating_add(entry.size);
@@ -144,7 +146,7 @@ pub(super) fn extract(
             progress.done = progress.done.saturating_add(n);
             (opts.progress)(progress);
         };
-        match write_new_file(&target, data, None, &mut on_bytes, opts) {
+        match write_new_file(&target, data, Some(entry.size), &mut on_bytes, opts) {
             Ok(done @ Written::Done(_)) => {
                 done.count(&mut summary);
                 progress.files = summary.files;

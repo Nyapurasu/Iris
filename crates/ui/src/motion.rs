@@ -217,6 +217,11 @@ pub fn fade_in<E: Styled>(el: E, t: f32) -> E {
 /// A card in the window's bottom right corner (the first-run card, the update notice), 360 px wide.
 /// The box is placed here; the card inside it may slide in, since its offsets move it within the box.
 pub fn corner_card(card: impl IntoElement) -> AnyElement {
+    corner_card_at_priority(card, 2)
+}
+
+/// The shared corner card drawn at a priority that also reaches above modal panels.
+pub fn corner_card_at_priority(card: impl IntoElement, priority: usize) -> AnyElement {
     let corner = gpui::div()
         .absolute()
         .bottom(notification_inset())
@@ -230,7 +235,9 @@ pub fn corner_card(card: impl IntoElement) -> AnyElement {
                 .max_w_full()
                 .child(card),
         );
-    gpui::deferred(corner).with_priority(2).into_any_element()
+    gpui::deferred(corner)
+        .with_priority(priority)
+        .into_any_element()
 }
 
 /// Leaves room for the footer's controls and for the card to rise into place.
@@ -1106,15 +1113,17 @@ pub struct Glide<K> {
     state: std::rc::Rc<std::cell::RefCell<GlideState<K>>>,
 }
 
+type PositionedHighlight = (Bounds<Pixels>, Look);
+
 struct GlideState<K> {
     /// The current item, as of the last [`Glide::target`].
     key: Option<K>,
     /// Where the current item's highlight is this frame, as its mark notes while it is drawn.
-    to: Option<(Bounds<Pixels>, Look)>,
+    to: Option<PositionedHighlight>,
     /// Where it was drawn last frame (`to`, moved on by the layer once painted).
-    drawn: Option<(Bounds<Pixels>, Look)>,
+    drawn: Option<PositionedHighlight>,
     /// A move under way: where it started from and when.
-    from: Option<(Bounds<Pixels>, Look, Instant)>,
+    from: Option<(Option<PositionedHighlight>, Instant)>,
 }
 
 impl<K> Default for Glide<K> {
@@ -1134,15 +1143,22 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
     /// Once a frame, before the items are built: `key` is the current item. When it changed and
     /// the last one's highlight was drawn, the highlight moves from there.
     pub fn target(&self, key: Option<&K>) {
+        self.set_target(key, false);
+    }
+
+    /// Move from the old highlight, or fade in if the previous page had no current item.
+    pub fn target_with_fade(&self, key: Option<&K>) {
+        self.set_target(key, true);
+    }
+
+    fn set_target(&self, key: Option<&K>, fade: bool) {
         let mut st = self.state.borrow_mut();
         if st.key.as_ref() == key {
             return;
         }
         st.key = key.cloned();
-        st.from = match (enabled(), key, st.drawn) {
-            (true, Some(_), Some((bounds, look))) => Some((bounds, look, Instant::now())),
-            _ => None,
-        };
+        st.from = (enabled() && key.is_some() && (st.drawn.is_some() || fade))
+            .then(|| (st.drawn, Instant::now()));
     }
 
     /// Whether the highlight is on its way: the current item leaves its own off meanwhile.
@@ -1172,14 +1188,22 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
     /// Where the moving highlight is painted, `clip` being the visible part of the list (its
     /// scroll area). Placed before the list, so the items are drawn over it.
     pub fn layer(&self, clip: gpui::ScrollHandle) -> AnyElement {
+        self.layer_with_clip(move |_| clip.bounds())
+    }
+
+    /// Draws the highlight inside a clip resolved during paint from the layer's bounds.
+    pub fn layer_with_clip(
+        &self,
+        clip: impl Fn(Bounds<Pixels>) -> Bounds<Pixels> + 'static,
+    ) -> AnyElement {
         let state = std::rc::Rc::clone(&self.state);
         gpui::canvas(
             |_, _, _| (),
-            move |_, (), window, _| {
+            move |layer, (), window, _| {
                 let mut st = state.borrow_mut();
                 // The items noted themselves while they were prepainted, before any painting.
                 let to = st.to.take();
-                let Some((from, from_look, started)) = st.from else {
+                let Some((origin, started)) = st.from else {
                     st.drawn = to;
                     return;
                 };
@@ -1189,6 +1213,15 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
                     st.drawn = None;
                     return;
                 };
+                let clear = Rgba { a: 0., ..look.fill };
+                let (from, from_look) = origin.unwrap_or((
+                    bounds,
+                    Look {
+                        fill: clear,
+                        line: None,
+                        radius: look.radius,
+                    },
+                ));
                 let elapsed = Instant::now().saturating_duration_since(started);
                 let t = progress(elapsed, BASE);
                 if t >= 1. {
@@ -1208,7 +1241,6 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
                         lerp(from.size.height, bounds.size.height),
                     ),
                 );
-                let clear = Rgba { a: 0., ..look.fill };
                 let line_from = from_look.line.unwrap_or(clear);
                 let line_to = look.line.unwrap_or(clear);
                 let fill = crate::theme::blend(from_look.fill, look.fill, k);
@@ -1225,7 +1257,7 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
                 ));
                 drop(st);
                 let mask = gpui::ContentMask {
-                    bounds: clip.bounds(),
+                    bounds: clip(layer),
                 };
                 window.with_content_mask(Some(mask), |window| {
                     window.paint_quad(gpui::quad(
@@ -1249,13 +1281,29 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
     /// Tests: the highlight is moving, from where and to where it lands.
     #[cfg(any(test, feature = "test-support"))]
     pub fn moving_from(&self) -> Option<Bounds<Pixels>> {
-        self.state.borrow().from.map(|(bounds, ..)| bounds)
+        self.state
+            .borrow()
+            .from
+            .and_then(|(origin, _)| origin.map(|(bounds, _)| bounds))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_highlight_can_fade_in_from_a_page_without_selection() {
+        force_for_test(true);
+        let highlight = Glide::default();
+        highlight.target(None);
+        highlight.target_with_fade(Some(&1));
+        assert!(highlight.moving());
+        assert!(highlight.moving_from().is_none(), "fade in place");
+        highlight.target(None);
+        assert!(!highlight.moving());
+        force_for_test(false);
+    }
 
     #[test]
     fn dropdown_curves_reverse_and_replace_without_replaying_old_rows() {

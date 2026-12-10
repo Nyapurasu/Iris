@@ -1,7 +1,7 @@
 Preserve the smoother Gaussian blur and dither on the sidebar feather.
 
 diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
-index b67ba22..6bdd63f 100644
+index b67ba22d1693ae9457597138c09d346d5a302269..6bdd63f4dbf59f09e0c6de435bc02bc0d00eceb7 100644
 --- a/src/directx_renderer.rs
 +++ b/src/directx_renderer.rs
 @@ -28,6 +28,7 @@ use gpui::*;
@@ -78,8 +78,6 @@ index b67ba22..6bdd63f 100644
 -                (qr - 0.5).max(ql + 0.5) / blur_res.qtr_w as f32,
 -                (qb - 0.5).max(qt + 0.5) / blur_res.qtr_h as f32,
 -            ];
--
--            let blur_scale = (blur.blur_radius.0 / 24.0).clamp(0.4, 1.5);
 +            let half_viewport = D3D11_VIEWPORT {
 +                Width: blur_res.half_w as f32,
 +                Height: blur_res.half_h as f32,
@@ -89,6 +87,8 @@ index b67ba22..6bdd63f 100644
 +            let half_rect = [hl, ht, hr - hl, hb - ht];
 +            let half_size = [half_viewport.Width, half_viewport.Height];
  
+-            let blur_scale = (blur.blur_radius.0 / 24.0).clamp(0.4, 1.5);
+-
 -            // Pass 1: src -> half_a
 +            // Pass 1: downsample the copied pixels by 2 onto a floating-point target.
              run_blur_pass(
@@ -147,7 +147,44 @@ index b67ba22..6bdd63f 100644
 -                    ..Default::default()
 -                },
 -            )?;
--
++            // Passes 2 and 3: horizontal and vertical Gaussian at half resolution.
++            let gaussian = BlurParams {
++                dst_rect: half_rect,
++                dst_viewport: half_size,
++                src_texel: [1.0 / half_size[0], 1.0 / half_size[1]],
++                uv_bounds: uv_half,
++                // Anchor the fade to the whole surface, even when the visible region is clipped.
++                panel_bounds: [
++                    blur.bounds.origin.x.0 / 2.0,
++                    blur.bounds.origin.y.0 / 2.0,
++                    blur.bounds.size.width.0 / 2.0,
++                    blur.bounds.size.height.0 / 2.0,
++                ],
++                scale: blur_scale,
++                feather_right: blur.feather_right.0 / 2.0,
++                ..Default::default()
++            };
++            for (src, dst, step_dir) in [
++                (&blur_res.half_a, &blur_res.half_b, [1.0, 0.0]),
++                (&blur_res.half_b, &blur_res.half_a, [0.0, 1.0]),
++            ] {
++                run_blur_pass(
++                    ctx,
++                    &self.pipelines.blur_separable,
++                    blur_buf,
++                    sampler,
++                    slice::from_ref(&src.srv),
++                    &[],
++                    slice::from_ref(&dst.rtv),
++                    None,
++                    half_viewport,
++                    &BlurParams {
++                        step_dir,
++                        ..gaussian
++                    },
++                )?;
++            }
+ 
 -            // Pass 3: horizontal Gaussian qtr_a -> qtr_b
 -            run_blur_pass(
 -                ctx,
@@ -205,44 +242,7 @@ index b67ba22..6bdd63f 100644
 -                    ..Default::default()
 -                },
 -            )?;
-+            // Passes 2 and 3: horizontal and vertical Gaussian at half resolution.
-+            let gaussian = BlurParams {
-+                dst_rect: half_rect,
-+                dst_viewport: half_size,
-+                src_texel: [1.0 / half_size[0], 1.0 / half_size[1]],
-+                uv_bounds: uv_half,
-+                // Anchor the fade to the whole surface, even when the visible region is clipped.
-+                panel_bounds: [
-+                    blur.bounds.origin.x.0 / 2.0,
-+                    blur.bounds.origin.y.0 / 2.0,
-+                    blur.bounds.size.width.0 / 2.0,
-+                    blur.bounds.size.height.0 / 2.0,
-+                ],
-+                scale: blur_scale,
-+                feather_right: blur.feather_right.0 / 2.0,
-+                ..Default::default()
-+            };
-+            for (src, dst, step_dir) in [
-+                (&blur_res.half_a, &blur_res.half_b, [1.0, 0.0]),
-+                (&blur_res.half_b, &blur_res.half_a, [0.0, 1.0]),
-+            ] {
-+                run_blur_pass(
-+                    ctx,
-+                    &self.pipelines.blur_separable,
-+                    blur_buf,
-+                    sampler,
-+                    slice::from_ref(&src.srv),
-+                    &[],
-+                    slice::from_ref(&dst.rtv),
-+                    None,
-+                    half_viewport,
-+                    &BlurParams {
-+                        step_dir,
-+                        ..gaussian
-+                    },
-+                )?;
-+            }
- 
+-
 -            // Pass 5: composite rounded blurred region back onto render_target
 +            // Pass 4: composite the rounded region back onto the render target.
              run_blur_pass(
@@ -303,7 +303,7 @@ index b67ba22..6bdd63f 100644
      }
  }
 diff --git a/src/shaders.hlsl b/src/shaders.hlsl
-index 738da0d..b942c9c 100644
+index 738da0db7d895e95f8b9b2c0e7f18c71d12eb123..b942c9c536ea9dd8a5a4d02c60654bc0cc831b8d 100644
 --- a/src/shaders.hlsl
 +++ b/src/shaders.hlsl
 @@ -1409,36 +1409,36 @@ BlurFragmentInput blur_downsample_vertex(uint vertex_id: SV_VertexID) {

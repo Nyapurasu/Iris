@@ -2076,7 +2076,7 @@ fn a_page_over_a_folder_does_not_mark_the_folder_in_the_sidebar(cx: &mut TestApp
     let (ws, cx) = setup_workspace(cx, fs, r"C:\Users\me\Downloads");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "downloads", loaded(r"C:\Users\me\Downloads"));
-    // Downloads is a favorite tile, the sidebar row that marks it.
+    // Downloads is the favorite row that marks the folder in the sidebar.
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
             s.update(
@@ -2120,7 +2120,7 @@ fn a_page_over_a_folder_does_not_mark_the_folder_in_the_sidebar(cx: &mut TestApp
     open_home(cx, false);
     assert!(shown_page(cx).is_some());
     let tabs = tab_names(cx);
-    click_drawn(cx, "tile Downloads");
+    click_drawn(cx, "sidebar Downloads");
     wait_until(
         cx,
         &view,
@@ -4474,7 +4474,7 @@ fn the_active_tab_highlight_travels_to_the_new_tab(cx: &mut TestAppContext) {
 }
 
 /// #574: the sidebar's Home row lines up with the first row beside it, under the title row they
-/// share: the pane's row of buttons with tabs in the sidebar, the tabs with tabs on top.
+/// share: the pane's row of buttons with tabs in the sidebar, the address field with tabs on top.
 #[gpui::test]
 fn the_home_row_lines_up_with_the_row_beside_it(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -4504,10 +4504,10 @@ fn the_home_row_lines_up_with_the_row_beside_it(cx: &mut TestAppContext) {
         });
     });
     settle(cx);
-    let (home, tab) = (middle(cx, "open-home"), middle(cx, "tab-0"));
+    let (home, address) = (middle(cx, "open-home"), middle(cx, "path-bar"));
     assert!(
-        (home - tab).abs() < gpui::px(0.5),
-        "tabs on top: Home at {home:?}, the tab at {tab:?}"
+        (home - address).abs() < gpui::px(0.5),
+        "tabs on top: Home at {home:?}, the address field at {address:?}"
     );
 }
 

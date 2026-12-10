@@ -1645,7 +1645,7 @@ fn address_submit_pill_and_quick_look_follow_the_draft_selection(cx: &mut TestAp
 #[gpui::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "uses one scenario to verify preview transition and restore behavior"
+    reason = "checks the same preview across recent files and the Recycle Bin"
 )]
 fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContext) {
     use super::dialog_keys::release;

@@ -146,12 +146,14 @@ Root: HKLM; Subkey: "Software\Classes\CLSID\{{A86450A1-6770-479B-A6AF-6E7A3ECA95
 Root: HKLM; Subkey: "Software\Classes\AppID\{{A86450A1-6770-479B-A6AF-6E7A3ECA9553}"; ValueType: string; ValueName: "RunAs"; ValueData: "Interactive User"; Flags: uninsdeletekey; Check: IsAdminInstallMode
 
 [Run]
-Filename: "{app}\iris.exe"; Description: "{cm:LaunchProgram,Iris}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; Each Iris started here says so (`--from-setup`, and 0 in `--after-update 0`): it starts itself
+; again through the desktop shell, or the programs it opens stay tied to Setup (#414).
+Filename: "{app}\iris.exe"; Parameters: "--from-setup"; Description: "{cm:LaunchProgram,Iris}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; After an update Iris reopens the tabs that were open (`--after-update`; 0: the old process is
 ; already gone, there is nothing to wait for).
 Filename: "{app}\iris.exe"; Parameters: "--after-update 0"; Check: LaunchAfterUpdate; Flags: nowait runasoriginaluser
 ; Updated while Iris ran in the background with no window open: back in the background.
-Filename: "{app}\iris.exe"; Parameters: "--background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
+Filename: "{app}\iris.exe"; Parameters: "--from-setup --background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
 
 [Code]
 var

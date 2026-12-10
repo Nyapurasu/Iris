@@ -1,0 +1,50 @@
+Use the native drop position for hit testing and expose backdrop blurs to visual tests.
+
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index fcb81fe4e0f463404822d70e232b1258a472489e..3ae1d4ef5c42b6150bc4d6e66d688a7f8cd28c95 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -3218,10 +3218,13 @@ impl Interactivity {
+         if !drop_listeners.is_empty() {
+             let hitbox = hitbox.clone();
+             window.on_mouse_event({
+-                move |_: &MouseUpEvent, phase, window, cx| {
++                move |event: &MouseUpEvent, phase, window, cx| {
+                     if let Some(drag) = &cx.active_drag
+                         && phase == DispatchPhase::Bubble
+-                        && hitbox.is_hovered(window)
++                        // External file drops arrive without a mouse press in this window.
++                        // The search field may have left the window in keyboard modality.
++                        && hitbox.bounds.contains(&event.position)
++                        && hitbox.is_hovered_at(event.position, window)
+                     {
+                         let drag_state_type = drag.value.as_ref().type_id();
+                         for (drop_state_type, listener) in &drop_listeners {
+diff --git a/src/window.rs b/src/window.rs
+index 4217fc8a79be26d1d6309e3015d47842bcb42db9..90ec097a8fcf3a19adfe8ceee373cc3c6937baf4 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -3296,6 +3296,12 @@ impl Window {
+         self.rendered_frame.scene.quads.clone()
+     }
+ 
++    /// Returns the backdrop blurs painted in the last frame for visual regression tests.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn painted_backdrop_blurs(&self) -> &[BackdropBlur] {
++        &self.rendered_frame.scene.backdrop_blurs
++    }
++
+     /// Returns the underlines in the most recently rendered frame's scene.
+     #[cfg(any(test, feature = "test-support"))]
+     pub fn painted_underlines(&self) -> Vec<Underline> {
+@@ -5019,8 +5025,8 @@ impl Window {
+         );
+     }
+ 
+-    /// Paint a tinted Gaussian backdrop whose opacity fades to zero over the last
+-    /// `feather_right` pixels of `bounds`. The tint and blur share the same fade.
++    /// Paint a tinted Gaussian backdrop whose blur radius and opacity fade to zero
++    /// over the last `feather_right` pixels of `bounds`.
+     pub fn paint_frosted_backdrop(
+         &mut self,
+         bounds: Bounds<Pixels>,

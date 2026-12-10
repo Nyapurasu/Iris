@@ -82,7 +82,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                         iris_core::format::DateTimeFormat::IsoOrdinal,
                         t!("settings.dates_iso_ordinal"),
                     ),
-                ],
+                ]
+                .map(|(format, label)| {
+                    let example = crate::prefs::date_example(format, std::time::SystemTime::now());
+                    (
+                        format,
+                        std::borrow::Cow::Owned(format!("{label} · {example}")),
+                    )
+                }),
                 s.effective_date_format(),
                 |st, v| {
                     st.date_format = Some(v);

@@ -39,6 +39,7 @@ pub(crate) fn verify(
     verify_with(&KEYS, data, signature, asset, version)
 }
 
+/// [`verify`] with `keys` for Iris's (tests sign with a key of their own).
 pub(crate) fn verify_with(
     keys: &[&str],
     data: &[u8],

@@ -1,7 +1,7 @@
 Fade the tint and blur together along the hover sidebar edge.
 
 diff --git a/src/scene.rs b/src/scene.rs
-index 39a480a..ac119bc 100644
+index 39a480aa1c010344042a58f5a19082ea6cc35072..ac119bc63035c10c95c61d1c3e0543bbaaca13de 100644
 --- a/src/scene.rs
 +++ b/src/scene.rs
 @@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ index 39a480a..ac119bc 100644
  
  impl From<BackdropBlur> for Primitive {
 diff --git a/src/window.rs b/src/window.rs
-index 98f3fbc..45d21c7 100644
+index 98f3fbc8888dc2c0e9fc7e73b03ff22fc9802c06..45d21c7e95d97c429ebc97576dfc87d77b51f0df 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -17,7 +17,7 @@ use crate::{

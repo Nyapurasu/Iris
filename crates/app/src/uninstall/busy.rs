@@ -43,6 +43,9 @@ impl Work {
         &NAMES.get_or_init(|| {
             let dir = crate::paths::local_dir().unwrap_or_default();
             let scope = iris_core::hash::fnv1a(dir.to_string_lossy().to_lowercase().as_bytes());
+            // Tests must not observe work in other test processes or in a running Iris.
+            #[cfg(test)]
+            let scope = scope ^ u64::from(std::process::id());
             ["files", "transfer", "editor"]
                 .map(|kind| iris_core::wide(format!(r"Local\Iris-Uninstall-{scope:016x}-{kind}")))
         })[self as usize]

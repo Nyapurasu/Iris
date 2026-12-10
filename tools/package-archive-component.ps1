@@ -2,9 +2,9 @@ param(
     [ValidateSet('x86_64', 'aarch64')]
     [string] $Architecture = 'x86_64',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $Version = '1.4.1',
+    [string] $Version = '1.4.2',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $IrisMin = '0.1.4',
+    [string] $IrisMin = '0.1.5',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string] $IrisMaxExclusive = '0.2.0',
     [string] $Prebuilt,

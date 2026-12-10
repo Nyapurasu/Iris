@@ -111,11 +111,7 @@ impl Explorer {
             .undo
             .as_ref()
             .is_some_and(|(text, _)| *text == notice)
-            || self
-                .notice
-                .action
-                .as_ref()
-                .is_some_and(|a| a.text == notice)
+            || self.notice.actions.iter().any(|a| a.text == notice)
         {
             NOTICE_UNDO_TTL
         } else {
@@ -254,13 +250,13 @@ impl Explorer {
                 })),
             ));
         }
-        if let Some(action) = self.notice.action.as_ref().filter(|a| a.text == notice) {
+        for action in self.notice.actions.iter().filter(|a| a.text == notice) {
             let run = std::rc::Rc::clone(&action.run);
             actions.push((
                 std::borrow::Cow::Owned(action.label.to_string()),
                 Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.notice.text = None;
-                    this.notice.action = None;
+                    this.notice.actions.clear();
                     // After this view's update: the action may read it (the sidebar does).
                     let run = std::rc::Rc::clone(&run);
                     cx.defer(move |cx| run(cx));
@@ -644,7 +640,7 @@ impl ToastStack {
 
 /// Toast progress bar
 #[derive(Clone, Copy)]
-enum Progress {
+pub(crate) enum Progress {
     None,
     /// Unknown remaining time: draw a fixed-length segment
     Indeterminate,
@@ -827,6 +823,23 @@ pub(crate) fn plugin_notification_toast(
     .element
 }
 
+pub(crate) fn extension_install_toast(
+    id: &'static str,
+    text: String,
+    progress: Progress,
+    failure: bool,
+) -> AnyElement {
+    toast(
+        id,
+        Icon::KfDownload,
+        text,
+        if failure { Tone::Danger } else { Tone::Normal },
+        progress,
+        Vec::new(),
+    )
+    .element
+}
+
 /// A toast that rises in when it first shows up.
 pub(crate) fn comparison_toast(
     count: Option<usize>,
@@ -1000,17 +1013,14 @@ fn toast_body(
 /// path still reads whole, and even a clamped toast stays under 200 px tall.
 const TOAST_LINES: usize = 6;
 
-/// A toast's icon and message, then its buttons. Like a WinUI InfoBar, the buttons sit beside a
-/// message that fits on one line next to them ("Copied", Close) and, when `wrap` is set and it
-/// doesn't, move to a line of their own below it, right-aligned, so the message gets the toast's
-/// whole width instead of a narrow column beside them. File operation progress wraps without a
-/// line limit, with Cancel below if the metrics do not fit beside it.
+/// A toast's icon and message, then its buttons. The buttons move below longer messages
+/// so that the text can use the card's full width. Transfer metrics wrap without a line limit.
 fn toast_row(
     id: &'static str,
     glyph: impl IntoElement,
     text: String,
     actions: Vec<(std::borrow::Cow<'static, str>, Listener)>,
-    wrap: bool,
+    clamp_message: bool,
     keys: Option<&ToastKeys>,
 ) -> impl IntoElement {
     let buttons = (!actions.is_empty()).then(|| {
@@ -1033,15 +1043,10 @@ fn toast_row(
     });
     let row = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_x(theme::s_8())
         .gap_y(theme::s_4());
-    let operation = id == "toast-ops";
-    let row = if wrap || operation {
-        row.flex_wrap()
-    } else {
-        row
-    };
     row.child(
         // Grows from the message's own width (not `flex_1`'s zero basis), so a message too wide
         // to sit beside the buttons pushes them to the next line.
@@ -1054,12 +1059,10 @@ fn toast_row(
             .child(glyph)
             .child({
                 let message = div().debug_selector(move || format!("{id}-text")).min_w_0();
-                let message = if operation {
-                    message.whitespace_normal()
-                } else if wrap {
+                let message = if clamp_message {
                     message.line_clamp(TOAST_LINES).text_ellipsis()
                 } else {
-                    message.truncate()
+                    message.whitespace_normal()
                 };
                 message.child(text)
             }),
@@ -1100,9 +1103,8 @@ pub(crate) struct Notice {
     /// Undo offered on the notice: the notice text it belongs to and the undo id. Ignored once
     /// the notice shows something else.
     pub(crate) undo: Option<(String, u64)>,
-    /// Another action offered on the notice (e.g. the sidebar's Undo for a removed favorite):
-    /// ignored once the notice shows something else.
-    pub(crate) action: Option<super::super::NoticeAction>,
+    /// Actions for the current notice, in display order.
+    pub(crate) actions: Vec<super::super::NoticeAction>,
     /// The toast's timer and fade.
     pub(crate) toast: NoticeToast,
 }
@@ -1112,7 +1114,7 @@ impl Notice {
         Self {
             text: None,
             undo: None,
-            action: None,
+            actions: Vec::new(),
             toast: NoticeToast::new(),
         }
     }

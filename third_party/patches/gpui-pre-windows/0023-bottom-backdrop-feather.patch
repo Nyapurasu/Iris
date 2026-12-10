@@ -1,7 +1,7 @@
 Add a bottom feather to the tinted Gaussian backdrop.
 
 diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
-index 6bdd63f..e9be353 100644
+index 6bdd63f4dbf59f09e0c6de435bc02bc0d00eceb7..e9be35361e4dcb80d9d8017ba73b123950c347ce 100644
 --- a/src/directx_renderer.rs
 +++ b/src/directx_renderer.rs
 @@ -1107,6 +1107,7 @@ impl DirectXRenderer {
@@ -31,7 +31,7 @@ index 6bdd63f..e9be353 100644
  
  impl BlurTexture {
 diff --git a/src/shaders.hlsl b/src/shaders.hlsl
-index b942c9c..f78c7d5 100644
+index b942c9c536ea9dd8a5a4d02c60654bc0cc831b8d..f78c7d5b0d0443ec49736693130096e545d11459 100644
 --- a/src/shaders.hlsl
 +++ b/src/shaders.hlsl
 @@ -1389,6 +1389,7 @@ cbuffer BlurParams: register(b2) {

@@ -25,6 +25,7 @@ mod industry;
 pub(crate) use industry::Industry;
 
 const VISIBLE_FORMATS: usize = FileFormat::LIMIT - 1;
+const CHIP_WIDTH: f32 = 94.;
 pub(crate) const MENU_HEIGHT: f32 = 228.;
 
 pub(crate) fn type_label(kind: TypeFilter) -> Cow<'static, str> {
@@ -68,6 +69,31 @@ fn software_label(kind: SoftwareFormat) -> Cow<'static, str> {
         SoftwareFormat::Model3d => t!("filter.software_model"),
         SoftwareFormat::Gis => Cow::Borrowed("GIS"),
     }
+}
+
+/// The compact strip has a fixed slot width. Keep the full name for the menu and screen readers.
+fn compact_label(format: &FileFormat) -> String {
+    match format {
+        FileFormat::Category(TypeFilter::Document) => t!("filter.chip_document"),
+        FileFormat::Category(TypeFilter::Image) => t!("filter.chip_image"),
+        FileFormat::Category(TypeFilter::Archive) => t!("filter.chip_archive"),
+        FileFormat::Category(TypeFilter::Executable) => t!("filter.chip_app"),
+        FileFormat::Software(SoftwareFormat::WordProcessor) => t!("filter.chip_word"),
+        FileFormat::Software(SoftwareFormat::Spreadsheet) => t!("filter.chip_sheet"),
+        FileFormat::Software(SoftwareFormat::Presentation) => t!("filter.chip_slides"),
+        FileFormat::Software(SoftwareFormat::CodeEditor) => t!("filter.chip_code"),
+        FileFormat::Software(SoftwareFormat::Notebook) => t!("filter.chip_notebook"),
+        FileFormat::Software(SoftwareFormat::Dataset) => t!("filter.chip_dataset"),
+        FileFormat::Software(SoftwareFormat::RasterEditor) => t!("filter.chip_raster"),
+        FileFormat::Software(SoftwareFormat::VectorEditor) => t!("filter.chip_vector"),
+        FileFormat::Software(SoftwareFormat::Publishing) => t!("filter.chip_publishing"),
+        FileFormat::Software(SoftwareFormat::VideoProject) => t!("filter.chip_video_project"),
+        FileFormat::Software(SoftwareFormat::AudioProject) => t!("filter.chip_audio_project"),
+        FileFormat::Software(SoftwareFormat::VideoMedia) => t!("filter.chip_video_media"),
+        FileFormat::Software(SoftwareFormat::Model3d) => t!("filter.chip_model"),
+        _ => return label(format),
+    }
+    .into_owned()
 }
 
 pub(crate) fn custom_presets(cx: &App) -> Vec<FileFormat> {
@@ -397,7 +423,8 @@ pub(crate) fn preset_preview(
                 .debug_selector(move || format!("industry-format-{index}"))
                 .flex_none()
                 .px(theme::s_8())
-                .child(format_content(&format, name.clone()));
+                .tooltip_below(name.clone())
+                .child(format_content(&format, compact_label(&format)));
             movement.0.row(name, chip.into_any_element())
         }));
     if revision > 0 && motion::enabled() {
@@ -415,21 +442,27 @@ fn option<T: 'static>(
     id: (&'static str, usize),
     selector: String,
     format: FileFormat,
+    compact: bool,
     selected: &[FileFormat],
     cx: &Context<T>,
     handle: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<gpui::Div> {
     let name = label(&format);
+    let display = if compact {
+        compact_label(&format)
+    } else {
+        name.clone()
+    };
     let on = selected.contains(&format);
     let enabled = on || selected.len() < FileFormat::LIMIT;
     capsule(id, on)
         .debug_selector(move || selector)
         .a11y_toggle(name.clone(), on)
-        .tooltip_below(name.clone())
+        .tooltip_below(name)
         .justify_center()
         .px(theme::s_6())
         .child(
-            format_content(&format, name)
+            format_content(&format, display)
                 .debug_selector(move || format!("{}-content-{}", id.0, id.1)),
         )
         .when(enabled, |d| {
@@ -482,7 +515,8 @@ pub(crate) fn row<T: 'static>(
         .flex()
         .items_center()
         .min_w_0()
-        .w(theme::scaled_px(344.))
+        .w(theme::scaled_px(CHIP_WIDTH * VISIBLE_FORMATS as f32)
+            + theme::s_4() * (VISIBLE_FORMATS - 1))
         .gap(theme::s_4())
         .overflow_x_scroll()
         .children(slots.iter().cloned().enumerate().map(|(index, format)| {
@@ -491,6 +525,7 @@ pub(crate) fn row<T: 'static>(
                 ("format-option", index),
                 format!("format-option-{index}"),
                 format,
+                true,
                 selected,
                 cx,
                 handle,
@@ -498,7 +533,7 @@ pub(crate) fn row<T: 'static>(
             .relative()
             .flex_none()
             .px(theme::s_4())
-            .w(theme::scaled_px(82.));
+            .w(theme::scaled_px(CHIP_WIDTH));
             if motion::enabled() {
                 chip.with_animation(key, motion::enter(), |el, t| {
                     motion::slide_in(el, t, 4., 0.)
@@ -623,6 +658,7 @@ fn menu_choices<T: 'static>(
                 ("format-menu-option", index),
                 format!("format-menu-option-{index}"),
                 format.clone(),
+                false,
                 selected,
                 cx,
                 handle,

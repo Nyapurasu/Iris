@@ -63,6 +63,39 @@ fn a_long_error_gets_the_whole_width_and_a_short_notice_stays_on_one_line(cx: &m
     );
 }
 
+#[gpui::test]
+fn extension_progress_uses_the_same_corner_as_file_notices(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\tl", vec![file("archive.zip", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\tl");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\tl"));
+    view.update(cx, |view, cx| {
+        view.notice.text = Some("Copied".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let standard = bounds(cx, "toast-notice-text");
+    view.update(cx, |view, cx| {
+        view.notice.text = None;
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        crate::extensions::download_notice::report_archive_progress_for_test(
+            window.window_handle().window_id(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let download = bounds(cx, "archive-tools-text");
+    assert!((download.left() - standard.left()).abs() <= crate::theme::s_16());
+    assert!(download.bottom() < bounds(cx, "status-row").top());
+    assert!(
+        download.size.height > standard.size.height,
+        "the transfer text wraps"
+    );
+}
+
 /// Another paste on the same drive stays queued behind the copy already doing work.
 #[gpui::test]
 fn a_second_paste_keeps_the_active_copy_in_the_toast(cx: &mut TestAppContext) {

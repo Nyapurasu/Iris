@@ -67,7 +67,19 @@ impl super::sidebar::Sidebar {
             .gap(theme::s_8())
             .rounded(theme::r_8())
             .cursor_pointer()
-            .when(open, |d| d.bg(theme::selection()).text_color(theme::text()))
+            .when(open, |d| {
+                let glide = &self.places_glide;
+                let fill = theme::selection();
+                d.text_color(theme::text())
+                    .when(self.props.vertical || !glide.moving(), |d| d.bg(fill))
+                    .when(!self.props.vertical, |d| {
+                        d.child(glide.mark(crate::motion::Look {
+                            fill,
+                            line: None,
+                            radius: theme::r_8(),
+                        }))
+                    })
+            })
             .when(!open, |d| {
                 d.text_color(theme::text_muted())
                     .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
@@ -305,6 +317,14 @@ impl Workspace {
                 self.open_sidebar_menu(*position, items, cx);
                 return;
             }
+            HomeEvent::RenameCard { path, favorite } => {
+                if *favorite {
+                    self.start_favorite_rename(path, window, cx);
+                } else {
+                    self.start_place_rename(path, window, cx);
+                }
+                return;
+            }
             HomeEvent::FileMenu { path, position } => {
                 let pinned = crate::home::is_file_favorite(path, cx);
                 let show_recent = crate::home::RecentFiles::existing(cx).is_some_and(|recent| {
@@ -394,6 +414,7 @@ impl Workspace {
             HomeEvent::OpenInNewTab { .. }
             | HomeEvent::PlaceMenu { .. }
             | HomeEvent::FavoriteMenu { .. }
+            | HomeEvent::RenameCard { .. }
             | HomeEvent::FileMenu { .. }
             | HomeEvent::MoveFavorite { .. }
             | HomeEvent::Search { .. } => {}
@@ -449,6 +470,7 @@ impl Workspace {
             | HomeEvent::PlaceMenu { .. }
             | HomeEvent::FavoriteMenu { .. }
             | HomeEvent::FileMenu { .. }
+            | HomeEvent::RenameCard { .. }
             | HomeEvent::MoveFavorite { .. }
             | HomeEvent::Search { .. } => {
                 return false;
@@ -507,6 +529,12 @@ impl Workspace {
             .place_rename
             .as_ref()
             .map(|r| (r.path.clone(), r.input.clone()));
+        let favorite_rename = self
+            .sidebar
+            .read(cx)
+            .favorite_rename
+            .as_ref()
+            .map(|r| (r.path.clone(), r.input.clone()));
         let favorites = sidebar_favorites(&places, cx);
         let favorite_groups = sidebar_favorite_groups(&places, cx);
         // This runs on every frame Home is shown: the settings are lent, not copied.
@@ -515,7 +543,7 @@ impl Workspace {
             home.set_locations(places, &settings.net_places);
             home.set_favorites(favorites);
             home.set_favorite_groups(favorite_groups);
-            home.set_names(&settings.place_names, rename);
+            home.set_names(&settings.place_names, rename, favorite_rename);
         });
     }
 
@@ -615,6 +643,7 @@ impl Workspace {
             e.render_page_toolbar(width, focus, None, Some(refresh), window, cx)
         });
         let top_bar = self.page_toolbar(path_row, window, cx);
+        let toasts = view.update(cx, super::super::explorer::Explorer::render_toast_stack);
         Some((
             top_bar,
             div()
@@ -638,7 +667,8 @@ impl Workspace {
                         .bg(theme::paper())
                         .shadow(theme::elev_2())
                         .overflow_hidden()
-                        .child(div().flex().flex_1().min_h_0().child(page.view.clone())),
+                        .child(div().flex().flex_1().min_h_0().child(page.view.clone()))
+                        .children(toasts),
                 )
                 .into_any_element(),
         ))

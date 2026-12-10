@@ -18,7 +18,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::sidebar::favorites::{favorite_entry, favorite_row_height, folding_favorite};
-use super::sidebar::{Sidebar, SidebarAction};
+use super::sidebar::{PlaceHighlight, Sidebar, SidebarAction};
 use super::{ToggleSidebar, TooltipBelowExt as _, Workspace};
 
 /// The full sidebar opened over the collapsed one: whether it is open, the hover changes that
@@ -529,6 +529,25 @@ impl Sidebar {
         let hidden = |section| super::sidebar::section_hidden(section, cx);
         let (home_hidden, this_pc_hidden) =
             (hidden(SidebarSection::Home), hidden(SidebarSection::ThisPc));
+        let layer = (!self.props.vertical).then(|| {
+            let destination = if home_open && !home_hidden {
+                Some(PlaceHighlight::Home)
+            } else {
+                self.here(cx).map(PlaceHighlight::Folder)
+            };
+            self.rail_places_glide
+                .target_with_fade(destination.as_ref());
+            let scroll = self.rail_places_scroll.clone();
+            self.rail_places_glide.layer_with_clip(move |frame| {
+                let mut clip = scroll.bounds();
+                if !home_hidden {
+                    let bottom = clip.bottom();
+                    clip.origin.y = frame.top();
+                    clip.size.height = (bottom - frame.top()).max(px(0.));
+                }
+                clip
+            })
+        });
         let (mut places, favorite_counts) = if self.props.vertical {
             (self.rail_tabs(cx), (0, 0))
         } else {
@@ -608,6 +627,7 @@ impl Sidebar {
                     .min_h_0()
                     .flex_col()
                     .items_center()
+                    .relative()
                     .gap(theme::s_2())
                     // Center the Home glyph on the address field below the caption, even
                     // though the button's hit area is taller than the field.
@@ -615,6 +635,7 @@ impl Sidebar {
                         let top = (theme::h_ctx() - px(BUTTON)) / 2.;
                         d.pt((top - theme::s_2()).max(px(0.)))
                     })
+                    .children(layer)
                     .when(!home_hidden && !self.props.vertical, |d| d.child(self.rail_home(home_open)))
                     .child(super::sidebar::scrolling(
                         div()
@@ -713,7 +734,7 @@ impl Sidebar {
                     (None, Icon::Folder) => title.chars().find(|ch| !ch.is_whitespace()),
                     _ => None,
                 };
-                let symbol = self.tab_glyph(tab, false, cx);
+                let symbol = self.tab_glyph(tab, tab.location_icon == Icon::Drive, cx);
                 let glyph = if let Some(letter) = badge {
                     let mark: String = letter.to_uppercase().take(1).collect();
                     div()
@@ -811,6 +832,7 @@ impl Sidebar {
             &t!("home.title"),
             home_open,
         )
+        .when(home_open, |d| self.rail_selection(d))
         .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
             if !this.ctrl_clicked_page(super::pages::PageKind::Home, e.modifiers(), window, cx) {
                 this.open_home(false, window, cx);
@@ -891,8 +913,10 @@ impl Sidebar {
                     .into_any_element(),
                 };
                 let row = if ix < layout.shown {
-                    self.rail_folder(("rail-favorite", ix), glyph, &label, path, here, cx)
-                        .h(favorite_row_height())
+                    let row = self
+                        .rail_folder(("rail-favorite", ix), glyph, &label, path, here, cx)
+                        .h(favorite_row_height());
+                    row.when(here, |d| self.rail_selection(d))
                         .into_any_element()
                 } else {
                     div()
@@ -931,6 +955,16 @@ impl Sidebar {
             }
         }
         (rows, (total, shown))
+    }
+
+    fn rail_selection(&self, row: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+        let glide = &self.rail_places_glide;
+        row.when(glide.moving(), |d| d.bg(theme::clear()))
+            .child(glide.mark(crate::motion::Look {
+                fill: theme::selection(),
+                line: None,
+                radius: theme::R_FULL,
+            }))
     }
 
     /// A button that opens a folder here (middle click: in a new tab). Files dropped on it go

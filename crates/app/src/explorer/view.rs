@@ -95,6 +95,8 @@ pub(crate) struct Measured {
     pub(super) ui_scale: f32,
     /// The grid's column count, from its width.
     pub(crate) grid_cols: usize,
+    /// Left edge of the grid in list coordinates.
+    pub(super) grid_left: Pixels,
 }
 
 impl Measured {
@@ -112,6 +114,7 @@ impl Measured {
             header_x: Rc::default(),
             ui_scale: 1.,
             grid_cols: 1,
+            grid_left: theme::s_8(),
         }
     }
 }

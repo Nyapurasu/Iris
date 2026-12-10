@@ -411,6 +411,7 @@ pub(crate) struct Sidebar {
     pub(super) tabs_revealed: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
     pub(super) rail_places_scroll: gpui::ScrollHandle,
     pub(super) rail_places_bar: crate::scrollbar::ScrollbarDrag,
+    pub(super) rail_places_glide: crate::motion::Glide<PlaceHighlight>,
     pub(super) favorite_fit: favorites::FavoriteFit,
     pub(super) rail_favorite_fit: favorites::FavoriteFit,
     /// The mapped drive or network place being renamed in place.
@@ -452,9 +453,15 @@ pub(crate) struct Sidebar {
     pub(super) keys: super::sidebar_keys::SidebarKeys,
     /// The highlight of the current folder among the places (a tile or a row) travels to the
     /// new one when it changes (#605).
-    pub(super) places_glide: crate::motion::Glide<PathBuf>,
+    pub(super) places_glide: crate::motion::Glide<PlaceHighlight>,
     /// The highlight of the active tab, in the sidebar's list or on the strip, the same way.
     pub(super) tabs_glide: crate::motion::Glide<u64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum PlaceHighlight {
+    Home,
+    Folder(PathBuf),
 }
 
 impl Sidebar {
@@ -486,6 +493,7 @@ impl Sidebar {
             tabs_revealed: std::cell::Cell::new(None),
             rail_places_scroll: ScrollHandle::new(),
             rail_places_bar: crate::scrollbar::ScrollbarDrag::default(),
+            rail_places_glide: crate::motion::Glide::default(),
             favorite_fit: favorites::FavoriteFit::default(),
             rail_favorite_fit: favorites::FavoriteFit::default(),
             place_rename: None,
@@ -601,6 +609,14 @@ impl Sidebar {
     /// PC isn't).
     pub(crate) fn favorite_selected(&self) -> bool {
         self.fav_here.get()
+    }
+
+    pub(crate) fn location_highlight_origin(&self) -> Option<Bounds<Pixels>> {
+        self.places_glide.moving_from()
+    }
+
+    pub(crate) fn rail_highlight_origin(&self) -> Option<Bounds<Pixels>> {
+        self.rail_places_glide.moving_from()
     }
 
     /// How many times following the folder was scheduled after a frame.
@@ -966,8 +982,7 @@ impl Sidebar {
             .flex_col()
             .when(header, |d| d.child(self.render_sidebar_header()))
             .when(horizontal, |d| {
-                d.children(self.render_home_button(cx))
-                    .child(self.render_places_and_tabs(true, &[], cx))
+                d.child(self.render_home_and_places(&[], cx))
             })
             .when(!horizontal, |d| {
                 d.child(self.render_fused_sidebar(window, cx))

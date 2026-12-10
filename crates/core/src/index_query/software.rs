@@ -64,7 +64,7 @@ impl SoftwareFormat {
     // Keys are persisted in search queries and custom presets.
     #[expect(
         clippy::too_many_lines,
-        reason = "table of persisted keys and file extensions"
+        reason = "one catalog of software types and their extensions"
     )]
     const fn definition(self) -> (&'static str, &'static [&'static str]) {
         match self {

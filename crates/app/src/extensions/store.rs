@@ -638,7 +638,7 @@ mod tests {
             .expect("the signed Archive Tools manifest is published");
         assert!(release.compatible(component));
         assert!(store.snapshot().unwrap().installed.is_none());
-        super::super::install_release(component, &store, &release).unwrap();
+        super::super::install_release(component, &store, &release, None).unwrap();
         assert_eq!(
             store.snapshot().unwrap().installed.unwrap().version(),
             release.version(),

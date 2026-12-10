@@ -83,6 +83,7 @@ impl Sidebar {
             .on_action(self.on_window(Workspace::sidebar_open))
             .on_action(self.on_window(Workspace::sidebar_leave))
             .on_action(self.on_window(Workspace::sidebar_menu))
+            .on_action(self.on_window(Workspace::sidebar_rename))
             .relative()
             .flex()
             .flex_col()
@@ -312,8 +313,7 @@ impl Sidebar {
                                     .flex()
                                     .flex_col()
                                     .map(|d| theme::flyout_surface(d, false))
-                                    .children(self.render_home_button(cx))
-                                    .child(self.render_places_and_tabs(true, &shown, cx)),
+                                    .child(self.render_home_and_places(&shown, cx)),
                                 "more-locations-drawer-appear",
                                 0.,
                                 crate::motion::SLIDE,

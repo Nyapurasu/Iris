@@ -20,7 +20,9 @@ use std::sync::Arc;
 use gpui::Context;
 use rust_i18n::t;
 
-use super::windows_menu::{find_pinned, pin_key, shell_rows_mut};
+use super::windows_menu::{
+    classic_labels, find_pinned, is_duplicate_submenu, pin_key, repeats_rows, shell_rows_mut,
+};
 use super::{ContextMenu, MenuEntry, ShellMenuEvent, error_line, placeholder};
 use crate::explorer::{AppEvent, Explorer, spawn_thread};
 use crate::settings::SettingsStore;
@@ -432,9 +434,31 @@ impl Explorer {
                 open_path.extend(&path);
             }
             // Left filling and now in with nothing Iris can show (owner-drawn items): it goes,
-            // unless it is open.
-            let nothing = matches!(&filled.result, Ok(rows) if rows.is_empty());
-            if nothing
+            // unless it is open. So does Windows' "New" or "Open with" beside Iris's own, only
+            // told by its rows (#702), and a submenu that only repeats rows beside it (#941:
+            // Bandizip's, still filling in the first menu after Iris starts).
+            let goes = match &filled.result {
+                Ok(rows) if rows.is_empty() => true,
+                Ok(rows) => {
+                    let label = match (path.as_slice(), menu.shell_children()) {
+                        ([ix], Some(children)) => match children.get(*ix) {
+                            Some(MenuEntry::Submenu { label, .. }) => Some(label.to_string()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let pinned = &SettingsStore::global(cx).read(cx).settings.menu_pinned;
+                    let beside = menu.shell_children().map(Vec::as_slice);
+                    let classic = beside.map(classic_labels);
+                    label.is_some_and(|label| {
+                        is_duplicate_submenu(&label, rows, &menu.entries, pinned)
+                            || classic
+                                .is_some_and(|classic| repeats_rows(&label, rows, &classic, pinned))
+                    })
+                }
+                Err(_) => false,
+            };
+            if goes
                 && menu.left_filling.contains(&filled.index)
                 && !menu.open.starts_with(&open_path)
             {

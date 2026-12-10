@@ -203,6 +203,59 @@ fn home_cards_follow_the_single_click_setting(cx: &mut TestAppContext) {
     cx.update(|_, cx| crate::prefs::apply(&Settings::default(), cx));
 }
 
+#[gpui::test]
+fn sidebar_highlight_travels_from_home_to_a_favorite(cx: &mut TestAppContext) {
+    home_to_favorite(cx, false);
+}
+
+#[gpui::test]
+fn collapsed_sidebar_highlight_travels_from_home_to_a_favorite(cx: &mut TestAppContext) {
+    home_to_favorite(cx, true);
+}
+
+fn home_to_favorite(cx: &mut TestAppContext, collapsed: bool) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\w", vec![dir("a")]);
+    fs.insert_dir(p("a"), Vec::new());
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\w"));
+    change(cx, move |settings| {
+        settings.favorites = Some(vec![p("a")]);
+        settings.single_click = true;
+        settings.tab_layout = crate::settings::TabLayout::Horizontal;
+        settings.sidebar_collapsed = collapsed;
+        settings.sidebar_peek = false;
+    });
+    crate::motion::force_for_test(true);
+    let (home_button, favorite_button) = if collapsed {
+        ("rail Home", "rail a")
+    } else {
+        ("open-home", "sidebar a")
+    };
+    let home = cx.debug_bounds(home_button).expect("sidebar Home");
+    cx.simulate_click(home.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shown_page(cx), Some(t!("home.title").into_owned()));
+    let favorite = cx.debug_bounds(favorite_button).expect("sidebar favorite");
+    cx.simulate_click(favorite.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shown_page(cx), None, "the favorite replaces Home");
+    let origin = ws.update(cx, |ws, cx| {
+        let sidebar = ws.sidebar().read(cx);
+        if collapsed {
+            sidebar.rail_highlight_origin()
+        } else {
+            assert!(sidebar.favorite_selected());
+            sidebar.location_highlight_origin()
+        }
+    });
+    crate::motion::force_for_test(false);
+    assert_eq!(origin, Some(home), "the glide starts on the Home row");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "favorite folder", loaded(r"C:\w\a"));
+}
+
 /// Hiding the sidebar's Favorites section takes Home's favorite cards with it (#539), showing it
 /// again brings them back, and collapsing it keeps them.
 #[gpui::test]

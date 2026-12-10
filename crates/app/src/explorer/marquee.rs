@@ -298,7 +298,7 @@ impl Explorer {
         let (x0, x1, y0, y1) = (area.left(), area.right(), area.top(), area.bottom());
         let cols = self.measured.grid_cols.max(1);
         let top = theme::s_4();
-        let left = theme::s_8();
+        let left = self.measured.grid_left;
         let tile = self.tile();
         let row = |y: Pixels| ((y - top) / tile.h).floor();
         let col = |x: Pixels| ((x - left) / tile.w).floor();
@@ -307,7 +307,7 @@ impl Explorer {
         let mut hits: Vec<usize> = Vec::new();
         // Grouped grid works per cell: find the cell rows that overlap the box.
         if let Some(groups) = self.grid_groups() {
-            let slot_h = tile.h / super::groups::TILE_SLOTS as f32;
+            let slot_h = super::groups::slot_height(tile.h);
             let slot = |y: Pixels| ((y - top) / slot_h).floor().max(0.);
             let (s0, s1) = (slot(y0) as usize, slot(y1) as usize);
             if c1 >= c0 {
@@ -365,6 +365,12 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn list_bounds_for_test(&self) -> Bounds<Pixels> {
         self.list_bounds.get()
+    }
+
+    /// Tests: the space left of the grid's first column.
+    #[cfg(test)]
+    pub(crate) const fn grid_left_for_test(&self) -> Pixels {
+        self.measured.grid_left
     }
 
     /// Tests: a marquee selection has started (pressed on empty space).

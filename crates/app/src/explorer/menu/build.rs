@@ -367,7 +367,7 @@ impl Explorer {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "keeps menu grouping and deduplication together"
+        reason = "assembles the file context menu in display order"
     )]
     fn context_menu_for(
         &mut self,

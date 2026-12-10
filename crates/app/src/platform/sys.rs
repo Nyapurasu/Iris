@@ -141,6 +141,8 @@ pub(crate) use super::windows::webdav_transport;
 #[cfg(windows)]
 pub(crate) use super::windows::cloud::available as cloud_files_available;
 
+// The room left on the drive holding a folder (extracting stops before it fills a drive)
+
 // Tests: a temp folder whose path is longer than `MAX_PATH`, and the profile folder's label.
 #[cfg(all(windows, test))]
 pub(crate) use super::windows::{long_tempdir, profile_label};
@@ -159,11 +161,12 @@ pub(crate) use super::windows::run_helper;
 // passed on) starts again through the desktop shell; `RELAUNCHED_ARG` marks that copy.
 #[cfg(windows)]
 pub(crate) use super::windows::elevation::{
-    Plan as ElevationPlan, plan as elevation_plan, start_unelevated,
+    Plan as ElevationPlan, desktop_user_light_theme, plan as elevation_plan, start_unelevated,
 };
 #[cfg(windows)]
 pub(crate) use super::windows::redirection_guard::{
-    RELAUNCHED_ARG, remembered_policy as remembered_redirection_policy, restart_unguarded,
+    FROM_SETUP_ARG, RELAUNCHED_ARG, remembered_policy as remembered_redirection_policy,
+    restart_outside_setup, restart_unguarded,
 };
 
 // Iris's processes: priority and memory while waiting in the background, and starting helpers

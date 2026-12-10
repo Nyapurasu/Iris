@@ -335,6 +335,11 @@ fn app_main(mut args: Args) {
         crashlog::flush(Duration::from_millis(200));
         return;
     }
+    // Started by the installer (#414): the same, so what it opens doesn't stay tied to Setup.
+    if !args.embedding && platform::sys::restart_outside_setup(args.from_setup) {
+        crashlog::flush(Duration::from_millis(200));
+        return;
+    }
     // Started as administrator while the shell isn't (a program running elevated opened a folder,
     // #451): hand over to the resident Iris as usual, but never become it. With none running, start
     // again as the user through the desktop shell before anything else

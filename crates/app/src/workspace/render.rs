@@ -670,17 +670,18 @@ impl Render for Workspace {
             .filter(|_| convert_dialog)
             .map(IntoElement::into_any_element)
             .or(settings);
-        if let Some(modal) = modal {
-            div()
-                .relative()
-                .size_full()
-                .child(workspace)
-                // The sidebar peek and other workspace affordances paint in the deferred pass.
-                .child(gpui::deferred(modal).with_priority(5))
-                .into_any_element()
-        } else {
-            workspace.into_any_element()
+        let install_notices = crate::extensions::download_notice::render(window, cx);
+        if modal.is_none() && install_notices.is_none() {
+            return workspace.into_any_element();
         }
+        div()
+            .relative()
+            .size_full()
+            .child(workspace)
+            // The sidebar peek and other workspace affordances paint in the deferred pass.
+            .children(modal.map(|modal| gpui::deferred(modal).with_priority(5)))
+            .children(install_notices)
+            .into_any_element()
     }
 }
 

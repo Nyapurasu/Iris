@@ -1211,6 +1211,14 @@ impl PreviewPane {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The next item still loading, briefly: the picture before it stays (#1184), rather than
+        // an empty stage between the two. Past the grace the placeholder shows as before.
+        if let PreviewBody::Loading(since) = preview.body
+            && since.elapsed() < super::LOADING_GRACE
+            && let Some(leaving) = &self.previewer.leaving
+        {
+            return self.quick_look_body(leaving, buttons_right, window, cx);
+        }
         // A video Quick Look plays covers its poster frame once its first frame is in.
         if let Some(player) = self.video_player(preview, buttons_right, cx) {
             return player;
@@ -1419,6 +1427,7 @@ impl PreviewPane {
         };
         let stage = div()
             .id("ql-image")
+            .debug_selector(|| "ql-image".into())
             .relative()
             .size_full()
             .overflow_hidden()

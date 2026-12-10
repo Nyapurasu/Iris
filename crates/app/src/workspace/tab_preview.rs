@@ -1,6 +1,5 @@
 //! A single hover card follows the pointer across inactive tabs in this window.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -143,7 +142,7 @@ impl Workspace {
     /// Called before the tab layout cache is cleared for this frame.
     #[expect(
         clippy::too_many_lines,
-        reason = "keeps hover positioning and transition handling together"
+        reason = "positions and draws the tab preview in one pass"
     )]
     pub(super) fn render_tab_preview(
         &mut self,
@@ -278,8 +277,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> (Div, usize) {
         let view = pane.view.read(cx);
-        let page_title = self.page_title(pane.view.entity_id());
-        let title = page_title
+        let virtual_page = self.page_title(pane.view.entity_id());
+        let title = virtual_page
             .as_ref()
             .map_or_else(|| view.tab_title(), |(title, _)| title.clone().into());
         let mut section = div().flex().flex_col().flex_none().child(
@@ -287,7 +286,7 @@ impl Workspace {
                 .font_weight(theme::FW_STRONG)
                 .child(div().truncate().child(title.clone())),
         );
-        if page_title.is_some() {
+        if virtual_page.is_some() {
             return (section, 1);
         }
         let path = view
@@ -329,7 +328,7 @@ fn file_rows(view: &Explorer, height: Pixels, limit: usize) -> Vec<AnyElement> {
         let mut rows: Vec<_> = entries
             .take(limit)
             .map(|entry| {
-                let file = Arc::clone(&entry.name);
+                let file = std::sync::Arc::clone(&entry.name);
                 let label = shown_name(entry, view.display.show_extensions);
                 preview_line(height)
                     .debug_selector(move || format!("tab-preview-file-{file}"))

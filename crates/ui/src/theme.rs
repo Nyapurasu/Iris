@@ -1438,12 +1438,13 @@ pub fn acrylic_border() -> Rgba {
     }
 }
 
-/// Translucent notification fill over the file list, independent of the window material.
+/// Translucent notification surface with its own foreground for cards drawn above the workspace.
 pub fn notification_surface<E: gpui::Styled>(el: E, fill: Rgba) -> E {
     el.rounded(r_12())
         .shadow(elev_float())
         .backdrop_blur(acrylic_blur())
         .bg(alpha(fill, ACRYLIC_MENU_ALPHA[usize::from(is_dark())]))
+        .text_color(text())
         .border_1()
         .border_color(acrylic_border())
 }
@@ -2237,6 +2238,14 @@ fn to_oklch(color: Rgba) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_surface_sets_its_own_foreground() {
+        use gpui::Styled as _;
+
+        let mut card = notification_surface(gpui::div(), overlay());
+        assert_eq!(card.style().text.color, Some(text().into()));
+    }
 
     #[test]
     fn active_tab_is_lighter_than_the_frame_and_paper() {

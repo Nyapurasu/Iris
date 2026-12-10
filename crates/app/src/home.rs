@@ -73,7 +73,9 @@ actions!(
         /// Enter: opens the card.
         HomeOpen,
         /// Shift+F10 or the Menu key (with or without Shift): the card's menu.
-        HomeMenu
+        HomeMenu,
+        /// F2: rename the selected favorite or drive.
+        HomeRename
     ]
 );
 
@@ -91,6 +93,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("home", HomeFirst, ctx),
         KeyBinding::new("end", HomeLast, ctx),
         KeyBinding::new("enter", HomeOpen, ctx),
+        KeyBinding::new("f2", HomeRename, ctx),
         KeyBinding::new("shift-f10", HomeMenu, ctx),
         KeyBinding::new("menu", HomeMenu, ctx),
         KeyBinding::new("shift-menu", HomeMenu, ctx),
@@ -412,7 +415,10 @@ pub(crate) enum HomeEvent {
     OpenFolder(PathBuf),
     /// Open the folder in a new tab (middle click or Ctrl+click), in the background unless
     /// `activate` (Ctrl+Shift+click); Home stays then.
-    OpenInNewTab { path: PathBuf, activate: bool },
+    OpenInNewTab {
+        path: PathBuf,
+        activate: bool,
+    },
     /// Go to the file's folder and select it
     Reveal(PathBuf),
     /// Open the Recycle Bin page (listed here only while it is unpinned from the sidebar).
@@ -427,6 +433,10 @@ pub(crate) enum HomeEvent {
         path: PathBuf,
         position: gpui::Point<gpui::Pixels>,
     },
+    RenameCard {
+        path: PathBuf,
+        favorite: bool,
+    },
     /// Right click on a recent file: open it, go to it, copy its path, its properties.
     FileMenu {
         path: PathBuf,
@@ -434,9 +444,15 @@ pub(crate) enum HomeEvent {
     },
     /// A favorite card dragged over another: the favorite goes to slot `to` of the favorites, as
     /// a tile dragged in the sidebar (Home shows the same favorites).
-    MoveFavorite { path: PathBuf, to: usize },
+    MoveFavorite {
+        path: PathBuf,
+        to: usize,
+    },
     /// Something was typed in Home's search box: the tab searches `scope` for it (#559).
-    Search { scope: Scope, text: String },
+    Search {
+        scope: Scope,
+        text: String,
+    },
 }
 
 /// How much bigger a dragged card is drawn under the pointer: lifted off the grid, as the
@@ -563,6 +579,7 @@ pub(crate) struct HomePage {
     names: crate::place_names::Names,
     /// The place being renamed here and its box.
     rename: Option<(PathBuf, Entity<TextInput>)>,
+    favorite_rename: Option<(PathBuf, Entity<TextInput>)>,
     /// The recent file picked with one click (a double click opens it, or one click with
     /// "Single click to open").
     selected_recent: Option<PathBuf>,
@@ -758,6 +775,7 @@ impl HomePage {
             shares,
             names: crate::place_names::Names::new(),
             rename: None,
+            favorite_rename: None,
             selected_recent: None,
             launched_recent: None,
             selected_card: None,
@@ -1325,11 +1343,13 @@ impl HomePage {
         &mut self,
         names: &crate::place_names::Names,
         rename: Option<(PathBuf, Entity<TextInput>)>,
+        favorite_rename: Option<(PathBuf, Entity<TextInput>)>,
     ) {
         if self.names != *names {
             self.names.clone_from(names);
         }
         self.rename = rename;
+        self.favorite_rename = favorite_rename;
     }
 
     /// The places with their custom names, for labels.
@@ -1866,7 +1886,17 @@ impl HomePage {
                         let label = label.to_owned();
                         move || format!("home-favorite {label}")
                     })
-                    .child(label.to_owned()),
+                    .child(
+                        self.favorite_rename
+                            .as_ref()
+                            .filter(|(renaming, _)| iris_core::path::same(renaming, path))
+                            .map_or_else(
+                                || label.to_owned().into_any_element(),
+                                |(_, input)| {
+                                    crate::place_names::rename_box(input.clone()).into_any_element()
+                                },
+                            ),
+                    ),
             )
             .tooltip(crate::workspace::tooltip(label.to_owned()))
     }
@@ -2358,6 +2388,26 @@ impl HomePage {
         }
     }
 
+    fn home_rename(&mut self, _: &HomeRename, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.acting_ix() else {
+            return;
+        };
+        let Some((kind, path)) = self
+            .spots
+            .borrow()
+            .get(ix)
+            .and_then(|spot| spot.menu.clone())
+        else {
+            return;
+        };
+        let favorite = match kind {
+            MenuOf::Favorite => true,
+            MenuOf::Place => false,
+            MenuOf::File => return,
+        };
+        cx.emit(HomeEvent::RenameCard { path, favorite });
+    }
+
     /// Shift+F10: the card's menu, where the card is (the Recycle Bin has none).
     fn home_menu(&mut self, _: &HomeMenu, _: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.acting_ix() else {
@@ -2657,6 +2707,7 @@ impl Render for HomePage {
             .on_action(cx.listener(Self::home_last))
             .on_action(cx.listener(Self::home_open))
             .on_action(cx.listener(Self::home_menu))
+            .on_action(cx.listener(Self::home_rename))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
