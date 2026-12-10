@@ -115,18 +115,12 @@ fn delete_and_undo_through_arke_with_the_switch_on_and_off(cx: &mut TestAppConte
     );
     assert!(recycled_from(&sb.0).is_empty(), "and gone from the bin");
 
-    // Settings › Files: the switch is on; clicking it turns the fast path off. (It is the last
-    // card on the page, so the window is tall enough to show it without scrolling.)
-    cx.simulate_resize(gpui::size(px(1400.), px(3000.)));
+    // Settings › Files: reveal the switch and turn the fast path off.
+    cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
     settings_category(cx, &t!("settings.files"));
-    cx.run_until_parked();
-    let bounds = cx
-        .debug_bounds("fast-recycle")
-        .expect("the Fast Recycle Bin switch should be drawn");
-    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    click_settings_control(cx, "fast-recycle");
     assert!(!settings(cx).fast_recycle, "switched off");
     assert!(!enabled(), "and applied");
     close_settings(cx);
