@@ -1706,7 +1706,7 @@ impl Default for Settings {
             verify_copies: false,
             external_copy: String::new(),
             double_click_up: false,
-            folder_sizes: true,
+            folder_sizes: false,
             hide_dotfiles: false,
             show_protected: false,
             single_click: false,

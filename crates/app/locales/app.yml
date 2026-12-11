@@ -7524,16 +7524,16 @@ error.terminal_failed:
   ru: "Не удалось открыть терминал: %{error}"
   ko: "터미널을 열 수 없습니다: %{error}"
 settings.folder_sizes:
-  en: "Calculate folder sizes"
-  zh-TW: "計算資料夾大小"
-  zh-CN: "计算文件夹大小"
-  de: Ordnergrößen berechnen
-  es: Calcular tamaños de carpeta
-  pt-BR: Calcular tamanhos de pastas
-  ja: フォルダー サイズを計算
-  fr: "Calculer la taille des dossiers"
-  ru: "Вычислять размер папок"
-  ko: "폴더 크기 계산"
+  en: "Automatically calculate folder sizes"
+  zh-TW: "自動計算資料夾大小"
+  zh-CN: "自动计算文件夹大小"
+  de: Ordnergrößen automatisch berechnen
+  es: Calcular automáticamente el tamaño de las carpetas
+  pt-BR: Calcular automaticamente o tamanho das pastas
+  ja: フォルダー サイズを自動計算
+  fr: "Calculer automatiquement la taille des dossiers"
+  ru: "Автоматически вычислять размер папок"
+  ko: "폴더 크기 자동 계산"
 settings.folder_sizes_desc:
   en: "Local drives only"
   zh-TW: "只計算本機磁碟"

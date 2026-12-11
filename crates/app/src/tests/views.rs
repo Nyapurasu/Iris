@@ -353,6 +353,7 @@ fn tree_expands_and_collapses_with_arrows(cx: &mut TestAppContext) {
 #[gpui::test]
 fn folders_in_expanded_folders_show_their_sizes(cx: &mut TestAppContext) {
     use crate::explorer::FolderSize;
+    super::folder_sizes::enable(cx);
     let fs = FakeFs::new();
     fs.insert_dir(
         r"C:\t",

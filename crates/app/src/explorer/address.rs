@@ -163,12 +163,11 @@ fn input_intent(text: &str) -> InputIntent {
     if prefix.is_some_and(|prefix| {
         prefix.eq_ignore_ascii_case("shell")
             || prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_alphabetic()
-    }) {
+    }) || iris_core::remote::is_remote(Path::new(text))
+    {
         return InputIntent::Location;
     }
-    if (text.contains(['*', '?']) && !text.starts_with(r"\\?\"))
-        || (prefix.is_some() && iris_core::remote::RemoteUrl::parse_input(text).is_none())
-    {
+    if (text.contains(['*', '?']) && !text.starts_with(r"\\?\")) || prefix.is_some() {
         return InputIntent::Search;
     }
     if text.contains(['\\', '/']) || text.starts_with('%') {
@@ -332,6 +331,7 @@ impl Explorer {
                     iris_core::index_query::with_file_formats("", &self.top_row.address_formats);
                 self.stage_search(query, self.path_bar.on_home(), cx);
             } else {
+                self.top_row.format_bar.close();
                 self.cancel_search_draft(cx);
             }
             cx.notify();
@@ -352,6 +352,7 @@ impl Explorer {
             });
         let path_input = local_archive_name || input_intent(text) == InputIntent::Location;
         if path_input {
+            self.top_row.format_bar.close();
             self.cancel_search_draft(cx);
         } else {
             let query =
@@ -688,15 +689,19 @@ impl Explorer {
         let editing = self.path_bar.editing && address.open;
         let text = editing.then(|| input.committed_text());
         let typed = text.as_deref().unwrap_or_default().trim();
-        let live = editing;
+        let has_formats = !self.top_row.address_formats.is_empty();
+        let live = editing && (self.panel.strip_open || !typed.is_empty() || has_formats);
+        let search_input = input_intent(typed) == InputIntent::Search
+            && matches!(address.checked, Validation::Idle);
         let Some(((), frame)) = address.motion.frame(live.then_some(()), window, cx) else {
             address.preview.borrow_mut().take();
+            self.top_row.address_popup.set(Bounds::default());
             return None;
         };
         if live {
             *address.preview.borrow_mut() = Some(AddressPreview {
                 typed: typed.to_owned(),
-                has_formats: !self.top_row.address_formats.is_empty(),
+                has_formats,
                 checked: address.checked.clone(),
                 locations: address
                     .locations
@@ -710,7 +715,7 @@ impl Explorer {
                     .then(|| address.selected.unwrap_or_else(|| address.default_row())),
                 explicit_selection: address.selected.is_some(),
                 strip: self.panel.strip_open,
-                search: if !self.panel.strip_open && input_intent(typed) == InputIntent::Search {
+                search: if !self.panel.strip_open && search_input {
                     self.search_preview(window, cx)
                 } else {
                     None
@@ -721,13 +726,55 @@ impl Explorer {
         let preview = preview.as_ref()?;
         let width = super::scope::panel_width(bar.size.width)
             .min(window.viewport_size().width - theme::s_8() * 2.);
-        let rows = div()
-            .when(
-                live && input_intent(&preview.typed) == InputIntent::Search,
-                |d| d.child(self.draft_format_row(cx).pb(theme::s_4())),
+        let panel = self.render_address_panel(
+            preview,
+            live && search_input && (!typed.is_empty() || has_formats),
+            width,
+            window,
+            cx,
+        );
+        let popup_bounds = std::rc::Rc::clone(&self.top_row.address_popup);
+        Some(
+            deferred(
+                anchored()
+                    .position(point(bar.left(), bar.bottom() + theme::s_4()))
+                    .snap_to_window_with_margin(theme::s_8())
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, _, _| popup_bounds.set(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(frame.panel(panel, false)),
+                    ),
             )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    fn render_address_panel(
+        &self,
+        preview: &AddressPreview,
+        show_formats: bool,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = div()
+            .when(show_formats, |d| {
+                d.child(crate::motion::appear_in_place(
+                    self.draft_format_row(cx).pb(theme::s_4()),
+                    "address-formats-appear",
+                ))
+            })
             .child(Self::render_address_candidates(preview, cx));
-        let panel = if preview.strip {
+        if preview.strip {
             let rows = rows.into_any_element();
             self.render_search_panel(width, Some(rows), window, cx)
         } else if let Some(search) = &preview.search {
@@ -753,30 +800,7 @@ impl Explorer {
                 .p(theme::s_8())
                 .map(|d| theme::flyout_surface(d, false))
                 .into_any_element()
-        };
-        let popup_bounds = std::rc::Rc::clone(&self.top_row.address_popup);
-        Some(
-            deferred(
-                anchored()
-                    .position(point(bar.left(), bar.bottom() + theme::s_4()))
-                    .snap_to_window_with_margin(theme::s_8())
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                gpui::canvas(
-                                    move |bounds, _, _| popup_bounds.set(bounds),
-                                    |_, (), _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            )
-                            .child(frame.panel(panel, false)),
-                    ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        }
     }
 
     fn render_address_candidates(address: &AddressPreview, cx: &mut Context<Self>) -> gpui::Div {
@@ -1012,6 +1036,8 @@ mod tests {
             r"C:\a file.txt",
             r#""C:\path with spaces""#,
             "sftp://example.org/home",
+            "sftp://",
+            "https://example.org/dav?version=1",
             r"..\Docs",
             r"\\server\share",
             "/Projects",

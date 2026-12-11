@@ -21,6 +21,13 @@ fn launcher_offers_the_industry_formats_as_unselected_shortcuts(cx: &mut TestApp
     });
     cx.run_until_parked();
     assert!(view.update(cx, |v, _| v.formats.is_empty()));
+    assert!(cx.debug_bounds("launcher-file-formats").is_none());
+    cx.simulate_input(" ");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("launcher-file-formats").is_none());
+    cx.simulate_input("drawing");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("launcher-file-formats").is_some());
     assert!(cx.debug_bounds("format-option-4").is_none());
     let cad = cx.debug_bounds("format-option-0").unwrap().center();
     cx.simulate_click(cad, gpui::Modifiers::none());
@@ -153,6 +160,10 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
     let remove = cx.debug_bounds("format-option-0").unwrap().center();
     cx.simulate_click(remove, gpui::Modifiers::none());
     assert!(view.update(cx, |v, _| v.formats.is_empty() && v.rows.is_empty()));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("launcher-file-formats").is_none());
+    cx.simulate_input("invoice");
+    cx.run_until_parked();
     let more = cx.debug_bounds("format-more").unwrap().center();
     cx.simulate_click(more, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -219,6 +230,7 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
         s.update(
             |s| {
                 s.launcher_results.max_results = 1;
+                s.launcher_results.preview = true;
                 s.launcher_excluded = exclusions;
             },
             cx,
@@ -236,6 +248,12 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert_eq!(v.rows.len(), 1);
+        let scale = view::zoom(v.prefs.launcher_size);
+        assert_eq!(v.geometry.unwrap().1, theme::scaled_px(390. * scale));
+    });
     store.update(cx, |s, cx| {
         s.update(
             |s| {
@@ -547,7 +565,7 @@ fn chinese_input_navigation_and_confirmation(cx: &mut TestAppContext) {
         });
         Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
     });
-    let header = view.update(cx, |v, _| view::search_height(v.show_formats()));
+    let header = view.update(cx, |v, _| view::search_height(v.supports_formats()));
     let second_row = gpui::point(theme::scaled_px(24.), theme::scaled_px(header + 68.));
     cx.simulate_mouse_move(second_row, None, gpui::Modifiers::default());
     cx.simulate_input("发票");
@@ -1043,6 +1061,7 @@ fn app_stem_matching_handles_paths_and_aumid_segments() {
 
 #[gpui::test]
 fn exact_visible_row_count_fits_without_scrolling(cx: &mut TestAppContext) {
+    cx.update(crate::text_input::bind_keys);
     let store = cx.update(SettingsStore::global);
     store.update(cx, |s, cx| {
         s.update(
@@ -1051,6 +1070,7 @@ fn exact_visible_row_count_fits_without_scrolling(cx: &mut TestAppContext) {
                 s.launcher_results.settings = false;
                 s.launcher_results.actions = false;
                 s.launcher_results.limit = 6;
+                s.launcher_results.preview = false;
             },
             cx,
         );
@@ -1075,10 +1095,23 @@ fn exact_visible_row_count_fits_without_scrolling(cx: &mut TestAppContext) {
         });
         Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
     });
+    cx.run_until_parked();
+    let height = |cx: &mut gpui::VisualTestContext| view.update(cx, |v, _| v.geometry.unwrap().1);
+    assert_eq!(height(cx), theme::scaled_px(view::search_height(false)));
+    cx.simulate_input("OtherTool");
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.rows.len()), 1);
+    let one_result = height(cx);
+    cx.simulate_input(" zzz");
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.rows.len()), 0);
+    assert_eq!(height(cx), one_result);
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("ExactApp");
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| v.rows.len()), 6);
     let (width, height) = view.update(cx, |v, _| v.geometry.unwrap());
+    assert_eq!(height, one_result);
     cx.update(|window, _| window.resize(gpui::size(width, height)));
     cx.run_until_parked();
     let max_offset = view.update(cx, |v, _| v.scroll.0.borrow().base_handle.max_offset().y);
@@ -1103,7 +1136,7 @@ fn alt_number_shortcuts_respect_visible_row_limit(cx: &mut TestAppContext) {
         );
     });
     let (view, cx) = cx.add_window_view(|w, cx| {
-        let apps: Vec<_> = (0..6)
+        let apps: Vec<_> = (0..11)
             .map(|i| Row {
                 label: format!("Quick {i}"),
                 file: None,
@@ -1120,9 +1153,26 @@ fn alt_number_shortcuts_respect_visible_row_limit(cx: &mut TestAppContext) {
     });
     cx.simulate_input("Quick");
     cx.run_until_parked();
-    assert_eq!(view.update(cx, |v, _| v.rows.len()), 6);
-    cx.simulate_keystrokes("alt-5");
+    let (width, six_rows) = view.update(cx, |v, _| {
+        assert_eq!(v.rows.len(), 11);
+        assert_eq!(v.visible_limit(), 6);
+        v.geometry.unwrap()
+    });
+    cx.simulate_keystrokes("alt-7 alt-0");
     assert_eq!(view.update(cx, |v, _| v.selected), 0);
+    store.update(cx, |s, cx| {
+        s.update(|s| s.launcher_results.limit = 11, cx);
+    });
+    cx.run_until_parked();
+    let ten_rows = view.update(cx, |v, _| {
+        assert_eq!(v.visible_limit(), 10);
+        Arc::make_mut(&mut v.rows[9]).target = Target::System("restart");
+        v.geometry.unwrap().1
+    });
+    assert_eq!(ten_rows - six_rows, theme::scaled_px(200.));
+    cx.update(|window, _| window.resize(gpui::size(width, ten_rows)));
+    cx.simulate_keystrokes("alt-0");
+    assert!(view.update(cx, |v, _| v.selected == 9 && v.confirm.is_some()));
 }
 
 #[gpui::test]

@@ -23,6 +23,16 @@ pub(crate) struct LauncherResults {
     pub(crate) frequent: bool,
 }
 
+impl LauncherResults {
+    pub(crate) const MIN_VISIBLE_ROWS: u8 = 6;
+    pub(crate) const MAX_VISIBLE_ROWS: u8 = 10;
+
+    pub(crate) fn visible_rows(self) -> u8 {
+        self.limit
+            .clamp(Self::MIN_VISIBLE_ROWS, Self::MAX_VISIBLE_ROWS)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LauncherExclusion {
     File(PathBuf),

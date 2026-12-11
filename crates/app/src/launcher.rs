@@ -291,7 +291,7 @@ pub(crate) fn install(
                 let bounds = platform::initial_bounds(
                     monitor,
                     theme::scaled_px(view::width(prefs.preview) * zoom),
-                    theme::scaled_px(view::search_height(prefs.files) * zoom),
+                    theme::scaled_px(view::search_height(false) * zoom),
                     prefs.position,
                     cx,
                 );
@@ -785,13 +785,16 @@ impl Launcher {
         self.status.clear();
         self.files.clear();
         self.rows.clear();
+        let query = self.input.read(cx).committed_text().trim().to_owned();
+        if !self.supports_formats() || (query.is_empty() && !self.formats_active()) {
+            self.format_bar.close();
+        }
         let idx = GlobalSearch::global(cx);
         self.indexed = idx.as_ref().is_some_and(|idx| idx.read(cx).enabled());
         self.ready = idx
             .as_ref()
             .is_some_and(|i| i.read(cx).total_count().is_some());
         self.immediate(cx);
-        let query = self.input.read(cx).committed_text().trim().to_owned();
         if (query.is_empty() && !self.formats_active())
             || !self.indexed
             || !self.prefs.files
@@ -864,7 +867,7 @@ impl Launcher {
                     && (max_results == 0 || this.files.len() < max_results))
                     .then(|| limit.saturating_mul(2));
                 this.merge(cx);
-                if this.rows.len() < usize::from(this.prefs.limit) {
+                if this.rows.len() < this.visible_limit() {
                     this.fetch_near_end(this.rows.len(), cx);
                 }
                 cx.notify();
@@ -881,12 +884,16 @@ impl Launcher {
         }
     }
 
-    fn show_formats(&self) -> bool {
+    fn visible_limit(&self) -> usize {
+        usize::from(self.prefs.visible_rows())
+    }
+
+    fn supports_formats(&self) -> bool {
         self.mode == Mode::Search && self.prefs.files
     }
 
     fn formats_active(&self) -> bool {
-        self.show_formats() && !self.formats.is_empty()
+        self.supports_formats() && !self.formats.is_empty()
     }
 
     fn change_formats(

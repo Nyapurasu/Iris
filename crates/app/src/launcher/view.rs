@@ -16,6 +16,7 @@ pub(super) const fn width(preview: bool) -> f32 {
 
 const SEARCH_HEIGHT: f32 = 52.;
 const FORMATS_HEIGHT: f32 = 34.;
+const ROW_HEIGHT: f32 = 50.;
 
 pub(super) const fn search_height(formats: bool) -> f32 {
     SEARCH_HEIGHT + if formats { FORMATS_HEIGHT } else { 0. }
@@ -26,32 +27,22 @@ impl Launcher {
         theme::scaled_px(value * zoom(self.prefs.launcher_size))
     }
 
-    fn visible_limit(&self) -> usize {
-        usize::from(self.prefs.limit.clamp(4, 8))
-    }
-
-    fn geometry(&mut self, empty: bool, window: &Window, cx: &Context<Self>) {
-        let n = self.rows.len().min(self.visible_limit());
+    fn geometry(&mut self, empty: bool, show_formats: bool, window: &Window, cx: &Context<Self>) {
         let panel = if empty {
             0.
-        } else if n == 0 {
-            36.
         } else {
-            let minimum = if !self.prefs.preview {
-                0.
-            } else if self.rows.iter().take(n).any(|r| r.file.is_some()) {
-                184.
-            } else {
-                124.
-            };
-            (50. * n as f32 + 4.).max(minimum)
+            let visible_rows = self.rows.len().clamp(
+                usize::from(LauncherResults::MIN_VISIBLE_ROWS),
+                self.visible_limit(),
+            );
+            ROW_HEIGHT * visible_rows as f32 + 4.
         };
-        let panel = if self.show_formats() && self.format_bar.is_open() {
+        let panel = if show_formats && self.format_bar.is_open() {
             panel.max(crate::search_formats::MENU_HEIGHT)
         } else {
             panel
         };
-        let height = search_height(self.show_formats()) + panel;
+        let height = search_height(show_formats) + panel;
         let height = if self.confirm.is_some() {
             height.max(184.)
         } else {
@@ -192,7 +183,7 @@ impl Launcher {
             .gap(self.px(10.))
             .px(self.px(12.))
             .w_full()
-            .h(self.px(50.))
+            .h(self.px(ROW_HEIGHT))
             .cursor_pointer()
             .relative()
             .child(crate::motion::selection_mark(
@@ -217,7 +208,7 @@ impl Launcher {
                         .flex_none()
                         .text_size(self.px(11.))
                         .text_color(theme::text_subtle())
-                        .child(format!("Alt+{}", ix + 1)),
+                        .child(format!("Alt+{}", (ix + 1) % 10)),
                 )
             })
             .on_mouse_move(
@@ -704,6 +695,7 @@ impl Launcher {
                 .key
                 .parse::<usize>()
                 .ok()
+                .map(|digit| if digit == 0 { 10 } else { digit })
                 .filter(|n| (1..=self.visible_limit()).contains(n) && *n <= self.rows.len())
         {
             if self.selected != n - 1 {
@@ -778,7 +770,8 @@ impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty =
             self.input.read(cx).committed_text().trim().is_empty() && !self.formats_active();
-        self.geometry(empty, window, cx);
+        let show_formats = !empty && self.supports_formats();
+        self.geometry(empty, show_formats, window, cx);
         if !self.rows.is_empty() && self.visuals.is_none() {
             self.visuals = visuals::Visuals::new(cx);
         }
@@ -819,22 +812,25 @@ impl Render for Launcher {
                     cx,
                 );
             }))
-            .child(self.search_bar(empty || self.show_formats()))
-            .when(self.show_formats(), |d| {
+            .child(self.search_bar(empty || show_formats))
+            .when(show_formats, |d| {
                 d.child(
                     div()
                         .flex_none()
                         .h(self.px(FORMATS_HEIGHT))
                         .px(self.px(16.))
                         .border_b_1()
-                        .border_color(if empty { theme::clear() } else { theme::line() })
-                        .child(crate::search_formats::row(
-                            "launcher-file-formats",
-                            &self.format_bar,
-                            &crate::search_formats::recommended(cx),
-                            &self.formats,
-                            cx,
-                            Self::change_formats,
+                        .border_color(theme::line())
+                        .child(crate::motion::appear_in_place(
+                            crate::search_formats::row(
+                                "launcher-file-formats",
+                                &self.format_bar,
+                                &crate::search_formats::recommended(cx),
+                                &self.formats,
+                                cx,
+                                Self::change_formats,
+                            ),
+                            "launcher-formats-appear",
                         )),
                 )
             });

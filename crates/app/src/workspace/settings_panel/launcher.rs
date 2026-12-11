@@ -2,7 +2,7 @@
 
 use super::rows::{choice, nested, nested_row};
 use super::*;
-use crate::settings::LauncherExclusion;
+use crate::settings::{LauncherExclusion, LauncherResults};
 
 fn monitor(s: &Settings, ui: &Ui, cx: &App) -> AnyElement {
     let mut options = vec![(0, t!("launcher.current")), (1, t!("launcher.primary"))];
@@ -260,8 +260,10 @@ pub(super) fn draw(page: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyE
                     None,
                     choice(
                         "launcher-limit",
-                        &[(4, "4".into()), (6, "6".into()), (8, "8".into())],
-                        s.launcher_results.limit,
+                        &(LauncherResults::MIN_VISIBLE_ROWS..=LauncherResults::MAX_VISIBLE_ROWS)
+                            .map(|rows| (rows, rows.to_string().into()))
+                            .collect::<Vec<_>>(),
+                        s.launcher_results.visible_rows(),
                         |st, v| st.launcher_results.limit = v,
                         ui,
                     ),
