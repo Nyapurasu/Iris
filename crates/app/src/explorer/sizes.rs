@@ -154,6 +154,7 @@ fn shared(cx: &mut App) -> Arc<SharedSizes> {
 /// Sizes of subfolders in this tab's current folder.
 #[derive(Default)]
 pub(crate) struct FolderSizes {
+    manual: bool,
     /// Folder that `sizes` belongs to (computing or done)
     dir: Option<PathBuf>,
     /// Shared as `Arc` so background sorting doesn't copy it
@@ -263,6 +264,7 @@ impl FolderSizes {
     /// Drop everything (folder changed or setting turned off).
     fn clear(&mut self) {
         self.stop();
+        self.manual = false;
         self.dir = None;
         self.stale = false;
         self.pending.clear();
@@ -323,10 +325,72 @@ fn enabled(cx: &App) -> bool {
 type Subfolders = Vec<(Arc<str>, Option<SystemTime>)>;
 
 impl Explorer {
+    pub(super) fn offers_size_calculation(&self, cx: &App) -> bool {
+        !enabled(cx)
+            && !self.search.mode
+            && self.model.as_ref().is_some_and(|m| m.complete)
+            && self.selection_totals().is_some_and(|t| t.unmeasured > 0)
+            && (self.folder_sizes.pending.is_empty()
+                || self
+                    .selection
+                    .names()
+                    .any(|name| self.folder_size(name) == FolderSize::Unknown))
+    }
+
+    pub(crate) fn calculate_selected_sizes(&mut self, cx: &mut Context<Self>) {
+        if !self.offers_size_calculation(cx) {
+            return;
+        }
+        let (Some(model), Some(list)) = (self.model.as_ref(), self.view()) else {
+            return;
+        };
+        let todo: Subfolders = list
+            .iter()
+            .filter(|e| e.kind == EntryKind::Dir && self.selection.contains(&e.name))
+            .filter(|e| self.folder_size(&e.name) == FolderSize::Unknown)
+            .map(|e| (Arc::clone(&e.name), e.modified))
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        if !self.folder_sizes.manual || !self.folder_sizes.of(&model.path) {
+            self.folder_sizes.clear();
+            self.folder_sizes.manual = true;
+            self.folder_sizes.checked_version = model.version;
+            self.folder_sizes.dir = Some(model.path.clone());
+            self.folder_sizes.queue = Some(Arc::new(SizeQueue {
+                dir: model.path.clone(),
+                reuse: false,
+                cancel: AtomicBool::new(false),
+                todo: Mutex::default(),
+            }));
+        }
+        self.folder_sizes
+            .pending
+            .extend(todo.iter().map(|(name, _)| Arc::clone(name)));
+        self.enqueue_sizes(todo, cx);
+        cx.notify();
+    }
+
     /// Before each render: once the current folder is listed, look up what is known and hand
     /// what isn't to the worker (the ones on screen, selected, or all when sorting by size).
     pub(super) fn sync_folder_sizes(&mut self, cx: &mut Context<Self>) {
         let on = enabled(cx) && !self.search.mode;
+        if self.folder_sizes.manual {
+            if !on
+                && !self.search.mode
+                && !self.folder_sizes.stale
+                && self.folder_sizes.dir.as_deref() == self.model.as_ref().map(|m| m.path.as_path())
+                && self
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| m.version == self.folder_sizes.checked_version)
+            {
+                return;
+            }
+            self.folder_sizes.clear();
+            self.ensure_sorted(cx);
+        }
         let shown = self.model.as_ref().map(|m| m.path.as_path());
         // Folder changed (or turned off): drop the previous folder's sizes, or same-named
         // subfolders would show wrong values.
@@ -578,7 +642,11 @@ impl Explorer {
     /// folder, otherwise one by one by walking. Quits when the queue is empty.
     fn start_size_worker(&self, queue: Arc<SizeQueue>, cx: &mut App) {
         let fs = Arc::clone(&self.services.fs);
-        let index = crate::global_search::GlobalSearch::local_service(cx);
+        let index = if self.folder_sizes.manual {
+            None
+        } else {
+            crate::global_search::GlobalSearch::local_service(cx)
+        };
         let shared = shared(cx);
         // Made out here so that a thread that can't start reports its folders too.
         let mut worker = SizeWorker {

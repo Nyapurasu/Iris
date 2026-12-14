@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use gpui::{AnyElement, ClickEvent, Context, SharedString, div, prelude::*, px, svg};
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Window, div, prelude::*, px, svg};
 use iris_core::time::days_from_civil;
 use iris_core::{Entry, SortColumn};
 use rust_i18n::t;
@@ -133,6 +133,15 @@ impl Sections {
     fn expand_all(&mut self) {
         if !self.collapsed.is_empty() {
             self.collapsed.clear();
+            self.cache.clear();
+        }
+    }
+
+    /// Collapses every section in `labels`.
+    fn collapse_all(&mut self, labels: impl IntoIterator<Item = SharedString>) {
+        let before = self.collapsed.len();
+        self.collapsed.extend(labels);
+        if self.collapsed.len() != before {
             self.cache.clear();
         }
     }
@@ -355,11 +364,11 @@ fn size_group(entry: &Entry) -> String {
     t!(key).into_owned()
 }
 
-/// Name section: first ASCII letter, with one section for digits and one for everything else.
+/// Use the same initials as pinyin search.
 fn name_group(entry: &Entry) -> String {
-    match entry.name.chars().next() {
-        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase().to_string(),
-        Some(c) if c.is_ascii_digit() => "0–9".into(),
+    match iris_core::sort::name_bucket(&entry.name) {
+        0 => "0–9".into(),
+        n @ 1..=26 => char::from(b'A' + n - 1).to_string(),
         _ => t!("group.other").into_owned(),
     }
 }
@@ -706,6 +715,82 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Whether grouping is currently active in Details or Icons view.
+    pub(super) fn is_grouped(&self) -> bool {
+        self.grouping() || self.grid_groups().is_some()
+    }
+
+    /// Collects every section header label currently in the list or grouped grid.
+    fn all_group_labels(&self) -> Vec<SharedString> {
+        if let Some(groups) = self.groups() {
+            groups
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Header { label, .. } => Some(label.clone()),
+                    Row::Item(_) => None,
+                })
+                .collect()
+        } else if let Some(grid) = self.grid_groups() {
+            grid.slots
+                .iter()
+                .filter_map(|s| match s {
+                    Slot::Header { label, .. } => Some(label.clone()),
+                    Slot::Row(..) => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Expands every grouped section in the current folder.
+    pub(crate) fn expand_all_groups(&mut self, cx: &mut Context<Self>) {
+        self.sections.expand_all();
+        cx.notify();
+    }
+
+    /// Collapses every grouped section in the current folder.
+    pub(crate) fn collapse_all_groups(&mut self, cx: &mut Context<Self>) {
+        let labels = self.all_group_labels();
+        if labels.is_empty() {
+            return;
+        }
+        self.sections.collapse_all(labels);
+        self.drop_hidden_selection();
+        cx.notify();
+    }
+
+    pub(in crate::explorer) fn expand_all_groups_action(
+        &mut self,
+        _: &super::ExpandAllGroups,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.expand_all_groups(cx);
+    }
+
+    pub(in crate::explorer) fn collapse_all_groups_action(
+        &mut self,
+        _: &super::CollapseAllGroups,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.collapse_all_groups(cx);
+    }
+
+    /// Toggles per-tab grouping, re-sorts, saves per-folder view state, and syncs the setting.
+    pub(crate) fn toggle_group_rows(&mut self, cx: &mut Context<Self>) {
+        let new = !self.display.group_rows;
+        self.display.group_rows = new;
+        self.ensure_sorted(cx);
+        self.remember_folder_view(cx);
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.group_rows = new, cx);
+        });
+        cx.notify();
+    }
+
     /// Expands every section again (a new folder starts with all sections open).
     pub(super) fn reset_collapsed_groups(&mut self) {
         self.sections.expand_all();
@@ -894,6 +979,10 @@ impl Explorer {
                 // Don't start a marquee from a header.
                 this.press.row = true;
             }))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_group_header_menu(event.position, window, cx);
+            }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.list_focus, cx);
                 if is_double_click(event.click_count()) {
@@ -1009,8 +1098,10 @@ mod tests {
             Entry::new("apple.txt", EntryKind::File, 1, None, 0),
             Entry::new("avocado.txt", EntryKind::File, 1, None, 0),
             Entry::new("banana.txt", EntryKind::File, 1, None, 0),
-            // A non-ASCII first letter falls into "Other".
+            // Traditional and simplified Chinese share a pinyin bucket.
             Entry::new("報告.docx", EntryKind::File, 1, None, 0),
+            Entry::new("报告.docx", EntryKind::File, 1, None, 0),
+            Entry::new("☆.txt", EntryKind::File, 1, None, 0),
         ];
         let (rows, row_of) = build(
             &entries,
@@ -1032,7 +1123,7 @@ mod tests {
             [
                 (iris_core::format::type_label(&entries[0]), 1),
                 ("A".into(), 2),
-                ("B".into(), 1),
+                ("B".into(), 3),
                 (t!("group.other").into_owned(), 1)
             ]
         );
@@ -1150,5 +1241,69 @@ mod tests {
         // From inside the collapsed section too.
         assert_eq!(grid.step(2, 1), 4);
         assert_eq!(grid.step(2, -1), 0);
+    }
+
+    #[test]
+    fn sections_collapse_all_and_expand_all() {
+        rust_i18n::set_locale("en");
+        let today = Today {
+            day: 20_000,
+            offset: 0,
+        };
+        let entries = vec![
+            Entry::new("docs", EntryKind::Dir, 0, None, 0),
+            Entry::new("apple.txt", EntryKind::File, 1, None, 0),
+            Entry::new("banana.txt", EntryKind::File, 1, None, 0),
+        ];
+        let (initial, _) = build(
+            &entries,
+            |_| 0,
+            SortColumn::Name,
+            true,
+            today,
+            &HashSet::new(),
+        );
+        let labels: Vec<SharedString> = initial
+            .iter()
+            .filter_map(|r| match r {
+                Row::Header { label, .. } => Some(label.clone()),
+                Row::Item(_) => None,
+            })
+            .collect();
+        let mut sections = Sections::new();
+        sections.collapse_all(labels);
+        assert!(sections.any_collapsed());
+        let (collapsed_rows, _) = build(
+            &entries,
+            |_| 0,
+            SortColumn::Name,
+            true,
+            today,
+            &sections.collapsed,
+        );
+        assert_eq!(
+            collapsed_rows.len(),
+            3,
+            "only headers remain when collapsed"
+        );
+        assert!(collapsed_rows.iter().all(|r| matches!(
+            r,
+            Row::Header {
+                collapsed: true,
+                ..
+            }
+        )));
+
+        sections.expand_all();
+        assert!(!sections.any_collapsed());
+        let (expanded_rows, _) = build(
+            &entries,
+            |_| 0,
+            SortColumn::Name,
+            true,
+            today,
+            &sections.collapsed,
+        );
+        assert_eq!(expanded_rows.len(), entries.len() + 3);
     }
 }

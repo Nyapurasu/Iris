@@ -55,7 +55,7 @@ mod sorting;
 mod startup;
 mod tiles;
 
-pub(crate) use rows::flyout_switch;
+pub(crate) use rows::{flyout_switch, flyout_switch_action};
 // The About page's removal card is the only user outside; it is Windows-only.
 #[cfg(any(windows, feature = "plugins"))]
 pub(crate) use rows::card;
@@ -232,6 +232,8 @@ pub(crate) struct SettingsPanel {
     /// "Remove Iris from this PC" confirmation, when open.
     #[cfg(windows)]
     pub(super) uninstall: crate::components::DialogSlot<super::uninstall_page::UninstallAsk>,
+    /// Video extension runtime choice ("Bundle FFmpeg" vs "Use local FFmpeg"), when open.
+    video_install: crate::components::DialogSlot<extensions::VideoInstallAsk>,
     /// Last applied UI language, to keep cached text input placeholders in sync on switch.
     language: crate::settings::Language,
     /// The search box in the title bar and what it found (#400).
@@ -1010,6 +1012,7 @@ impl SettingsPanel {
             slider_drag: Rc::default(),
             #[cfg(windows)]
             uninstall: crate::components::DialogSlot::new(),
+            video_install: crate::components::DialogSlot::new(),
             language: settings.language,
             search,
             _subscriptions: subscriptions,
@@ -1139,7 +1142,9 @@ impl SettingsPanel {
 
     /// Esc: an open dropdown closes first, then the page is left.
     fn close(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.custom_accent.is_open() {
+        if self.video_install.is_open() {
+            self.close_video_install(window, cx);
+        } else if self.custom_accent.is_open() {
             self.close_accent(window, cx);
         } else if !self.close_dropdown(cx) {
             cx.emit(SettingsEvent::Close);
@@ -1572,6 +1577,7 @@ impl Render for SettingsPanel {
         let nav = self.render_nav(compact, window, cx);
         let content = self.render_content(&s, window, cx);
         let accent_dialog = appearance::accent_dialog(self, window, cx);
+        let video_install_dialog = extensions::video_install_dialog(self, window, cx);
         let close = t!("props.close").into_owned();
         let header = div()
             .flex_none()
@@ -1723,7 +1729,8 @@ impl Render for SettingsPanel {
                         Rc::clone(&self.scrollbar_drag),
                     ))
                     .children(uninstall_dialog)
-                    .children(accent_dialog),
+                    .children(accent_dialog)
+                    .children(video_install_dialog),
             )
     }
 }

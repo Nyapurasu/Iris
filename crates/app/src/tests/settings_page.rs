@@ -5,7 +5,7 @@ use super::*;
 #[gpui::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "uses one window to verify the conversion entry points and queue"
+    reason = "exercises opening video conversion from selected files and queueing presets"
 )]
 fn video_conversion_opens_from_selected_video_files(cx: &mut TestAppContext) {
     use crate::video_conversion::{Preset, Resolution};
@@ -1042,4 +1042,32 @@ fn the_drag_default_dropdown_shows_and_changes_the_setting(cx: &mut TestAppConte
         None,
         "Enter closes the list"
     );
+}
+
+#[gpui::test]
+fn video_extension_install_prompts_for_bundled_or_local_ffmpeg(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("extensions.title"));
+    cx.run_until_parked();
+
+    let trigger = if cx.debug_bounds("video-extension-install").is_some() {
+        "video-extension-install"
+    } else {
+        "video-extension-change"
+    };
+    click_drawn(cx, trigger);
+    assert!(cx.debug_bounds("video-install-dialog").is_some());
+    assert!(cx.debug_bounds("video-install-bundled").is_some());
+    assert!(cx.debug_bounds("video-install-local").is_some());
+
+    click_drawn(cx, "video-install-local");
+    assert!(cx.debug_bounds("video-install-browse").is_some());
+
+    click_drawn(cx, "video-install-cancel");
+    assert!(cx.debug_bounds("video-install-dialog").is_none());
 }

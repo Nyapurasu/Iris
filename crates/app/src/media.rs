@@ -33,8 +33,9 @@ use gpui::{
 use iris_core::Entry;
 use iris_core::filetype::{
     FileKind, MAX_THUMBNAIL_SOURCE, can_audio_thumbnail, can_design_thumbnail,
-    can_office_thumbnail, can_pdf_thumbnail, can_thumbnail, can_video_thumbnail, design_file,
-    maybe_transport_stream, sniffed_kind, wants_system_icon, wants_type_icon,
+    can_office_thumbnail, can_pdf_thumbnail, can_system_image_thumbnail, can_thumbnail,
+    can_video_thumbnail, design_file, file_kind, maybe_transport_stream, sniffed_kind,
+    wants_system_icon, wants_type_icon, wants_url_icon,
 };
 use iris_core::loader::Loader;
 use iris_core::thumb_cache::{ThumbCache, ThumbKey};
@@ -85,6 +86,8 @@ pub(crate) enum MediaKind {
     SystemIcon,
     /// Windows thumbnail of a file, made in the thumbnail host.
     ShellThumbnail,
+    /// Local Windows thumbnail cache only (`SIIGBF_INCACHEONLY`) for cloud placeholders (#1317).
+    CloudThumbnail,
     /// A grid file whose format may have a Windows thumbnail handler.
     RegisteredThumbnail,
     /// Windows folder icon with its contents, made in the thumbnail host.
@@ -116,7 +119,10 @@ impl MediaKind {
     const fn uses_thumbnail_host(self) -> bool {
         matches!(
             self,
-            Self::ShellThumbnail | Self::RegisteredThumbnail | Self::FolderPreview
+            Self::ShellThumbnail
+                | Self::CloudThumbnail
+                | Self::RegisteredThumbnail
+                | Self::FolderPreview
         )
     }
 
@@ -126,6 +132,7 @@ impl MediaKind {
             self,
             Self::Thumbnail
                 | Self::ShellThumbnail
+                | Self::CloudThumbnail
                 | Self::RegisteredThumbnail
                 | Self::FolderPreview
                 | Self::Pdf
@@ -323,7 +330,7 @@ impl MediaKey {
             && if folder {
                 crate::localized::may_have_name(entry.attributes)
             } else {
-                ["exe", "lnk", "ico", "cur"]
+                ["exe", "lnk", "ico", "cur", "url"]
                     .iter()
                     .any(|ext| extension.eq_ignore_ascii_case(ext))
             };
@@ -346,7 +353,7 @@ impl MediaKey {
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_default();
-        let exact = ["exe", "lnk", "ico", "cur"]
+        let exact = ["exe", "lnk", "ico", "cur", "url"]
             .iter()
             .any(|kind| ext.eq_ignore_ascii_case(kind))
             .then(|| {
@@ -403,7 +410,7 @@ impl MediaKey {
         if let Some(key) = Self::type_icon(entry) {
             return Some(key);
         }
-        if wants_system_icon(entry) {
+        if wants_system_icon(entry) || wants_url_icon(entry) {
             return Some(Self {
                 path,
                 modified: entry.modified,
@@ -415,6 +422,20 @@ impl MediaKey {
         Self::picture_at(path, entry, thumbnail_px?)
     }
 
+    fn can_cloud_thumbnail(entry: &Entry) -> bool {
+        entry.kind == iris_core::EntryKind::File
+            && entry.size > 0
+            && matches!(
+                file_kind(entry),
+                FileKind::Image
+                    | FileKind::Video
+                    | FileKind::Pdf
+                    | FileKind::Document
+                    | FileKind::Spreadsheet
+                    | FileKind::Presentation
+            )
+    }
+
     /// Content for an icon tile. Icon fallbacks are queued separately.
     pub(crate) fn grid_picture(
         dir: &Path,
@@ -422,10 +443,16 @@ impl MediaKey {
         px: u32,
         preview_folders: bool,
     ) -> Option<Self> {
-        if entry.is_cloud_placeholder() {
-            return None;
-        }
         let path = dir.join(&*entry.name);
+        if entry.is_cloud_placeholder() {
+            return Self::can_cloud_thumbnail(entry).then_some(Self {
+                path,
+                modified: entry.modified,
+                size: entry.size,
+                kind: MediaKind::CloudThumbnail,
+                px,
+            });
+        }
         let kind = if entry.kind == iris_core::EntryKind::Dir && preview_folders {
             MediaKind::FolderPreview
         } else if let Some(kind) = Self::picture_kind(entry)
@@ -486,6 +513,7 @@ impl MediaKey {
             || can_audio_thumbnail(entry)
             || maybe_transport_stream(entry)
             || can_office_thumbnail(entry)
+            || can_system_image_thumbnail(entry)
         {
             MediaKind::ShellThumbnail
         } else if can_pdf_thumbnail(entry) {
@@ -615,7 +643,12 @@ impl MediaKey {
         let shell = services.shell.as_ref();
         match self.kind {
             MediaKind::Thumbnail => Ok(load_image_thumbnail(self, services.fs.as_ref())),
-            MediaKind::SystemIcon | MediaKind::FolderIcon => Ok(load_icon(self, shell)),
+            MediaKind::SystemIcon | MediaKind::FolderIcon => {
+                Ok(load_icon(self, services.fs.as_ref(), shell))
+            }
+            MediaKind::CloudThumbnail => {
+                load_shell_thumbnail(self, |path, px| shell.shell_thumbnail_cached(path, px))
+            }
             MediaKind::WindowsIcon { source, .. } => Ok(load_windows_icon(
                 self,
                 source,
@@ -658,15 +691,45 @@ fn load_image_thumbnail(key: &MediaKey, fs: &dyn iris_core::Fs) -> Option<Thumbn
     thumb
 }
 
-fn load_icon(key: &MediaKey, shell: &dyn crate::shell::Shell) -> Option<Thumbnail> {
+fn load_icon(
+    key: &MediaKey,
+    fs: &dyn iris_core::Fs,
+    shell: &dyn crate::shell::Shell,
+) -> Option<Thumbnail> {
     if let Some((path, index)) = key.resource_icon_spec() {
         shell.icon_resource(path, index, icon_request_px(key.px))
     } else if let Some(ext) = key.type_icon_extension() {
         shell.type_icon(ext, key.px)
+    } else if is_url_path(&key.path) {
+        url_icon(fs, shell, &key.path, icon_request_px(key.px))
     } else {
         shell.file_icon(&key.path, icon_request_px(key.px))
     }
     .and_then(|icon| fit_icon(icon, key.px))
+}
+
+fn is_url_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("url"))
+}
+
+/// Resolves an Internet Shortcut (`.url`) icon such as a Steam game shortcut (`IconFile`/`IconIndex`),
+/// falling back to Windows' file icon when the `.url` names none or the icon resource is missing.
+fn url_icon(
+    fs: &dyn iris_core::Fs,
+    shell: &dyn crate::shell::Shell,
+    path: &Path,
+    px: u32,
+) -> Option<Thumbnail> {
+    if let Some(spec) = crate::localized::read_url_icon(fs, path) {
+        let base = path.parent().unwrap_or_else(|| Path::new(""));
+        let icon_path =
+            crate::localized::icon_file(base, &spec.file, |text| shell.expand_env(text));
+        if let Some(icon) = shell.icon_resource(&icon_path, spec.index, px) {
+            return Some(icon);
+        }
+    }
+    shell.file_icon(path, px)
 }
 
 fn windows_drive_root(path: &Path) -> bool {
@@ -710,6 +773,8 @@ fn load_windows_icon(
             }
             if source == FolderPath {
                 folder_icon(fs, shell, &key.path, px)
+            } else if is_url_path(&key.path) {
+                url_icon(fs, shell, &key.path, px)
             } else {
                 shell.file_icon(&key.path, px)
             }
@@ -1149,7 +1214,7 @@ impl MediaStore {
                 } else if let MediaKind::WindowsIcon { source, .. } = key.kind {
                     load_windows_icon(key, source, fs.as_ref(), shell.as_ref(), cancel)
                 } else {
-                    load_icon(key, shell.as_ref())
+                    load_icon(key, fs.as_ref(), shell.as_ref())
                 };
                 let event = if matches!(key.kind, MediaKind::WindowsIcon { .. })
                     && cancel.load(Ordering::Acquire)
@@ -1175,7 +1240,15 @@ impl MediaStore {
                     let _ = tx.send(MediaEvent::Loaded(key.clone(), None));
                     return;
                 }
-                let thumb = if key.kind != MediaKind::FolderPreview
+                let thumb = if key.kind == MediaKind::CloudThumbnail {
+                    let Ok(made) = load_shell_thumbnail(key, |path, px| {
+                        shell.shell_thumbnail_cached(path, px)
+                    }) else {
+                        let _ = tx.send(MediaEvent::Unavailable(key.clone()));
+                        return;
+                    };
+                    made
+                } else if key.kind != MediaKind::FolderPreview
                     && is_ts_path(&key.path)
                     && !is_ts_stream(fs.as_ref(), &key.path, key.modified, key.size)
                 {
@@ -1290,6 +1363,7 @@ impl MediaStore {
                     | MediaKind::FolderIcon
                     | MediaKind::WindowsIcon { .. } => self.icons.acknowledge(&key),
                     MediaKind::ShellThumbnail
+                    | MediaKind::CloudThumbnail
                     | MediaKind::RegisteredThumbnail
                     | MediaKind::FolderPreview => self.videos.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
@@ -1701,7 +1775,11 @@ impl MediaStore {
                 MediaKind::SystemIcon | MediaKind::FolderIcon | MediaKind::WindowsIcon { .. } => {
                     icons.push(key.clone());
                 }
-                MediaKind::ShellThumbnail | MediaKind::FolderPreview => videos.push(key.clone()),
+                MediaKind::ShellThumbnail
+                | MediaKind::CloudThumbnail
+                | MediaKind::FolderPreview => {
+                    videos.push(key.clone());
+                }
                 MediaKind::RegisteredThumbnail => {
                     let Some(extension) = key.path.extension().and_then(|ext| ext.to_str()) else {
                         continue;
@@ -1971,5 +2049,45 @@ mod icon_fit_tests {
         let path = PathBuf::from(r"C:\apps\app.exe");
         let (_, exact) = MediaKey::windows_entry(&available, || path.clone(), 16., 1.);
         assert_eq!(exact.unwrap().path, path);
+    }
+
+    #[test]
+    fn url_shortcuts_and_cloud_thumbnails_select_expected_media_kinds() {
+        let dir = std::path::Path::new(r"C:\Games");
+        let url_entry =
+            iris_core::Entry::new("SteamGame.url", iris_core::EntryKind::File, 128, None, 0);
+        let (_, url_exact) =
+            MediaKey::windows_entry(&url_entry, || dir.join("SteamGame.url"), 16., 1.);
+        assert!(url_exact.is_some());
+        assert_eq!(
+            MediaKey::at(dir.join("SteamGame.url"), &url_entry, None).map(|k| k.kind),
+            Some(MediaKind::SystemIcon)
+        );
+
+        let cloud_photo = iris_core::Entry::new(
+            "vacation.jpg",
+            iris_core::EntryKind::File,
+            4096,
+            None,
+            0x40_0000,
+        );
+        assert_eq!(
+            MediaKey::grid_picture(dir, &cloud_photo, 192, false).map(|k| k.kind),
+            Some(MediaKind::CloudThumbnail)
+        );
+        let cloud_txt = iris_core::Entry::new(
+            "notes.txt",
+            iris_core::EntryKind::File,
+            100,
+            None,
+            0x40_0000,
+        );
+        assert_eq!(MediaKey::grid_picture(dir, &cloud_txt, 192, false), None);
+
+        let heic = iris_core::Entry::new("photo.heic", iris_core::EntryKind::File, 2048, None, 0);
+        assert_eq!(
+            MediaKey::grid_picture(dir, &heic, 192, false).map(|k| k.kind),
+            Some(MediaKind::ShellThumbnail)
+        );
     }
 }

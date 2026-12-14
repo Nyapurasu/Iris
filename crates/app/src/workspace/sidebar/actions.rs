@@ -197,6 +197,23 @@ impl Workspace {
                 let at = self.tabs.len();
                 self.open_folder_tab(path, at, true, window, cx);
             }
+            SidebarAction::OpenInSplit(path) => {
+                self.open_in_split(
+                    self.active,
+                    self.tabs[self.active].active_pane,
+                    path,
+                    window,
+                    cx,
+                );
+            }
+            SidebarAction::OpenInNewWindow(path) => {
+                crate::instance::open_new_window(Some(path));
+            }
+            SidebarAction::CopyFolder(path) => {
+                self.active_view().update(cx, |e, cx| {
+                    e.put_menu_targets_on_clipboard(&[(path, true)], false, cx);
+                });
+            }
             SidebarAction::TogglePin(path) => {
                 let places = Arc::clone(&self.active_view().read(cx).places);
                 let mut went = None;
@@ -296,7 +313,7 @@ impl Workspace {
                     crate::platform::sys::restore_window(hwnd);
                 }
             }
-            SidebarAction::WindowClose => window.remove_window(),
+            SidebarAction::WindowClose => crate::explorer::preview::close_window(window, cx),
             SidebarAction::OpenSettings => {
                 self.open_settings(&super::super::OpenSettings, window, cx);
             }

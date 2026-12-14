@@ -7523,6 +7523,42 @@ error.terminal_failed:
   fr: "Impossible d'ouvrir un terminal : %{error}"
   ru: "Не удалось открыть терминал: %{error}"
   ko: "터미널을 열 수 없습니다: %{error}"
+settings.office_preview:
+  en: "Use Office for document previews"
+  zh-CN: "使用 Office 预览文档"
+  zh-TW: "使用 Office 預覽文件"
+  ja: "Office でドキュメントをプレビュー"
+  ko: "Office로 문서 미리 보기"
+  fr: "Utiliser Office pour les aperçus"
+  de: "Office für die Dokumentvorschau verwenden"
+  es: "Usar Office para la vista previa"
+  pt-BR: "Usar o Office para visualizar documentos"
+  ru: "Предпросмотр документов в Office"
+
+settings.office_preview_desc:
+  en: "Enabled automatically when Office or WPS is installed. Turn off to use Iris Quick Preview for local files."
+  zh-CN: "检测到本机已安装 Office 或 WPS 时默认启用完整预览；关闭后将始终使用 Iris 快速预览。"
+  zh-TW: "偵測到本機已安裝 Office 或 WPS 時預設啟用完整預覽；關閉後將始終使用 Iris 快速預覽。"
+  ja: "Office または WPS がインストールされている場合は自動的に有効になります。オフにすると Iris の簡易プレビューを使用します。"
+  ko: "Office 또는 WPS가 설치되어 있으면 자동으로 켜집니다. 끄면 로컬 파일에 Iris 빠른 미리 보기를 사용합니다."
+  fr: "Activé automatiquement si Office ou WPS est installé. Désactivez pour utiliser l'aperçu rapide d'Iris."
+  de: "Automatisch aktiv, wenn Office oder WPS installiert ist. Deaktivieren, um die Iris-Schnellvorschau zu verwenden."
+  es: "Se activa automáticamente si Office o WPS está instalado. Desactívelo para usar la vista rápida de Iris."
+  pt-BR: "Ativado automaticamente quando o Office ou WPS está instalado. Desative para usar a visualização rápida do Iris."
+  ru: "Включается автоматически при наличии Office или WPS. Отключите, чтобы использовать быстрый просмотр Iris."
+
+preview.office_loading:
+  en: "Loading full preview…"
+  zh-CN: "正在读取完整预览…"
+  zh-TW: "正在讀取完整預覽…"
+  ja: "完全なプレビューを読み込み中…"
+  ko: "전체 미리 보기를 불러오는 중…"
+  fr: "Chargement de l'aperçu complet…"
+  de: "Vollständige Vorschau wird geladen…"
+  es: "Cargando vista previa completa…"
+  pt-BR: "Carregando visualização completa…"
+  ru: "Загрузка полного предпросмотра…"
+
 settings.folder_sizes:
   en: "Automatically calculate folder sizes"
   zh-TW: "自動計算資料夾大小"
@@ -13045,6 +13081,28 @@ preview.duration:
   fr: "Durée"
   ru: "Длительность"
   ko: "길이"
+preview.screen_unit:
+  en: " screens"
+  zh-CN: " 屏"
+  zh-TW: " 屏"
+  ja: " 画面"
+  ko: " 화면"
+  fr: " écrans"
+  de: " Ansichten"
+  es: " pantallas"
+  pt-BR: " telas"
+  ru: " экр."
+preview.frame_rate:
+  en: Frame rate
+  zh-TW: 畫面播放速率
+  zh-CN: 帧速率
+  de: Bildrate
+  es: Velocidad de fotogramas
+  pt-BR: Taxa de quadros
+  ja: フレーム率
+  ru: "Частота кадров"
+  fr: "Fréquence d'images"
+  ko: "프레임 속도"
 preview.bitrate:
   en: Bit rate
   zh-TW: 位元速率
@@ -17771,6 +17829,17 @@ cmd.toggle_tree:
   fr: "Développer les dossiers dans la liste"
   ru: "Раскрывать папки в списке"
   ko: "목록에서 폴더 펼치기"
+cmd.invert_selection:
+  en: Invert selection
+  zh-TW: 反向選取
+  zh-CN: 反向选择
+  de: Auswahl umkehren
+  es: Invertir selección
+  pt-BR: Inverter seleção
+  ja: 選択の切り替え
+  ru: "Обратить выделение"
+  fr: "Inverser la sélection"
+  ko: "선택 영역 반전"
 cmd.select_all:
   en: Select all
   zh-TW: 全選
@@ -23957,6 +24026,282 @@ video_convert.advanced_unsupported:
   en: "This encoder does not support the selected quality option."
   zh-CN: "当前编码器不支持所选的画质选项。"
 
+video_convert.install_dialog_title:
+  en: "Install Video Conversion"
+  zh-TW: "安裝影片轉換"
+  zh-CN: "安装视频转换"
+  de: "Videokonvertierung installieren"
+  es: "Instalar conversión de vídeo"
+  pt-BR: "Instalar conversão de vídeo"
+  ja: "動画変換をインストール"
+  fr: "Installer la conversion vidéo"
+  ru: "Установить конвертацию видео"
+  ko: "동영상 변환 설치"
+
+video_convert.install_dialog_desc:
+  en: "Choose whether to bundle FFmpeg or use a local FFmpeg installation."
+  zh-TW: "選擇整合 FFmpeg 或使用本機已安裝的 FFmpeg。"
+  zh-CN: "选择集成 FFmpeg 或使用本地已安装的 FFmpeg。"
+  de: "Wählen Sie, ob FFmpeg gebündelt oder eine lokale FFmpeg-Installation verwendet werden soll."
+  es: "Elija si desea integrar FFmpeg o usar una instalación local de FFmpeg."
+  pt-BR: "Escolha se deseja integrar o FFmpeg ou usar uma instalação local do FFmpeg."
+  ja: "FFmpeg を内蔵するか、ローカルの FFmpeg を使用するかを選択してください。"
+  fr: "Choisissez d'intégrer FFmpeg ou d'utiliser une installation locale de FFmpeg."
+  ru: "Выберите, интегрировать ли FFmpeg или использовать локальную установку FFmpeg."
+  ko: "FFmpeg를 내장할지 로컬 FFmpeg 설치를 사용할지 선택하세요."
+
+video_convert.mode_bundled:
+  en: "Bundle FFmpeg"
+  zh-TW: "整合 FFmpeg"
+  zh-CN: "集成 FFmpeg"
+  de: "FFmpeg bündeln"
+  es: "Integrar FFmpeg"
+  pt-BR: "Integrar FFmpeg"
+  ja: "FFmpeg を統合"
+  fr: "Intégrer FFmpeg"
+  ru: "Интегрировать FFmpeg"
+  ko: "FFmpeg 통합"
+
+video_convert.mode_bundled_desc:
+  en: "Download and integrate verified FFmpeg %{version} (%{size}). Ready to use without system setup."
+  zh-TW: "下載並整合經驗證的 FFmpeg %{version}（%{size}），無需額外設定。"
+  zh-CN: "下载并集成经校验的 FFmpeg %{version}（%{size}），无需额外配置。"
+  de: "Verifiziertes FFmpeg %{version} (%{size}) herunterladen und integrieren. Ohne Systemeinrichtung einsatzbereit."
+  es: "Descargar e integrar FFmpeg %{version} verificado (%{size}). Listo para usar sin configuración del sistema."
+  pt-BR: "Baixar e integrar o FFmpeg %{version} verificado (%{size}). Pronto para usar sem configuração do sistema."
+  ja: "検証済みの FFmpeg %{version}（%{size}）をダウンロードして統合します。システム設定なしですぐに使えます。"
+  fr: "Télécharger et intégrer FFmpeg %{version} vérifié (%{size}). Prêt à l'emploi sans configuration système."
+  ru: "Скачать и интегрировать проверенный FFmpeg %{version} (%{size}). Готов к работе без настройки системы."
+  ko: "검증된 FFmpeg %{version}(%{size})을 다운로드하여 통합합니다. 시스템 설정 없이 바로 사용할 수 있습니다."
+
+video_convert.mode_local:
+  en: "Use local FFmpeg"
+  zh-TW: "使用本機 FFmpeg"
+  zh-CN: "使用本地 FFmpeg"
+  de: "Lokales FFmpeg verwenden"
+  es: "Usar FFmpeg local"
+  pt-BR: "Usar FFmpeg local"
+  ja: "ローカルの FFmpeg を使用"
+  fr: "Utiliser FFmpeg local"
+  ru: "Использовать локальный FFmpeg"
+  ko: "로컬 FFmpeg 사용"
+
+video_convert.mode_local_desc:
+  en: "Do not bundle or download FFmpeg. Use ffmpeg.exe and ffprobe.exe already installed on this PC."
+  zh-TW: "不下載也不整合 FFmpeg，直接使用本機已安裝的 ffmpeg.exe 與 ffprobe.exe。"
+  zh-CN: "不下载也不集成 FFmpeg，直接使用本机已安装的 ffmpeg.exe 与 ffprobe.exe。"
+  de: "FFmpeg weder bündeln noch herunterladen. Bereits auf diesem PC installierte ffmpeg.exe und ffprobe.exe verwenden."
+  es: "No integrar ni descargar FFmpeg. Usar ffmpeg.exe y ffprobe.exe ya instalados en este equipo."
+  pt-BR: "Não integrar nem baixar o FFmpeg. Usar ffmpeg.exe e ffprobe.exe já instalados neste computador."
+  ja: "FFmpeg をダウンロード・統合せず、この PC にインストール済みの ffmpeg.exe と ffprobe.exe を使用します。"
+  fr: "Ne pas intégrer ni télécharger FFmpeg. Utiliser ffmpeg.exe et ffprobe.exe déjà installés sur ce PC."
+  ru: "Не интегрировать и не скачивать FFmpeg. Использовать уже установленные на этом ПК ffmpeg.exe и ffprobe.exe."
+  ko: "FFmpeg를 통합하거나 다운로드하지 않고 이 PC에 이미 설치된 ffmpeg.exe와 ffprobe.exe를 사용합니다."
+
+video_convert.local_detected:
+  en: "Detected in PATH: %{path}"
+  zh-TW: "已在系統 PATH 中偵測到：%{path}"
+  zh-CN: "已在系统 PATH 中检测到：%{path}"
+  de: "In PATH erkannt: %{path}"
+  es: "Detectado en PATH: %{path}"
+  pt-BR: "Detectado no PATH: %{path}"
+  ja: "PATH で検出済み: %{path}"
+  fr: "Détecté dans PATH : %{path}"
+  ru: "Обнаружено в PATH: %{path}"
+  ko: "PATH에서 감지됨: %{path}"
+
+video_convert.local_not_detected:
+  en: "FFmpeg was not found in PATH. Choose a local ffmpeg.exe below."
+  zh-TW: "未在系統 PATH 中偵測到 FFmpeg，請在下方選擇本機 ffmpeg.exe。"
+  zh-CN: "未在系统 PATH 中检测到 FFmpeg，请在下方选择本地 ffmpeg.exe。"
+  de: "FFmpeg wurde nicht in PATH gefunden. Wählen Sie unten eine lokale ffmpeg.exe."
+  es: "No se encontró FFmpeg en PATH. Seleccione un ffmpeg.exe local a continuación."
+  pt-BR: "O FFmpeg não foi encontrado no PATH. Escolha um ffmpeg.exe local abaixo."
+  ja: "PATH に FFmpeg が見つかりませんでした。下の欄でローカルの ffmpeg.exe を指定してください。"
+  fr: "FFmpeg est introuvable dans PATH. Choisissez un ffmpeg.exe local ci-dessous."
+  ru: "FFmpeg не найден в PATH. Укажите локальный ffmpeg.exe ниже."
+  ko: "PATH에서 FFmpeg를 찾을 수 없습니다. 아래에서 로컬 ffmpeg.exe를 선택하세요."
+
+video_convert.local_path_placeholder:
+  en: "Leave blank to use PATH, or choose ffmpeg.exe"
+  zh-TW: "留空以使用系統 PATH，或選擇 ffmpeg.exe"
+  zh-CN: "留空以使用系统 PATH，或选择 ffmpeg.exe"
+  de: "Leer lassen für PATH oder ffmpeg.exe wählen"
+  es: "Déjelo vacío para usar PATH o elija ffmpeg.exe"
+  pt-BR: "Deixe em branco para usar o PATH ou escolha ffmpeg.exe"
+  ja: "空欄で PATH を使用、または ffmpeg.exe を選択"
+  fr: "Laisser vide pour utiliser PATH ou choisir ffmpeg.exe"
+  ru: "Оставьте пустым для PATH или выберите ffmpeg.exe"
+  ko: "PATH를 사용하려면 비워 두거나 ffmpeg.exe를 선택하세요"
+
+video_convert.browse_ffmpeg:
+  en: "Choose local ffmpeg.exe…"
+  zh-TW: "選擇本機 ffmpeg.exe…"
+  zh-CN: "选择本地 ffmpeg.exe…"
+  de: "Lokale ffmpeg.exe wählen…"
+  es: "Elegir ffmpeg.exe local…"
+  pt-BR: "Escolher ffmpeg.exe local…"
+  ja: "ローカルの ffmpeg.exe を選択…"
+  fr: "Choisir ffmpeg.exe local…"
+  ru: "Выбрать локальный ffmpeg.exe…"
+  ko: "로컬 ffmpeg.exe 선택…"
+
+video_convert.change_source:
+  en: "Change"
+  zh-TW: "變更"
+  zh-CN: "更改"
+  de: "Ändern"
+  es: "Cambiar"
+  pt-BR: "Alterar"
+  ja: "変更"
+  fr: "Modifier"
+  ru: "Изменить"
+  ko: "변경"
+
+video_convert.apply_source:
+  en: "Apply"
+  zh-TW: "套用"
+  zh-CN: "应用"
+  de: "Übernehmen"
+  es: "Aplicar"
+  pt-BR: "Aplicar"
+  ja: "適用"
+  fr: "Appliquer"
+  ru: "Применить"
+  ko: "적용"
+
+video_convert.local_status:
+  en: "Local FFmpeg"
+  zh-TW: "本機 FFmpeg"
+  zh-CN: "本地 FFmpeg"
+  de: "Lokales FFmpeg"
+  es: "FFmpeg local"
+  pt-BR: "FFmpeg local"
+  ja: "ローカル FFmpeg"
+  fr: "FFmpeg local"
+  ru: "Локальный FFmpeg"
+  ko: "로컬 FFmpeg"
+
+video_convert.local_status_version:
+  en: "Local FFmpeg %{version}"
+  zh-TW: "本機 FFmpeg %{version}"
+  zh-CN: "本地 FFmpeg %{version}"
+  de: "Lokales FFmpeg %{version}"
+  es: "FFmpeg local %{version}"
+  pt-BR: "FFmpeg local %{version}"
+  ja: "ローカル FFmpeg %{version}"
+  fr: "FFmpeg local %{version}"
+  ru: "Локальный FFmpeg %{version}"
+  ko: "로컬 FFmpeg %{version}"
+
+video_convert.local_path_auto:
+  en: "System PATH · %{path}"
+  zh-TW: "系統 PATH · %{path}"
+  zh-CN: "系统 PATH · %{path}"
+  de: "System-PATH · %{path}"
+  es: "PATH del sistema · %{path}"
+  pt-BR: "PATH do sistema · %{path}"
+  ja: "システム PATH · %{path}"
+  fr: "PATH système · %{path}"
+  ru: "Системный PATH · %{path}"
+  ko: "시스템 PATH · %{path}"
+
+video_convert.local_missing:
+  en: "Local FFmpeg not found. Choose another path or install bundled FFmpeg."
+  zh-TW: "找不到本機 FFmpeg，請重新選擇路徑或改用整合 FFmpeg。"
+  zh-CN: "未找到本地 FFmpeg，请重新选择路径或改用集成 FFmpeg。"
+  de: "Lokales FFmpeg nicht gefunden. Wählen Sie einen anderen Pfad oder installieren Sie das gebündelte FFmpeg."
+  es: "No se encontró FFmpeg local. Elija otra ruta o instale el FFmpeg integrado."
+  pt-BR: "FFmpeg local não encontrado. Escolha outro caminho ou instale o FFmpeg integrado."
+  ja: "ローカルの FFmpeg が見つかりません。別のパスを選択するか、統合版 FFmpeg をインストールしてください。"
+  fr: "FFmpeg local introuvable. Choisissez un autre chemin ou installez FFmpeg intégré."
+  ru: "Локальный FFmpeg не найден. Выберите другой путь или установите интегрированный FFmpeg."
+  ko: "로컬 FFmpeg를 찾을 수 없습니다. 다른 경로를 선택하거나 통합 FFmpeg를 설치하세요."
+
+video_convert.local_not_found:
+  en: "Local ffmpeg.exe was not found."
+  zh-TW: "找不到本機 ffmpeg.exe。"
+  zh-CN: "未找到本地 ffmpeg.exe。"
+  de: "Lokale ffmpeg.exe wurde nicht gefunden."
+  es: "No se encontró ffmpeg.exe local."
+  pt-BR: "O ffmpeg.exe local não foi encontrado."
+  ja: "ローカルの ffmpeg.exe が見つかりません。"
+  fr: "Le fichier ffmpeg.exe local est introuvable."
+  ru: "Локальный ffmpeg.exe не найден."
+  ko: "로컬 ffmpeg.exe를 찾을 수 없습니다."
+
+video_convert.local_missing_ffprobe:
+  en: "ffprobe.exe was not found beside ffmpeg.exe."
+  zh-TW: "在 ffmpeg.exe 同目錄中找不到 ffprobe.exe。"
+  zh-CN: "在 ffmpeg.exe 同目录中未找到 ffprobe.exe。"
+  de: "ffprobe.exe wurde neben ffmpeg.exe nicht gefunden."
+  es: "No se encontró ffprobe.exe junto a ffmpeg.exe."
+  pt-BR: "ffprobe.exe não foi encontrado ao lado de ffmpeg.exe."
+  ja: "ffmpeg.exe と同じフォルダーに ffprobe.exe が見つかりません。"
+  fr: "ffprobe.exe est introuvable à côté de ffmpeg.exe."
+  ru: "Файл ffprobe.exe не найден рядом с ffmpeg.exe."
+  ko: "ffmpeg.exe 옆에서 ffprobe.exe를 찾을 수 없습니다."
+
+video_convert.local_invalid_path:
+  en: "Choose a local ffmpeg.exe path on this PC."
+  zh-TW: "請選擇本機上的 ffmpeg.exe 路徑。"
+  zh-CN: "请选择本机上的本地 ffmpeg.exe 路径。"
+  de: "Wählen Sie einen lokalen ffmpeg.exe-Pfad auf diesem PC."
+  es: "Elija una ruta local de ffmpeg.exe en este equipo."
+  pt-BR: "Escolha um caminho local de ffmpeg.exe neste computador."
+  ja: "この PC 上のローカル ffmpeg.exe のパスを選択してください。"
+  fr: "Choisissez un chemin local vers ffmpeg.exe sur ce PC."
+  ru: "Выберите локальный путь к ffmpeg.exe на этом ПК."
+  ko: "이 PC의 로컬 ffmpeg.exe 경로를 선택하세요."
+
+video_convert.local_invalid:
+  en: "The selected ffmpeg.exe could not run."
+  zh-TW: "所選的 ffmpeg.exe 無法正常執行。"
+  zh-CN: "所选 ffmpeg.exe 无法正常运行。"
+  de: "Die ausgewählte ffmpeg.exe konnte nicht ausgeführt werden."
+  es: "No se pudo ejecutar el archivo ffmpeg.exe seleccionado."
+  pt-BR: "Não foi possível executar o ffmpeg.exe selecionado."
+  ja: "選択した ffmpeg.exe を実行できませんでした。"
+  fr: "Le fichier ffmpeg.exe sélectionné n'a pas pu s'exécuter."
+  ru: "Не удалось запустить выбранный ffmpeg.exe."
+  ko: "선택한 ffmpeg.exe를 실행할 수 없습니다."
+
+video_convert.local_install_done:
+  en: "Video conversion is ready using local FFmpeg."
+  zh-TW: "已啟用本機 FFmpeg，影片轉換已就緒。"
+  zh-CN: "已启用本地 FFmpeg，视频转换已就绪。"
+  de: "Die Videokonvertierung ist mit lokalem FFmpeg bereit."
+  es: "La conversión de vídeo está lista con FFmpeg local."
+  pt-BR: "A conversão de vídeo está pronta usando o FFmpeg local."
+  ja: "ローカルの FFmpeg で動画変換の準備が整いました。"
+  fr: "La conversion vidéo est prête avec FFmpeg local."
+  ru: "Конвертация видео готова к работе с локальным FFmpeg."
+  ko: "로컬 FFmpeg를 사용하여 동영상 변환이 준비되었습니다."
+
+video_convert.local_ready:
+  en: "Local FFmpeg %{version} is ready."
+  zh-TW: "本機 FFmpeg %{version} 可用。"
+  zh-CN: "本地 FFmpeg %{version} 可用。"
+  de: "Lokales FFmpeg %{version} ist bereit."
+  es: "FFmpeg local %{version} está listo."
+  pt-BR: "FFmpeg local %{version} está pronto."
+  ja: "ローカル FFmpeg %{version} は使用可能です。"
+  fr: "FFmpeg local %{version} est prêt."
+  ru: "Локальный FFmpeg %{version} готов к работе."
+  ko: "로컬 FFmpeg %{version}을(를) 사용할 수 있습니다."
+
+video_convert.local_ready_plain:
+  en: "Local FFmpeg is ready."
+  zh-TW: "本機 FFmpeg 可用。"
+  zh-CN: "本地 FFmpeg 可用。"
+  de: "Lokales FFmpeg ist bereit."
+  es: "FFmpeg local está listo."
+  pt-BR: "FFmpeg local está pronto."
+  ja: "ローカル FFmpeg は使用可能です。"
+  fr: "FFmpeg local est prêt."
+  ru: "Локальный FFmpeg готов к работе."
+  ko: "로컬 FFmpeg를 사용할 수 있습니다."
+
 eject.with_windows:
   en: "Eject with Windows…"
   zh-TW: 改用 Windows 退出…
@@ -23992,3 +24337,146 @@ settings.start_words:
   ru: "запуск, при запуске, сеанс, сессия, восстановить, вкладки"
   fr: "démarrage, session, restaurer, rouvrir, onglets précédents"
   ko: "시작, 세션, 복원, 이전 탭"
+sel.left_out_one:
+  en: " (not counting 1 folder)"
+  zh-TW: （不含 1 個資料夾）
+  zh-CN: （不含 1 个文件夹）
+  de: " (ohne 1 Ordner)"
+  es: " (sin contar 1 carpeta)"
+  pt-BR: " (sem contar 1 pasta)"
+  ja: （1 個のフォルダーを除く）
+  ru: " (без 1 папки)"
+  fr: " (sans 1 dossier)"
+  ko: " (폴더 1개 제외)"
+sel.left_out_other:
+  en: " (not counting %{count} folders)"
+  zh-TW: （不含 %{count} 個資料夾）
+  zh-CN: （不含 %{count} 个文件夹）
+  de: " (ohne %{count} Ordner)"
+  es: " (sin contar %{count} carpetas)"
+  pt-BR: " (sem contar %{count} pastas)"
+  ja: （%{count} 個のフォルダーを除く）
+  ru: " (без папок: %{count})"
+  fr: " (sans %{count} dossiers)"
+  ko: " (폴더 %{count}개 제외)"
+sel.calculate_size:
+  en: Calculate size
+  zh-TW: 計算大小
+  zh-CN: 计算大小
+  de: Größe berechnen
+  es: Calcular tamaño
+  pt-BR: Calcular tamanho
+  ja: サイズを計算
+  ru: "Вычислить размер"
+  fr: "Calculer la taille"
+  ko: "크기 계산"
+menu.copy_path_plain:
+  en: "Copy path (unquoted)"
+  zh-TW: "複製路徑（無引號）"
+  zh-CN: "复制路径（无引号）"
+  de: "Pfad kopieren (ohne Anführungszeichen)"
+  es: "Copiar ruta (sin comillas)"
+  pt-BR: "Copiar caminho (sem aspas)"
+  ja: "パスをコピー（引用符なし）"
+  fr: "Copier le chemin (sans guillemets)"
+  ru: "Копировать путь (без кавычек)"
+  ko: "경로 복사 (따옴표 없음)"
+menu.copy_path_slash:
+  en: "Copy path (forward slashes)"
+  zh-TW: "複製路徑（正斜線）"
+  zh-CN: "复制路径（正斜杠）"
+  de: "Pfad kopieren (Schrägstriche)"
+  es: "Copiar ruta (barras inclinadas)"
+  pt-BR: "Copiar caminho (barras normais)"
+  ja: "パスをコピー（スラッシュ区切り）"
+  fr: "Copier le chemin (barres obliques)"
+  ru: "Копировать путь (прямой слэш)"
+  ko: "경로 복사 (슬래시)"
+cmd.copy_path_plain:
+  en: "Copy path (unquoted)"
+  zh-TW: "複製路徑（無引號）"
+  zh-CN: "复制路径（无引号）"
+  de: "Pfad kopieren (ohne Anführungszeichen)"
+  es: "Copiar ruta (sin comillas)"
+  pt-BR: "Copiar caminho (sem aspas)"
+  ja: "パスをコピー（引用符なし）"
+  fr: "Copier le chemin (sans guillemets)"
+  ru: "Копировать путь (без кавычек)"
+  ko: "경로 복사 (따옴표 없음)"
+cmd.copy_path_slash:
+  en: "Copy path (forward slashes)"
+  zh-TW: "複製路徑（正斜線）"
+  zh-CN: "复制路径（正斜杠）"
+  de: "Pfad kopieren (Schrägstriche)"
+  es: "Copiar ruta (barras inclinadas)"
+  pt-BR: "Copiar caminho (barras normais)"
+  ja: "パスをコピー（スラッシュ区切り）"
+  fr: "Copier le chemin (barres obliques)"
+  ru: "Копировать путь (прямой слэш)"
+  ko: "경로 복사 (슬래시)"
+menu.expand_all_groups:
+  en: "Expand all groups"
+  zh-TW: "展開所有群組"
+  zh-CN: "展开所有分组"
+  de: "Alle Gruppen erweitern"
+  es: "Expandir todos los grupos"
+  pt-BR: "Expandir todos os grupos"
+  ja: "すべてのグループを展開"
+  fr: "Développer tous les groupes"
+  ru: "Развернуть все группы"
+  ko: "모든 그룹 펼치기"
+menu.collapse_all_groups:
+  en: "Collapse all groups"
+  zh-TW: "摺疊所有群組"
+  zh-CN: "折叠所有分组"
+  de: "Alle Gruppen reduzieren"
+  es: "Contraer todos los grupos"
+  pt-BR: "Recolher todos os grupos"
+  ja: "すべてのグループを折りたたむ"
+  fr: "Réduire tous les groupes"
+  ru: "Свернуть все группы"
+  ko: "모든 그룹 접기"
+cmd.expand_all_groups:
+  en: "Expand all groups"
+  zh-TW: "展開所有群組"
+  zh-CN: "展开所有分组"
+  de: "Alle Gruppen erweitern"
+  es: "Expandir todos los grupos"
+  pt-BR: "Expandir todos os grupos"
+  ja: "すべてのグループを展開"
+  fr: "Développer tous les groupes"
+  ru: "Развернуть все группы"
+  ko: "모든 그룹 펼치기"
+cmd.collapse_all_groups:
+  en: "Collapse all groups"
+  zh-TW: "摺疊所有群組"
+  zh-CN: "折叠所有分组"
+  de: "Alle Gruppen reduzieren"
+  es: "Contraer todos los grupos"
+  pt-BR: "Recolher todos os grupos"
+  ja: "すべてのグループを折りたたむ"
+  fr: "Réduire tous les groupes"
+  ru: "Свернуть все группы"
+  ko: "모든 그룹 접기"
+settings.inherit_folder_view:
+  en: "Inherit parent folder view"
+  zh-TW: "繼承父資料夾檢視"
+  zh-CN: "继承父文件夹视图"
+  de: "Ansicht des übergeordneten Ordners erben"
+  es: "Heredar la vista de la carpeta principal"
+  pt-BR: "Herdar exibição da pasta pai"
+  ja: "親フォルダーの表示設定を継承"
+  fr: "Hériter de l'affichage du dossier parent"
+  ru: "Наследовать вид родительской папки"
+  ko: "상위 폴더 보기 상속"
+settings.inherit_folder_view_desc:
+  en: "When a subfolder has no remembered view, reuse the nearest remembered parent folder's view."
+  zh-TW: "子資料夾未單獨記憶檢視時，沿用最近已記憶父資料夾的檢視設定。"
+  zh-CN: "子文件夹未单独记忆视图时，沿用最近已记忆父文件夹的视图设置。"
+  de: "Wenn für einen Unterordner keine Ansicht gespeichert ist, wird die des nächsten gespeicherten übergeordneten Ordners verwendet."
+  es: "Cuando una subcarpeta no tenga una vista recordada, reutilizar la de la carpeta principal recordada más cercana."
+  pt-BR: "Quando uma subpasta não tiver exibição lembrada, reutiliza a exibição da pasta pai lembrada mais próxima."
+  ja: "サブフォルダーに記憶された表示がない場合、最も近い記憶済み親フォルダーの表示を引き継ぎます。"
+  fr: "Lorsqu'un sous-dossier n'a pas d'affichage mémorisé, réutiliser celui du dossier parent mémorisé le plus proche."
+  ru: "Если для вложенной папки не запомнен собственный вид, используется вид ближайшей запомненной родительской папки."
+  ko: "하위 폴더에 기억된 보기가 없을 때 가장 가까운 기억된 상위 폴더의 보기를 사용합니다."

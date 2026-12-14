@@ -71,11 +71,12 @@
 //! # Folders
 //!
 //! Every place that shows a folder takes the same drags in the same way: Iris's files, the shelf's,
-//! files from another program, virtual files and shell drops. A folder doesn't take a drop into
-//! the folder the items are in already, or into one of the dragged folders ([`Dest::useful`]).
-//! With Alt or the right button, the folder the items are in already ([`Dest::here`]) asks
-//! with a copy first and shortcuts, and no move, as File Explorer's right drag offers "Copy
-//! here" and "Create shortcuts here" there (#667).
+//! files from another program, virtual files and shell drops. A folder doesn't take a plain or
+//! Shift drop into the folder the items are in already, or any drop into one of the dragged folders
+//! ([`Dest::useful`]). Holding Ctrl copies into the same folder (and Ctrl+Shift makes shortcuts);
+//! with Alt or the right button, the folder the items are in already ([`Dest::here`]) asks with a
+//! copy first and shortcuts, and no move, as File Explorer's right drag offers "Copy here" and
+//! "Create shortcuts here" there (#667).
 //!
 //! # The Recycle Bin
 //!
@@ -713,7 +714,11 @@ const fn insert_at(zone: Zone) -> Insert {
 fn into_folder(input: &DropInput<'_>, role: Role) -> DropDecision {
     let spring = folder_spring(role);
     let asks = input.keys.alt || input.button == Button::Right;
-    let Some(dest) = input.dest.filter(|d| d.useful || (asks && d.here)) else {
+    let keyed_here = !asks && input.keys.ctrl;
+    let Some(dest) = input
+        .dest
+        .filter(|d| d.useful || ((asks || keyed_here) && d.here))
+    else {
         return refused(Some(Label::NoTarget), spring);
     };
     if input.source == Source::Shell && !dest.kind.in_shell() {
@@ -744,9 +749,16 @@ fn into_folder(input: &DropInput<'_>, role: Role) -> DropDecision {
             spring,
         };
     }
-    let chosen = keyed(input.keys)
-        .and_then(|wanted| offers.pick(wanted))
-        .unwrap_or(plain);
+    let chosen = if dest.here {
+        let Some(chosen) = keyed(input.keys).and_then(|wanted| offers.pick(wanted)) else {
+            return refused(Some(Label::NoTarget), spring);
+        };
+        chosen
+    } else {
+        keyed(input.keys)
+            .and_then(|wanted| offers.pick(wanted))
+            .unwrap_or(plain)
+    };
     let op = if input.source == Source::Shell {
         Op::Shell(chosen)
     } else {
@@ -1310,6 +1322,36 @@ mod tests {
                 drag(Files, ROW)
                     .ctrl()
                     .shift()
+                    .to(DestKind::Remote, "sftp://u@h"),
+                takes(COPY, INTO, COPY_TO),
+            ),
+            (
+                "no key into same folder: refused",
+                drag(Files, ROW).useless(),
+                refuses(Some(NO_TARGET)),
+            ),
+            (
+                "Shift into same folder: refused",
+                drag(Files, ROW).useless().shift(),
+                refuses(Some(NO_TARGET)),
+            ),
+            (
+                "Ctrl into same folder: copies",
+                drag(Files, ROW).useless().ctrl(),
+                takes(COPY, INTO, COPY_TO),
+            ),
+            (
+                "Ctrl+Shift into same folder: makes shortcuts",
+                drag(Files, ROW).useless().ctrl().shift(),
+                takes(LINK, INTO, SHORTCUTS),
+            ),
+            (
+                "Ctrl+Shift into same server folder: copies",
+                drag(Files, ROW)
+                    .useless()
+                    .ctrl()
+                    .shift()
+                    .on(Some("sftp://u@h"))
                     .to(DestKind::Remote, "sftp://u@h"),
                 takes(COPY, INTO, COPY_TO),
             ),

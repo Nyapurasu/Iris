@@ -259,3 +259,47 @@ fn wheel_turns_pdf_pages_after_scrolling_them(cx: &mut TestAppContext) {
         "the next page starts at its top"
     );
 }
+
+#[gpui::test]
+fn office_preview_loading_badge_shows_while_initializing_and_hides_when_ready(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new();
+    let docx_path = PathBuf::from(r"C:\o\report.docx");
+    fs.insert_dir(r"C:\o", vec![file("report.docx", 128)]);
+    fs.set_content(&docx_path, iris_core::office::fixtures::docx("Hello Iris"));
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\o");
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.office_preview = Some(true), cx);
+        });
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until_app(cx, &view, "docx previewed", previewed);
+    cx.run_until_parked();
+
+    view.update(cx, |v, cx| {
+        v.preview.update(cx, |p, cx| {
+            p.set_office_loading_for_test(docx_path.clone(), true, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-office-loading").is_some(),
+        "Quick Look should show the Office loading hint while initializing"
+    );
+
+    view.update(cx, |v, cx| {
+        v.preview.update(cx, |p, cx| {
+            p.set_office_loading_for_test(docx_path.clone(), false, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-office-loading").is_none(),
+        "Quick Look should hide the loading hint once the Office preview is ready"
+    );
+}

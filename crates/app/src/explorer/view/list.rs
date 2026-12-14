@@ -1638,6 +1638,10 @@ impl Explorer {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the list's key actions, one line each, then its parts"
+    )]
     pub(super) fn render_list(
         &mut self,
         window: &mut Window,
@@ -1716,6 +1720,7 @@ impl Explorer {
             .on_action(cx.listener(Self::cursor_first))
             .on_action(cx.listener(Self::cursor_last))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::invert_selection))
             .on_action(cx.listener(Self::toggle_cursor))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::open_selected))

@@ -4,8 +4,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, DragMoveEvent, ExternalPaths, MouseButton, MouseDownEvent,
-    Pixels, ScrollHandle, Window, canvas, div, point, prelude::*, px,
+    AnimationExt as _, AnyElement, App, ClickEvent, Context, DragMoveEvent, ExternalPaths,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, Window, canvas, div, point,
+    prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -20,6 +21,13 @@ use crate::settings::{SettingsStore, SidebarSection};
 use crate::shell::{Place, PlaceKind};
 use crate::theme;
 use crate::workspace::{TooltipBelowExt as _, Workspace};
+
+const HOVER_MORE_FOLD: u8 = 1;
+const HOVER_MORE_AREA: u8 = 2;
+const MORE_LOCATIONS_OPEN_DELAY: Duration = Duration::from_millis(120);
+const MORE_LOCATIONS_CLOSE_DELAY: Duration = Duration::from_millis(240);
+const MORE_LOCATIONS_GROW_DURATION: Duration = Duration::from_millis(280);
+const MORE_LOCATIONS_SHRINK_DURATION: Duration = Duration::from_millis(220);
 
 fn watch_tab_scroll(
     scroll: ScrollHandle,
@@ -63,7 +71,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(row) = self.keys.start_frame()
-            && self.more_locations
+            && self.more_locations.open
         {
             self.reveal_row(row);
         }
@@ -114,6 +122,7 @@ impl Sidebar {
             .flex_col()
             .min_h_0()
             .flex_1()
+            .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Right,
                 self.on_window(|this, e: &MouseDownEvent, _, cx| {
@@ -164,8 +173,15 @@ impl Sidebar {
         let mut top = px(0.);
         let mut visible = Vec::new();
         let mut reveal = None;
-        let needs_reveal = self.tabs_revealed.replace(Some((tabs.active, viewport)))
-            != Some((tabs.active, viewport));
+        let suppress_viewport_reveal =
+            self.more_locations.open || self.more_locations.is_animating(cx);
+        let prev = self.tabs_revealed.get();
+        let active_changed = prev.is_none_or(|(prev_active, _)| prev_active != tabs.active);
+        let viewport_changed = prev.is_none_or(|(_, prev_h)| prev_h != viewport);
+        let needs_reveal = active_changed || (!suppress_viewport_reveal && viewport_changed);
+        if active_changed || !suppress_viewport_reveal {
+            self.tabs_revealed.set(Some((tabs.active, viewport)));
+        }
         for (slot, height) in tabs.slots.iter().zip(bars) {
             if let TabSlot::Live { index, amount } = slot
                 && *index == tabs.active
@@ -265,6 +281,8 @@ impl Sidebar {
             .enumerate()
             .map(|(ix, place)| self.location_capsule(ix, place, cx))
             .collect::<Vec<_>>();
+        let (peek_h, expanded_h, max_places_h) = self.more_locations_heights(window, cx);
+        self.more_locations.max_places_h.set(Some(max_places_h));
         div()
             .id("fused-locations")
             .a11y(gpui::Role::Group, t!("sidebar.disks_locations"))
@@ -289,84 +307,170 @@ impl Sidebar {
                     .gap(theme::s_4())
                     .children(capsules),
             )
-            .child(self.more_locations_row(cx))
-            .when(self.more_locations, |d| {
-                d.child(
-                    gpui::deferred(
-                        div()
-                            .id("more-locations-drawer")
-                            .occlude()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom(theme::h_ctl())
-                            .h((window.viewport_size().height * 0.56).min(theme::scaled_px(460.)))
-                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                if !this.more_favorites.is_open() {
-                                    this.more_locations = false;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(crate::motion::appear(
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .flex_col()
-                                    .map(|d| theme::flyout_surface(d, false))
-                                    .child(self.render_home_and_places(&shown, cx)),
-                                "more-locations-drawer-appear",
-                                0.,
-                                crate::motion::SLIDE,
-                            )),
-                    )
-                    .with_priority(2),
-                )
-            })
+            .child(super::sections::section_rule("more-locations"))
+            .child(self.render_more_locations(&shown, peek_h, expanded_h, cx))
             .into_any_element()
     }
 
-    fn more_locations_row(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        div()
+    fn more_locations_heights(&self, window: &Window, cx: &App) -> (Pixels, Pixels, Pixels) {
+        let viewport_h = window.viewport_size().height;
+        let peek_h = theme::scaled_px(124.).min((viewport_h * 0.22).max(theme::scaled_px(84.)));
+        let max_expanded = (viewport_h - theme::scaled_px(180.)).max(peek_h);
+        let lead = ((theme::h_ctx() - theme::h_row_side()) / 2.).max(px(0.));
+        let home_h = if self.section_hidden_live(SidebarSection::Home, cx) {
+            px(0.)
+        } else {
+            theme::h_row_side() + lead + theme::s_4()
+        };
+        let max_places_h = (max_expanded - home_h - theme::s_8()).max(peek_h);
+        let places_view_h = self.places_scroll.bounds().size.height;
+        let natural_h = if places_view_h > px(0.) {
+            let places_content_h = places_view_h + self.places_scroll.max_offset().y;
+            home_h + places_content_h + theme::s_8() + theme::s_4()
+        } else {
+            (viewport_h * 0.56).max(peek_h)
+        };
+        let expanded_h = natural_h.clamp(peek_h, max_expanded);
+        (peek_h, expanded_h, max_places_h)
+    }
+
+    fn render_more_locations(
+        &self,
+        shown: &[std::path::PathBuf],
+        peek_h: Pixels,
+        expanded_h: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.more_locations.open;
+        let serial = self.more_locations.serial;
+        let area_bounds = Rc::clone(&self.more_locations.area_bounds);
+        let container = div()
             .id("more-locations")
             .debug_selector(|| "more-locations".to_owned())
-            .a11y_button(t!("sidebar.more_locations"))
-            .key_stop()
-            .aria_expanded(self.more_locations)
-            .h(theme::h_ctl())
+            .a11y(gpui::Role::Region, t!("sidebar.more_locations"))
+            .aria_expanded(open)
+            .relative()
+            .flex_none()
+            .w_full()
+            .overflow_hidden()
             .flex()
-            .items_center()
-            .gap(theme::s_8())
-            .px(theme::s_8())
-            .rounded(theme::r_8())
-            .cursor_pointer()
-            .text_color(if self.more_locations {
-                theme::text()
-            } else {
-                theme::text_muted()
+            .flex_col()
+            .on_hover(cx.listener(|this, &hovered, window, cx| {
+                this.set_more_locations_area_hover(hovered, window, cx);
+            }))
+            .when(!open, |d| {
+                d.on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
+                    if e.delta.pixel_delta(theme::h_row_side()).y < px(0.) {
+                        this.open_more_locations(cx);
+                        cx.stop_propagation();
+                    }
+                }))
             })
-            .when(self.more_locations, |d| d.bg(theme::wash()))
-            .hover(|d| d.bg(theme::wash()).text_color(theme::text()))
+            .when(open, |d| {
+                d.on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if !this.more_favorites.is_open() {
+                        this.close_more_locations(true, cx);
+                    }
+                }))
+            })
             .child(
-                gpui::svg()
-                    .path(Icon::Compass.path())
-                    .size(theme::icon())
-                    .flex_none()
-                    .text_color(if self.more_locations {
-                        theme::text()
-                    } else {
-                        theme::text_subtle()
-                    }),
+                canvas(
+                    move |bounds, _, _| {
+                        area_bounds.set(bounds);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .child(t!("sidebar.more_locations").into_owned()),
+                    .flex_1()
+                    .min_h_0()
+                    .ml(-theme::s_12())
+                    .mr(-theme::s_8())
+                    .flex()
+                    .flex_col()
+                    .child(self.render_home_and_places(shown, cx)),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.more_hover = None;
-                this.more_locations = !this.more_locations;
-                cx.notify();
+            .when(!open, |d| d.child(self.more_locations_fold_zone(cx)));
+
+        let target_h = if open { expanded_h } else { peek_h };
+        let drawn_h = Rc::clone(&self.more_locations.drawn_h);
+        if crate::motion::enabled() && serial > 0 {
+            let from_h = if self.more_locations.from_h > px(0.) {
+                self.more_locations.from_h
+            } else if open {
+                peek_h
+            } else {
+                expanded_h
+            };
+            let duration = if open {
+                MORE_LOCATIONS_GROW_DURATION
+            } else {
+                MORE_LOCATIONS_SHRINK_DURATION
+            };
+            let id = if open {
+                ("more-locations-grow", serial)
+            } else {
+                ("more-locations-shrink", serial)
+            };
+            container
+                .h(target_h)
+                .with_animation(
+                    id,
+                    crate::motion::transition(duration).with_easing(crate::motion::ease_out_soft),
+                    move |el, t| {
+                        let h = from_h + (target_h - from_h) * t;
+                        drawn_h.set(h);
+                        el.h(h)
+                    },
+                )
+                .into_any_element()
+        } else {
+            drawn_h.set(target_h);
+            container.h(target_h).into_any_element()
+        }
+    }
+
+    fn more_locations_fold_zone(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fold_bounds = Rc::clone(&self.more_locations.fold_bounds);
+        div()
+            .id("more-locations-fold")
+            .debug_selector(|| "more-locations-fold".to_owned())
+            .occlude()
+            .group("more-locations-fold")
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(theme::h_ctl())
+            .flex()
+            .items_end()
+            .justify_center()
+            .pb(theme::s_4())
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        fold_bounds.set(bounds);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                gpui::svg()
+                    .path(Icon::ChevronRight.path())
+                    .size(theme::icon_sm())
+                    .text_color(theme::text_subtle())
+                    .group_hover("more-locations-fold", |s| s.text_color(theme::text()))
+                    .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                        -std::f32::consts::FRAC_PI_2,
+                    ))),
+            )
+            .on_hover(cx.listener(|this, &hovered, window, cx| {
+                this.set_more_locations_fold_hover(hovered, window, cx);
             }))
             .on_drag_move(
                 cx.listener(|this, _: &DragMoveEvent<DraggedFiles>, window, cx| {
@@ -378,26 +482,191 @@ impl Sidebar {
                     this.reveal_locations_on_drag(window, cx);
                 }),
             )
+            .into_any_element()
+    }
+
+    fn open_more_locations(&mut self, cx: &mut Context<Self>) {
+        self.more_locations.open_task = None;
+        self.more_locations.close_task = None;
+        self.more_locations.drag_task = None;
+        self.more_locations.hover_mask &= !HOVER_MORE_FOLD;
+        if !self.more_locations.open {
+            self.more_locations.open = true;
+            self.more_locations.from_h = self.more_locations.drawn_h.get();
+            self.more_locations.anim_until = crate::motion::enabled()
+                .then(|| cx.background_executor().now() + MORE_LOCATIONS_GROW_DURATION);
+            self.more_locations.serial += 1;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workspace) fn close_more_locations(
+        &mut self,
+        animate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.more_locations.open_task = None;
+        self.more_locations.close_task = None;
+        self.more_locations.drag_task = None;
+        self.more_locations.hover_mask = 0;
+        self.places_scroll.set_offset(point(px(0.), px(0.)));
+        if std::mem::replace(&mut self.more_locations.open, false) {
+            if animate && crate::motion::enabled() {
+                self.more_locations.from_h = self.more_locations.drawn_h.get();
+                self.more_locations.anim_until =
+                    Some(cx.background_executor().now() + MORE_LOCATIONS_SHRINK_DURATION);
+                self.more_locations.serial += 1;
+            } else {
+                self.more_locations.from_h = px(0.);
+                self.more_locations.anim_until = None;
+                self.more_locations.serial = 0;
+            }
+        }
+        cx.notify();
+    }
+
+    fn more_locations_busy(&self, cx: &App) -> bool {
+        self.more_favorites.is_open()
+            || self.favorite_rename.is_some()
+            || self.place_rename.is_some()
+            || self.favorite_drag.pin_dragging
+            || cx.has_active_drag()
+            || self.places_bar.is_dragging()
+            || self
+                .workspace
+                .upgrade()
+                .is_some_and(|ws| ws.read(cx).menu.is_some())
+    }
+
+    fn schedule_more_locations_close(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.more_locations.open
+            || self.more_locations.hover_mask != 0
+            || self.more_locations_busy(cx)
+        {
+            return;
+        }
+        self.more_locations.close_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(MORE_LOCATIONS_CLOSE_DELAY)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.more_locations.close_task = None;
+                if this.more_locations.open
+                    && this.more_locations.hover_mask == 0
+                    && !this.more_locations_busy(cx)
+                    && !this.more_locations.pointer_inside(window.mouse_position())
+                {
+                    this.close_more_locations(true, cx);
+                }
+            });
+        }));
+    }
+
+    fn set_more_locations_fold_hover(
+        &mut self,
+        hovered: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.more_locations.hover_mask |= HOVER_MORE_FOLD;
+            if !self.more_locations.open && self.more_locations.open_task.is_none() {
+                self.more_locations.open_task = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(MORE_LOCATIONS_OPEN_DELAY)
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.more_locations.open_task = None;
+                        if !this.more_locations.open
+                            && ((this.more_locations.hover_mask & HOVER_MORE_FOLD) != 0
+                                || this
+                                    .more_locations
+                                    .fold_bounds
+                                    .get()
+                                    .contains(&window.mouse_position()))
+                        {
+                            this.open_more_locations(cx);
+                        }
+                    });
+                }));
+            }
+        } else {
+            self.more_locations.hover_mask &= !HOVER_MORE_FOLD;
+            self.more_locations.open_task = None;
+        }
+    }
+
+    fn set_more_locations_area_hover(
+        &mut self,
+        hovered: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.more_locations.hover_mask |= HOVER_MORE_AREA;
+            self.more_locations.close_task = None;
+        } else {
+            self.more_locations.hover_mask &= !HOVER_MORE_AREA;
+            self.schedule_more_locations_close(window, cx);
+        }
+    }
+
+    pub(in crate::workspace) fn more_locations_pointer_moved(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.more_locations.open {
+            if self.more_locations.open_task.is_some()
+                && !self.more_locations.fold_bounds.get().contains(&pos)
+            {
+                self.more_locations.hover_mask &= !HOVER_MORE_FOLD;
+                self.more_locations.open_task = None;
+            }
+            return;
+        }
+        if self.more_locations.pointer_inside(pos) {
+            self.more_locations.close_task = None;
+        } else {
+            self.more_locations.hover_mask = 0;
+            if self.more_locations.close_task.is_none() {
+                self.schedule_more_locations_close(window, cx);
+            }
+        }
+    }
+
+    pub(in crate::workspace) fn more_locations_pointer_exited(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.more_locations.open_task = None;
+        if !self.more_locations.open {
+            self.more_locations.hover_mask = 0;
+            return;
+        }
+        self.more_locations.hover_mask = 0;
+        self.schedule_more_locations_close(window, cx);
     }
 
     fn reveal_locations_on_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.more_locations || self.more_hover.is_some() {
+        if self.more_locations.open || self.more_locations.drag_task.is_some() {
             return;
         }
         let at = window.mouse_position();
-        self.more_hover = Some(cx.spawn_in(window, async move |this, cx| {
+        self.more_locations.drag_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(300))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.more_hover = None;
+                this.more_locations.drag_task = None;
                 let moved = window.mouse_position() - at;
                 if cx.has_active_drag()
                     && moved.x.abs() < theme::s_20()
                     && moved.y.abs() < theme::h_ctl()
                 {
-                    this.more_locations = true;
-                    cx.notify();
+                    this.open_more_locations(cx);
                 }
             });
         }));

@@ -733,6 +733,36 @@ fn trim_zeros(s: &[u8]) -> &[u8] {
     &s[n..]
 }
 
+/// Group by digit, Latin letter or first pinyin initial.
+pub fn name_bucket(name: &str) -> u8 {
+    const OTHER: u8 = 27;
+    let Some(first) = name.chars().next() else {
+        return OTHER;
+    };
+    // Full-width (U+FF10-FF19, U+FF21-FF3A, U+FF41-FF5A) as their ASCII forms.
+    let c = match u32::from(first) {
+        cp @ (0xFF10..=0xFF19 | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A) => {
+            char::from_u32(cp - 0xFEE0).unwrap_or(first)
+        }
+        _ => first,
+    };
+    let letter = if c.is_ascii() {
+        c
+    } else {
+        match crate::pinyin::initial(c) {
+            Some(initial) => initial,
+            None => return OTHER,
+        }
+    };
+    if letter.is_ascii_digit() {
+        0
+    } else if letter.is_ascii_alphabetic() {
+        u8::try_from(letter.to_ascii_uppercase()).map_or(OTHER, |b| b - b'A' + 1)
+    } else {
+        OTHER
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -62,6 +62,9 @@ pub(super) use tree::place_default_name;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SidebarAction {
     OpenInNewTab(PathBuf),
+    OpenInSplit(PathBuf),
+    OpenInNewWindow(PathBuf),
+    CopyFolder(PathBuf),
     TogglePin(PathBuf),
     SetHomeFilePinned(PathBuf, bool),
     SetRecentExcluded {
@@ -361,6 +364,46 @@ impl MoreFavoritesState {
     }
 }
 
+/// State of the unified in-flow "More locations" section in vertical tab mode.
+#[derive(Default)]
+pub(super) struct MoreLocationsState {
+    pub(super) open: bool,
+    /// Bitmask of hovered surfaces: bottom fold zone (1), locations area (2).
+    pub(super) hover_mask: u8,
+    pub(super) serial: u64,
+    pub(super) from_h: Pixels,
+    pub(super) drawn_h: Rc<std::cell::Cell<Pixels>>,
+    pub(super) anim_until: Option<std::time::Instant>,
+    pub(super) max_places_h: std::cell::Cell<Option<Pixels>>,
+    pub(super) area_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(super) fold_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(super) open_task: Option<gpui::Task<()>>,
+    pub(super) close_task: Option<gpui::Task<()>>,
+    pub(super) drag_task: Option<gpui::Task<()>>,
+}
+
+impl MoreLocationsState {
+    fn new() -> Self {
+        Self {
+            drawn_h: Rc::new(std::cell::Cell::new(gpui::px(0.))),
+            area_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
+            fold_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn is_animating(&self, cx: &App) -> bool {
+        self.anim_until
+            .is_some_and(|end| cx.background_executor().now() < end)
+    }
+
+    /// Whether `pos` lies inside the in-flow locations area.
+    pub(super) fn pointer_inside(&self, pos: Point<Pixels>) -> bool {
+        let area = self.area_bounds.get();
+        area.size.width > gpui::px(0.) && area.size.height > gpui::px(0.) && area.contains(&pos)
+    }
+}
+
 /// The sidebar's own state: its folder trees, scroll positions, keyboard, renames, highlights,
 /// the favorites' drag and the collapsed sidebar's peek, apart from the window's tabs and panes.
 /// A view of its own, which the workspace holds and puts in its left column: it draws from
@@ -399,8 +442,7 @@ pub(crate) struct Sidebar {
     pub(super) places_scroll: gpui::ScrollHandle,
     pub(super) tabs_scroll: gpui::ScrollHandle,
     fusion_tabs: gpui::ScrollHandle,
-    more_locations: bool,
-    more_hover: Option<gpui::Task<()>>,
+    pub(super) more_locations: MoreLocationsState,
     /// The menu for favorites that do not fit and for named groups.
     pub(super) more_favorites: MoreFavoritesState,
     /// The places list's scrollbar (#427): the tab list's, on the list above it.
@@ -485,8 +527,7 @@ impl Sidebar {
             places_scroll: ScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
             fusion_tabs: gpui::ScrollHandle::new(),
-            more_locations: false,
-            more_hover: None,
+            more_locations: MoreLocationsState::new(),
             more_favorites: MoreFavoritesState::new(),
             places_bar: crate::scrollbar::ScrollbarDrag::default(),
             tabs_bar: crate::scrollbar::ScrollbarDrag::default(),

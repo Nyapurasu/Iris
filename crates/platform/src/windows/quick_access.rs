@@ -37,12 +37,13 @@ fn read_home_pins(files: bool) -> Option<Vec<PathBuf>> {
         log::debug!("no System.Home.IsPinned property: {e:?}");
         return None;
     }
+    // SAFETY: as above; the name is a NUL-terminated literal.
     let folder = if files {
         w!("shell:::{3134ef9c-6b18-4996-ad04-ed5912e00eb5}")
     } else {
         w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}")
     };
-    // SAFETY: COM is initialized and the name is a NUL-terminated literal.
+    // SAFETY: `folder` is a NUL-terminated static literal.
     let home: IShellItem = unsafe { SHCreateItemFromParsingName(folder, None) }.ok()?;
     // SAFETY: as above.
     let items = unsafe { home.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }.ok()?;

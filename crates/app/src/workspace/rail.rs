@@ -336,7 +336,10 @@ impl Workspace {
 
     pub(super) fn dismiss_sidebar_peek(&mut self, cx: &mut Context<Self>) {
         self.narrow_sidebar_open = false;
-        self.sidebar.update(cx, |sidebar, _| sidebar.peek.reset());
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.peek.reset();
+            sidebar.close_more_locations(false, cx);
+        });
     }
 
     /// The pointer entered, moved over or left the column: open the full sidebar over the content
@@ -410,7 +413,10 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.sidebar.update(cx, |s, _| s.peek.closing = false);
                 if this.sidebar.read(cx).peek.is_current(ticket) {
-                    this.sidebar.update(cx, |s, _| s.peek.open = false);
+                    this.sidebar.update(cx, |s, cx| {
+                        s.peek.open = false;
+                        s.close_more_locations(false, cx);
+                    });
                     this.fade_out_peek(cx);
                     cx.notify();
                 }
@@ -574,6 +580,7 @@ impl Sidebar {
             places.len(),
             favorite_row_height() + theme::s_2(),
             true,
+            None,
             cx,
         );
         let place_frame = div()

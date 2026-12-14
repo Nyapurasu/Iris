@@ -173,6 +173,7 @@ actions!(
         CursorFirst,
         CursorLast,
         SelectAll,
+        InvertSelection,
         ToggleCursor,
         Escape,
         OpenSelected,
@@ -195,6 +196,10 @@ actions!(
         /// Ctrl+Shift+C: quoted paths of the selection, one per line, or the current folder if
         /// nothing is selected.
         CopyAsPath,
+        CopyPathPlain,
+        CopyPathForwardSlash,
+        ExpandAllGroups,
+        CollapseAllGroups,
         MoveLeft,
         MoveRight,
         ExtendLeft,
@@ -1243,6 +1248,7 @@ impl Explorer {
                 settings.read(cx).settings.remember_folder_views && bench.is_none(),
                 folder_views.read(cx),
                 defaults,
+                settings.read(cx).settings.group_rows,
             ),
             display: DisplayPrefs::new(&settings.read(cx).settings),
             localized: localized_names::LocalizedNames::default(),
@@ -1440,7 +1446,16 @@ impl Explorer {
         self.display.show_extensions = settings.show_extensions;
         self.display.show_checkboxes = settings.item_checkboxes();
         self.display.status_chip = settings.status_chip;
-        if self.display.group_rows != settings.group_rows {
+        // New default sort/view/grouping: with per-folder memory on, folders without a remembered
+        // view show the defaults and remembered ones keep theirs. With it off, tabs still on the
+        // old defaults follow and tabs changed by hand keep theirs.
+        let policy = self.folder_view_settings(settings.remember_folder_views);
+        if self
+            .folder_view
+            .new_group_rows(settings.group_rows)
+            .is_some()
+            && self.display.group_rows != settings.group_rows
+        {
             self.display.group_rows = settings.group_rows;
             self.ensure_sorted(cx);
         }
@@ -1457,11 +1472,6 @@ impl Explorer {
             let entity = cx.entity();
             cx.defer(move |cx| entity.update(cx, Self::ensure_sorted));
         }
-        // New default sort/view: with per-folder memory on, folders without a remembered view
-        // show the defaults and remembered ones keep theirs. With it off, tabs still on the old
-        // defaults follow and tabs changed by hand keep theirs.
-        // Folder placement always follows the setting.
-        let policy = self.folder_view_settings(settings.remember_folder_views);
         let defaults = (
             settings.default_sort(),
             settings.default_view,
@@ -1480,8 +1490,10 @@ impl Explorer {
                 DefaultsPolicy::Keep => false,
             };
             let mut sort = if follow_sort { defaults.0 } else { self.sort };
-            sort.mixed = defaults.0.mixed;
-            sort.always_first = defaults.0.always_first;
+            if policy != DefaultsPolicy::Keep {
+                sort.mixed = defaults.0.mixed;
+                sort.always_first = defaults.0.always_first;
+            }
             if sort != self.sort {
                 self.apply_sort(sort, cx);
             }

@@ -364,7 +364,7 @@ impl Workspace {
                 }
                 return;
             }
-            window.remove_window();
+            crate::explorer::preview::close_window(window, cx);
             return;
         }
         self.remember_closed(ix, cx);

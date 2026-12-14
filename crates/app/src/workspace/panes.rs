@@ -66,7 +66,9 @@ impl Workspace {
     }
 
     /// Drops tab `from` on the right half of the content area: merges it with tab `into` as a split, `from` on the right.
-    fn merge_tabs(
+    /// A pinned `from` keeps its pin: the merged tab is pinned too, in the place `from` had, so
+    /// closing a side later doesn't leave the pinned folder behind as an ordinary tab (#1300).
+    pub(crate) fn merge_tabs(
         &mut self,
         from: usize,
         into: usize,
@@ -77,17 +79,26 @@ impl Workspace {
             return;
         }
         let moved = self.tabs.remove(from);
-        let into = if from < into { into - 1 } else { into };
+        let mut into = if from < into { into - 1 } else { into };
         self.tabs[into].synced = false;
         if !self.tabs_horizontal(cx) {
             self.tab_lifecycle
                 .split_changed(self.tabs[into].id, None, cx);
         }
         let tab = &mut self.tabs[into];
+        let carries_pin = moved.pinned && !tab.pinned;
+        tab.pinned |= moved.pinned;
         tab.panes.extend(moved.panes);
         tab.active_pane = 1;
         tab.ratio = 0.5;
+        if carries_pin {
+            // The removed pin was in the pinned prefix. Return the merged tab to its slot.
+            let merged = self.tabs.remove(into);
+            self.tabs.insert(from, merged);
+            into = from;
+        }
         self.active = into;
+        self.sync_locks(cx);
         self.focus_active(window, cx);
         cx.notify();
     }

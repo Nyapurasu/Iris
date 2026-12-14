@@ -57,7 +57,45 @@ impl Explorer {
             text.push_str(" · ");
             text.push_str(&format_size(size));
         }
+        if !self.search.mode
+            && count > 1
+            && let Some(totals) = self.selection_totals().filter(|t| t.omitted > 0)
+        {
+            text.push_str(&Self::omitted_sizes(totals.omitted));
+        }
         Some(text)
+    }
+
+    pub(super) fn omitted_sizes(count: usize) -> String {
+        if count == 1 {
+            t!("sel.left_out_one").into_owned()
+        } else {
+            t!("sel.left_out_other", count = format_count(count)).into_owned()
+        }
+    }
+
+    pub(super) fn calculate_sizes_button(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.offers_size_calculation(cx) {
+            return None;
+        }
+        let label = t!("sel.calculate_size").into_owned();
+        Some(
+            div()
+                .id(id)
+                .flex_none()
+                .cursor_pointer()
+                .a11y(gpui::Role::Button, label.clone())
+                .text_size(theme::fs_12())
+                .text_color(theme::text())
+                .hover(gpui::Styled::underline)
+                .on_click(cx.listener(|this, _, _, cx| this.calculate_selected_sizes(cx)))
+                .child(label)
+                .into_any_element(),
+        )
     }
 
     /// The status row along the bottom of the paper, under the list. Always drawn while the
@@ -77,7 +115,7 @@ impl Explorer {
                     .map(|(info, selection)| join(info, selection.as_deref(), ", "))
             })
             .flatten();
-        if !self.display.status_chip && self.failed.is_some() {
+        if !self.display.status_chip {
             let spoken = spoken?;
             return Some(
                 div()
@@ -126,7 +164,8 @@ impl Explorer {
                         .truncate()
                         .child(selection)
                 }))
-                .child(div().flex_1())
+            .when(self.display.status_chip, |d| d.children(self.calculate_sizes_button("status-calculate-size", cx)))
+            .child(div().flex_1())
                 .child(div().relative().flex().flex_none().items_center().gap(theme::s_4())
                     .child(self.render_file_actions(ActionZone::Status, self.measured.pane_width, window, cx))
                     .child(div().relative().flex_none().child(self.render_view_switcher(window, cx))

@@ -1029,7 +1029,11 @@ pub(super) fn code_view(
             })
             .collect()
     };
-    let content = if wrap {
+    let content = if wrap && count == 1 {
+        // With no offscreen lines to virtualize, let the shaped row determine the
+        // scroll range immediately, including during a preview width transition.
+        div().w_full().flex().flex_col().children(rows(0..1))
+    } else if wrap {
         wrapped_lines(&plan, line_h, rows)
     } else {
         let below = line_h * count.saturating_sub(plan.end) as f32;

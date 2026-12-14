@@ -38,6 +38,7 @@ use crate::theme;
     reason = "each flag mirrors one independent piece of the pane's state; the preview compares them, not a state machine"
 )]
 pub(crate) struct PreviewProps {
+    pub(crate) office_preview: bool,
     /// Quick Look is open.
     pub(crate) look_open: bool,
     pub(crate) look_dialog_open: bool,
@@ -129,6 +130,7 @@ impl OverlayFade {
 /// The preview of one pane: the item on screen, its reads, scrolling, zoom and video. It redraws
 /// on its own when a read lands; its pane redraws it when the props change.
 pub(crate) struct PreviewPane {
+    pub(super) office_navigation: super::office_native::Navigation,
     /// What it draws from its pane's state.
     pub(super) props: PreviewProps,
     pub(super) neighbors_visible: bool,
@@ -168,6 +170,18 @@ impl PreviewPane {
         self.neighbor_highlight.moving_from()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_office_loading_for_test(
+        &mut self,
+        path: PathBuf,
+        loading: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.office_navigation
+            .set_loading_for_test(path, loading, cx.entity().downgrade(), cx);
+        cx.notify();
+    }
+
     pub(in crate::explorer) fn new(
         neighbor_owner: gpui::WeakEntity<super::super::Explorer>,
         services: Services,
@@ -176,6 +190,7 @@ impl PreviewPane {
     ) -> Self {
         Self {
             props: PreviewProps::default(),
+            office_navigation: super::office_native::Navigation::default(),
             neighbors_visible: false,
             neighbors_hovered: false,
             neighbor_fade: None,
@@ -475,6 +490,20 @@ pub(super) const PDF_FRAME_RATIO: f32 = 1.3;
 pub(super) fn pane_frame_min_h() -> gpui::Pixels {
     crate::theme::scaled_px(96.)
 }
+/// The tallest frame the layout gives: `screen_h` with the details folded away (the frame takes
+/// the column), else the height the user dragged the boundary to, else the `auto` one.
+pub(super) fn frame_cap_h(
+    auto: gpui::Pixels,
+    screen_h: gpui::Pixels,
+    info_hidden: bool,
+    dragged: Option<gpui::Pixels>,
+) -> gpui::Pixels {
+    if info_hidden {
+        screen_h
+    } else {
+        dragged.unwrap_or(auto)
+    }
+}
 /// The frame height for a picture of `content` pixels (`None`: not a picture): `frame_h`, or less
 /// when the picture fitted to `frame_w` is shorter, but never below the smallest frame.
 pub(super) fn hugged_frame_h(
@@ -500,6 +529,18 @@ impl PreviewPane {
     /// Height of the pane's frame for a PDF: page-shaped, but leaving room for the details below.
     pub(super) fn pdf_frame_h(&self, width: Pixels) -> Pixels {
         (width * PDF_FRAME_RATIO).min(self.props.screen.0.height * 0.55)
+    }
+
+    /// The tallest the frame gets for a PDF at `width`, as the layout will give it: the dragged
+    /// height, the whole window with the details folded away, or the automatic one. The page is
+    /// rendered for this box, so a taller frame never stretches a smaller picture (#1397).
+    pub(super) fn pdf_frame_cap_h(&self, width: Pixels) -> Pixels {
+        frame_cap_h(
+            self.pdf_frame_h(width),
+            self.props.screen.0.height,
+            false,
+            self.dragged_frame_h(),
+        )
     }
 
     /// Pixel size of what the body draws as one picture (images, SVG, video thumbnails, a
@@ -830,6 +871,12 @@ impl PreviewPane {
                 rows.push((
                     t!("preview.bitrate").to_string(),
                     iris_core::media_info::format_bitrate(bitrate),
+                ));
+            }
+            if let Some(rate) = media.frame_rate {
+                rows.push((
+                    t!("preview.frame_rate").to_string(),
+                    iris_core::media_info::format_frame_rate(rate),
                 ));
             }
         }
@@ -1537,6 +1584,31 @@ impl PreviewPane {
                         }
                     })
                     .child(measure)
+                    .children(super::office_native::overlay(
+                        preview,
+                        self.props.office_preview && !self.props.look_open,
+                        &self.office_navigation,
+                        false,
+                        cx.entity().downgrade(),
+                        cx,
+                    ))
+                    .when(
+                        self.props.office_preview
+                            && !self.props.look_open
+                            && self.office_navigation.is_loading(&preview.path, cx),
+                        |frame| {
+                            frame.child(
+                                div()
+                                    .absolute()
+                                    .bottom(theme::s_8())
+                                    .left_0()
+                                    .right_0()
+                                    .flex()
+                                    .justify_center()
+                                    .child(office_loading_badge("pane-office-loading", true)),
+                            )
+                        },
+                    )
                     .child({
                         if let PreviewBody::Pdf(view) = &preview.body {
                             if view.render.pages > 1 {
@@ -1673,6 +1745,7 @@ pub(super) fn detail_icon(key: &str) -> Option<crate::assets::Icon> {
         ("preview.dimensions", Icon::Dimensions),
         ("preview.duration", Icon::History),
         ("preview.bitrate", Icon::Bolt),
+        ("preview.frame_rate", Icon::KfVideos),
         ("preview.taken", Icon::Image),
         ("preview.camera", Icon::Camera),
         ("preview.lens", Icon::Lens),
@@ -1818,4 +1891,36 @@ where
         },
     )
     .into_any_element()
+}
+
+/// Compact pill indicating Windows native Office preview is still initializing.
+pub(super) fn office_loading_badge(id: &'static str, floating_pill: bool) -> AnyElement {
+    let dot = pulsing(
+        div()
+            .size(crate::theme::scaled_px(6.))
+            .rounded(theme::R_FULL)
+            .bg(theme::signal()),
+        (id, 1usize),
+    );
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .h(theme::h_ctl_xs())
+        .px(theme::s_8())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(theme::s_6())
+        .rounded(theme::R_FULL)
+        .border_1()
+        .border_color(theme::line())
+        .when(floating_pill, |d| {
+            d.occlude().bg(theme::overlay()).shadow(theme::elev_float())
+        })
+        .when(!floating_pill, |d| d.bg(theme::wash()))
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .child(dot)
+        .child(t!("preview.office_loading").into_owned())
+        .into_any_element()
 }

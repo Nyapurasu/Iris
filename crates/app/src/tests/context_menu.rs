@@ -1477,3 +1477,35 @@ fn a_menu_taller_than_the_screen_scrolls(cx: &mut TestAppContext) {
     let (_, offset) = panel(cx);
     assert!(offset < px(0.), "scrolled down to the last row: {offset:?}");
 }
+
+#[gpui::test]
+fn right_clicking_folder_offers_paste_into_folder(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\work", vec![dir("Sub"), file("note.txt", 4)]);
+    fs.insert_dir(r"C:\work\Sub", Vec::new());
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\work");
+    wait_until(cx, &view, "load", loaded(r"C:\work"));
+
+    // Select `note.txt` (row 1) and copy to clipboard.
+    cx.simulate_keystrokes("down down ctrl-c");
+    wait_shell("copied note.txt", || shell.clipboard().is_some());
+
+    // Right-click subfolder `Sub` (row 0).
+    right_click(&view, cx, Some(0));
+    let labels = menu_labels(&view, cx).unwrap();
+    let paste = t!("menu.paste").into_owned();
+    assert!(labels.iter().any(|l| l == &paste), "{labels:?}");
+
+    run_command(&view, cx, MenuCommand::Paste);
+    wait_until(cx, &view, "pasted into subfolder", |_| {
+        !shell.ops().is_empty()
+    });
+    assert_eq!(
+        shell.ops()[0],
+        FileOp::Copy {
+            sources: vec![PathBuf::from(r"C:\work\note.txt")],
+            dest: PathBuf::from(r"C:\work\Sub"),
+        }
+    );
+}

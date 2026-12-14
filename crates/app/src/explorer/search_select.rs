@@ -228,6 +228,13 @@ impl Explorer {
         self.search_pick.selection.select_all(&keys);
     }
 
+    pub(super) fn search_invert_selection(&mut self) {
+        if let Some(keys) = self.search_keys() {
+            self.search_pick.picked = true;
+            self.search_pick.selection.invert(&keys);
+        }
+    }
+
     /// Ctrl+Space: the hit under the cursor in or out of the selection.
     pub(super) fn search_toggle_cursor(&mut self) {
         let (Some(ix), Some(keys)) = (self.search.cursor, self.search_keys()) else {

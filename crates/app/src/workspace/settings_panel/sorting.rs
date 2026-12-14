@@ -31,6 +31,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         tree,
         folders,
         saved_views,
+        inherit_views,
     ] = [
         wrapping_card(
             "columns-card",
@@ -233,13 +234,24 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             ),
         ),
         folder_views_card(s, cx),
+        card(
+            Icon::Subfolders,
+            t!("settings.inherit_folder_view"),
+            Some(t!("settings.inherit_folder_view_desc")),
+            switch("inherit-folder-view", s.inherit_folder_view, |st| {
+                st.inherit_folder_view = !st.inherit_folder_view;
+            }),
+        ),
     ];
     vec![
         group(
             Some(t!("settings.group_new_tabs")),
             vec![layout, sort_by, direction, folders],
         ),
-        group(Some(t!("settings.group_folder_views")), vec![saved_views]),
+        group(
+            Some(t!("settings.group_folder_views")),
+            vec![saved_views, inherit_views],
+        ),
         group(
             Some(t!("settings.group_details")),
             vec![columns, dates, units, sections, tree],

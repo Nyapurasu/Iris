@@ -649,4 +649,5 @@ fn app_main(mut args: Args) {
             cx.activate(true);
         }
     });
+    explorer::preview::finish_office_previews();
 }

@@ -886,6 +886,16 @@ pub(crate) fn flyout_switch(
     switch_action_with(id.into(), on, move |cx| set(cx, &toggle), (false, claim))
 }
 
+/// Like [`flyout_switch`], with a custom `App` callback instead of only mutating [`Settings`].
+pub(crate) fn flyout_switch_action(
+    id: &'static str,
+    on: bool,
+    toggle: impl Fn(&mut App) + 'static,
+    claim: bool,
+) -> AnyElement {
+    switch_action_with(id.into(), on, toggle, (false, claim))
+}
+
 #[cfg(feature = "plugins")]
 pub(crate) fn switch_action(
     id: impl Into<SharedString>,

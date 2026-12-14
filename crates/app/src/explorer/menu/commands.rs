@@ -132,7 +132,10 @@ impl Explorer {
             ),
             C::Cut => self.cut_files(&CutFiles, window, cx),
             C::Copy => self.copy_files(&CopyFiles, window, cx),
-            C::Paste => self.paste_files(&PasteFiles, window, cx),
+            C::Paste => match targets.as_slice() {
+                [(path, true)] => self.paste_into(path.clone(), cx),
+                _ => self.paste_files(&PasteFiles, window, cx),
+            },
             C::Rename => self.rename_file(&RenameFile, window, cx),
             C::BatchRename => self.open_batch_rename(window, cx),
             C::Delete => self.delete_files(&DeleteFiles, window, cx),
@@ -171,7 +174,13 @@ impl Explorer {
             C::ViewColumns => self.view_columns(&crate::explorer::ViewColumns, window, cx),
             C::SortBy(column) => self.pick_sort_column(column, cx),
             C::SortDirection(ascending) => self.pick_sort_direction(ascending, cx),
+            C::ExpandAllGroups => self.expand_all_groups(cx),
+            C::CollapseAllGroups => self.collapse_all_groups(cx),
             C::CopyPath => self.copy_paths(&targets),
+            C::CopyPathPlain => self.copy_paths_styled(&targets, PathCopyStyle::Plain),
+            C::CopyPathForwardSlash => {
+                self.copy_paths_styled(&targets, PathCopyStyle::ForwardSlash);
+            }
             C::CopyRelativePath => self.copy_relative_paths(&targets),
             C::CopyAddress => self.copy_address(&targets),
             C::EditAddress => self.start_edit_path(window, cx),
@@ -410,18 +419,25 @@ impl Explorer {
     }
 
     pub(in crate::explorer) fn copy_paths(&self, targets: &[(PathBuf, bool)]) {
-        // Same as Explorer's "Copy as path": each path quoted, one per line.
-        let text = if targets.is_empty() {
+        self.copy_paths_styled(targets, PathCopyStyle::Quoted);
+    }
+
+    pub(in crate::explorer) fn copy_paths_styled(
+        &self,
+        targets: &[(PathBuf, bool)],
+        style: PathCopyStyle,
+    ) {
+        let paths: Vec<PathBuf> = if targets.is_empty() {
             self.current_path()
-                .map_or_default(|p| format!("\"{}\"", p.display()))
+                .map_or_default(|p| vec![p.to_path_buf()])
         } else {
-            targets
-                .iter()
-                .map(|(p, _)| format!("\"{}\"", p.display()))
-                .collect::<Vec<_>>()
-                .join("\r\n")
+            targets.iter().map(|(p, _)| p.clone()).collect()
         };
-        let count = targets.len().max(1);
+        if paths.is_empty() {
+            return;
+        }
+        let count = paths.len();
+        let text = format_copy_paths(&paths, style);
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("copy-path", move || {
@@ -495,6 +511,28 @@ impl Explorer {
     ) {
         let targets = self.menu_targets();
         self.copy_paths(&targets);
+        cx.notify();
+    }
+
+    pub(in crate::explorer) fn copy_path_plain_action(
+        &mut self,
+        _: &crate::explorer::CopyPathPlain,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.menu_targets();
+        self.copy_paths_styled(&targets, PathCopyStyle::Plain);
+        cx.notify();
+    }
+
+    pub(in crate::explorer) fn copy_path_slash_action(
+        &mut self,
+        _: &crate::explorer::CopyPathForwardSlash,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.menu_targets();
+        self.copy_paths_styled(&targets, PathCopyStyle::ForwardSlash);
         cx.notify();
     }
 
@@ -618,5 +656,68 @@ impl Explorer {
         cx.defer(move |cx| {
             crate::properties::open(services, targets, cx);
         });
+    }
+}
+
+/// How clipboard path copying formats one or more paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::explorer) enum PathCopyStyle {
+    /// Windows Explorer style: each path wrapped in double quotes.
+    Quoted,
+    /// Raw path without quotes.
+    Plain,
+    /// Raw path without quotes, using forward slashes (`/`).
+    ForwardSlash,
+}
+
+/// Formats `paths` for the clipboard using `style`, separated by CRLF on Windows lines.
+pub(super) fn format_copy_paths(paths: &[PathBuf], style: PathCopyStyle) -> String {
+    paths
+        .iter()
+        .map(|p| {
+            let raw = p.display().to_string();
+            match style {
+                PathCopyStyle::Quoted => format!("\"{raw}\""),
+                PathCopyStyle::Plain => raw,
+                PathCopyStyle::ForwardSlash => raw.replace('\\', "/"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_copy_paths_supports_quoted_plain_and_forward_slashes() {
+        let single = [PathBuf::from(r"C:\Users\Alice\docs\file name.txt")];
+        assert_eq!(
+            format_copy_paths(&single, PathCopyStyle::Quoted),
+            r#""C:\Users\Alice\docs\file name.txt""#
+        );
+        assert_eq!(
+            format_copy_paths(&single, PathCopyStyle::Plain),
+            r"C:\Users\Alice\docs\file name.txt"
+        );
+        assert_eq!(
+            format_copy_paths(&single, PathCopyStyle::ForwardSlash),
+            "C:/Users/Alice/docs/file name.txt"
+        );
+
+        let multi = [PathBuf::from(r"C:\a\one.txt"), PathBuf::from(r"D:\b\two")];
+        assert_eq!(
+            format_copy_paths(&multi, PathCopyStyle::Quoted),
+            "\"C:\\a\\one.txt\"\r\n\"D:\\b\\two\""
+        );
+        assert_eq!(
+            format_copy_paths(&multi, PathCopyStyle::Plain),
+            "C:\\a\\one.txt\r\nD:\\b\\two"
+        );
+        assert_eq!(
+            format_copy_paths(&multi, PathCopyStyle::ForwardSlash),
+            "C:/a/one.txt\r\nD:/b/two"
+        );
     }
 }

@@ -489,6 +489,8 @@ fn network_menus_keep_the_folder_order(cx: &mut TestAppContext) {
         drawn(cx, DRIVE_ROW),
         rows(&[
             "open",
+            "menu.open_in_split",
+            "menu.open_new_window",
             "-",
             "sidebar.add_favorite",
             "menu.rename",
@@ -506,6 +508,8 @@ fn network_menus_keep_the_folder_order(cx: &mut TestAppContext) {
         drawn(cx, SHARE_ROW),
         rows(&[
             "open",
+            "menu.open_in_split",
+            "menu.open_new_window",
             "-",
             "sidebar.add_favorite",
             "menu.rename",

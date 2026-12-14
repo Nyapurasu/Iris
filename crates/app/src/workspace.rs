@@ -80,7 +80,7 @@ pub(crate) use report_page::{ReportDraft, ReportNote};
 // Tests read the Settings page's own state.
 #[cfg(test)]
 pub(crate) use settings_panel::SettingsPanel;
-pub(crate) use settings_panel::{OpenSettings, flyout_switch};
+pub(crate) use settings_panel::{OpenSettings, flyout_switch, flyout_switch_action};
 pub(crate) use sidebar::{
     DraggedPin, leave_drive_everywhere, place_icon, reload_places_everywhere,
     reload_remote_everywhere,

@@ -44,6 +44,18 @@ pub(crate) fn read_icon(fs: &dyn iris_core::Fs, dir: &Path) -> Option<IconSpec> 
     icon_in(&decode(&bytes, ANSI).0)
 }
 
+/// The icon named in an Internet Shortcut (`.url`) `[InternetShortcut]` section, such as a Steam
+/// game shortcut (`IconFile=...`, `IconIndex=...`). Reads the disk: background thread.
+pub(crate) fn read_url_icon(fs: &dyn iris_core::Fs, path: &Path) -> Option<IconSpec> {
+    let bytes = fs.read(path, MAX_INI).ok()?;
+    url_shortcut_icon(&decode(&bytes, ANSI).0)
+}
+
+/// Parses `IconFile` and `IconIndex` from an `[InternetShortcut]` `.url` file body.
+pub(crate) fn url_shortcut_icon(ini: &str) -> Option<IconSpec> {
+    section_icon(ini, "InternetShortcut")
+}
+
 /// The icon file of `spec_file` for the folder `dir`: environment variables expanded by `expand`
 /// (`%SystemRoot%`), and a relative name taken from the folder, as Windows does.
 pub(crate) fn icon_file(dir: &Path, spec_file: &str, expand: impl Fn(&str) -> String) -> PathBuf {
@@ -71,12 +83,17 @@ pub(crate) fn is_windows_default(file: &Path, index: i32, windows: &Path) -> boo
 /// The icon named in the `[.ShellClassInfo]` section: `IconResource=file,index`, else the older
 /// `IconFile=file` with `IconIndex=index`. The file may be quoted.
 fn icon_in(ini: &str) -> Option<IconSpec> {
+    section_icon(ini, ".ShellClassInfo")
+}
+
+/// Shared INI parser for `IconResource` / `IconFile` + `IconIndex` in `target_section`.
+fn section_icon(ini: &str, target_section: &str) -> Option<IconSpec> {
     let mut in_section = false;
     let (mut resource, mut file, mut index) = (None, None, None);
     for line in ini.lines() {
         let line = line.trim();
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            in_section = section.trim().eq_ignore_ascii_case(".ShellClassInfo");
+            in_section = section.trim().eq_ignore_ascii_case(target_section);
             continue;
         }
         let Some((key, value)) = line.split_once('=').filter(|_| in_section) else {
@@ -517,5 +534,23 @@ mod tests {
         assert_eq!(read(&fs, &plain).as_deref(), Some("新名字"));
         assert!(plain.exists(), "the folder keeps its own name");
         hide(false);
+    }
+
+    #[test]
+    fn url_shortcut_reads_steam_and_quoted_icons() {
+        let steam = "[InternetShortcut]\r\nURL=steam://rungameid/730\r\nIconFile=C:\\Steam\\steam\\games\\cs.ico\r\nIconIndex=0\r\n";
+        assert_eq!(
+            url_shortcut_icon(steam),
+            spec(r"C:\Steam\steam\games\cs.ico", 0)
+        );
+        let quoted = "[internetshortcut]\r\nIconFile=\"%SystemRoot%\\system32\\shell32.dll\"\r\nIconIndex=-14\r\n";
+        assert_eq!(
+            url_shortcut_icon(quoted),
+            spec(r"%SystemRoot%\system32\shell32.dll", -14)
+        );
+        assert_eq!(
+            url_shortcut_icon("[InternetShortcut]\r\nURL=https://example.com/\r\n"),
+            None
+        );
     }
 }

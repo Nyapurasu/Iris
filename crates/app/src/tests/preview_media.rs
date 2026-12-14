@@ -537,8 +537,8 @@ fn the_previous_picture_leaves_the_gpu_atlas(cx: &mut TestAppContext) {
     );
 }
 
-/// A video lists its frame size, length and bitrate (#574) under its frame, read off the UI
-/// thread and once per file. A song's cover art is its picture, but the cover's size is not the
+/// A video lists its frame size, length, bitrate (#574) and frame rate under its frame, read off
+/// the UI thread and once per file. A song's cover art is its picture, but the cover's size is not the
 /// song's: no dimensions for it, and none of the details a song the system knows nothing about
 /// lacks.
 #[gpui::test]
@@ -562,7 +562,8 @@ fn videos_and_songs_list_their_media_details(cx: &mut TestAppContext) {
     assert!(
         rows.iter().all(|(l, _)| *l != label("preview.dimensions")
             && *l != label("preview.duration")
-            && *l != label("preview.bitrate")),
+            && *l != label("preview.bitrate")
+            && *l != label("preview.frame_rate")),
         "{rows:?}"
     );
 
@@ -583,6 +584,14 @@ fn videos_and_songs_list_their_media_details(cx: &mut TestAppContext) {
     assert_eq!(value("preview.dimensions").as_deref(), Some("1920 × 1080"));
     assert_eq!(value("preview.duration").as_deref(), Some("3:07"));
     assert_eq!(value("preview.bitrate").as_deref(), Some("4,500 kbps"));
+    assert_eq!(value("preview.frame_rate").as_deref(), Some("29.97 fps"));
+    // The frame rate comes right after the bitrate, with the video's other details.
+    let at = |key: &str| rows.iter().position(|(l, _)| *l == label(key));
+    assert_eq!(
+        at("preview.frame_rate"),
+        at("preview.bitrate").map(|ix| ix + 1),
+        "{rows:?}"
+    );
 
     // Back to the song and to the video again: its details come from the cache.
     cx.simulate_keystrokes("up");

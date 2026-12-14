@@ -26,6 +26,7 @@ fn opts(cache: Option<PathBuf>) -> IndexOptions {
     IndexOptions {
         spelling: crate::Transliteration::new(Some(crate::SearchSpelling::Pinyin), false, false),
         roots: vec![PathBuf::from(r"C:\")],
+        drives: Vec::new(),
         cache,
         threads: 2,
         thread_init: Arc::new(|| {}),

@@ -46,6 +46,12 @@ pub(crate) struct FolderView {
     pub(crate) ascending: bool,
     /// Further sort keys (Shift+click in the header).
     pub(crate) then: [Option<SortKey>; MAX_SORT_KEYS - 1],
+    /// Whether items in this folder are grouped; `None` follows the global default.
+    pub(crate) group_by: Option<bool>,
+    /// Whether folders and files are mixed; `None` follows the global default.
+    pub(crate) mixed: Option<bool>,
+    /// Whether folders stay first even when sorting descending; `None` follows the global default.
+    pub(crate) always_first: Option<bool>,
 }
 
 /// The key a folder is remembered under. Windows paths are case-insensitive and the same folder
@@ -113,6 +119,12 @@ struct StoredFolder {
     /// Secondary and tertiary sort keys; left out when there are none. Older Iris ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     then_by: Vec<StoredKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_by: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mixed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    always_first: Option<bool>,
 }
 
 /// A further sort key as stored.
@@ -225,6 +237,26 @@ impl FolderViews {
         Some(slot.view)
     }
 
+    /// The remembered view for `path`, or when `inherit` is true, the nearest remembered ancestor
+    /// folder's view.
+    pub(crate) fn get_with_inherit(&mut self, path: &Path, inherit: bool) -> Option<FolderView> {
+        if let Some(view) = self.get(path) {
+            return Some(view);
+        }
+        if !inherit {
+            return None;
+        }
+        let mut cur = path.parent();
+        while let Some(dir) = cur {
+            let key = folder_key(dir);
+            if let Some(slot) = self.slots.get(&key) {
+                return Some(slot.view);
+            }
+            cur = dir.parent();
+        }
+        None
+    }
+
     /// The remembered view for `path`, without counting it as a use.
     #[cfg(test)]
     pub(crate) fn peek(&self, path: &Path) -> Option<FolderView> {
@@ -285,6 +317,9 @@ impl FolderViews {
                         .flatten()
                         .map(|k| StoredKey::from_key(*k))
                         .collect(),
+                    group_by: s.view.group_by,
+                    mixed: s.view.mixed,
+                    always_first: s.view.always_first,
                 })
                 .collect(),
         }
@@ -303,6 +338,9 @@ impl FolderViews {
                     column: folder.sort_by.column(),
                     ascending: !folder.descending,
                     then: then_keys(folder.sort_by.column(), &folder.then_by),
+                    group_by: folder.group_by,
+                    mixed: folder.mixed,
+                    always_first: folder.always_first,
                 },
             );
         }
@@ -467,10 +505,10 @@ impl FolderViewStore {
         self.views.len()
     }
 
-    /// The remembered view for `path` (a use for the least-recently-used order). The new order is
-    /// only kept in memory until the next save: opening a folder alone doesn't write the file.
-    pub(crate) fn lookup(&mut self, path: &Path) -> Option<FolderView> {
-        self.views.get(path)
+    /// The remembered view for `path` (counting this as a use), or when `inherit` is true, the
+    /// nearest remembered ancestor folder's view.
+    pub(crate) fn lookup_with_inherit(&mut self, path: &Path, inherit: bool) -> Option<FolderView> {
+        self.views.get_with_inherit(path, inherit)
     }
 
     /// The remembered view for `path` without touching the order.
@@ -545,6 +583,9 @@ mod tests {
             column,
             ascending,
             then: [None; MAX_SORT_KEYS - 1],
+            group_by: None,
+            mixed: None,
+            always_first: None,
         }
     }
 
@@ -797,6 +838,58 @@ mod tests {
             loaded.to_file().folders[0].path,
             PathBuf::from(r"C:\A"),
             "most recent first"
+        );
+    }
+
+    #[test]
+    fn grouping_and_placement_round_trip_and_legacy_json_defaults_to_none() {
+        let path = Path::new("folder_views.json");
+        let legacy = br#"{"version": 1, "folders": [
+            {"path": "C:\\legacy", "view": "details", "sort_by": "name"}
+        ]}"#;
+        let mut views = FolderViews::from_folders(parse(legacy, path).unwrap(), MAX_FOLDERS);
+        let parsed = views.get(Path::new(r"C:\legacy")).unwrap();
+        assert_eq!(parsed.group_by, None);
+        assert_eq!(parsed.mixed, None);
+        assert_eq!(parsed.always_first, None);
+
+        let custom = FolderView {
+            group_by: Some(true),
+            mixed: Some(false),
+            always_first: Some(true),
+            ..icons()
+        };
+        views.insert(Path::new(r"C:\custom"), custom);
+        let json = serde_json::to_vec(&views.to_file()).unwrap();
+        let mut back = FolderViews::from_folders(parse(&json, path).unwrap(), MAX_FOLDERS);
+        assert_eq!(back.get(Path::new(r"C:\custom")), Some(custom));
+    }
+
+    #[test]
+    fn get_with_inherit_uses_nearest_ancestor_when_enabled() {
+        let mut views = FolderViews::default();
+        let root_view = FolderView {
+            group_by: Some(false),
+            ..fv(ViewMode::Details, SortColumn::Name, true)
+        };
+        let parent_view = FolderView {
+            group_by: Some(true),
+            ..icons()
+        };
+        views.insert(Path::new(r"C:\root"), root_view);
+        views.insert(Path::new(r"C:\root\parent"), parent_view);
+
+        assert_eq!(
+            views.get_with_inherit(Path::new(r"C:\root\parent\child\leaf"), false),
+            None
+        );
+        assert_eq!(
+            views.get_with_inherit(Path::new(r"C:\root\parent\child\leaf"), true),
+            Some(parent_view)
+        );
+        assert_eq!(
+            views.get_with_inherit(Path::new(r"C:\root\other\leaf"), true),
+            Some(root_view)
         );
     }
 }

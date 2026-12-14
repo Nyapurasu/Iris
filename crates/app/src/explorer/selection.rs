@@ -11,10 +11,10 @@ use iris_core::{Entry, NavKind, SearchHit, Selection};
 use super::{
     AppEvent, CursorFirst, CursorLast, CursorLeft, CursorNext, CursorPrev, CursorRight, Escape,
     Explorer, ExplorerEvent, ExtendFirst, ExtendLast, ExtendLeft, ExtendNext, ExtendPageDown,
-    ExtendPageUp, ExtendPrev, ExtendRight, GoUp, MoveLeft, MoveRight, OpenInNewTab, OpenInSplit,
-    OpenLocation, OpenSelected, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPageDown,
-    SelectPageUp, SelectPrev, ShowProperties, Step, ToggleCursor, ViewColumns, ViewDetails,
-    ViewMode, preview, spawn_thread,
+    ExtendPageUp, ExtendPrev, ExtendRight, GoUp, InvertSelection, MoveLeft, MoveRight,
+    OpenInNewTab, OpenInSplit, OpenLocation, OpenSelected, SelectAll, SelectFirst, SelectLast,
+    SelectNext, SelectPageDown, SelectPageUp, SelectPrev, ShowProperties, Step, ToggleCursor,
+    ViewColumns, ViewDetails, ViewMode, preview, spawn_thread,
 };
 use crate::press_guard::is_double_click;
 use crate::settings::Density;
@@ -498,6 +498,24 @@ impl Explorer {
         }
     }
 
+    pub(super) fn invert_selection(
+        &mut self,
+        _: &InvertSelection,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_look.open {
+            return;
+        }
+        if self.search.mode {
+            self.search_invert_selection();
+        } else if let Some(view) = self.view() {
+            self.selection.invert(&view);
+            self.drop_hidden_selection();
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_cursor(
         &mut self,
         _: &ToggleCursor,
@@ -689,15 +707,6 @@ impl Explorer {
     /// it). ShellExecuteExW loads third-party shell extensions, so it runs on a dedicated STA
     /// thread. Shortcuts (`.lnk`) to folders open in Iris instead of Explorer.
     pub(super) fn open_file(&self, path: PathBuf, cx: &mut App) {
-        self.open_file_with_handlers(path, true, cx);
-    }
-
-    pub(super) fn open_file_with_handlers(
-        &self,
-        path: PathBuf,
-        use_iris_handlers: bool,
-        cx: &mut App,
-    ) {
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.services.shell);
@@ -707,14 +716,11 @@ impl Explorer {
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
         let sort = self.sort;
         spawn_thread("shell-open", move || {
-            if use_iris_handlers && crate::archive_tools::can_browse(&path) {
+            if crate::archive_tools::can_browse(&path) {
                 let _ = tx.send(AppEvent::OpenArchive(path));
                 return;
             }
-            if use_iris_handlers
-                && shortcut
-                && let Some((target, true)) = shell.shortcut_target(&path)
-            {
+            if shortcut && let Some((target, true)) = shell.shortcut_target(&path) {
                 let _ = tx.send(AppEvent::OpenFolder(target));
                 return;
             }
@@ -924,7 +930,6 @@ impl Explorer {
             || m.shift
             || m.alt
             || m.platform
-            || self.search.mode
             || self.renaming.is_some()
             || self.marquee.is_some()
             || cx.has_active_drag()
@@ -934,10 +939,7 @@ impl Explorer {
             self.press.hover_pick = None;
             return;
         }
-        let Some(name) = self
-            .view()
-            .and_then(|v| v.get(ix).map(|e| Arc::clone(&e.name)))
-        else {
+        let Some(name) = self.hover_key(ix) else {
             return;
         };
         if self
@@ -962,6 +964,16 @@ impl Explorer {
         self.press.hover_pick = Some((ix, name, task));
     }
 
+    /// What names item `ix` for the hover timer: its name in a folder's list, the hit's path below
+    /// the search root (`rel`) in search results, where names repeat across folders (#1275).
+    fn hover_key(&self, ix: usize) -> Option<Arc<str>> {
+        if self.search.mode {
+            return self.search_hit(Some(ix)).map(|hit| Arc::clone(&hit.rel));
+        }
+        self.view()
+            .and_then(|v| v.get(ix).map(|e| Arc::clone(&e.name)))
+    }
+
     /// The pointer left item `ix`: its pending selection is off.
     pub(super) fn on_row_pointer_left(&mut self, ix: usize) {
         if self
@@ -984,11 +996,27 @@ impl Explorer {
             || m.shift
             || m.alt
             || m.platform
-            || self.search.mode
             || self.renaming.is_some()
             || self.marquee.is_some()
             || cx.has_active_drag()
         {
+            return;
+        }
+        if self.search.mode {
+            // Search results: the same pick, on the hits' own selection.
+            if self.hover_key(ix).is_none_or(|key| &*key != name) {
+                return;
+            }
+            if self.search_pick.picked
+                && self.search_pick.selection.len() == 1
+                && self.search_pick.selection.contains(name)
+                && self.search.cursor == Some(ix)
+            {
+                return;
+            }
+            self.search_select_only(ix);
+            self.press.narrow_to = None;
+            cx.notify();
             return;
         }
         let Some(view) = self.view() else { return };

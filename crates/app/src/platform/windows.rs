@@ -613,16 +613,33 @@ fn media_space(root: &[u16]) -> Option<(u64, u64)> {
 /// that spins up slowly just shows no free space instead of holding up the list (#647).
 const OPTICAL_SPACE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// How long the drive list waits for a mapped network drive to report its free space.
+const NETWORK_SPACE_WAIT: std::time::Duration = std::time::Duration::from_millis(800);
+
+fn guarded_space(
+    root: &[u16],
+    wait: std::time::Duration,
+    thread_name: &'static str,
+) -> Option<(u64, u64)> {
+    let root = root.to_vec();
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::platform::spawn_thread(thread_name, move || {
+        let _ = tx.send(media_space(&root));
+    });
+    rx.recv_timeout(wait).ok().flatten()
+}
+
 /// Free and total bytes of the disc in an optical drive; `None` for an empty drive, a disc that
 /// answers nothing, or a drive that takes longer than [`OPTICAL_SPACE_WAIT`] (the query then
 /// finishes by itself on its thread). Never shows the "insert a disk" prompt.
 fn optical_space(root: &[u16]) -> Option<(u64, u64)> {
-    let root = root.to_vec();
-    let (tx, rx) = std::sync::mpsc::channel();
-    crate::platform::spawn_thread("optical-space", move || {
-        let _ = tx.send(media_space(&root));
-    });
-    rx.recv_timeout(OPTICAL_SPACE_WAIT).ok().flatten()
+    guarded_space(root, OPTICAL_SPACE_WAIT, "optical-space")
+}
+
+/// Free and total bytes on a mapped network drive; bounded by [`NETWORK_SPACE_WAIT`] so an offline
+/// or unreachable share never stalls the drive list.
+fn network_space(root: &[u16]) -> Option<(u64, u64)> {
+    guarded_space(root, NETWORK_SPACE_WAIT, "network-space")
 }
 
 /// How a drive's free space is read for its card.
@@ -632,7 +649,9 @@ enum SpaceRead {
     Direct,
     /// Guarded query with a time limit: an optical drive may be empty or slow.
     Optical,
-    /// Not asked here (network, floppy, other), or already read as removable media.
+    /// Guarded query with a short time limit: a mapped drive may be offline.
+    Network,
+    /// Not asked here (floppy, other), or already read as removable media.
     Skip,
 }
 
@@ -641,6 +660,7 @@ const fn space_read(drive_type: u32) -> SpaceRead {
     match drive_type {
         DRIVE_FIXED => SpaceRead::Direct,
         DRIVE_CDROM => SpaceRead::Optical,
+        DRIVE_REMOTE => SpaceRead::Network,
         _ => SpaceRead::Skip,
     }
 }
@@ -898,6 +918,7 @@ impl Shell for WinShell {
             let space = match space_read(drive_type) {
                 SpaceRead::Direct => disk_space(&root_w),
                 SpaceRead::Optical => optical_space(&root_w),
+                SpaceRead::Network => network_space(&root_w),
                 SpaceRead::Skip => None,
             }
             .or(removable_space);
@@ -1565,6 +1586,17 @@ impl Shell for WinShell {
         debug_assert!(!iris_core::fs::is_ui_thread());
         crate::thumb_host::shell_thumbnail(path, max_side)
             .map_err(|e| ShellError::Host(e.to_string()))
+    }
+
+    fn shell_thumbnail_cached(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        Ok(iris_platform::windows::icons::shell_thumbnail_cached(
+            path, max_side,
+        ))
     }
 
     fn media_details(
@@ -2874,8 +2906,8 @@ mod tests {
     fn optical_drives_have_their_space_read_with_a_limit() {
         assert_eq!(space_read(DRIVE_CDROM), SpaceRead::Optical);
         assert_eq!(space_read(DRIVE_FIXED), SpaceRead::Direct);
-        // Network drives, removable media (read earlier) and unknown types are not asked again.
-        assert_eq!(space_read(DRIVE_REMOTE), SpaceRead::Skip);
+        assert_eq!(space_read(DRIVE_REMOTE), SpaceRead::Network);
+        // Removable media (read earlier) and unknown types are not asked again.
         assert_eq!(space_read(DRIVE_REMOVABLE), SpaceRead::Skip);
         assert_eq!(space_read(0), SpaceRead::Skip);
     }
@@ -2886,6 +2918,10 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(optical_space(&wide(r"Q:\")), None);
         assert!(started.elapsed() < OPTICAL_SPACE_WAIT + Duration::from_millis(500));
+
+        let net_started = std::time::Instant::now();
+        assert_eq!(network_space(&wide(r"Q:\")), None);
+        assert!(net_started.elapsed() < NETWORK_SPACE_WAIT + Duration::from_millis(500));
     }
 
     #[test]

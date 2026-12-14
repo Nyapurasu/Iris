@@ -20,6 +20,32 @@ fn setup_with_sizes<'a>(
 }
 
 #[gpui::test]
+fn manual_size_walks_only_the_selected_folders(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\manual", vec![dir("a"), dir("b"), dir("c")]);
+    for name in ["a", "b", "c"] {
+        fs.insert_dir(Path::new(r"C:\manual").join(name), vec![file("f", 10)]);
+    }
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\manual");
+    wait_until(cx, &view, "load", loaded(r"C:\manual"));
+    cx.simulate_keystrokes("home shift-down");
+    let reads = fs.read_dir_calls();
+    view.update(cx, |v, cx| {
+        assert_eq!(v.selection_totals().unwrap().omitted, 2);
+        v.calculate_selected_sizes(cx);
+    });
+    wait_until(cx, &view, "selected sizes", |v| {
+        v.selected_size() == Some(20)
+    });
+    view.update(cx, |v, _| {
+        assert_eq!(v.selection_totals().unwrap().omitted, 0);
+        assert_eq!(v.folder_size("c"), FolderSize::Unknown);
+    });
+    assert_eq!(fs.read_dir_calls() - reads, 2);
+}
+
+#[gpui::test]
 fn folder_sizes_are_only_computed_when_enabled(cx: &mut TestAppContext) {
     use crate::explorer::FolderSize;
     let fs = FakeFs::new();

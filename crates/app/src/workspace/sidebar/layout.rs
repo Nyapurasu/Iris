@@ -301,6 +301,10 @@ impl Sidebar {
                 items.len(),
                 super::favorites::favorite_row_height() + theme::s_2(),
                 false,
+                self.props
+                    .vertical
+                    .then(|| self.more_locations.max_places_h.get())
+                    .flatten(),
                 cx,
             )
         };

@@ -132,6 +132,8 @@ pub(crate) enum MenuCommand {
     /// Delete's key with Shift: no Recycle Bin, after asking (Shift+Delete).
     DeleteForever,
     CopyPath,
+    CopyPathPlain,
+    CopyPathForwardSlash,
     ArchiveSelectAll,
     ArchiveExtractSelected,
     ArchiveDelete,
@@ -181,6 +183,10 @@ pub(crate) enum MenuCommand {
     SortBy(iris_core::SortColumn),
     /// Background menu "Sort by": ascending (`true`) or descending.
     SortDirection(bool),
+    /// Expand every grouped section in the active folder.
+    ExpandAllGroups,
+    /// Collapse every grouped section in the active folder.
+    CollapseAllGroups,
     RevealInExplorer,
     MoreOptions,
     /// Pin or unpin (the current folder if nothing is selected). Goes to the tiles if one is free,
@@ -279,7 +285,9 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         | C::ClearHistory
         | C::DropRecycle
         | C::DropDelete => Icon::Trash,
-        C::CopyPath | C::CopyRelativePath => Icon::CopyPath,
+        C::CopyPath | C::CopyPathPlain | C::CopyPathForwardSlash | C::CopyRelativePath => {
+            Icon::CopyPath
+        }
         C::NewFolder | C::NewFolderIn | C::MoveToNewFolder => Icon::FolderPlus,
         C::Undo => Icon::Undo,
         C::Redo => Icon::Redo,
@@ -304,6 +312,8 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::SetBackground => Icon::Image,
         C::KeepOnDevice => Icon::Drive,
         C::OpenFileLocation | C::GoToLinkTarget => Icon::Folder,
+        C::ExpandAllGroups => Icon::Subfolders,
+        C::CollapseAllGroups => Icon::ChevronRight,
         C::ToggleSearchNetwork | C::SearchInFolder => Icon::Search,
         C::FreeUpSpace => Icon::Cloud,
         C::AddToShelf => Icon::Shelf,

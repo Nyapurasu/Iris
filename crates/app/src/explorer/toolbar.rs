@@ -519,6 +519,7 @@ impl Explorer {
             // The arrows move it.
             Choice::IconSize => {}
             Choice::Density(density) => change(cx, |s| s.density = density),
+            Choice::Switch(ViewSwitch::GroupRows) => self.toggle_group_rows(cx),
             Choice::Switch(switch) => change(cx, |s| switch.flip(s)),
         }
     }

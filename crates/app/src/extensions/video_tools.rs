@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use gpui::{App, Global};
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
 use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +40,32 @@ static PACKAGE: LazyLock<RuntimePackage> = LazyLock::new(|| {
     .expect("video conversion runtime package")
 });
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum RuntimeMode {
+    Bundled,
+    Local {
+        /// `None` resolves `ffmpeg.exe` and `ffprobe.exe` from system `PATH`.
+        /// `Some(path)` uses an explicit local `ffmpeg.exe` path.
+        #[serde(default)]
+        path: Option<PathBuf>,
+        /// Detected FFmpeg version token (e.g. `"7.1.1"`), if probed.
+        #[serde(default)]
+        version: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InstalledKind {
+    NotInstalled,
+    Bundled,
+    Local {
+        configured: Option<PathBuf>,
+        resolved: Option<PathBuf>,
+        version: Option<String>,
+    },
+}
+
 fn root() -> Option<PathBuf> {
     crate::paths::local_dir().as_deref().map(cache_dir)
 }
@@ -51,8 +78,33 @@ fn runtime(root: &Path) -> PathBuf {
     root.join(format!("ffmpeg-{}-x64", PACKAGE.version))
 }
 
+fn mode_file(root: &Path) -> PathBuf {
+    root.join("mode.json")
+}
+
+pub(crate) fn bundled_version() -> &'static str {
+    PACKAGE.version
+}
+
+pub(crate) fn bundled_package_size_label() -> String {
+    t!(
+        "video_convert.package_size",
+        size = iris_core::format::format_size(PACKAGE.package_size)
+    )
+    .into_owned()
+}
+
 pub(crate) fn status() -> String {
-    format!("FFmpeg {}", PACKAGE.version)
+    match installed_kind() {
+        InstalledKind::Local {
+            version: Some(version),
+            ..
+        } => t!("video_convert.local_status_version", version = version).into_owned(),
+        InstalledKind::Local { version: None, .. } => t!("video_convert.local_status").into_owned(),
+        InstalledKind::Bundled | InstalledKind::NotInstalled => {
+            format!("FFmpeg {}", PACKAGE.version)
+        }
+    }
 }
 
 pub(crate) struct Runtime {
@@ -60,22 +112,177 @@ pub(crate) struct Runtime {
     _lease: File,
 }
 
-pub(crate) fn enabled() -> bool {
-    root().is_some_and(|root| installed_at(&root))
+pub(crate) fn installed_kind() -> InstalledKind {
+    root().map_or(InstalledKind::NotInstalled, |root| installed_kind_at(&root))
 }
 
-fn installed_at(root: &Path) -> bool {
+pub(crate) fn installed() -> bool {
+    !matches!(installed_kind(), InstalledKind::NotInstalled)
+}
+
+pub(crate) fn enabled() -> bool {
+    matches!(
+        installed_kind(),
+        InstalledKind::Bundled
+            | InstalledKind::Local {
+                resolved: Some(_),
+                ..
+            }
+    )
+}
+
+fn bundled_installed_at(root: &Path) -> bool {
     let dir = runtime(root);
-    !disabled_marker(root).exists()
-        && ["ffmpeg.exe", "ffprobe.exe"].into_iter().all(|name| {
-            fs::symlink_metadata(dir.join(name)).is_ok_and(|file| file.file_type().is_file())
-        })
+    ["ffmpeg.exe", "ffprobe.exe"].into_iter().all(|name| {
+        fs::symlink_metadata(dir.join(name)).is_ok_and(|file| file.file_type().is_file())
+    })
+}
+
+fn read_mode(root: &Path) -> Option<RuntimeMode> {
+    if disabled_marker(root).exists() {
+        return None;
+    }
+    if let Ok(bytes) = fs::read(mode_file(root))
+        && let Ok(mode) = serde_json::from_slice::<RuntimeMode>(&bytes)
+    {
+        return Some(mode);
+    }
+    bundled_installed_at(root).then_some(RuntimeMode::Bundled)
+}
+
+fn write_mode(root: &Path, mode: &RuntimeMode) -> io::Result<()> {
+    fs::create_dir_all(root)?;
+    let bytes = serde_json::to_vec_pretty(mode).map_err(io::Error::other)?;
+    iris_core::fs::replace_file(&mode_file(root), &root.join("mode.tmp"), bytes)
+}
+
+fn installed_kind_at(root: &Path) -> InstalledKind {
+    match read_mode(root) {
+        None => InstalledKind::NotInstalled,
+        Some(RuntimeMode::Bundled) => {
+            if bundled_installed_at(root) {
+                InstalledKind::Bundled
+            } else {
+                InstalledKind::NotInstalled
+            }
+        }
+        Some(RuntimeMode::Local { path, version }) => {
+            let resolved = match &path {
+                Some(path) => validate_local_ffmpeg(path).ok(),
+                None => detect_local_ffmpeg(),
+            };
+            InstalledKind::Local {
+                configured: path,
+                resolved,
+                version,
+            }
+        }
+    }
+}
+
+pub(crate) fn normalize_local_ffmpeg(input: &Path) -> PathBuf {
+    if input.is_dir() {
+        input.join("ffmpeg.exe")
+    } else {
+        input.to_path_buf()
+    }
+}
+
+pub(crate) fn validate_local_ffmpeg(candidate: &Path) -> io::Result<PathBuf> {
+    let path = normalize_local_ffmpeg(candidate);
+    if !path.is_absolute()
+        || iris_core::remote::is_remote(&path)
+        || !path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("ffmpeg.exe"))
+    {
+        return Err(io::Error::other(
+            t!("video_convert.local_invalid_path").into_owned(),
+        ));
+    }
+    if !fs::metadata(&path).is_ok_and(|file| file.is_file()) {
+        return Err(io::Error::other(
+            t!("video_convert.local_not_found").into_owned(),
+        ));
+    }
+    let ffprobe = path.with_file_name("ffprobe.exe");
+    if !fs::metadata(&ffprobe).is_ok_and(|file| file.is_file()) {
+        return Err(io::Error::other(
+            t!("video_convert.local_missing_ffprobe").into_owned(),
+        ));
+    }
+    Ok(path)
+}
+
+fn is_under_root(path: &Path, root: Option<&Path>) -> bool {
+    root.is_some_and(|root| {
+        path.ancestors()
+            .any(|ancestor| iris_core::path::same(ancestor, root))
+    })
+}
+
+pub(crate) fn detect_local_ffmpeg() -> Option<PathBuf> {
+    let own_root = root();
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join("ffmpeg.exe");
+        if is_under_root(&candidate, own_root.as_deref()) {
+            continue;
+        }
+        if let Ok(valid) = validate_local_ffmpeg(&candidate) {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+fn probe_local_version(ffmpeg: &Path) -> io::Result<Option<String>> {
+    let mut command = std::process::Command::new(ffmpeg);
+    #[cfg(windows)]
+    iris_platform::windows::process::as_background_helper(&mut command);
+    command
+        .arg("-version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        log::debug!("Local ffmpeg spawn failed: {error}");
+        io::Error::other(t!("video_convert.local_invalid").into_owned())
+    })?;
+    let mut buf = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut limited = stdout.take(4096);
+        let _ = limited.read_to_end(&mut buf);
+        let _ = io::copy(&mut limited.into_inner(), &mut io::sink());
+    }
+    let status = child.wait().map_err(|error| {
+        log::debug!("Local ffmpeg wait failed: {error}");
+        io::Error::other(t!("video_convert.local_invalid").into_owned())
+    })?;
+    if !status.success() {
+        return Err(io::Error::other(
+            t!("video_convert.local_invalid").into_owned(),
+        ));
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let version = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("ffmpeg version "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && token.len() <= 32)
+        .map(ToOwned::to_owned);
+    Ok(version)
 }
 
 pub(crate) fn size_label() -> String {
     let installed = root()
-        .filter(|root| installed_at(root))
-        .map_or_default(|root| {
+        .filter(|root| matches!(installed_kind_at(root), InstalledKind::Bundled))
+        .map_or(0, |root| {
             let dir = runtime(&root);
             ["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"]
                 .into_iter()
@@ -91,11 +298,29 @@ pub(crate) fn size_label() -> String {
         )
         .into_owned()
     } else {
-        t!(
-            "video_convert.package_size",
-            size = iris_core::format::format_size(PACKAGE.package_size)
-        )
-        .into_owned()
+        bundled_package_size_label()
+    }
+}
+
+pub(crate) fn detail_label() -> (String, bool) {
+    match installed_kind() {
+        InstalledKind::Local {
+            configured,
+            resolved,
+            ..
+        } => match (configured, resolved) {
+            (None, Some(path)) => (
+                t!(
+                    "video_convert.local_path_auto",
+                    path = path.display().to_string()
+                )
+                .into_owned(),
+                false,
+            ),
+            (Some(_), Some(path)) => (path.display().to_string(), false),
+            (_, None) => (t!("video_convert.local_missing").into_owned(), true),
+        },
+        InstalledKind::Bundled | InstalledKind::NotInstalled => (size_label(), false),
     }
 }
 
@@ -133,8 +358,27 @@ fn acquire(root: &Path, bundled: Option<&[u8]>, cancel: &AtomicBool) -> io::Resu
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
     }
-    require_installed(root)?;
-    let path = prepare_at(root, bundled, cancel, None)?;
+    let path = match read_mode(root) {
+        Some(RuntimeMode::Local { path, .. }) => match path {
+            Some(explicit) => validate_local_ffmpeg(&explicit)?,
+            None => detect_local_ffmpeg().ok_or_else(|| {
+                io::Error::other(t!("video_convert.local_not_found").into_owned())
+            })?,
+        },
+        Some(RuntimeMode::Bundled) => {
+            if !bundled_installed_at(root) {
+                return Err(io::Error::other(
+                    t!("extensions.not_installed").into_owned(),
+                ));
+            }
+            prepare_at(root, bundled, cancel, None)?
+        }
+        None => {
+            return Err(io::Error::other(
+                t!("extensions.not_installed").into_owned(),
+            ));
+        }
+    };
     Ok(Runtime {
         path,
         _lease: lease,
@@ -142,7 +386,8 @@ fn acquire(root: &Path, bundled: Option<&[u8]>, cancel: &AtomicBool) -> io::Resu
 }
 
 fn require_installed(root: &Path) -> io::Result<()> {
-    if installed_at(root) {
+    if read_mode(root).is_some() && !matches!(installed_kind_at(root), InstalledKind::NotInstalled)
+    {
         Ok(())
     } else {
         Err(io::Error::other(
@@ -180,9 +425,14 @@ fn remove_at(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn install_at(root: &Path, bundled: Option<&[u8]>, progress: Option<&Install>) -> io::Result<()> {
+fn install_bundled_at(
+    root: &Path,
+    bundled: Option<&[u8]>,
+    progress: Option<&Install>,
+) -> io::Result<()> {
     let _lease = exclusive_lease(root)?;
     prepare_at(root, bundled, &AtomicBool::new(false), progress)?;
+    write_mode(root, &RuntimeMode::Bundled)?;
     match fs::remove_file(disabled_marker(root)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -190,10 +440,44 @@ fn install_at(root: &Path, bundled: Option<&[u8]>, progress: Option<&Install>) -
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+fn install_local_at(root: &Path, custom_path: Option<&Path>, probe: bool) -> io::Result<PathBuf> {
+    let _lease = exclusive_lease(root)?;
+    let ffmpeg = match custom_path {
+        Some(path) => validate_local_ffmpeg(path)?,
+        None => detect_local_ffmpeg()
+            .ok_or_else(|| io::Error::other(t!("video_convert.local_not_found").into_owned()))?,
+    };
+    let version = if probe {
+        probe_local_version(&ffmpeg)?
+    } else {
+        None
+    };
+    // Remove any previously bundled runtime so selecting local FFmpeg never keeps an unused copy.
+    if let Err(error) = iris_core::session_cache::remove(&runtime(root))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    write_mode(
+        root,
+        &RuntimeMode::Local {
+            path: custom_path.map(|_| ffmpeg.clone()),
+            version,
+        },
+    )?;
+    match fs::remove_file(disabled_marker(root)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(ffmpeg)
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     Check,
-    Install,
+    InstallBundled,
+    InstallLocal(Option<PathBuf>),
     Remove,
 }
 
@@ -214,10 +498,10 @@ pub(crate) fn manage(action: Action, cx: &mut App) {
     if state.busy.is_some() {
         return;
     }
-    state.busy = Some(action);
+    state.busy = Some(action.clone());
     state.feedback = None;
     cx.refresh_windows();
-    let install = (action == Action::Install)
+    let install = matches!(action, Action::InstallBundled)
         .then(|| download_notice::begin("video-conversion", "video_convert.title", cx));
     let (send, received) = flume::bounded(1);
     crate::explorer::spawn_thread("video-extension", move || {
@@ -246,6 +530,32 @@ pub(crate) fn manage(action: Action, cx: &mut App) {
 fn run_management(action: Action, install: Option<&Install>) -> io::Result<String> {
     match action {
         Action::Check => {
+            if let InstalledKind::Local { configured, .. } = installed_kind() {
+                let ffmpeg = match configured.as_deref() {
+                    Some(path) => validate_local_ffmpeg(path)?,
+                    None => detect_local_ffmpeg().ok_or_else(|| {
+                        io::Error::other(t!("video_convert.local_not_found").into_owned())
+                    })?,
+                };
+                let version = probe_local_version(&ffmpeg)?;
+                if let Some(root) = root()
+                    && let Ok(_lease) = exclusive_lease(&root)
+                {
+                    let _ = write_mode(
+                        &root,
+                        &RuntimeMode::Local {
+                            path: configured,
+                            version: version.clone(),
+                        },
+                    );
+                }
+                return Ok(match version {
+                    Some(version) => {
+                        t!("video_convert.local_ready", version = version).into_owned()
+                    }
+                    None => t!("video_convert.local_ready_plain").into_owned(),
+                });
+            }
             let release = crate::platform::windows::http::get_small_text(
                 &format!("Iris/{}", crate::build_info::VERSION),
                 RELEASE_VERSION,
@@ -256,21 +566,27 @@ fn run_management(action: Action, install: Option<&Install>) -> io::Result<Strin
             let latest = release.trim();
             let version = release_number(latest)
                 .ok_or_else(|| io::Error::other("Invalid FFmpeg release version"))?;
-            let pinned = release_number(PACKAGE.version)
-                .ok_or_else(|| io::Error::other("Invalid pinned FFmpeg version"))?;
-            if version > pinned {
+            if release_number(PACKAGE.version).is_some_and(|current| version > current) {
                 Ok(t!("video_convert.new_release", version = latest).into_owned())
             } else {
                 Ok(t!("video_convert.current_release").into_owned())
             }
         }
-        Action::Install => {
-            install_at(
+        Action::InstallBundled => {
+            install_bundled_at(
                 &root().ok_or_else(|| io::Error::other("LOCALAPPDATA"))?,
                 None,
                 install,
             )?;
             Ok(t!("video_convert.install_done").into_owned())
+        }
+        Action::InstallLocal(path) => {
+            install_local_at(
+                &root().ok_or_else(|| io::Error::other("LOCALAPPDATA"))?,
+                path.as_deref(),
+                true,
+            )?;
+            Ok(t!("video_convert.local_install_done").into_owned())
         }
         Action::Remove => {
             remove_at(&root().ok_or_else(|| io::Error::other("LOCALAPPDATA"))?)?;
@@ -471,7 +787,7 @@ mod tests {
         assert!(!cache.exists());
         assert!(disabled_marker(&cache).exists());
         assert!(acquire(&cache, Some(bundle), &cancel).is_err());
-        install_at(&cache, Some(bundle), None).unwrap();
+        install_bundled_at(&cache, Some(bundle), None).unwrap();
         assert!(!disabled_marker(&cache).exists());
         assert!(valid_file(&ffmpeg, PACKAGE.ffmpeg_hash, &cancel).unwrap());
     }
@@ -480,7 +796,7 @@ mod tests {
     fn unused_extension_is_absent_until_installed() {
         let profile = tempfile::tempdir().unwrap();
         let root = cache_dir(profile.path());
-        assert!(!installed_at(&root));
+        assert_eq!(installed_kind_at(&root), InstalledKind::NotInstalled);
         assert!(acquire(&root, None, &AtomicBool::new(false)).is_err());
         assert_eq!(profile.path().read_dir().unwrap().count(), 0);
     }
@@ -491,5 +807,77 @@ mod tests {
         assert!(release_number("9.10") > release_number("9.2.3"));
         assert_eq!(release_number("9.1.0.1"), None);
         assert_eq!(release_number("ffmpeg-9.1"), None);
+    }
+
+    #[test]
+    fn local_mode_installs_without_bundling_and_prepares_local_path() {
+        let profile = tempfile::tempdir().unwrap();
+        let root = cache_dir(profile.path());
+        let local_bin = tempfile::tempdir().unwrap();
+        let ffmpeg = local_bin.path().join("ffmpeg.exe");
+        let ffprobe = local_bin.path().join("ffprobe.exe");
+        fs::write(&ffmpeg, b"local-ffmpeg").unwrap();
+        fs::write(&ffprobe, b"local-ffprobe").unwrap();
+
+        let chosen = install_local_at(&root, Some(&ffmpeg), false).unwrap();
+        assert_eq!(chosen, ffmpeg);
+        assert!(mode_file(&root).is_file());
+        assert!(
+            !runtime(&root).exists(),
+            "local mode must not create or download bundled FFmpeg"
+        );
+        assert_eq!(
+            installed_kind_at(&root),
+            InstalledKind::Local {
+                configured: Some(ffmpeg.clone()),
+                resolved: Some(ffmpeg.clone()),
+                version: None,
+            }
+        );
+
+        let prepared = acquire(&root, None, &AtomicBool::new(false)).unwrap();
+        assert_eq!(prepared.path, ffmpeg);
+        drop(prepared);
+
+        remove_at(&root).unwrap();
+        assert_eq!(installed_kind_at(&root), InstalledKind::NotInstalled);
+        assert!(
+            ffmpeg.is_file(),
+            "uninstalling must never delete user's local ffmpeg.exe"
+        );
+        assert!(
+            ffprobe.is_file(),
+            "uninstalling must never delete user's local ffprobe.exe"
+        );
+    }
+
+    #[test]
+    fn local_mode_rejects_missing_ffprobe_and_remote_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg.exe");
+        fs::write(&ffmpeg, b"local-ffmpeg").unwrap();
+        assert!(validate_local_ffmpeg(&ffmpeg).is_err());
+
+        let wrong_name = dir.path().join("other.exe");
+        fs::write(&wrong_name, b"x").unwrap();
+        fs::write(dir.path().join("ffprobe.exe"), b"x").unwrap();
+        assert!(validate_local_ffmpeg(&wrong_name).is_err());
+        assert!(validate_local_ffmpeg(Path::new(r"ffmpeg.exe")).is_err());
+        assert!(validate_local_ffmpeg(Path::new(r"\\server\share\ffmpeg.exe")).is_err());
+
+        assert_eq!(validate_local_ffmpeg(dir.path()).unwrap(), ffmpeg);
+        assert_eq!(validate_local_ffmpeg(&ffmpeg).unwrap(), ffmpeg);
+    }
+
+    #[test]
+    fn existing_bundled_install_without_mode_file_remains_bundled() {
+        let profile = tempfile::tempdir().unwrap();
+        let root = cache_dir(profile.path());
+        let dir = runtime(&root);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ffmpeg.exe"), b"bundled-ffmpeg").unwrap();
+        fs::write(dir.join("ffprobe.exe"), b"bundled-ffprobe").unwrap();
+
+        assert_eq!(installed_kind_at(&root), InstalledKind::Bundled);
     }
 }

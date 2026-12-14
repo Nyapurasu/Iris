@@ -41,6 +41,9 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => Icon::TabOpen,
+        A::OpenInSplit(_) | A::Unsplit(_) => Icon::Split,
+        A::OpenInNewWindow(_) => Icon::External,
+        A::CopyFolder(_) | A::ShelfToHere { is_move: false } => Icon::Copy,
         A::TogglePin(_) | A::SetRecyclePinned(_) | A::TogglePinTab(_) => Icon::Pin,
         A::SetHomeFilePinned(_, true) => Icon::Star,
         A::SetHomeFilePinned(_, false) => Icon::StarFilled,
@@ -71,8 +74,6 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::CloseSide(_) => Icon::Close,
         A::DuplicateTab(_) => Icon::TabNew,
         A::ReopenClosedTab => Icon::Restore,
-        A::Unsplit(_) => Icon::Split,
-        A::ShelfToHere { is_move: false } => Icon::Copy,
         A::ShelfToHere { is_move: true } => Icon::Cut,
         A::WindowMinimize => Icon::WinMin,
         A::WindowMaximize => Icon::WinMax,
@@ -136,6 +137,9 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::WindowClose => "win_close",
         A::OpenSettings => "settings",
         A::MapDrive
+        | A::OpenInSplit(_)
+        | A::OpenInNewWindow(_)
+        | A::CopyFolder(_)
         | A::SetHomeFilePinned(..)
         | A::SetRecentExcluded { .. }
         | A::SetSidebarPeek(_)
@@ -177,6 +181,8 @@ const fn menu_group(action: &SidebarAction) -> u8 {
     use SidebarAction as A;
     match action {
         A::OpenInNewTab(_)
+        | A::OpenInSplit(_)
+        | A::OpenInNewWindow(_)
         | A::OpenRecycleInNewTab
         | A::OpenFile(_)
         | A::RevealFile(_)
@@ -198,7 +204,11 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::ForgetRemote(_)
         | A::RequireSecure(_)
         | A::MapDrive => 2,
-        A::OpenTerminal(_) | A::OpenInExplorer(_) | A::CopyPath(_) | A::Properties(..) => 3,
+        A::OpenTerminal(_)
+        | A::OpenInExplorer(_)
+        | A::CopyFolder(_)
+        | A::CopyPath(_)
+        | A::Properties(..) => 3,
         A::TogglePinTab(_) | A::DuplicateTab(_) => 4,
         A::CloseTab(_)
         | A::CloseOtherTabs(_)
@@ -350,10 +360,24 @@ impl Workspace {
         let favorite = matches!(at, MenuFor::Favorite | MenuFor::HomeFavorite);
         // The place itself (a drive, a network place, a favorite), not a folder in its tree.
         let top = !matches!(at, MenuFor::Tree { depth } if depth > 0);
-        let mut items = vec![row(
-            t!("sidebar.open_in_new_tab"),
-            SidebarAction::OpenInNewTab(place.clone()),
-        )];
+        let remote = iris_core::remote::is_remote(path);
+        let server = iris_core::net::bare_server(path).is_some();
+        let mut items = vec![
+            row(
+                t!("sidebar.open_in_new_tab"),
+                SidebarAction::OpenInNewTab(place.clone()),
+            ),
+            row(
+                t!("menu.open_in_split"),
+                SidebarAction::OpenInSplit(place.clone()),
+            ),
+        ];
+        if !remote && !server {
+            items.push(row(
+                t!("menu.open_new_window"),
+                SidebarAction::OpenInNewWindow(place.clone()),
+            ));
+        }
 
         // Favorites. "Add" and "Remove" take the same row, so it stays put either way.
         items.push(row(
@@ -455,8 +479,6 @@ impl Workspace {
 
         // What the file list's menu has for a folder. An SFTP or WebDAV location is no folder
         // Windows can open; a bare `\\server` only lists its shares (no Terminal or Properties).
-        let remote = iris_core::remote::is_remote(path);
-        let server = iris_core::net::bare_server(path).is_some();
         if !remote && !server {
             items.push(row(
                 t!("menu.open_terminal"),
@@ -467,6 +489,12 @@ impl Workspace {
             items.push(row(
                 t!("menu.open_in_explorer"),
                 SidebarAction::OpenInExplorer(place.clone()),
+            ));
+        }
+        if !remote && !server && path.parent().is_some() {
+            items.push(row(
+                t!("menu.copy"),
+                SidebarAction::CopyFolder(place.clone()),
             ));
         }
         items.push(row(

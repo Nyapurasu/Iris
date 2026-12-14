@@ -33,6 +33,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         click,
         extensions,
         thumbnails,
+        office_preview,
         sizes,
         recycle,
         extension_warning,
@@ -117,6 +118,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                     }),
                 ),
             )],
+        ),
+        card(
+            Icon::FileExt,
+            t!("settings.office_preview"),
+            Some(t!("settings.office_preview_desc")),
+            switch("office-preview", s.use_office_preview(), |st| {
+                st.office_preview = Some(!st.use_office_preview());
+            }),
         ),
         card(
             Icon::Folder,
@@ -205,6 +214,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 status_bar,
                 double_click,
                 preview,
+                office_preview,
                 external_preview,
                 card(
                     Icon::External,

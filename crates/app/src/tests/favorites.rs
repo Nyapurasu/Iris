@@ -829,10 +829,11 @@ fn drawn_rows(keys: &[&str]) -> Vec<String> {
 }
 
 /// The folder actions after the favorites' rows, the same for every folder on this PC.
-const FOLDER_TAIL: [&str; 5] = [
+const FOLDER_TAIL: [&str; 6] = [
     "-",
     "menu.open_terminal",
     "menu.open_in_explorer",
+    "menu.copy",
     "menu.copy_path",
     "menu.properties",
 ];
@@ -855,7 +856,12 @@ fn folder_menus_match_wherever_the_folder_is(cx: &mut TestAppContext) {
         }
         side_menus::drawn(cx).expect("a menu opens")
     };
-    let open = ["sidebar.open_in_new_tab|menu.ctrl_click", "-"];
+    let open = [
+        "sidebar.open_in_new_tab|menu.ctrl_click",
+        "menu.open_in_split",
+        "menu.open_new_window",
+        "-",
+    ];
     let with = |rows: &[&str]| {
         let all: Vec<&str> = open
             .iter()

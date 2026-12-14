@@ -551,6 +551,8 @@ fn dragging_the_preview_edge_resizes_and_saves_it(cx: &mut TestAppContext) {
     // Through settings, like the toolbar button: saving the width writes settings too, which
     // would turn a preview switched on only in the view back off.
     cx.update(|_, cx| {
+        // Other preview tests may leave the process-wide width pinned.
+        crate::prefs::set_preview_width(None, cx);
         crate::settings::SettingsStore::global(cx)
             .update(cx, |s, cx| s.update(|st| st.preview_pane = true, cx));
     });
@@ -699,6 +701,10 @@ fn quick_look_previews_office_files(cx: &mut TestAppContext) {
     wait_until_app(cx, &view, "slides", |v, cx| slide(v, cx) == Some((0, 3)));
     cx.simulate_keystrokes("right");
     wait_until_app(cx, &view, "slide 2", |v, cx| slide(v, cx) == Some((1, 3)));
+    for (key, expected) in [("left", 0), ("pagedown", 1), ("pageup", 0)] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(view.read_with(cx, slide), Some((expected, 3)));
+    }
     cx.simulate_keystrokes("end");
     wait_until_app(cx, &view, "last slide", |v, cx| {
         slide(v, cx) == Some((2, 3))
@@ -752,8 +758,42 @@ fn quick_look_previews_office_files(cx: &mut TestAppContext) {
     });
 }
 
-/// Turns the preview pane on (through settings, like the toolbar button) in a window wide enough
-/// for it.
+#[gpui::test]
+fn word_screen_keys_stay_in_the_preview(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let data = iris_core::office::fixtures::docx(
+        &"<w:p><w:r><w:t>A paragraph for scrolling</w:t></w:r></w:p>".repeat(240),
+    );
+    fs.insert_dir(
+        r"C:\word",
+        vec![file("a.docx", data.len() as u64), file("b.txt", 1)],
+    );
+    fs.set_content(r"C:\word\a.docx", data);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\word");
+    wait_until(cx, &view, "load", loaded(r"C:\word"));
+    cx.simulate_keystrokes("down space");
+    let scroll = |v: &Explorer, cx: &App| v.preview.read(cx).previewer.look_scroll.clone();
+    wait_until_app(cx, &view, "multi-screen Word document", move |v, cx| {
+        scroll(v, cx).max_offset().y > gpui::px(0.)
+    });
+    let handle = view.read_with(cx, scroll);
+    cx.run_until_parked();
+    for key in ["right", "left", "pagedown", "pageup"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(
+            handle.offset().y < gpui::px(0.),
+            matches!(key, "right" | "pagedown"),
+            "{key} offset {:?} max {:?} bounds {:?}",
+            handle.offset(),
+            handle.max_offset(),
+            handle.bounds()
+        );
+        assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.docx"]);
+    }
+}
+
+/// Turns the preview pane on through settings in a window wide enough for it.
 fn show_preview_pane(cx: &mut VisualTestContext) {
     cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(800.)));
     cx.update(|_, cx| {

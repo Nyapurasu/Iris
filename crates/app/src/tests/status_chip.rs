@@ -99,8 +99,8 @@ fn the_row_shows_the_item_count_under_the_list(cx: &mut TestAppContext) {
         "along the paper's bottom: {row:?} in {paper:?}"
     );
     assert!(
-        row.size.height <= crate::theme::s_24() + px(1.),
-        "thin: {row:?}"
+        (row.size.height - crate::theme::h_ctl()).abs() <= px(1.),
+        "one row of view controls: {row:?}"
     );
     assert!(list.bottom() <= row.top() + px(0.5), "under the list");
     // Where the Name column starts: a row's left edge and its padding (`layout::row_pad_l`).
@@ -130,6 +130,15 @@ fn a_selection_adds_its_count_and_size(cx: &mut TestAppContext) {
     assert_eq!(
         row_text(cx),
         Some(format!("3 items, {two} · {}", format_size(42)))
+    );
+    select(cx, &view, &["a.txt", "sub"]);
+    assert_eq!(
+        row_text(cx),
+        Some(format!(
+            "3 items, {two} · {}{}",
+            format_size(12),
+            t!("sel.left_out_one")
+        ))
     );
     select(cx, &view, &[]);
     assert_eq!(row_text(cx).as_deref(), Some("3 items"));

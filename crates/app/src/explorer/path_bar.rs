@@ -766,10 +766,19 @@ impl Explorer {
         })
     }
 
+    fn narrow_path_slot(slot: Pixels, compact: bool) -> bool {
+        compact || (slot > px(0.) && slot < theme::scaled_px(180.))
+    }
+
     /// The path bar's room outside its breadcrumbs: the bar's line and padding, the leading and
     /// trailing › and the blank area for clicking to edit.
-    fn path_chrome() -> Pixels {
-        px(2.) + theme::s_4() * 2. + theme::s_20() * 2. + path_blank_min()
+    fn path_chrome(narrow: bool) -> Pixels {
+        let blank = if narrow {
+            theme::s_8()
+        } else {
+            path_blank_min()
+        };
+        px(2.) + theme::s_4() * 2. + theme::s_20() * 2. + blank
     }
 
     /// Segments to draw (index, name and path; None is the collapsed "…"), total count, and the
@@ -793,13 +802,28 @@ impl Explorer {
     ) {
         let crumbs = self.display_crumbs();
         let total = crumbs.len();
-        // Too narrow even for "… › current folder" (a split pane in a small window): just the
-        // current folder. Up still goes up.
+        // Too narrow even for "… › current folder" (a split pane or narrow window): keep just the
+        // current folder (#620). Up still goes up.
         let slot = self.path_bar.slot.get();
-        if compact && total > 1 && slot > px(0.) && slot < theme::scaled_px(140.) {
+        if total > 1 && slot > px(0.) && slot < theme::scaled_px(140.) {
             let hidden = crumbs[..total - 1].to_vec();
             let current = crumbs.into_iter().last();
             return (vec![(total - 1, current)], total, hidden);
+        }
+        let narrow = Self::narrow_path_slot(slot, compact);
+        if total == 2 && slot > px(0.) {
+            let avail = slot - Self::path_chrome(narrow) - self.search_tag_width(window);
+            let (widths, _) = Self::crumb_widths(&crumbs, window);
+            if widths.len() == 2
+                && widths[0] + widths[1] > avail
+                && avail < widths[0] + theme::scaled_px(64.)
+            {
+                let mut iter = crumbs.into_iter();
+                if let (Some(first), current) = (iter.next(), iter.next()) {
+                    return (vec![(1, current)], total, vec![first]);
+                }
+                return (Vec::new(), total, Vec::new());
+            }
         }
         let Some(hide) = self.crumbs_to_hide(&crumbs, compact, window) else {
             let shown = crumbs
@@ -842,7 +866,9 @@ impl Explorer {
         // The slot is the bar's share of the pane row and what the rest left over, the same in
         // every folder (`Explorer::row_layout`, #528): the levels fold to fit it. Search results
         // shown here take the room of their tag too (#562).
-        let avail = slot - Self::path_chrome() - self.search_tag_width(window);
+        let avail = slot
+            - Self::path_chrome(Self::narrow_path_slot(slot, compact))
+            - self.search_tag_width(window);
         let (widths, more) = Self::crumb_widths(crumbs, window);
         super::layout::collapse_crumbs(&widths, avail, more)
     }
@@ -921,6 +947,10 @@ impl Explorer {
             }))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "builds the path bar breadcrumbs, search chips, and dropdown anchor"
+    )]
     fn render_path_bar(
         &mut self,
         compact: bool,
@@ -1041,7 +1071,13 @@ impl Explorer {
                     // comes here.
                     .a11y_on_click(edit_path(cx.entity().downgrade()))
                     .flex_1()
-                    .min_w(if compact { theme::s_8() } else { path_blank_min() })
+                    .min_w(
+                        if Self::narrow_path_slot(self.path_bar.slot.get(), compact) {
+                            theme::s_8()
+                        } else {
+                            path_blank_min()
+                        },
+                    )
                     .h_full()
                     .tooltip(|_, cx| {
                         cx.new(|_| crate::workspace::Tooltip(t!("path.edit_tip").into_owned().into()))

@@ -1992,7 +1992,6 @@ fn vertical_tab_top_follows_each_page_card_and_workspaces_does_not_scroll(cx: &m
     let (ws, _view, cx) = open_deep(cx, 1000.);
     set_tabs(cx, crate::settings::TabLayout::Vertical);
     assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "paper").top());
-    click_drawn(cx, "more-locations");
     open_home(cx, false);
     settle(cx);
     assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "home-paper").top());
@@ -3207,4 +3206,146 @@ fn collapsed_vertical_tabs_animate_their_icon_slots(cx: &mut TestAppContext) {
     settle(cx);
     assert!(cx.debug_bounds("rail-tab-exit").is_none());
     assert_eq!(bounds(cx, "rail-new-tab").top(), initial);
+}
+
+#[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies hover expand and leave collapse behavior for vertical More Locations"
+)]
+fn vertical_more_locations_auto_opens_on_hover_and_closes_on_leave(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (ws, _, cx) = open_deep(cx, 1000.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    for i in 0..10 {
+        ws.update_in(cx, |ws, window, cx| {
+            let at = ws.tab_views().count();
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\tab{i}")),
+                at,
+                i == 9,
+                window,
+                cx,
+            );
+        });
+    }
+    screen::connect(cx);
+    settle(cx);
+
+    assert!(cx.debug_bounds("more-locations-drawer").is_none());
+    assert!(cx.debug_bounds("open-home").is_some());
+    assert!(cx.debug_bounds("more-locations-fold").is_some());
+    let expanded_attr = |cx: &mut VisualTestContext| {
+        let screen = screen::Screen::read(cx);
+        let region = screen
+            .nodes()
+            .find(|node| node.made_as("more-locations"))
+            .expect("the More locations section");
+        assert_eq!(region.json()["aria"]["role"].as_str(), Some("Region"));
+        region.json()["aria"]["expanded"].as_bool()
+    };
+    assert_eq!(expanded_attr(cx), Some(false));
+
+    // Hovering the visible upper area (Home) does NOT expand or move Home or capsules.
+    let peek = bounds(cx, "more-locations");
+    let home_before = bounds(cx, "open-home");
+    let capsules_before = bounds(cx, "fused-capsules");
+    let workspaces_before = bounds(cx, "open-workspaces");
+    let tab0_before = bounds(cx, "tab-0").top();
+    cx.simulate_mouse_move(home_before.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(false));
+    assert_eq!(bounds(cx, "open-home"), home_before);
+    assert_eq!(bounds(cx, "fused-capsules"), capsules_before);
+
+    // Hovering the bottom folded zone expands in-flow, pushes capsules/Workspaces up,
+    // and keeps covered tabs stationary instead of scrolling tab-0 upward.
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(150));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(true));
+    assert!(cx.debug_bounds("more-locations-fold").is_none());
+    let expanded = bounds(cx, "more-locations");
+    assert!(
+        expanded.size.height > peek.size.height,
+        "expanded area ({expanded:?}) is taller than folded area ({peek:?})"
+    );
+    assert_eq!(
+        bounds(cx, "tab-0").top(),
+        tab0_before,
+        "covering lower tabs must not shove tab-0 upward"
+    );
+    let capsules_after = bounds(cx, "fused-capsules");
+    let workspaces_after = bounds(cx, "open-workspaces");
+    assert!(
+        capsules_after.top() < capsules_before.top(),
+        "capsules pushed up: {capsules_after:?} vs {capsules_before:?}"
+    );
+    assert!(
+        workspaces_after.top() < workspaces_before.top(),
+        "workspaces pushed up: {workspaces_after:?} vs {workspaces_before:?}"
+    );
+
+    // Moving inside the expanded area keeps it open past the close delay.
+    cx.simulate_mouse_move(expanded.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(true));
+    assert_eq!(
+        bounds(cx, "more-locations").size.height,
+        expanded.size.height
+    );
+
+    // Moving away onto the file list folds it back down and restores capsules.
+    let outside = bounds(cx, "paper").center();
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(false));
+    assert_eq!(bounds(cx, "more-locations").size.height, peek.size.height);
+    assert_eq!(bounds(cx, "fused-capsules"), capsules_before);
+    assert!(cx.debug_bounds("more-locations-fold").is_some());
+    assert!(cx.debug_bounds("open-home").is_some());
+
+    // Non-linear ease-out curve during expansion (ease_out_soft at 25% ≈ 57.8%).
+    crate::motion::force_for_test(true);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(125));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(70));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let mid_h = bounds(cx, "more-locations").size.height;
+    cx.executor().advance_clock(Duration::from_millis(260));
+    settle(cx);
+    let full_h = bounds(cx, "more-locations").size.height;
+    let delta = full_h - peek.size.height;
+    assert!(
+        mid_h > peek.size.height + delta * 0.40 && mid_h < peek.size.height + delta * 0.85,
+        "expected non-linear ease-out mid height: peek={:?}, mid={mid_h:?}, full={full_h:?}",
+        peek.size.height
+    );
+    crate::motion::force_for_test(false);
+
+    // Move out and settle, then check scroll wheel expansion.
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(false));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: peek.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..gpui::ScrollEvent::default()
+    });
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(true));
+    assert!(bounds(cx, "more-locations").size.height > peek.size.height);
 }

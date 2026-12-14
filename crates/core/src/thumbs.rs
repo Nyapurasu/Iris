@@ -81,9 +81,148 @@ pub struct Photo {
     pub info: Option<PhotoInfo>,
 }
 
+/// Extracts an embedded JPEG thumbnail (EXIF IFD1) from `jpeg`, if present.
+pub(crate) fn extract_exif_jpeg_thumbnail(jpeg: &[u8]) -> Option<&[u8]> {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut pos = 2usize;
+    while pos + 4 <= jpeg.len() {
+        if jpeg[pos] != 0xFF {
+            return None;
+        }
+        while pos < jpeg.len() && jpeg[pos] == 0xFF {
+            pos += 1;
+        }
+        let marker = *jpeg.get(pos)?;
+        pos += 1;
+        // Start of Scan / End of Image or standalone markers.
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if marker == 0x00 || (0xD0..=0xD8).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([*jpeg.get(pos)?, *jpeg.get(pos + 1)?]));
+        if seg_len < 2 || pos + seg_len > jpeg.len() {
+            return None;
+        }
+        if marker == 0xE1 && seg_len >= 16 && jpeg.get(pos + 2..pos + 8) == Some(b"Exif\0\0") {
+            let tiff = &jpeg[pos + 8..pos + seg_len];
+            if let Some(embedded) = parse_ifd1_thumbnail(tiff) {
+                return Some(embedded);
+            }
+        }
+        pos += seg_len;
+    }
+    None
+}
+
+fn parse_ifd1_thumbnail(tiff: &[u8]) -> Option<&[u8]> {
+    let le = match tiff.get(0..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let read_u16 = |off: usize| -> Option<u16> {
+        let pair = [*tiff.get(off)?, *tiff.get(off + 1)?];
+        Some(if le {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        })
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let quad = [
+            *tiff.get(off)?,
+            *tiff.get(off + 1)?,
+            *tiff.get(off + 2)?,
+            *tiff.get(off + 3)?,
+        ];
+        Some(if le {
+            u32::from_le_bytes(quad)
+        } else {
+            u32::from_be_bytes(quad)
+        })
+    };
+    if read_u16(2)? != 42 {
+        return None;
+    }
+    let ifd0 = usize::try_from(read_u32(4)?).ok()?;
+    let n0 = usize::from(read_u16(ifd0)?);
+    let ifd1 = usize::try_from(read_u32(ifd0 + 2 + n0 * 12)?).ok()?;
+    if ifd1 == 0 {
+        return None;
+    }
+    let n1 = usize::from(read_u16(ifd1)?);
+    let (mut thumb_off, mut thumb_len) = (None, None);
+    for i in 0..n1 {
+        let entry = ifd1 + 2 + i * 12;
+        let tag = read_u16(entry)?;
+        let kind = read_u16(entry + 2)?;
+        let count = read_u32(entry + 4)?;
+        if count != 1 {
+            continue;
+        }
+        let val = match kind {
+            3 => u32::from(read_u16(entry + 8)?),
+            4 => read_u32(entry + 8)?,
+            _ => continue,
+        };
+        match tag {
+            0x0201 => thumb_off = Some(usize::try_from(val).ok()?),
+            0x0202 => thumb_len = Some(usize::try_from(val).ok()?),
+            _ => {}
+        }
+    }
+    let slice = tiff.get(thumb_off?..thumb_off?.checked_add(thumb_len?)?)?;
+    (slice.len() >= 4 && slice.starts_with(&[0xFF, 0xD8])).then_some(slice)
+}
+
+fn decode_exif_thumbnail(bytes: &[u8], max_side: u32) -> Option<Thumbnail> {
+    if max_side > 384 {
+        return None;
+    }
+    let embedded = extract_exif_jpeg_thumbnail(bytes)?;
+    let main_reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut main_decoder = main_reader.into_decoder().ok()?;
+    let (main_w, main_h) = main_decoder.dimensions();
+    let orientation = main_decoder.orientation().ok();
+    let mut emb_reader = ImageReader::new(Cursor::new(embedded))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    emb_reader.limits(limits);
+    let emb_decoder = emb_reader.into_decoder().ok()?;
+    let (emb_w, emb_h) = emb_decoder.dimensions();
+    if emb_w.max(emb_h) < max_side.min(160) {
+        return None;
+    }
+    let mut img = DynamicImage::from_decoder(emb_decoder).ok()?;
+    if let Some(orientation) = orientation {
+        let main_landscape = main_w >= main_h;
+        let emb_landscape = emb_w >= emb_h;
+        if main_landscape == emb_landscape {
+            img.apply_orientation(orientation);
+        }
+    }
+    let rgba = fit(img, max_side).to_rgba8();
+    Some(Thumbnail {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
+}
+
 /// Thumbnail from file content (format sniffed from content, not extension). Phone photos are
 /// rotated upright per EXIF.
 pub fn decode_thumbnail(bytes: &[u8], max_side: u32) -> Result<Thumbnail, DecodeError> {
+    if let Some(thumb) = decode_exif_thumbnail(bytes, max_side) {
+        return Ok(thumb);
+    }
     decode_photo(bytes, max_side).map(|p| p.image)
 }
 
@@ -519,6 +658,60 @@ mod tests {
     fn small_images_are_not_enlarged() {
         let t = decode_thumbnail(&png_bytes(16, 8), THUMBNAIL_SIZE).unwrap();
         assert_eq!((t.width, t.height), (16, 8));
+    }
+
+    #[test]
+    fn exif_ifd1_embedded_jpeg_thumbnail_fast_path() {
+        fn jpeg_bytes(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+            let mut out = Vec::new();
+            let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb(rgb)));
+            img.write_to(&mut Cursor::new(&mut out), ImageFormat::Jpeg)
+                .unwrap();
+            out
+        }
+        let main = jpeg_bytes(640, 480, [10, 20, 30]);
+        let emb = jpeg_bytes(200, 150, [200, 30, 40]);
+        let emb_len = u32::try_from(emb.len()).unwrap();
+        // Little-endian TIFF: header (8) + IFD0 (2 + 12 + 4 = 18) + IFD1 (2 + 2*12 + 4 = 30) = 56.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        // IFD0: 0 entries + next_ifd = 26? Wait: 8 + 2 + 4 = 14 -> put IFD1 right at offset 14.
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&14u32.to_le_bytes());
+        // IFD1 at 14: 2 entries -> ends at 14 + 2 + 24 + 4 = 44.
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        // Tag 0x0201 = offset 44 (LONG=4, count=1).
+        tiff.extend_from_slice(&0x0201u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&44u32.to_le_bytes());
+        // Tag 0x0202 = emb_len (LONG=4, count=1).
+        tiff.extend_from_slice(&0x0202u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&emb_len.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(&emb);
+
+        let seg_len = u16::try_from(2 + 6 + tiff.len()).unwrap();
+        let mut with_exif = Vec::new();
+        with_exif.extend_from_slice(&main[..2]);
+        with_exif.extend_from_slice(&[0xFF, 0xE1]);
+        with_exif.extend_from_slice(&seg_len.to_be_bytes());
+        with_exif.extend_from_slice(b"Exif\0\0");
+        with_exif.extend_from_slice(&tiff);
+        with_exif.extend_from_slice(&main[2..]);
+
+        assert_eq!(
+            extract_exif_jpeg_thumbnail(&with_exif),
+            Some(emb.as_slice())
+        );
+        let decoded = decode_thumbnail(&with_exif, 192).unwrap();
+        assert_eq!((decoded.width, decoded.height), (192, 144));
+        // Red color distinguishes embedded thumbnail from dark blue main image.
+        assert!(decoded.rgba[0] > 150 && decoded.rgba[2] < 80);
     }
 
     #[test]

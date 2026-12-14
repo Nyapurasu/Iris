@@ -65,6 +65,9 @@ fn view_and_sort_are_remembered_per_folder(cx: &mut TestAppContext) {
             column: SortColumn::Size,
             ascending: false,
             then: [None; 2],
+            group_by: Some(false),
+            mixed: Some(false),
+            always_first: Some(false),
         })
     );
 
@@ -230,6 +233,9 @@ fn oldest_folder_is_forgotten_past_the_cap(cx: &mut TestAppContext) {
         column: SortColumn::Name,
         ascending: true,
         then: [None; 2],
+        group_by: None,
+        mixed: None,
+        always_first: None,
     };
     cx.update(|_, cx| {
         FolderViewStore::global(cx).update(cx, |s, cx| {
@@ -262,6 +268,9 @@ fn folders_match_regardless_of_case_and_trailing_separators(cx: &mut TestAppCont
         column: SortColumn::Type,
         ascending: true,
         then: [None; 2],
+        group_by: None,
+        mixed: None,
+        always_first: None,
     };
     cx.update(|_, cx| {
         FolderViewStore::global(cx)
@@ -481,4 +490,60 @@ fn downloads_default_applies_when_the_places_arrive(cx: &mut TestAppContext) {
     wait_until(cx, &view, "newest first", |v| {
         v.sort.column == SortColumn::Modified && !v.sort.ascending
     });
+}
+
+#[gpui::test]
+fn per_folder_grouping_survives_unrelated_settings_and_navigation(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, two_folders(), Arc::default(), r"C:\a");
+    wait_until(cx, &view, "load a", loaded(r"C:\a"));
+
+    view.update(cx, super::super::explorer::Explorer::toggle_group_rows);
+    assert!(view.read_with(cx, |v, _| v.display.group_rows));
+    assert_eq!(remembered(cx, r"C:\a").and_then(|v| v.group_by), Some(true));
+
+    // Unrelated settings change keeps the current folder's remembered grouping.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.show_extensions = false, cx));
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.display.group_rows));
+
+    // Navigating to an unremembered folder resets grouping to default, and coming back restores it.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.group_rows = false, cx));
+    });
+    cx.run_until_parked();
+    go(&view, cx, r"C:\b");
+    assert!(!view.read_with(cx, |v, _| v.display.group_rows));
+    go(&view, cx, r"C:\a");
+    assert!(view.read_with(cx, |v, _| v.display.group_rows));
+}
+
+#[gpui::test]
+fn unremembered_subfolder_inherits_parent_view_when_enabled(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\parent", vec![dir("sub")]);
+    fs.insert_dir(r"C:\parent\sub", vec![file("inner.txt", 1)]);
+    fs.insert_dir(r"C:\other", vec![file("other.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\parent");
+    wait_until(cx, &view, "load parent", loaded(r"C:\parent"));
+
+    cx.simulate_keystrokes("ctrl-shift-2");
+    view.update(cx, |v, cx| v.set_sort(by_size_descending(), cx));
+    assert_eq!(view_mode(&view, cx), ViewMode::Icons);
+
+    // Off by default: subfolder keeps defaults.
+    go(&view, cx, r"C:\parent\sub");
+    assert_eq!(view_mode(&view, cx), ViewMode::Details);
+
+    // Enabled: unremembered subfolder inherits parent's view & sort.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.inherit_folder_view = true, cx);
+        });
+    });
+    go(&view, cx, r"C:\other");
+    go(&view, cx, r"C:\parent\sub");
+    assert_eq!(view_mode(&view, cx), ViewMode::Icons);
+    assert_eq!(sort_of(&view, cx), (SortColumn::Size, false));
 }

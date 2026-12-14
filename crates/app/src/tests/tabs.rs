@@ -4685,3 +4685,34 @@ fn new_tabs_go_to_the_end_and_tabs_from_content_follow_their_opener(cx: &mut Tes
     assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 10);
     assert_eq!(active(&ws, cx), 1);
 }
+
+/// A pinned tab dragged into a split with another tab stays pinned, in its place: closing the
+/// other side leaves it as the pinned tab instead of an ordinary one (#1300).
+#[gpui::test]
+fn a_pinned_tab_dragged_into_a_split_stays_pinned(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\a", r"C:\b", r"C:\c"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
+    // Tab 0 (a) is pinned; tab 2 (c) is the one it is dropped on.
+    ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
+    cx.run_until_parked();
+    ws.update_in(cx, |ws, window, cx| ws.merge_tabs(0, 2, window, cx));
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert_eq!(pinned_tabs(ws, cx), [true, false]);
+        assert_eq!(
+            all_pane_paths(ws, cx),
+            [vec![p(r"C:\c"), p(r"C:\a")], vec![p(r"C:\b")]]
+        );
+    });
+    // Close the other side (c, the left one): the pinned folder is the pinned tab.
+    let pinned_side = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    pinned_side.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert_eq!(pinned_tabs(ws, cx), [true, false]);
+        assert_eq!(all_pane_paths(ws, cx), [vec![p(r"C:\a")], vec![p(r"C:\b")]]);
+    });
+}

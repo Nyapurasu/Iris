@@ -27,6 +27,8 @@ pub(crate) struct SelectionTotals {
     pub(crate) files: usize,
     /// Selected folders and links to folders.
     pub(crate) dirs: usize,
+    pub(crate) unmeasured: usize,
+    pub(crate) omitted: usize,
     /// Size of the selected files plus the selected folders whose size is known; `None` when
     /// none of them has a size (only folders not computed yet).
     pub(crate) size: Option<u64>,
@@ -146,6 +148,11 @@ impl Explorer {
                 if let FolderSize::Known { bytes, .. } = self.folder_size(&entry.name) {
                     size += bytes;
                     any_size = true;
+                } else {
+                    totals.omitted += 1;
+                    if entry.kind == iris_core::EntryKind::Dir {
+                        totals.unmeasured += 1;
+                    }
                 }
             } else {
                 totals.files += 1;

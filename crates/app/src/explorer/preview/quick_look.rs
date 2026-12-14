@@ -557,6 +557,15 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let video = self.look_player_ready(preview);
+        let native_pages = self
+            .props
+            .office_preview
+            .then(|| self.office_navigation.pages(&preview.path, cx))
+            .flatten();
+        let fallback = matches!(&preview.body, PreviewBody::Document(_)) && native_pages.is_none();
+        let pages = native_pages.or_else(|| {
+            fallback.then(|| super::office_native::Pages::document(&self.previewer.look_scroll))
+        });
         let navigation_bottom = theme::s_4();
         let footer_height = navigation_bottom + look_position_height();
         // The seek track spans the player. Leave room beside its lower buttons for the overlaid
@@ -590,10 +599,61 @@ impl PreviewPane {
             .rounded(theme::r_8())
             .overflow_hidden()
             .bg(background)
-            .child(self.quick_look_body(preview, buttons_right, window, cx))
+            .when(native_pages.is_none(), |stage| {
+                let body = self.quick_look_body(preview, buttons_right, window, cx);
+                if fallback {
+                    let scroll = self.previewer.look_scroll.clone();
+                    let view = cx.entity().downgrade();
+                    stage
+                        .child(
+                            div()
+                                .size_full()
+                                .pb(theme::h_ctl() + theme::s_24())
+                                .child(body),
+                        )
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |_, (), _, cx| {
+                                    if Some(super::office_native::Pages::document(&scroll)) != pages
+                                    {
+                                        let _ = view.update(cx, |_, cx| cx.notify());
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .size_0(),
+                        )
+                } else {
+                    stage.child(body)
+                }
+            })
+            .children(super::office_native::overlay(
+                preview,
+                self.props.office_preview && self.props.look_open && !self.props.look_dialog_open,
+                &self.office_navigation,
+                true,
+                cx.entity().downgrade(),
+                cx,
+            ))
             .children(self.video_note(preview, cx))
             .children(self.doc_zoom_chip(preview, cx))
             .child(Self::look_wheel_capture(cx))
+            .children(pages.map(|pages| {
+                let mut label = format!("{}/{}", pages.current + 1, pages.total);
+                if pages.screens {
+                    label.push_str(&t!("preview.screen_unit"));
+                }
+                Self::page_pill(
+                    label,
+                    (pages.current > 0, pages.current + 1 < pages.total),
+                    [
+                        ("ql-prev-office", t!("preview.prev_page").into_owned()),
+                        ("ql-next-office", t!("preview.next_page").into_owned()),
+                    ],
+                    cx,
+                )
+            }))
             .children(self.look_neighbors(window, footer_height, video, cx))
             .when(self.props.position.1 > 0, |stage| {
                 stage.child(self.quick_look_position(navigation_bottom, cx))
@@ -735,6 +795,7 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let [(prev_id, prev_tip), (next_id, next_tip)] = buttons;
+        let office = matches!(prev_id, "ql-prev-office" | "ql-prev-slide");
         floating(
             div()
                 .id("ql-pages")
@@ -749,7 +810,7 @@ impl PreviewPane {
                 ))
                 .child(
                     div()
-                        .min_w(crate::theme::scaled_px(96.))
+                        .min_w(crate::theme::scaled_px(if office { 48. } else { 96. }))
                         .px(theme::s_4())
                         .flex()
                         .justify_center()
@@ -764,7 +825,7 @@ impl PreviewPane {
                         this.turn_pdf_page(PageTurn::Next, cx);
                     }),
                 )),
-            false,
+            office,
         )
     }
 
@@ -848,6 +909,10 @@ impl PreviewPane {
     /// Quick Look title bar: file icon, name over a details line (type, size, modified...), then
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
     /// shows whole on hover.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders the Quick Look header bar with actions and tooltips"
+    )]
     fn quick_look_header(&self, preview: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
         // The title bar is a horizontal bar: its tooltips go below what they explain.
         use crate::workspace::TooltipBelowExt as _;
@@ -885,6 +950,18 @@ impl PreviewPane {
                             .text_color(theme::text_subtle_raised())
                             .child(self.look_meta(preview)),
                     ),
+            )
+            .when(
+                self.props.office_preview
+                    && self.props.look_open
+                    && !self.props.look_dialog_open
+                    && self.office_navigation.is_loading(&preview.path, cx),
+                |bar| {
+                    bar.child(super::pane::office_loading_badge(
+                        "ql-office-loading",
+                        false,
+                    ))
+                },
             )
             .child(
                 div()

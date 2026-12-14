@@ -465,7 +465,7 @@ impl Workspace {
             return;
         };
         if self.tabs.len() == 1 {
-            window.remove_window();
+            crate::explorer::preview::close_window(window, cx);
             return;
         }
         self.tabs.remove(ix);

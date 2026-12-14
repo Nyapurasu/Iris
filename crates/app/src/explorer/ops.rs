@@ -1385,7 +1385,7 @@ impl Explorer {
         self.put_targets_on_clipboard(self.selected_targets(), cut, self.search.mode, cx);
     }
 
-    pub(in crate::explorer) fn put_menu_targets_on_clipboard(
+    pub(crate) fn put_menu_targets_on_clipboard(
         &mut self,
         paths: &[(PathBuf, bool)],
         cut: bool,
@@ -1488,10 +1488,6 @@ impl Explorer {
                 && crate::recycle_bin::can_paste_cut_items(self.services.shell.as_ref(), cx)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "describes the operation and its completion in one place"
-    )]
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
         if self.quick_look_text_key("v", cx) {
             return;
@@ -1499,6 +1495,15 @@ impl Explorer {
         let Some(dest) = self.current_path().map(PathBuf::from) else {
             return;
         };
+        self.paste_into(dest, cx);
+    }
+
+    /// Pastes clipboard files or virtual drops into `dest` (current folder or right-clicked subfolder).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "describes the operation and its completion in one place"
+    )]
+    pub(super) fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
         let shell = Arc::clone(&self.services.shell);
         let recycled = (!iris_core::remote::is_remote(&dest))
             .then(|| crate::recycle_bin::take_cut_items(shell.as_ref(), cx))

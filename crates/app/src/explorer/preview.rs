@@ -61,6 +61,10 @@ use office::{SlidesView, WorkbookView};
 
 mod load;
 mod office;
+mod office_native;
+pub(crate) use office_native::{
+    before_window_close, close_window, finish_office_previews, office_preview_installed,
+};
 mod pane;
 mod pdf_pane;
 mod quick_look;
@@ -763,6 +767,9 @@ impl Explorer {
             active
         };
         PreviewProps {
+            office_preview: cx
+                .try_global::<crate::settings::GlobalSettings>()
+                .is_some_and(|g| g.0.read(cx).settings.use_office_preview()),
             look_open: self.quick_look.open,
             look_dialog_open: self.quick_look.open && self.look_dialog_open(cx),
             look_leaving: self
@@ -925,6 +932,8 @@ impl Explorer {
         match key {
             "escape" if self.preview.update(cx, PreviewPane::video_leave_fullscreen) => {}
             "space" | "escape" => self.close_quick_look(cx),
+            "left" | "pageup" if self.turn_pdf_page(PageTurn::Prev, cx) => {}
+            "right" | "pagedown" if self.turn_pdf_page(PageTurn::Next, cx) => {}
             "up" | "down" => self.look_step(key == "down", cx),
             _ => return false,
         }
@@ -1628,6 +1637,31 @@ impl Explorer {
         self.preview.read(cx).a11y_description()
     }
 
+    pub(super) fn preview_size_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.quick_look.open || self.search.mode || self.selection.is_empty() {
+            return None;
+        }
+        let button = self.calculate_sizes_button("preview-calculate-size", cx);
+        let size = self
+            .selection_totals()
+            .filter(|t| t.dirs == 1 && t.files == 0)
+            .and_then(|t| t.size)
+            .map(format_size);
+        if button.is_none() && size.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex_none()
+                .px(theme::s_16())
+                .py(theme::s_8())
+                .text_size(theme::fs_12())
+                .children(button)
+                .children(size)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_preview_pane(&self) -> Option<AnyElement> {
         if !self.preview_shown() || self.quick_look.open {
             return None;
@@ -1696,12 +1730,12 @@ impl Explorer {
         };
         let (files, dirs) = (totals.files, totals.dirs);
         let mut rows: Vec<(String, String)> = Vec::new();
-        if files > 0 {
-            let size = format_size(totals.size.unwrap_or(0));
+        if let Some(bytes) = totals.size {
+            let size = format_size(bytes);
             rows.push((
                 t!("preview.total_size").into_owned(),
-                if dirs > 0 {
-                    t!("preview.total_size_files", size = size).into_owned()
+                if totals.omitted > 0 {
+                    format!("{size}{}", Self::omitted_sizes(totals.omitted))
                 } else {
                     size
                 },

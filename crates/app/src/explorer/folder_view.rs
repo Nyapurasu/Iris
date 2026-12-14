@@ -32,6 +32,7 @@ struct Before {
     sort: SortSpec,
     view: ViewMode,
     icons: IconSize,
+    group_rows: bool,
     applied: bool,
     downloads: bool,
 }
@@ -77,6 +78,8 @@ pub(super) struct State {
     /// Last seen default sort and view. Tabs still on the old defaults follow when settings
     /// change.
     defaults: (SortSpec, ViewMode, IconSize),
+    /// Last seen default `group_rows` setting.
+    default_group_rows: bool,
 }
 
 impl State {
@@ -84,6 +87,7 @@ impl State {
         enabled: bool,
         store: &FolderViewStore,
         defaults: (SortSpec, ViewMode, IconSize),
+        default_group_rows: bool,
     ) -> Self {
         Self {
             enabled,
@@ -92,6 +96,7 @@ impl State {
             resets: store.resets(),
             loaded: store.loaded(),
             defaults,
+            default_group_rows,
         }
     }
 
@@ -102,6 +107,12 @@ impl State {
     ) -> Option<(SortSpec, ViewMode, IconSize)> {
         (defaults != self.defaults).then(|| std::mem::replace(&mut self.defaults, defaults))
     }
+
+    /// Takes the Settings `group_rows` default; returns the previous one when it differs.
+    pub(super) fn new_group_rows(&mut self, group_rows: bool) -> Option<bool> {
+        (group_rows != self.default_group_rows)
+            .then(|| std::mem::replace(&mut self.default_group_rows, group_rows))
+    }
 }
 
 impl Explorer {
@@ -109,9 +120,14 @@ impl Explorer {
         SortSpec {
             column: view.column,
             ascending: view.ascending,
-            // Where folders go is one setting for every folder
-            mixed: self.folder_view.defaults.0.mixed,
-            always_first: self.folder_view.defaults.0.always_first,
+            mixed: match view.mixed {
+                Some(mixed) => mixed,
+                None => self.folder_view.defaults.0.mixed,
+            },
+            always_first: match view.always_first {
+                Some(always_first) => always_first,
+                None => self.folder_view.defaults.0.always_first,
+            },
             then: view.then,
             sections: None,
         }
@@ -148,6 +164,7 @@ impl Explorer {
                 sort: self.sort,
                 view: self.view_mode,
                 icons: self.icons.size,
+                group_rows: self.display.group_rows,
                 applied: self.folder_view.applied,
                 downloads: self.folder_view.downloads,
             });
@@ -162,7 +179,12 @@ impl Explorer {
         if !self.folder_view.enabled || self.columns_move(target) {
             return;
         }
-        let remembered = FolderViewStore::global(cx).update(cx, |s, _| s.lookup(target));
+        let inherit = crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .inherit_folder_view;
+        let remembered =
+            FolderViewStore::global(cx).update(cx, |s, _| s.lookup_with_inherit(target, inherit));
         let (sort, view) = match remembered {
             Some(v) => (self.spec_of(v), v.view),
             None => self.unremembered_view(target),
@@ -172,6 +194,9 @@ impl Explorer {
         // Only the field: the listing about to be requested comes sorted this way, and the folder
         // being left shouldn't be re-sorted for the moment it stays on screen.
         self.sort = sort;
+        self.display.group_rows = remembered
+            .and_then(|v| v.group_by)
+            .unwrap_or(self.folder_view.default_group_rows);
         self.set_icon_size(remembered.map_or(self.folder_view.defaults.2, |v| v.icons));
         self.set_view_mode(view, cx);
     }
@@ -234,6 +259,7 @@ impl Explorer {
             self.folder_view.applied = before.applied;
             self.folder_view.downloads = before.downloads;
             self.sort = before.sort;
+            self.display.group_rows = before.group_rows;
             self.set_icon_size(before.icons);
             self.set_view_mode(before.view, cx);
         }
@@ -261,6 +287,9 @@ impl Explorer {
             column: self.sort.column,
             ascending: self.sort.ascending,
             then: self.sort.then,
+            group_by: Some(self.display.group_rows),
+            mixed: Some(self.sort.mixed),
+            always_first: Some(self.sort.always_first),
         };
         FolderViewStore::global(cx).update(cx, |s, cx| s.record(&path, view, cx));
     }
@@ -302,7 +331,13 @@ impl Explorer {
                     |p| self.unremembered_view(p),
                 );
                 self.folder_view.downloads = here.as_deref().is_some_and(|p| self.is_downloads(p));
+                let default_group_rows = self.folder_view.default_group_rows;
+                let group_changed = self.display.group_rows != default_group_rows;
+                self.display.group_rows = default_group_rows;
                 self.show_view(sort, view, self.folder_view.defaults.2, cx);
+                if group_changed {
+                    self.ensure_sorted(cx);
+                }
             }
         }
         if loaded && !self.folder_view.loaded {
@@ -314,11 +349,21 @@ impl Explorer {
                 && !self.search.mode
                 && let Some(path) = self.display_path().map(Path::to_path_buf)
             {
-                if let Some(view) = store.update(cx, |s, _| s.lookup(&path)) {
+                let inherit = crate::settings::SettingsStore::global(cx)
+                    .read(cx)
+                    .settings
+                    .inherit_folder_view;
+                if let Some(view) = store.update(cx, |s, _| s.lookup_with_inherit(&path, inherit)) {
                     self.folder_view.applied = true;
                     self.folder_view.downloads = false;
+                    let group_rows = view.group_by.unwrap_or(self.folder_view.default_group_rows);
+                    let group_changed = self.display.group_rows != group_rows;
+                    self.display.group_rows = group_rows;
                     let sort = self.spec_of(view);
                     self.show_view(sort, view.view, view.icons, cx);
+                    if group_changed {
+                        self.ensure_sorted(cx);
+                    }
                 } else {
                     self.apply_downloads_default(cx);
                 }

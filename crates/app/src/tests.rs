@@ -1910,7 +1910,13 @@ impl Shell for FakeShell {
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
         Ok((!name.starts_with("silent")).then(|| {
-            iris_core::media_info::MediaDetails::from_raw(1920, 1080, 1_870_000_000, 4_500_000)
+            iris_core::media_info::MediaDetails::from_raw(
+                1920,
+                1080,
+                1_870_000_000,
+                4_500_000,
+                29_970,
+            )
         }))
     }
 

@@ -306,6 +306,18 @@ pub(crate) static COMMANDS: &[Command] = &[
         crate::explorer::CopyAsPath
     ),
     command!(
+        "copy_path_plain",
+        EXPLORER,
+        [],
+        crate::explorer::CopyPathPlain
+    ),
+    command!(
+        "copy_path_slash",
+        EXPLORER,
+        [],
+        crate::explorer::CopyPathForwardSlash
+    ),
+    command!(
         "add_to_shelf",
         EXPLORER,
         ["ctrl-shift-a"],
@@ -388,6 +400,24 @@ pub(crate) static COMMANDS: &[Command] = &[
     ),
     command!("view_columns", EXPLORER, [], crate::explorer::ViewColumns),
     command!("toggle_tree", EXPLORER, [], crate::explorer::ToggleTree),
+    command!(
+        "expand_all_groups",
+        EXPLORER,
+        [],
+        crate::explorer::ExpandAllGroups
+    ),
+    command!(
+        "collapse_all_groups",
+        EXPLORER,
+        [],
+        crate::explorer::CollapseAllGroups
+    ),
+    command!(
+        "invert_selection",
+        LIST,
+        [],
+        crate::explorer::InvertSelection
+    ),
     command!("select_all", LIST, ["ctrl-a"], crate::explorer::SelectAll),
     command!("open_in_split", LIST, [], crate::explorer::OpenInSplit),
     command!(

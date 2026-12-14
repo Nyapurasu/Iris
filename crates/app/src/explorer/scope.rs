@@ -1232,8 +1232,25 @@ impl Explorer {
             .when(current == Scope::Computer, |d| {
                 d.children(index_controls(cursor, cx))
             });
+        // Iris routes all three focus commands to the same address search.
+        let overrides = crate::settings::SettingsStore::try_global(cx)
+            .map_or_else(Default::default, |s| s.read(cx).settings.shortcuts.clone());
+        let mut shortcuts = Vec::new();
+        for id in ["focus_filter", "focus_search", "focus_computer_search"] {
+            if let Some(key) = crate::commands::find(id)
+                .and_then(|cmd| crate::commands::shown_key(cmd, &overrides))
+                && !shortcuts.contains(&key)
+            {
+                shortcuts.push(key);
+            }
+        }
         let footer = div()
             .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(theme::s_4())
+            .children(shortcuts.into_iter().map(crate::components::Keycap::new))
+            .child(div().flex_1())
             .justify_end()
             .text_size(theme::fs_12())
             .text_color(theme::text_subtle())

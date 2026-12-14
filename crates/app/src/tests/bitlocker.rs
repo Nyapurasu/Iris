@@ -133,7 +133,7 @@ fn bitlocker_settings_choose_off_explicitly_and_switch_with_arrows(cx: &mut Test
     let off = cx.debug_bounds("bitlocker-in-iris-off").unwrap();
     assert!(on.right() <= off.left());
     assert_eq!(settings(cx).bitlocker_in_iris, None);
-    click_settings_control(cx, "bitlocker-in-iris-off");
+    click_drawn(cx, "bitlocker-in-iris-off");
     assert_eq!(settings(cx).bitlocker_in_iris, Some(false));
     cx.simulate_keystrokes("left");
     cx.run_until_parked();

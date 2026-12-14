@@ -221,6 +221,29 @@ pub fn shell_thumbnail(path: &Path, size: u32) -> Option<Thumbnail> {
     })
 }
 
+/// Cache-only shell thumbnail request flags (#1317): never triggers generation or cloud download.
+pub(crate) const fn cache_only_thumbnail_flags() -> SIIGBF {
+    SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_INCACHEONLY.0)
+}
+
+/// Windows' thumbnail of a file from the local Windows thumbnail cache ONLY (`SIIGBF_INCACHEONLY`):
+/// returns `None` on a cache miss and never triggers a cloud placeholder download (#1317).
+pub fn shell_thumbnail_cached(path: &Path, size: u32) -> Option<Thumbnail> {
+    let _com = Com::init().ok()?;
+    let w = wide(path.as_os_str());
+    // SAFETY: COM is initialized on this thread; `w` is NUL-terminated and outlives the call.
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) }.ok()?;
+    let edge = i32::try_from(size).ok()?;
+    // SAFETY: `INCACHEONLY` asks Windows' local cache only without hydrating cloud files.
+    let bitmap =
+        unsafe { factory.GetImage(SIZE { cx: edge, cy: edge }, cache_only_thumbnail_flags()) }
+            .ok()?;
+    // SAFETY: `GetImage` transfers ownership of the HBITMAP; deleted on drop after reading.
+    let bitmap = unsafe { Owned::new(bitmap) };
+    bitmap_pixels(*bitmap)
+}
+
 /// Asks `request` for a thumbnail already in Windows' thumbnail cache first (instant), and only
 /// on a miss for one Windows has to generate (seconds for a cold 8K video). The cached picture
 /// may be another size than the one asked for; callers fit it.
@@ -441,6 +464,13 @@ mod tests {
             .is_none()
         );
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn cloud_cache_only_flags_always_set_incacheonly() {
+        let flags = cache_only_thumbnail_flags();
+        assert_eq!(flags & SIIGBF_INCACHEONLY, SIIGBF_INCACHEONLY);
+        assert_eq!(flags & SIIGBF_THUMBNAILONLY, SIIGBF_THUMBNAILONLY);
     }
 
     #[test]

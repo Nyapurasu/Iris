@@ -1366,6 +1366,9 @@ pub(crate) struct Settings {
     /// Remember the view and sort for each folder (`folder_views.rs`), like Windows File Explorer.
     /// Off: every tab keeps its own view and sort, following the defaults until changed.
     pub(crate) remember_folder_views: bool,
+    /// When a subfolder has no remembered view, reuse its nearest remembered parent folder's view.
+    #[serde(default)]
+    pub(crate) inherit_folder_view: bool,
     /// Keep running in the background after the last window closes, for faster reopening.
     pub(crate) keep_running: bool,
     pub(crate) launcher_hotkey: u8,
@@ -1444,6 +1447,10 @@ pub(crate) struct Settings {
     pub(crate) double_click_up: bool,
     /// Compute folder sizes in the background (local disks only).
     pub(crate) folder_sizes: bool,
+    /// Let Windows host the registered Office preview handler for local documents.
+    /// `None`: enabled automatically when an Office preview handler is installed on this PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) office_preview: Option<bool>,
     /// Treat dot-prefixed items (`.git`, `.vscode`) as hidden.
     pub(crate) hide_dotfiles: bool,
     /// Show protected system files (hidden + system). Hidden by default even when hidden items are shown.
@@ -1674,6 +1681,7 @@ impl Default for Settings {
             default_view: ViewMode::default(),
             default_icon_size: crate::explorer::IconSize::default(),
             remember_folder_views: true,
+            inherit_folder_view: false,
             keep_running: true,
             launcher_hotkey: DEFAULT_LAUNCHER_HOTKEY,
             launcher_enabled: true,
@@ -1707,6 +1715,7 @@ impl Default for Settings {
             external_copy: String::new(),
             double_click_up: false,
             folder_sizes: false,
+            office_preview: None,
             hide_dotfiles: false,
             show_protected: false,
             single_click: false,
@@ -1778,6 +1787,12 @@ impl Settings {
     pub(crate) fn item_checkboxes(&self) -> bool {
         self.show_checkboxes
             .unwrap_or_else(crate::platform::sys::system_item_checkboxes)
+    }
+
+    /// Whether to use the installed Office preview handler for local documents.
+    pub(crate) fn use_office_preview(&self) -> bool {
+        self.office_preview
+            .unwrap_or_else(crate::explorer::preview::office_preview_installed)
     }
 
     /// Active date/time format (`None` migrates from legacy `full_dates`: `true` -> `IsoLocal`,
@@ -3939,6 +3954,33 @@ mod tests {
             assert_eq!(settings.item_checkboxes(), enabled);
             assert_eq!(
                 serde_json::to_value(settings).unwrap()["show_checkboxes"],
+                enabled
+            );
+        }
+    }
+
+    #[test]
+    fn office_preview_defaults_to_installed_until_overridden() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.office_preview, None);
+        assert_eq!(
+            defaults.use_office_preview(),
+            crate::explorer::preview::office_preview_installed()
+        );
+        assert!(
+            serde_json::to_value(defaults)
+                .unwrap()
+                .get("office_preview")
+                .is_none()
+        );
+
+        for enabled in [false, true] {
+            let json = format!(r#"{{"office_preview":{enabled}}}"#);
+            let settings: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(settings.office_preview, Some(enabled));
+            assert_eq!(settings.use_office_preview(), enabled);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["office_preview"],
                 enabled
             );
         }

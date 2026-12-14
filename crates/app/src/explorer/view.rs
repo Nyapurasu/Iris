@@ -389,6 +389,10 @@ impl Explorer {
             .on_action(cx.listener(Self::focus_computer_search))
             .on_action(cx.listener(Self::toggle_search_mode))
             .on_action(cx.listener(Self::copy_as_path))
+            .on_action(cx.listener(Self::copy_path_plain_action))
+            .on_action(cx.listener(Self::copy_path_slash_action))
+            .on_action(cx.listener(Self::expand_all_groups_action))
+            .on_action(cx.listener(Self::collapse_all_groups_action))
             .on_action(cx.listener(Self::add_to_shelf))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(Self::copy_files))
@@ -557,7 +561,9 @@ impl Explorer {
             .flex_none()
             .w(target_w)
             .h_full()
-            .child(pane)
+            .flex_col()
+            .child(div().flex_1().min_h_0().w_full().child(pane))
+            .children(self.preview_size_footer(cx))
             .child(self.preview_resize_handle(false, cx))
             // Drops land in this pane's folder here too, not only over the list: dragging
             // to the other side of a split shouldn't depend on missing its preview pane.
@@ -642,7 +648,9 @@ impl Explorer {
             .rounded(theme::r_paper())
             .bg(theme::paper())
             .shadow(theme::elev_2())
-            .children(contents)
+            .flex_col()
+            .child(div().flex_1().min_h_0().w_full().children(contents))
+            .children(self.preview_size_footer(cx))
             .child(self.preview_resize_handle(true, cx))
             // Drops land in the folder of the side it shows.
             .when_some(self.current_path().map(Path::to_path_buf), |d, here| {

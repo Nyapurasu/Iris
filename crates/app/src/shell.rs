@@ -1107,6 +1107,17 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Windows' thumbnail from the local Windows cache only (`SIIGBF_INCACHEONLY`), never triggering
+    /// cloud file hydration (#1317). Background thread.
+    fn shell_thumbnail_cached(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        let _ = (path, max_side);
+        Ok(None)
+    }
+
     /// Windows' folder thumbnail. When it has none, the caller keeps the folder icon.
     fn folder_thumbnail(
         &self,

@@ -346,8 +346,10 @@ impl Render for Workspace {
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.hide_tab_preview(cx);
             }))
-            .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
+            .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, window, cx| {
                 this.hide_tab_preview(cx);
+                this.sidebar
+                    .update(cx, |s, cx| s.more_locations_pointer_exited(window, cx));
             }))
             .when(
                 self.dividers.panes || self.dividers.sidebar,
@@ -371,8 +373,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_prev_region))
             .on_action(cx.listener(Self::focus_next_stop))
             .on_action(cx.listener(Self::focus_prev_stop))
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
                 this.peek_pointer_moved(e, cx);
+                this.sidebar
+                    .update(cx, |s, cx| s.more_locations_pointer_moved(e.position, window, cx));
             }))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_command_palette))
@@ -853,7 +857,10 @@ impl Workspace {
             return;
         }
         if key.modifiers != gpui::Modifiers::default()
-            || !matches!(key.key.as_str(), "space" | "escape" | "up" | "down")
+            || !matches!(
+                key.key.as_str(),
+                "space" | "escape" | "up" | "down" | "left" | "right" | "pageup" | "pagedown"
+            )
         {
             return;
         }

@@ -83,6 +83,36 @@ impl Explorer {
         );
     }
 
+    pub(in crate::explorer) fn open_group_header_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use MenuCommand as C;
+        let mut entries = vec![
+            item(
+                t!("menu.expand_all_groups").into_owned(),
+                None,
+                C::ExpandAllGroups,
+            ),
+            item(
+                t!("menu.collapse_all_groups").into_owned(),
+                None,
+                C::CollapseAllGroups,
+            ),
+        ];
+        decorate(&mut entries);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.release_shell_menu();
+        self.show_menu(
+            ContextMenu::new(position, entries, focus, Vec::new()),
+            window,
+            cx,
+        );
+    }
+
     /// Right-click on an item: if it isn't selected, select only it (like Explorer), then open the
     /// menu.
     pub(crate) fn on_row_right_down(
@@ -482,6 +512,28 @@ impl Explorer {
                 entries.splice(at..at, history_items);
             }
         }
+        if extended
+            && let Some(at) = entries.iter().position(|entry| {
+                matches!(entry, MenuEntry::Item(item) if item.command == MenuCommand::CopyPath)
+            })
+        {
+            entries.insert(
+                at + 1,
+                item(
+                    t!("menu.copy_path_plain").into_owned(),
+                    None,
+                    MenuCommand::CopyPathPlain,
+                ),
+            );
+            entries.insert(
+                at + 2,
+                item(
+                    t!("menu.copy_path_slash").into_owned(),
+                    None,
+                    MenuCommand::CopyPathForwardSlash,
+                ),
+            );
+        }
         // The order dragged to in Settings › Context menu (#263); the built-in one as built.
         if let Some(ranks) = order {
             entries =
@@ -833,6 +885,18 @@ impl Explorer {
             if !in_search {
                 entries.push(self.sort_submenu());
             }
+            if self.is_grouped() {
+                entries.push(item(
+                    t!("menu.expand_all_groups").into_owned(),
+                    None,
+                    C::ExpandAllGroups,
+                ));
+                entries.push(item(
+                    t!("menu.collapse_all_groups").into_owned(),
+                    None,
+                    C::CollapseAllGroups,
+                ));
+            }
             entries.extend([
                 item(lab("refresh", t!("menu.refresh")), Some("F5"), C::Refresh),
                 MenuEntry::Separator,
@@ -890,6 +954,9 @@ impl Explorer {
             entries.push(MenuEntry::Separator);
             if new_in {
                 entries.push(Self::new_submenu(self.new_menu_items(true)));
+            }
+            if new_in && can_paste {
+                entries.push(item(t!("menu.paste"), None, C::Paste));
             }
             entries.push(item(
                 lab("search_folder", t!("menu.search_in_folder")),
@@ -1341,7 +1408,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::OpenTerminal => Some("terminal"),
             C::Compress | C::ExtractToFolder | C::ExtractHere => Some("archive"),
             C::OpenWith(_) | C::ChooseApp => Some("open_with"),
-            C::CopyPath => Some("copy_path"),
+            C::CopyPath | C::CopyPathPlain | C::CopyPathForwardSlash => Some("copy_path"),
             C::CopyRelativePath => Some("relative_path"),
             C::SearchInFolder => Some("search_folder"),
             C::RevealInExplorer => Some("reveal"),

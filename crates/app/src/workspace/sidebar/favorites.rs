@@ -168,6 +168,7 @@ impl FavoriteFit {
         item_count: usize,
         step: Pixels,
         more_row: bool,
+        height_budget: Option<Pixels>,
         cx: &Context<Sidebar>,
     ) -> Option<AnyElement> {
         let (total, shown) = counts;
@@ -191,7 +192,8 @@ impl FavoriteFit {
                     let used = last.bottom() - first.top();
                     let rendered = shown + usize::from(more_row && shown < total);
                     let reserved = used - step * rendered as f32;
-                    let slots = ((bounds.size.height - reserved + px(0.5)) / step).floor() as usize;
+                    let available = height_budget.unwrap_or(bounds.size.height);
+                    let slots = ((available - reserved + px(0.5)) / step).floor() as usize;
                     let next = fit_favorites(total, slots, more_row);
                     if next != limit.get().unwrap_or(MIN_FAVORITES).min(total) {
                         limit.set(Some(next));
@@ -722,8 +724,8 @@ impl Sidebar {
         self.more_favorites.group = None;
         self.more_favorites.menu_bounds.set(Bounds::default());
         self.more_favorites.submenu_bounds.set(Bounds::default());
-        if close_locations {
-            self.more_locations = false;
+        if close_locations || (self.more_locations.open && self.more_locations.hover_mask == 0) {
+            self.close_more_locations(animate, cx);
         }
         if was_open && animate {
             let anchor = self.more_favorites.anchor.get();

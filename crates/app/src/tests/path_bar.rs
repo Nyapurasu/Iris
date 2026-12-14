@@ -221,7 +221,11 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
     let home = Some(t!("home.title").into_owned());
 
     if cx.debug_bounds("open-home").is_none() {
-        click_drawn_with(cx, "more-locations", gpui::Modifiers::none());
+        let more = cx
+            .debug_bounds("more-locations")
+            .expect("the More locations hover zone");
+        cx.simulate_mouse_move(more.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
     }
     open_home(cx, false);
     refresh(cx);
@@ -333,4 +337,26 @@ fn path_bar_file_path_opens_file_and_selects_it(cx: &mut TestAppContext) {
             Some(Path::new(r"C:\home"))
         );
     });
+}
+
+/// #620: in a narrow non-compact pane (two levels or deep path), the address bar drops prefix
+/// levels so the current folder name stays visible instead of being crushed next to `C:`.
+#[gpui::test]
+fn narrow_path_bar_keeps_current_folder_name(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let long = "VeryLongProjectWorkspaceFolderNameForNarrowPane";
+    fs.insert_dir(format!(r"C:\{long}"), vec![file("a.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), &format!(r"C:\{long}"));
+    wait_until(cx, &view, "load", loaded(&format!(r"C:\{long}")));
+
+    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(600.)));
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let shown = crumbs(cx);
+    assert!(
+        shown.iter().any(|c| c == long),
+        "current folder should remain in narrow path bar crumbs: {shown:?}"
+    );
 }

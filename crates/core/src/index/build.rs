@@ -12,12 +12,151 @@ use super::storage::{Column, NAME_CHUNK, Names, entry_name};
 use super::{
     ATTR_DIRECTORY, ATTR_HIDDEN, ATTR_NOT_HERE, ATTR_SYSTEM, BuildProgress, BuildRules, FLAG_CLOUD,
     FLAG_DIR, FLAG_HIDDEN, FLAG_LINK, FLAG_PRUNED, IN_SKIPPED, Index, Lister, NO_PARENT, Node,
-    RULE_SKIPPED, SKIPPED_CLUSTER, SKIPPED_UNKNOWN, SKIPPED_WORDS, attr_byte, cloud_file,
-    descends_into, is_build_dir, is_skipped_dir, path_key, roots_label, unix_secs,
+    RULE_SKIPPED, RootDrive, SKIPPED_CLUSTER, SKIPPED_UNKNOWN, SKIPPED_WORDS, attr_byte,
+    cloud_file, descends_into, is_build_dir, is_skipped_dir, path_key, roots_label, unix_secs,
 };
 use crate::entry::{Entry, EntryKind};
 use crate::fs::Fs;
 use crate::journal::{LISTED_ROOT, Listed};
+
+/// Folder listings at most waiting for the walk's collector (#1242): more than the listers have in
+/// flight at once, so they rarely wait, but a slow collector doesn't let a whole drive pile up.
+const LISTINGS_WAITING: usize = 256;
+
+/// What a folder path waiting to be listed holds, as counted against the memory budget.
+fn path_bytes(path: &Path) -> usize {
+    path.as_os_str().len() + size_of::<PathBuf>() + size_of::<u32>()
+}
+
+/// A folder to list: its node id and path.
+type Folder = (u32, PathBuf);
+
+/// The lane of the threads shared by every root without a seek penalty ([`RootDrive::Parallel`]).
+pub(super) const SHARED_LANE: usize = 0;
+
+/// Which lane lists each of `roots` roots' folders during a walk, given their `drives` (same
+/// order; a root past their end is [`RootDrive::Parallel`]): [`SHARED_LANE`], or one lane per
+/// hard disk, numbered from 1 in the order the disks first come up, so roots on the same disk
+/// share one. Also returns the disks, lane `k` being disk `k - 1`.
+pub(super) fn plan_lanes(drives: &[RootDrive], roots: usize) -> (Vec<usize>, Vec<String>) {
+    let mut disks: Vec<String> = Vec::new();
+    let lanes = (0..roots)
+        .map(|i| match drives.get(i) {
+            Some(RootDrive::Seeking(disk)) => {
+                let k = disks.iter().position(|d| d == disk).unwrap_or_else(|| {
+                    disks.push(disk.clone());
+                    disks.len() - 1
+                });
+                k + 1
+            }
+            Some(RootDrive::Parallel) | None => SHARED_LANE,
+        })
+        .collect();
+    (lanes, disks)
+}
+
+/// How many threads list `lane`'s folders: `threads` for the shared lane, one for a hard disk
+/// (two reads at once make its heads seek back and forth between them).
+pub(super) fn lane_threads(lane: usize, threads: usize) -> usize {
+    if lane == SHARED_LANE {
+        threads.max(1)
+    } else {
+        1
+    }
+}
+
+/// Where the folders still to list wait during a walk (#1329).
+struct Lanes {
+    /// The shared lane: its threads take folders in the order they were found, several at once.
+    shared: flume::Sender<Folder>,
+    /// One per hard disk, lane `k + 1` being `disks[k]`.
+    disks: Vec<DiskLane>,
+}
+
+/// A hard disk's folders, listed one at a time by a thread of its own.
+struct DiskLane {
+    /// To its thread, one folder at a time.
+    tx: flume::Sender<Folder>,
+    /// Folders waiting, the next one last: a stack, so the walk goes depth first, through one
+    /// folder's subfolders before the next folder's, and through one root before the next.
+    waiting: Vec<Folder>,
+    /// Its thread is listing a folder.
+    busy: bool,
+}
+
+impl Lanes {
+    /// The lanes for `disks` hard disks, with the receiving end of each lane and how many
+    /// threads take from it ([`lane_threads`]).
+    fn new(disks: usize, threads: usize) -> (Self, Vec<(usize, flume::Receiver<Folder>, usize)>) {
+        let (shared, rx) = flume::unbounded();
+        let mut receivers = vec![(SHARED_LANE, rx, lane_threads(SHARED_LANE, threads))];
+        let disks = (1..=disks)
+            .map(|lane| {
+                let (tx, rx) = flume::unbounded();
+                receivers.push((lane, rx, lane_threads(lane, threads)));
+                DiskLane {
+                    tx,
+                    waiting: Vec::new(),
+                    busy: false,
+                }
+            })
+            .collect();
+        (Self { shared, disks }, receivers)
+    }
+
+    /// Queues `found` on `lane`, in the order they were found (a listing's subfolders, or the
+    /// roots of the lane): the first of them is listed first.
+    fn add(&mut self, lane: usize, found: Vec<Folder>) {
+        match lane.checked_sub(1).and_then(|k| self.disks.get_mut(k)) {
+            Some(disk) => disk.waiting.extend(found.into_iter().rev()),
+            None => {
+                for folder in found {
+                    let _ = self.shared.send(folder);
+                }
+            }
+        }
+    }
+
+    /// `lane`'s thread is done with the folder it was listing.
+    fn done(&mut self, lane: usize) {
+        if let Some(disk) = lane.checked_sub(1).and_then(|k| self.disks.get_mut(k)) {
+            disk.busy = false;
+        }
+    }
+
+    /// Hands each hard disk's thread that is free its next folder. With `stop` (cancelled, or
+    /// past the item limit or the memory budget) the folders waiting are dropped instead, as the
+    /// shared threads would list them as empty. Returns how many folders were dropped and their
+    /// [`path_bytes`].
+    fn dispatch(&mut self, stop: bool) -> (usize, usize) {
+        let mut dropped = (0, 0);
+        for disk in &mut self.disks {
+            if stop {
+                dropped.0 += disk.waiting.len();
+                dropped.1 += disk
+                    .waiting
+                    .iter()
+                    .map(|(_, path)| path_bytes(path))
+                    .sum::<usize>();
+                disk.waiting.clear();
+                continue;
+            }
+            if disk.busy {
+                continue;
+            }
+            if let Some(next) = disk.waiting.pop() {
+                let bytes = path_bytes(&next.1);
+                if disk.tx.send(next).is_ok() {
+                    disk.busy = true;
+                } else {
+                    dropped.0 += 1;
+                    dropped.1 += bytes;
+                }
+            }
+        }
+        dropped
+    }
+}
 
 /// One folder's listing during a walk.
 enum Listing {
@@ -261,6 +400,39 @@ impl Index {
         Self::walk(
             fs,
             roots,
+            &[],
+            threads,
+            cancel,
+            progress,
+            thread_init,
+            rules,
+            list,
+            None,
+        )
+    }
+
+    /// Like [`Index::build_listed`], but the roots it walks on a hard disk (`drives`, in the
+    /// order of `roots`) are walked by one thread per disk, depth first and one root of a disk
+    /// after the other ([`RootDrive::Seeking`]); the others share the `threads` as before.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "build_listed's inputs and the drives the roots are on"
+    )]
+    pub fn build_on_drives(
+        fs: &dyn Fs,
+        roots: &[PathBuf],
+        drives: &[RootDrive],
+        threads: usize,
+        cancel: &AtomicBool,
+        progress: &BuildProgress,
+        thread_init: &(dyn Fn() + Sync),
+        rules: &BuildRules,
+        list: Lister,
+    ) -> Self {
+        Self::walk(
+            fs,
+            roots,
+            drives,
             threads,
             cancel,
             progress,
@@ -299,6 +471,7 @@ impl Index {
         Self::walk(
             fs,
             &old.roots,
+            &[],
             threads,
             cancel,
             progress,
@@ -317,6 +490,7 @@ impl Index {
     fn walk(
         fs: &dyn Fs,
         roots: &[PathBuf],
+        drives: &[RootDrive],
         threads: usize,
         cancel: &AtomicBool,
         progress: &BuildProgress,
@@ -338,11 +512,21 @@ impl Index {
             progress.expected.0.load(Ordering::Relaxed),
             progress.expected.1.load(Ordering::Relaxed),
         );
-        // Work: folders to list (node id, path). Results: their contents.
-        let (work_tx, work_rx) = flume::unbounded::<(u32, PathBuf)>();
-        let (done_tx, done_rx) = flume::unbounded::<(u32, Listing)>();
+        // Work: folders to list (node id, path), in the lane of their root's drive (#1329).
+        // Results: the lane, their contents, and the bytes of the path they were asked for.
+        // Listings waiting for the collector are few: the listers wait for it rather than piling
+        // them up (#1242).
+        let (root_lanes, disks) = plan_lanes(drives, roots.len());
+        let (mut lanes, receivers) = Lanes::new(disks.len(), threads);
+        let (done_tx, done_rx) = flume::bounded::<(usize, u32, Listing, usize)>(LISTINGS_WAITING);
         let mut pending = 0usize;
-        for root in roots {
+        // Bytes of the folder paths waiting to be listed, counted with the index against the
+        // memory budget.
+        let mut queued = 0usize;
+        // Roots to walk, with their lanes: queued once all are known, so the roots of one hard
+        // disk are walked in the order given.
+        let mut walked: Vec<(usize, Folder)> = Vec::new();
+        for (i, root) in roots.iter().enumerate() {
             if rules.hide_excluded && rules.is_inside_excluded(root) {
                 continue;
             }
@@ -353,11 +537,13 @@ impl Index {
             if let Some(reuse) = reuse.as_mut() {
                 reuse.add_root(id, &name);
             }
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || progress.over_budget.load(Ordering::Relaxed) {
                 continue;
             }
             match index.add_listing(id, root, list, cancel, progress, rules) {
                 Ok(n) => log::info!("global search: {} MFT listing, {n} items", root.display()),
+                // Stopped at the memory budget: not walked instead.
+                Err(_) if progress.over_budget.load(Ordering::Relaxed) => {}
                 Err(err) => {
                     if err.kind() != io::ErrorKind::Unsupported {
                         log::warn!(
@@ -365,42 +551,79 @@ impl Index {
                             root.display()
                         );
                     }
+                    let lane = root_lanes.get(i).copied().unwrap_or(SHARED_LANE);
+                    if let Some(disk) = lane.checked_sub(1).and_then(|k| disks.get(k)) {
+                        log::info!(
+                            "global search: walking {} one folder at a time, depth first \
+                             (hard disk {disk})",
+                            root.display()
+                        );
+                    }
                     pending += 1;
-                    let _ = work_tx.send((id, root.clone()));
+                    queued += path_bytes(root);
+                    walked.push((lane, (id, root.clone())));
                 }
             }
+        }
+        for lane in 0..=disks.len() {
+            let (these, rest): (Vec<_>, Vec<_>) = walked.into_iter().partition(|(l, _)| *l == lane);
+            walked = rest;
+            lanes.add(lane, these.into_iter().map(|(_, folder)| folder).collect());
         }
         // Set once the index reaches `rules.max_items`: queued folders are no longer listed.
         let full = AtomicBool::new(false);
         let mut published: Option<(std::time::Instant, usize)> = None;
+        // One worker thread: lists `lane`'s folders until the lane is closed.
+        let worker = |lane: usize,
+                      work_rx: flume::Receiver<Folder>,
+                      done_tx: flume::Sender<(usize, u32, Listing, usize)>| {
+            thread_init();
+            while let Ok((id, path)) = work_rx.recv() {
+                let listed = if cancel.load(Ordering::Relaxed) || full.load(Ordering::Relaxed) {
+                    Listing::Complete(Vec::new())
+                } else {
+                    Listing::of(fs.read_dir(&path))
+                };
+                if done_tx.send((lane, id, listed, path_bytes(&path))).is_err() {
+                    return;
+                }
+            }
+        };
+        let worker = &worker;
         std::thread::scope(|scope| {
-            for _ in 0..threads.max(1) {
-                let work_rx = work_rx.clone();
-                let done_tx = done_tx.clone();
-                let full = &full;
-                scope.spawn(move || {
-                    thread_init();
-                    while let Ok((id, path)) = work_rx.recv() {
-                        let listed =
-                            if cancel.load(Ordering::Relaxed) || full.load(Ordering::Relaxed) {
-                                Listing::Complete(Vec::new())
-                            } else {
-                                Listing::of(fs.read_dir(&path))
-                            };
-                        if done_tx.send((id, listed)).is_err() {
-                            return;
-                        }
-                    }
-                });
+            for (lane, work_rx, count) in receivers {
+                for _ in 0..count {
+                    let work_rx = work_rx.clone();
+                    let done_tx = done_tx.clone();
+                    scope.spawn(move || worker(lane, work_rx, done_tx));
+                }
             }
             drop(done_tx);
             // Collector: this thread owns the index, assigns ids to subfolders and sends them back
             // to be listed.
-            while pending > 0 {
-                let Ok((parent, listed)) = done_rx.recv() else {
+            loop {
+                // Each hard disk's thread gets its next folder only once it is done with the
+                // last, so the collector decides the order (depth first) and the disk never
+                // reads two folders at once.
+                let stop = cancel.load(Ordering::Relaxed) || full.load(Ordering::Relaxed);
+                let (dropped, bytes) = lanes.dispatch(stop);
+                pending = pending.saturating_sub(dropped);
+                queued = queued.saturating_sub(bytes);
+                if pending == 0 {
+                    break;
+                }
+                let Ok((lane, parent, listed, bytes)) = done_rx.recv() else {
                     break;
                 };
                 pending -= 1;
+                queued = queued.saturating_sub(bytes);
+                lanes.done(lane);
+                // Past the memory budget: what is queued is only drained, as past the item limit.
+                if !full.load(Ordering::Relaxed)
+                    && progress.past_budget(index.building_bytes() + queued)
+                {
+                    full.store(true, Ordering::Relaxed);
+                }
                 let entries = match listed {
                     Listing::Complete(entries) => entries,
                     Listing::Incomplete(entries) => {
@@ -441,6 +664,7 @@ impl Index {
                 let before = reuse.as_mut().map(|r| r.children_by_name(parent));
                 let mut unchanged: Vec<(u32, u32)> = Vec::new();
                 let mut listed: Vec<(u32, u32)> = Vec::new();
+                let mut found = Vec::new();
                 index.add_entries(parent, Some(&parent_path), &entries, rules, |id, entry| {
                     if cancel.load(Ordering::Relaxed) {
                         return false;
@@ -455,9 +679,16 @@ impl Index {
                         listed.push((id, was));
                     }
                     pending += 1;
-                    let _ = work_tx.send((id, parent_path.join(&*entry.name)));
+                    let path = parent_path.join(&*entry.name);
+                    queued += path_bytes(&path);
+                    if lane == SHARED_LANE {
+                        let _ = lanes.shared.send((id, path));
+                    } else {
+                        found.push((id, path));
+                    }
                     true
                 });
+                lanes.add(lane, found);
                 if let Some(reuse) = reuse.as_mut() {
                     reuse.listing(&listed);
                     for (id, was) in unchanged {
@@ -468,7 +699,8 @@ impl Index {
                 }
                 index.publish_partial(progress, &mut published);
             }
-            drop(work_tx);
+            // Closes every lane: their listers end.
+            drop(lanes);
         });
         progress.partial.lock().take();
         index.dedup = None;
@@ -697,7 +929,11 @@ impl Index {
                 }
                 group.push(item);
             }
-            true
+            !progress.past_budget(
+                self.building_bytes()
+                    + ids.capacity() * size_of::<u32>()
+                    + group.capacity() * size_of::<Listed>(),
+            )
         });
         flush(self, &mut group, &mut ids);
         if let Err(err) = result {

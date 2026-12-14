@@ -771,7 +771,9 @@ fn parse_positive_rule(token: &str) -> Option<NameRule> {
 }
 
 fn compile_glob_rule(glob: &str, negated: bool) -> NameRule {
-    let pattern = glob_to_regex_pattern(glob);
+    // Explorer treats *.* as all names, including names with no dot.
+    let glob = if glob == "*.*" { "*" } else { glob };
+    let pattern = format!("^{}$", glob_to_regex_pattern(glob));
     compile_regex_rule(pattern, false, negated)
 }
 
