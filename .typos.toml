@@ -27,6 +27,8 @@ HSA = "HSA"
 repor = "repor"
 # "chrome" typed in two chunks ("chr" + "ome") in a launcher search test
 ome = "ome"
+# "png" edited by one key in a search test
+pn = "pn"
 # Mandarin Pinyin syllable final ("ue" / "ve" in Shuangpin tables)
 ue = "ue"
 # Open Packaging Format, used in EPUB files.
