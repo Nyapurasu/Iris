@@ -440,7 +440,12 @@ impl<'a> Lines<'a> {
             if let Some(hit) = self.matcher.match_line(&self.carry) {
                 return Some(hit);
             }
-            let keep = self.matcher.needle.len() * 4;
+            let keep = self
+                .matcher
+                .needle
+                .len()
+                .saturating_mul(4)
+                .min(MAX_LINE / 2);
             let mut cut = self.carry.len().saturating_sub(keep);
             while !self.carry.is_char_boundary(cut) {
                 cut -= 1;
@@ -983,5 +988,20 @@ mod tests {
             matcher.find_in(&RealFs, &docx, &AtomicBool::new(true)),
             None
         );
+    }
+
+    #[test]
+    fn huge_needle_keeps_carry_bounded() {
+        let big = "a".repeat(20_000);
+        let matcher = ContentMatcher::new(&big).unwrap();
+        let mut lines = Lines {
+            matcher: &matcher,
+            carry: String::new(),
+        };
+        let chunk = "b".repeat(40_000);
+        for _ in 0..5 {
+            assert_eq!(lines.feed(&chunk), None);
+            assert!(lines.carry.len() <= MAX_LINE);
+        }
     }
 }

@@ -11,7 +11,6 @@
 //! The accent (signal color) is configurable ([`set_accent`]). Any color keeps its hue and chroma and only
 //! lightness is adjusted so it stays legible in both light and dark themes ([`accent_for`]).
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Rgba, point, px};
@@ -2058,7 +2057,7 @@ pub fn folder_custom_depth_colors(rgb: u32) -> (Rgba, Rgba, Rgba) {
     let front = hex(rgb & 0x00ff_ffff);
     let back = mix(front, hex(0x0000_0000), 0.26);
     let lip = mix(front, hex(0x00ff_ffff), 0.35);
-    (back, page_colors().0, lip)
+    (back, PAPER_WHITE, lip)
 }
 
 /// Soft fill behind a custom-colored favorite icon (translucent tint of the chosen color).
@@ -2068,62 +2067,8 @@ pub fn folder_custom_tint(rgb: u32) -> (Rgba, Rgba) {
     (line, fill)
 }
 
-/// Two-tone folder colors (same in both themes).
-pub fn folder_colors() -> (Rgba, Rgba) {
-    static C: OnceLock<(Rgba, Rgba)> = OnceLock::new();
-    *C.get_or_init(|| (oklch(0.74, 0.14, 75.), oklch(0.85, 0.14, 87.)))
-}
-
-/// Large folder art (grid, preview), same in both themes: the back panel a little deeper than the
-/// small icon's so the front flap stands off it, the paper peeking out between them, and the lit
-/// top edge of the front flap.
-pub fn folder_depth_colors() -> (Rgba, Rgba, Rgba) {
-    static C: OnceLock<(Rgba, Rgba, Rgba)> = OnceLock::new();
-    *C.get_or_init(|| {
-        (
-            oklch(0.72, 0.14, 72.),
-            page_colors().0,
-            oklch(0.92, 0.09, 92.),
-        )
-    })
-}
-
-/// Line and soft fill of a colored place icon (known folders, OneDrive, drives) in the sidebar
-/// and on Home, or `None` for icons drawn in the text color. Same rule as the file types: this
-/// theme's fixed lightness and chroma with one hue per place, so no place shouts; devices are a
-/// muted steel. The fill is the line color, translucent, so it follows the surface under it.
-pub fn place_tint(icon: Icon) -> Option<(Rgba, Rgba)> {
-    place_tint_in(icon, p(), is_dark())
-}
-
-fn place_tint_in(icon: Icon, palette: &Palette, dark: bool) -> Option<(Rgba, Rgba)> {
-    let (hue, chroma) = match icon {
-        Icon::KfHome => (50., 1.),
-        Icon::KfUser => (295., 1.),
-        Icon::KfDesktop => (215., 1.),
-        Icon::KfDownload => (145., 1.),
-        Icon::KfDocuments => (260., 1.),
-        Icon::KfPictures => (325., 1.),
-        Icon::KfMusic => (180., 1.),
-        Icon::KfVideos => (10., 1.),
-        Icon::Cloud => (235., 1.),
-        Icon::Drive | Icon::NetDrive | Icon::Terminal => (250., 0.4),
-        _ => return None,
-    };
-    let line = in_gamut(palette.kind_l, palette.kind_c * chroma, hue);
-    Some((line, alpha(line, if dark { 0.24 } else { 0.18 })))
-}
-
-/// Page fill and outline (same in both themes: white paper).
-pub const fn page_colors() -> (Rgba, Rgba) {
-    (hex(0xfdfdfd), hex(0xa3a8b0))
-}
-
-/// Paper for small icons (16 px in the list). The glyph is too small to read, so the page is tinted with the type color instead.
-pub fn small_page_colors(glyph: Rgba) -> (Rgba, Rgba) {
-    let (fill, line) = page_colors();
-    (mix(fill, glyph, 0.22), mix(line, glyph, 0.45))
-}
+/// White paper background shared with custom folder sheets and category tint contrast checks.
+const PAPER_WHITE: Rgba = hex(0xfdfdfd);
 
 /// Neutral glyph on the file paper (text, apps, shortcuts, ...): the light theme's subtle text over
 /// white, kept opaque so the small-icon paper tint mixed from it stays opaque too.
@@ -2266,43 +2211,6 @@ mod tests {
         assert!(dialog_w() < dialog_w_wide());
     }
 
-    /// Colored place icons read as graphics (3:1) on the sidebar and the paper in both themes,
-    /// and no two places share a color.
-    #[test]
-    fn place_tints_read_in_both_themes() {
-        let places = [
-            Icon::KfHome,
-            Icon::KfUser,
-            Icon::KfDesktop,
-            Icon::KfDownload,
-            Icon::KfDocuments,
-            Icon::KfPictures,
-            Icon::KfMusic,
-            Icon::KfVideos,
-            Icon::Cloud,
-            Icon::Drive,
-        ];
-        for (dark, p) in [(false, &LIGHT), (true, &DARK), (true, &GRAY)] {
-            let lines = places.map(|icon| {
-                let (line, _) = place_tint_in(icon, p, dark).expect("tinted");
-                for bg in [p.surface, p.ground] {
-                    assert!(
-                        contrast(line, bg) >= 3.0,
-                        "{icon:?} dark={dark}: {:.2}",
-                        contrast(line, bg)
-                    );
-                }
-                pack(line)
-            });
-            let mut unique = lines.to_vec();
-            unique.sort_unstable();
-            unique.dedup();
-            assert_eq!(unique.len(), lines.len(), "dark={dark}");
-        }
-        assert!(place_tint_in(Icon::Copy, &LIGHT, false).is_none());
-    }
-
-    /// Every text role meets its contrast target in both themes on both backgrounds.
     #[test]
     fn caption_close_uses_high_contrast_white_in_both_states() {
         let white = on_caption_close();
@@ -2610,13 +2518,11 @@ mod tests {
             let Some((_, color)) = file_glyph(kind) else {
                 continue;
             };
-            for paper in [page_colors().0, small_page_colors(color).0] {
-                assert!(
-                    contrast(color, paper) >= 2.5,
-                    "{kind:?} glyph on paper: {:.2}",
-                    contrast(color, paper)
-                );
-            }
+            assert!(
+                contrast(color, PAPER_WHITE) >= 2.5,
+                "{kind:?} glyph on paper: {:.2}",
+                contrast(color, PAPER_WHITE)
+            );
         }
     }
 

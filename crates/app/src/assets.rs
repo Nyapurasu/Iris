@@ -1,42 +1,35 @@
-//! The icons, from iris-ui, plus the colored place icon, which draws a plain folder as the file
-//! list does (`explorer::kind_icon`).
+//! The icons, from iris-ui, using cached Windows system icons for file and place icons.
 
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Pixels, Styled, div, svg};
-use iris_core::filetype::FileKind;
+use gpui::{AnyElement, Hsla, IntoElement, Pixels, Styled, svg};
 pub(crate) use iris_ui::assets::{Assets, Icon, RING_TRACK, ring_arc};
 
-use crate::theme;
-
-/// A place icon in its own color, like the known folders in File Explorer and Files: a soft
-/// tinted fill under the line, both from [`theme::place_tint`]. A plain folder is the amber
-/// folder; any other icon is a plain line in `color`. For the sidebar, Home and Ctrl+T; menus and
-/// settings keep one-color line icons.
+/// Renders a Windows stock icon for folder/drive/known-place roles, or a monochrome line UI icon
+/// in `color` for action/control glyphs.
 pub(crate) fn tinted(icon: Icon, size: Pixels, color: impl Into<Hsla>) -> AnyElement {
-    if icon == Icon::Folder {
-        return crate::explorer::kind_icon(FileKind::Folder, size);
+    if matches!(
+        icon,
+        Icon::Folder
+            | Icon::Drive
+            | Icon::NetDrive
+            | Icon::KfHome
+            | Icon::KfUser
+            | Icon::KfDesktop
+            | Icon::KfDownload
+            | Icon::KfDocuments
+            | Icon::KfPictures
+            | Icon::KfMusic
+            | Icon::KfVideos
+            | Icon::Cloud
+    ) {
+        return crate::media::stock_place_icon(icon, size).map_or_else(
+            || crate::media::icon_placeholder(size),
+            |image| crate::media::icon_element(image, size),
+        );
     }
-    let layer = |icon: Icon, color: Hsla| {
-        svg()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size(size)
-            .path(icon.path())
-            .text_color(color)
-    };
-    match (theme::place_tint(icon), icon.tint_layer()) {
-        (Some((line, fill)), Some(under)) => div()
-            .relative()
-            .size(size)
-            .flex_none()
-            .child(layer(under, fill.into()))
-            .child(layer(icon, line.into()))
-            .into_any_element(),
-        _ => svg()
-            .path(icon.path())
-            .size(size)
-            .flex_none()
-            .text_color(color)
-            .into_any_element(),
-    }
+    svg()
+        .path(icon.path())
+        .size(size)
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
 }

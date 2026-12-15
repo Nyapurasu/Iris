@@ -365,7 +365,7 @@ struct Shared {
     /// Whether each root uses the journal (same order as `opts.roots`).
     journaled: Mutex<Vec<bool>>,
     /// Active journal followers (restarted from the new position after a rebuild).
-    followers: Mutex<Vec<Box<dyn Send>>>,
+    followers: Mutex<Vec<(usize, Box<dyn Send>)>>,
     /// Number of roots caught up with the journal.
     live: std::sync::atomic::AtomicUsize,
     /// Which roots are caught up with the journal (same order as `opts.roots`).

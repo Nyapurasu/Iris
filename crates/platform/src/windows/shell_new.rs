@@ -59,10 +59,9 @@ pub fn create_item(
     match &item.action {
         ShellNewAction::Folder => Ok(None),
         ShellNewAction::Shortcut => {
-            let mut arg = String::from("appwiz.cpl,NewLinkHere ");
-            arg.push_str(&dir.to_string_lossy());
-            Command::new("rundll32.exe")
-                .arg(arg)
+            Command::new(system_rundll32())
+                .arg("appwiz.cpl,NewLinkHere")
+                .arg(dir)
                 .current_dir(dir)
                 .spawn()?;
             Ok(None)
@@ -78,11 +77,7 @@ pub fn create_item(
             file.write_all(bytes)?;
             Ok(Some(dst))
         }
-        ShellNewAction::Template(src) => {
-            let dst = unique_target_path(dir, item, new_prefix);
-            std::fs::copy(src, &dst)?;
-            Ok(Some(dst))
-        }
+        ShellNewAction::Template(src) => copy_template_new(src, dir, item, new_prefix),
         ShellNewAction::Command(template) => {
             let dst = unique_target_path(dir, item, new_prefix);
             run_shell_new_command(template, dir, &dst)?;
@@ -128,14 +123,36 @@ fn sanitize_filename(raw: &str) -> String {
         .to_owned()
 }
 
+fn system_rundll32() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    root.join("System32").join("rundll32.exe")
+}
+
+fn copy_template_new(
+    src: &Path,
+    dir: &Path,
+    item: &ShellNewItem,
+    new_prefix: &str,
+) -> Result<Option<PathBuf>, PlatformError> {
+    let dst = unique_target_path(dir, item, new_prefix);
+    let mut dst_file = OpenOptions::new().write(true).create_new(true).open(&dst)?;
+    let copy = (|| -> std::io::Result<()> {
+        let mut src_file = std::fs::File::open(src)?;
+        std::io::copy(&mut src_file, &mut dst_file)?;
+        Ok(())
+    })();
+    if let Err(err) = copy {
+        drop(dst_file);
+        let _ = std::fs::remove_file(&dst);
+        return Err(err.into());
+    }
+    Ok(Some(dst))
+}
+
 fn run_shell_new_command(template: &str, dir: &Path, target: &Path) -> Result<(), PlatformError> {
-    let target_str = target.to_string_lossy();
-    let dir_str = dir.to_string_lossy();
-    let expanded = expand_env(template)
-        .replace("%1", &target_str)
-        .replace("%L", &target_str)
-        .replace("%2", &dir_str);
-    let (exe, args) = split_command_line(&expanded);
+    let (exe, args) = expand_shell_new_command(template, dir, target);
     if exe.is_empty() {
         return Err(PlatformError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -149,6 +166,39 @@ fn run_shell_new_command(template: &str, dir: &Path, target: &Path) -> Result<()
     }
     cmd.spawn()?;
     Ok(())
+}
+
+fn expand_shell_new_command(template: &str, dir: &Path, target: &Path) -> (String, Vec<String>) {
+    let target_str = target.to_string_lossy();
+    let dir_str = dir.to_string_lossy();
+    let expanded_env = expand_env(template);
+    let (exe, raw_args) = split_command_line(&expanded_env);
+    let exe = substitute_placeholders(&exe, &target_str, &dir_str);
+    let args = raw_args
+        .into_iter()
+        .map(|arg| substitute_placeholders(&arg, &target_str, &dir_str))
+        .collect();
+    (exe, args)
+}
+
+fn substitute_placeholders(token: &str, target: &str, dir: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    let mut rest = token;
+    while let Some(pct) = rest.find('%') {
+        out.push_str(&rest[..pct]);
+        rest = &rest[pct + 1..];
+        if let Some(tail) = rest.strip_prefix('1').or_else(|| rest.strip_prefix('L')) {
+            out.push_str(target);
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix('2') {
+            out.push_str(dir);
+            rest = tail;
+        } else {
+            out.push('%');
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Splits a Windows command line into `(executable, args)`, handling double-quoted segments.
@@ -839,5 +889,45 @@ mod tests {
                 r"C:\My Docs\New.ahk",
             ]
         );
+    }
+
+    #[test]
+    fn command_substitution_keeps_paths_single_arg_and_avoids_double_expansion() {
+        let dir = Path::new(r"C:\work --injected\folder");
+        let target = Path::new(r"C:\work --injected\folder\file%2name%L.ahk");
+        let (exe, args) =
+            expand_shell_new_command(r#""C:\Tools\script.exe" %1 %2 /dir=%L"#, dir, target);
+        assert_eq!(exe, r"C:\Tools\script.exe");
+        assert_eq!(
+            args,
+            [
+                r"C:\work --injected\folder\file%2name%L.ahk",
+                r"C:\work --injected\folder",
+                r"/dir=C:\work --injected\folder\file%2name%L.ahk",
+            ]
+        );
+    }
+
+    #[test]
+    fn template_copy_refuses_to_overwrite_existing_file() {
+        let root = std::env::temp_dir().join(format!("iris-shell-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("src.txt");
+        let existing = root.join("NewDoc.txt");
+        std::fs::write(&src, b"template").unwrap();
+        std::fs::write(&existing, b"original").unwrap();
+        let item = ShellNewItem {
+            label: "NewDoc".into(),
+            default_stem: "NewDoc".into(),
+            extension: ".txt".into(),
+            action: ShellNewAction::Template(src),
+            icon: None,
+        };
+        let created = create_item(&root, &item, "New").unwrap().unwrap();
+        assert_ne!(created, existing);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        assert_eq!(std::fs::read(&created).unwrap(), b"template");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

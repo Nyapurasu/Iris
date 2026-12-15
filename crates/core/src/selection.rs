@@ -6,7 +6,7 @@
 //!
 //! Index arguments are positions in the list the caller currently shows (possibly filtered).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -114,7 +114,17 @@ impl Selection {
     /// spelling. Windows names ignore case, and a name taken from a typed path or one another
     /// program passed may not match the folder's (#7). Returns whether anything changed.
     pub fn adopt_case(&mut self, entries: &[Entry]) -> bool {
-        let respell = |name: &Arc<str>| -> Option<Arc<str>> {
+        if entries.is_empty()
+            || (self.names.is_empty() && self.cursor.is_none() && self.anchor.is_none())
+        {
+            return false;
+        }
+        let work = self
+            .names
+            .len()
+            .saturating_add(2)
+            .saturating_mul(entries.len());
+        let respell_linear = |name: &Arc<str>| -> Option<Arc<str>> {
             if entries.iter().any(|e| e.name == *name) {
                 return None;
             }
@@ -122,6 +132,28 @@ impl Selection {
                 .iter()
                 .find(|e| same_ignoring_case(&e.name, name))
                 .map(|e| Arc::clone(&e.name))
+        };
+        let (exact, by_lower) = if work > 256 {
+            let mut exact = HashSet::with_capacity(entries.len());
+            let mut by_lower = HashMap::with_capacity(entries.len());
+            for entry in entries {
+                exact.insert(&*entry.name);
+                by_lower
+                    .entry(entry.name.to_lowercase())
+                    .or_insert_with(|| Arc::clone(&entry.name));
+            }
+            (Some(exact), Some(by_lower))
+        } else {
+            (None, None)
+        };
+        let respell = |name: &Arc<str>| -> Option<Arc<str>> {
+            if let (Some(exact), Some(by_lower)) = (&exact, &by_lower) {
+                if exact.contains(&**name) {
+                    return None;
+                }
+                return by_lower.get(&name.to_lowercase()).map(Arc::clone);
+            }
+            respell_linear(name)
         };
         let mut changed = false;
         let names: Vec<Arc<str>> = self.names.drain().collect();
@@ -469,5 +501,27 @@ mod tests {
         let mut fresh = Selection::default();
         fresh.extend_to(&list, 2, false);
         assert_eq!(selected(&fresh, &list), ["c"]);
+    }
+
+    #[test]
+    fn adopt_case_uses_hash_lookup_for_large_selections() {
+        let mut list = entries(&["Alpha.txt", "Beta.txt"]);
+        for i in 0..500 {
+            list.push(Entry::new(
+                format!("Item_{i:04}.txt"),
+                EntryKind::File,
+                1,
+                None,
+                0,
+            ));
+        }
+        let mut sel = Selection::default();
+        sel.select_names(["alpha.txt".into(), "ITEM_0250.TXT".into()]);
+        sel.cursor = Some("beta.txt".into());
+        sel.anchor = Some("Beta.txt".into());
+        assert!(sel.adopt_case(&list));
+        assert!(sel.contains("Alpha.txt"));
+        assert!(sel.contains("Item_0250.txt"));
+        assert_eq!(sel.cursor_name().map(|n| &**n), Some("Beta.txt"));
     }
 }

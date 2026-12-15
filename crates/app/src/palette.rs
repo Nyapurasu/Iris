@@ -272,7 +272,17 @@ impl LocationPalette {
         self.choose(true, window, cx);
     }
 
-    fn render_row(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders command palette rows with native place icons and highlighted matches"
+    )]
+    fn render_row(
+        &self,
+        ix: usize,
+        row: &Row,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let on = ix == self.highlighted;
         let (icon, tag) = match row.candidate.source {
             Source::Current => (Icon::Plus, t!("palette.current")),
@@ -288,10 +298,32 @@ impl LocationPalette {
             Some(key) => std::borrow::Cow::Owned(key.clone()),
             None => tag,
         };
-        let icon = crate::assets::tinted(
-            row.candidate.icon.unwrap_or(icon),
-            theme::icon(),
-            theme::text_muted(),
+        let place_image = match (&row.candidate.target, row.candidate.icon) {
+            (Target::Path(path), Some(place)) if place != Icon::Lock => {
+                crate::media::MediaStore::existing(cx).and_then(|media| {
+                    let key = crate::media::MediaKey::windows_place(
+                        path,
+                        place,
+                        f32::from(theme::icon()),
+                        scale,
+                    );
+                    let owner = cx.entity_id();
+                    media.update(cx, |media, cx| {
+                        media.window_icons(owner, &[key], cx).pop().flatten()
+                    })
+                })
+            }
+            _ => None,
+        };
+        let icon = place_image.map_or_else(
+            || {
+                crate::assets::tinted(
+                    row.candidate.icon.unwrap_or(icon),
+                    theme::icon(),
+                    theme::text_muted(),
+                )
+            },
+            |image| crate::media::icon_element(image, theme::icon()),
         );
         let mark = HighlightStyle {
             color: Some(theme::signal().into()),
@@ -492,12 +524,17 @@ impl Focusable for LocationPalette {
 }
 
 impl Render for LocationPalette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(media) = crate::media::MediaStore::existing(cx) {
+            let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
+            media.update(cx, |media, cx| media.drawing(window_id, view, cx));
+        }
+        let scale = window.scale_factor();
         let rows: Vec<_> = self
             .rows
             .iter()
             .enumerate()
-            .map(|(ix, row)| self.render_row(ix, row, cx).into_any_element())
+            .map(|(ix, row)| self.render_row(ix, row, scale, cx).into_any_element())
             .collect();
         let count = self.rows.len();
         div()

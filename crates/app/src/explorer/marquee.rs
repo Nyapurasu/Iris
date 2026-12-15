@@ -276,8 +276,16 @@ impl Explorer {
         let hits = if self.view_mode == ViewMode::Icons {
             self.marquee_tiles(area, len)
         } else {
-            // Grouped rows include headers: map to items and skip the headers.
-            self.marquee_rows(area, len, |row| self.item_at_row(row))
+            // Grouped rows include headers: resolve groups once outside the row loop.
+            let groups = self.groups();
+            let row_len = groups.as_ref().map_or(len, |g| g.rows.len());
+            self.marquee_rows(area, len, row_len, |row| match &groups {
+                None => Some(row),
+                Some(g) => match g.rows.get(row)? {
+                    super::groups::Row::Item(ix) => Some(*ix),
+                    super::groups::Row::Header { .. } => None,
+                },
+            })
         };
         // The selection before the drag (kept with Ctrl) and the items in the box.
         self.selection.select_names(
@@ -337,6 +345,7 @@ impl Explorer {
         &self,
         area: Bounds<Pixels>,
         len: usize,
+        row_len: usize,
         item: impl Fn(usize) -> Option<usize>,
     ) -> Vec<usize> {
         let height = self.row_height();
@@ -352,10 +361,11 @@ impl Explorer {
                 .measured
                 .cols
                 .is_none_or(|c| area.left() <= left + c.row);
-        if !overlaps || r1 < r0 {
+        if !overlaps || r1 < r0 || row_len == 0 {
             return Vec::new();
         }
-        (r0 as usize..=r1 as usize)
+        let last_row = (r1 as usize).min(row_len - 1);
+        (r0 as usize..=last_row)
             .filter_map(item)
             .take_while(|&ix| ix < len)
             .collect()

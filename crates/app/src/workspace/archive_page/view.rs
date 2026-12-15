@@ -62,9 +62,23 @@ impl ArchivePage {
                 t!("nav.refresh"),
                 cx.listener(|page, _: &ClickEvent, window, cx| page.reload(None, window, cx)),
             ));
+        let address_width = std::rc::Rc::clone(&self.address_width);
+        let measure = gpui::canvas(
+            move |b, window, _| {
+                let prev = address_width.get();
+                if (b.size.width - prev).abs() > px(0.5) {
+                    address_width.set(b.size.width);
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
         let mut address = crate::explorer::address_field("archive-address", self.address.is_some())
             .debug_selector(|| "archive-address".to_owned())
             .overflow_hidden()
+            .child(measure)
             .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
                 if page.address.is_none()
                     && page.prompt.is_none()

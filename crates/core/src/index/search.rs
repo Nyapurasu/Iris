@@ -240,6 +240,9 @@ impl Index {
                     self.scan(s, range, m, work, &mut out);
                 }
                 out.top = work.top.drain().map(|Reverse(x)| x).collect();
+                if work.directory_matches.capacity() > 4096 {
+                    work.directory_matches = HashMap::new();
+                }
                 out
             })
         };
@@ -272,7 +275,10 @@ impl Index {
         // Each column (owned or mapped) resolved to a plain slice once per chunk, not per item.
         let (nodes, mtimes, sizes) = (&*self.nodes, &*self.mtimes, self.sizes());
         let names: &str = &self.names;
-        for k in range {
+        for (step, k) in range.enumerate() {
+            if step.trailing_zeros() >= 8 && s.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return;
+            }
             let id = match s.within {
                 Some(within) => within[k],
                 None => match u32::try_from(k) {
@@ -344,22 +350,10 @@ impl Index {
                     continue;
                 }
             }
-            if let Some(directory) = m.directory {
-                let parent = node.parent();
-                let matched = *work.directory_matches.entry(parent).or_insert_with(|| {
-                    parent != NO_PARENT && {
-                        let dir = self.path_of(parent);
-                        directory
-                            .score(
-                                Utf32Str::new(&dir.to_string_lossy(), &mut work.buf),
-                                &mut work.matcher,
-                            )
-                            .is_some()
-                    }
-                });
-                if !matched {
-                    continue;
-                }
+            if m.directory
+                .is_some_and(|directory| !self.matches_directory(directory, node.parent(), work))
+            {
+                continue;
             }
             out.count += 1;
             let rank = Rank::new(score, len, id);
@@ -374,6 +368,20 @@ impl Index {
             }
             work.top.push(Reverse(rank));
         }
+    }
+
+    fn matches_directory(&self, directory: &Pattern, parent: u32, work: &mut Work) -> bool {
+        *work.directory_matches.entry(parent).or_insert_with(|| {
+            parent != NO_PARENT && {
+                let dir = self.path_of(parent);
+                directory
+                    .score(
+                        Utf32Str::new(&dir.to_string_lossy(), &mut work.buf),
+                        &mut work.matcher,
+                    )
+                    .is_some()
+            }
+        })
     }
 
     /// Whether a query's first pass over the distinct names pays off. It matches each name once

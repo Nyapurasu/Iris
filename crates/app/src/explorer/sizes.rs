@@ -187,6 +187,8 @@ struct SizeQueue {
     cancel: AtomicBool,
     /// The queue, and whether a thread is working on it.
     todo: Mutex<(Todo, bool)>,
+    /// Whole-folder sizes resolved by the index for this folder (reused across scroll pages).
+    indexed: Mutex<Option<HashMap<String, u64>>>,
 }
 
 type Todo = VecDeque<(Arc<str>, Option<SystemTime>)>;
@@ -363,6 +365,7 @@ impl Explorer {
                 reuse: false,
                 cancel: AtomicBool::new(false),
                 todo: Mutex::default(),
+                indexed: Mutex::default(),
             }));
         }
         self.folder_sizes
@@ -452,6 +455,7 @@ impl Explorer {
             reuse,
             cancel: AtomicBool::new(false),
             todo: Mutex::default(),
+            indexed: Mutex::default(),
         }));
         self.track_expanded_folders(cx);
         // With previous values, sort by them first when sorting by size.
@@ -462,7 +466,7 @@ impl Explorer {
     /// Hands waiting subfolders to the worker when something needs them: sorting by size (all),
     /// or a selection total (the selected ones). Those on screen are asked for by the list itself
     /// ([`Self::folder_sizes_shown`]).
-    fn request_needed_sizes(&mut self, cx: &mut App) {
+    fn request_needed_sizes(&mut self, cx: &mut Context<Self>) {
         if self.folder_sizes.waiting.is_empty() {
             return;
         }
@@ -534,13 +538,35 @@ impl Explorer {
     }
 
     /// Moves `names` from waiting to the worker's queue, starting the worker if it is idle.
-    fn request_sizes(&mut self, names: Vec<Arc<str>>, cx: &mut App) {
+    fn request_sizes(&mut self, names: Vec<Arc<str>>, cx: &mut Context<Self>) {
+        let Some(queue) = self.folder_sizes.queue.clone() else {
+            return;
+        };
+        let indexed = queue.indexed.lock().clone();
+        let shared_cache = indexed.as_ref().map(|_| shared(cx));
         let mut todo: Subfolders = Vec::new();
+        let mut resolved = false;
         for name in names {
-            if let Some(modified) = self.folder_sizes.waiting.remove(&name) {
+            let Some(modified) = self.folder_sizes.waiting.remove(&name) else {
+                continue;
+            };
+            if let Some(bytes) = indexed
+                .as_ref()
+                .and_then(|map| map.get(&name.to_lowercase()).copied())
+            {
+                if let Some(cache) = &shared_cache {
+                    cache.put(queue.dir.join(&*name), bytes, modified);
+                }
+                Arc::make_mut(&mut self.folder_sizes.sizes).insert(name, bytes);
+                resolved = true;
+            } else {
                 self.folder_sizes.pending.insert(Arc::clone(&name));
                 todo.push((name, modified));
             }
+        }
+        if resolved {
+            self.folder_sizes.rev += 1;
+            self.ensure_sorted(cx);
         }
         if todo.is_empty() {
             return;
@@ -665,15 +691,25 @@ impl Explorer {
             let queue = Arc::clone(&worker.queue);
             let path = &queue.dir;
             let cancel = &queue.cancel;
-            // The index answers the whole folder in one pass (subfolders it lacks are walked).
-            let indexed: HashMap<String, u64> = index
-                .and_then(|svc| svc.child_dir_sizes(path, cancel))
-                .map_or_default(|sizes| {
-                    sizes
-                        .into_iter()
-                        .map(|(name, size)| (name.to_lowercase(), size.bytes))
-                        .collect()
-                });
+            // The index answers the whole folder in one pass once per queue, then reuses it across
+            // scroll pages.
+            let cached_indexed = queue.indexed.lock().clone();
+            let indexed: HashMap<String, u64> = if let Some(map) = cached_indexed {
+                map
+            } else {
+                let map: HashMap<String, u64> = index
+                    .and_then(|svc| svc.child_dir_sizes(path, cancel))
+                    .map_or_default(|sizes| {
+                        sizes
+                            .into_iter()
+                            .map(|(name, size)| (name.to_lowercase(), size.bytes))
+                            .collect()
+                    });
+                if !cancel.load(Ordering::Relaxed) {
+                    *queue.indexed.lock() = Some(map.clone());
+                }
+                map
+            };
             loop {
                 let next = {
                     let mut guard = queue.todo.lock();

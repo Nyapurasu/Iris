@@ -22,6 +22,115 @@ pub(super) struct DraftHit {
     pub(super) section: usize,
 }
 
+pub(super) struct DraftWorkers {
+    root: PathBuf,
+    show_hidden: bool,
+    listed_key: Option<(iris_core::Gen, u64)>,
+    here: SearchService,
+    below: SearchService,
+    here_gen: iris_core::Gen,
+    below_gen: iris_core::Gen,
+    _forward: Task<()>,
+}
+
+impl DraftWorkers {
+    fn new(
+        this: gpui::WeakEntity<Explorer>,
+        fs: Arc<dyn iris_core::Fs>,
+        root: PathBuf,
+        show_hidden: bool,
+        listed: Option<(iris_core::Gen, u64, Arc<Vec<Entry>>)>,
+        cx: &mut Context<Explorer>,
+    ) -> Self {
+        let (send, receive) = flume::unbounded::<(usize, SearchResults)>();
+        let sink = |part: usize| {
+            let send = send.clone();
+            Arc::new(move |result: SearchResults| {
+                let _ = send.send((part, result));
+            }) as iris_core::search::SearchSink
+        };
+        let listed_key = listed.as_ref().map(|(g, ver, _)| (*g, *ver));
+        let here = if let Some((_, _, entries)) = listed {
+            SearchService::with_listed_folder(Arc::clone(&fs), sink(0), root.clone(), entries)
+        } else {
+            SearchService::with_depth(Arc::clone(&fs), sink(0), None, SearchDepth::Here)
+        };
+        let below = SearchService::with_filename_index(
+            fs,
+            sink(1),
+            Arc::new(crate::global_search::indexed_tree),
+            Arc::new(crate::global_search::indexed_local_filenames),
+            SearchDepth::Below,
+        );
+        let forward = cx.spawn(async move |_, cx| {
+            while let Ok((part, result)) = receive.recv_async().await {
+                let hits = local_hits(&result, part);
+                if this
+                    .update(cx, |view, cx| {
+                        view.publish_worker_draft(
+                            part,
+                            result.generation,
+                            hits,
+                            result.searching,
+                            cx,
+                        );
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            root,
+            show_hidden,
+            listed_key,
+            here,
+            below,
+            here_gen: 0,
+            below_gen: 0,
+            _forward: forward,
+        }
+    }
+
+    fn matches(
+        &self,
+        root: &Path,
+        show_hidden: bool,
+        listed_key: Option<(iris_core::Gen, u64)>,
+    ) -> bool {
+        iris_core::path::same(&self.root, root)
+            && self.show_hidden == show_hidden
+            && self.listed_key == listed_key
+    }
+
+    fn run(&mut self, query: &Query) {
+        if self.here_gen == 0 {
+            self.here_gen =
+                self.here
+                    .start_direct(self.root.clone(), self.show_hidden, query.clone());
+            self.here.set_result_limit(LIMIT);
+        } else {
+            self.here_gen = self.here.set_parsed(query.clone());
+        }
+        if self.below_gen == 0 {
+            self.below_gen =
+                self.below
+                    .start_parsed(self.root.clone(), self.show_hidden, query.clone());
+            self.below.set_result_limit(LIMIT);
+        } else {
+            self.below_gen = self.below.set_parsed(query.clone());
+        }
+    }
+
+    fn stop(&mut self) {
+        self.here.stop();
+        self.below.stop();
+        self.here_gen = self.here.current_gen();
+        self.below_gen = self.below.current_gen();
+    }
+}
+
 pub(super) struct DraftSearch {
     pub(super) query: String,
     pub(super) virtual_page: bool,
@@ -59,6 +168,7 @@ impl Explorer {
     }
 
     pub(super) fn commit_written_query(&mut self, cx: &mut Context<Self>) {
+        self.top_row.draft_workers = None;
         if let Some(draft) = self.top_row.draft.take() {
             self.clear_dropdown();
             self.submit_search_draft(draft, cx);
@@ -96,69 +206,59 @@ impl Explorer {
             watch: None,
         });
         if query.trim().is_empty() {
+            if let Some(workers) = self.top_row.draft_workers.as_mut() {
+                workers.stop();
+            }
             cx.notify();
             return;
         }
         if let Some(root) = root {
-            let listed = self
-                .model
-                .as_ref()
-                .filter(|model| iris_core::path::same(&root, &model.path))
-                .map(|model| Arc::clone(&model.entries));
-            let fs = Arc::clone(&self.services.fs);
-            let show_hidden = self.display.show_hidden;
-            let query = Query::parse(&query, crate::platform::sys::clock());
             let task = cx.spawn(async move |this, cx| {
                 if !cfg!(test) {
                     cx.background_executor()
                         .timer(Duration::from_millis(45))
                         .await;
                 }
-                let (send, receive) = flume::unbounded::<(usize, SearchResults)>();
-                let sink = |part| {
-                    let send = send.clone();
-                    Arc::new(move |result| {
-                        let _ = send.send((part, result));
-                    }) as iris_core::search::SearchSink
-                };
-                let here = if let Some(entries) = listed {
-                    SearchService::with_listed_folder(
-                        Arc::clone(&fs),
-                        sink(0),
-                        root.clone(),
-                        entries,
-                    )
-                } else {
-                    SearchService::with_depth(Arc::clone(&fs), sink(0), None, SearchDepth::Here)
-                };
-                let below = SearchService::with_filename_index(
-                    fs,
-                    sink(1),
-                    Arc::new(crate::global_search::indexed_tree),
-                    Arc::new(crate::global_search::indexed_local_filenames),
-                    SearchDepth::Below,
-                );
-                here.start_direct(root.clone(), show_hidden, query.clone());
-                below.start_parsed(root, show_hidden, query);
-                here.set_result_limit(LIMIT);
-                below.set_result_limit(LIMIT);
-                drop(send);
-                while let Ok((part, result)) = receive.recv_async().await {
-                    let hits = local_hits(&result, part);
-                    if this
-                        .update(cx, |view, cx| {
-                            view.publish_draft(generation, part, hits, result.searching, cx);
-                        })
-                        .is_err()
-                    {
-                        break;
+                let _ = this.update(cx, |view, cx| {
+                    if view.top_row.draft_generation != generation {
+                        return;
                     }
-                }
-                drop((here, below));
+                    let Some(draft) = view.top_row.draft.as_ref() else {
+                        return;
+                    };
+                    if draft.query.trim().is_empty() {
+                        return;
+                    }
+                    let show_hidden = view.display.show_hidden;
+                    let listed = view
+                        .model
+                        .as_ref()
+                        .filter(|model| model.complete && iris_core::path::same(&root, &model.path))
+                        .map(|model| (model.generation, model.version, Arc::clone(&model.entries)));
+                    let listed_key = listed.as_ref().map(|(g, ver, _)| (*g, *ver));
+                    let parsed = Query::parse(&draft.query, crate::platform::sys::clock());
+                    let reuse = view
+                        .top_row
+                        .draft_workers
+                        .as_ref()
+                        .is_some_and(|w| w.matches(&root, show_hidden, listed_key));
+                    if !reuse {
+                        let fs = Arc::clone(&view.services.fs);
+                        let weak = cx.entity().downgrade();
+                        let workers =
+                            DraftWorkers::new(weak, fs, root.clone(), show_hidden, listed, cx);
+                        view.top_row.draft_workers = Some(workers);
+                    }
+                    if let Some(workers) = view.top_row.draft_workers.as_mut() {
+                        workers.run(&parsed);
+                    }
+                });
             });
             if let Some(draft) = self.top_row.draft.as_mut() {
                 draft.task = Some(task);
             }
+        } else {
+            self.top_row.draft_workers = None;
         }
         GlobalSearch::ensure_query_index(cx);
         if let Some(index) = GlobalSearch::global(cx) {
@@ -211,6 +311,7 @@ impl Explorer {
         }
     }
     pub(super) fn cancel_search_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        self.top_row.draft_workers = None;
         if self.top_row.draft.take().is_none() {
             return false;
         }
@@ -246,6 +347,25 @@ impl Explorer {
         } else {
             self.set_scope(Scope::All, cx);
         }
+    }
+
+    fn publish_worker_draft(
+        &mut self,
+        part: usize,
+        worker_gen: iris_core::Gen,
+        hits: Vec<DraftHit>,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let matches = self.top_row.draft_workers.as_ref().is_some_and(|w| {
+            let expected = if part == 0 { w.here_gen } else { w.below_gen };
+            expected != 0 && expected == worker_gen
+        });
+        if !matches {
+            return;
+        }
+        let generation = self.top_row.draft_generation;
+        self.publish_draft(generation, part, hits, pending, cx);
     }
 
     fn publish_draft(

@@ -36,6 +36,8 @@ pub(super) struct Peek {
     hover: u64,
     /// A close is pending (the pointer left the open sidebar).
     closing: bool,
+    /// Pending open timer over the collapsed rail (dropping cancels the previous one).
+    hover_task: Option<gpui::Task<()>>,
     /// The open-over-the-content sidebar just closed and fades out (serial, for the animation id).
     ghost: Option<u64>,
     ghost_task: Option<gpui::Task<()>>,
@@ -49,6 +51,7 @@ impl Peek {
         self.retreat = None;
         self.width_drawn.set(None);
         self.closing = false;
+        self.hover_task = None;
         self.ghost = None;
         self.ghost_task = None;
     }
@@ -78,6 +81,24 @@ impl Peek {
     /// The full sidebar is open over the collapsed one.
     pub(super) const fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub(super) const fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    pub(super) fn is_opening(&self, cx: &App) -> bool {
+        if !self.open || !crate::motion::enabled() {
+            return false;
+        }
+        let Some((start, _)) = self.opening else {
+            return false;
+        };
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(start);
+        crate::motion::progress(elapsed, DOCK_DURATION) < 1.
     }
 
     /// A hover change: a pending open or close from before it drops. Returns the change's
@@ -241,6 +262,10 @@ impl Workspace {
     ) {
         if !self.tabs_horizontal(cx) && self.narrow_fused_sidebar() {
             self.narrow_sidebar_open = !self.narrow_sidebar_open;
+            if !self.narrow_sidebar_open {
+                self.sidebar
+                    .update(cx, |s, cx| s.close_more_locations(false, cx));
+            }
             cx.notify();
             return;
         }
@@ -267,7 +292,10 @@ impl Workspace {
             },
             |width| width - sidebar.peek_width(cx),
         );
-        self.sidebar.update(cx, |s, _| s.peek.reset());
+        self.sidebar.update(cx, |s, cx| {
+            s.peek.reset();
+            s.close_more_locations(false, cx);
+        });
         let collapsing = !Self::sidebar_collapsed(cx);
         let rail_from = self.sidebar_width_motion.map_or_else(
             || if collapsing || peek.is_some() { 0. } else { 1. },
@@ -345,7 +373,7 @@ impl Workspace {
     /// The pointer entered, moved over or left the column: open the full sidebar over the content
     /// once it has rested there, still, for a moment (when that is on). Moving again, clicking or
     /// leaving before then cancels it.
-    fn rail_hovered(&mut self, hovered: bool, window: &Window, cx: &mut Context<Self>) {
+    fn rail_hovered(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ticket = self.sidebar.update(cx, |s, _| s.peek.bump());
         let sidebar = self.sidebar.read(cx);
         let more = &sidebar.more_favorites;
@@ -365,20 +393,26 @@ impl Workspace {
         {
             return;
         }
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PEEK_OPEN).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.sidebar.read(cx).peek.is_current(ticket)
                     && Self::sidebar_collapsed(cx)
                     && !this.settings_overlay_visible()
                 {
-                    this.sidebar
-                        .update(cx, |s, cx| s.peek.open_at(cx.background_executor().now()));
+                    let mouse = window.mouse_position();
+                    this.sidebar.update(cx, |s, cx| {
+                        s.peek.open_at(cx.background_executor().now());
+                        s.close_more_locations(false, cx);
+                        s.more_locations.peek_open_pos = Some(mouse);
+                    });
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        });
+        self.sidebar.update(cx, |s, _| {
+            s.peek.hover_task = Some(task);
+        });
     }
 
     /// The pointer moved anywhere in the window: past the open sidebar's edge it closes after a
@@ -400,13 +434,19 @@ impl Workspace {
                 && sidebar.more_favorites.pointer_inside(e.position));
         if !outside {
             // Cancels a pending close.
-            self.sidebar.update(cx, |s, _| s.peek.bump());
+            self.sidebar.update(cx, |s, _| {
+                s.peek.closing = false;
+                s.peek.bump();
+            });
             return;
         }
         if self.sidebar.read(cx).peek.closing {
             return;
         }
-        self.sidebar.update(cx, |s, _| s.peek.closing = true);
+        self.sidebar.update(cx, |s, _| {
+            s.peek.closing = true;
+            s.cancel_more_locations_open();
+        });
         let ticket = self.sidebar.update(cx, |s, _| s.peek.bump());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PEEK_CLOSE).await;
@@ -643,7 +683,9 @@ impl Sidebar {
                         d.pt((top - theme::s_2()).max(px(0.)))
                     })
                     .children(layer)
-                    .when(!home_hidden && !self.props.vertical, |d| d.child(self.rail_home(home_open)))
+                    .when(!home_hidden && !self.props.vertical, |d| {
+                        d.child(self.rail_home(home_open, cx))
+                    })
                     .child(super::sidebar::scrolling(
                         div()
                             .id("rail-places")
@@ -832,31 +874,34 @@ impl Sidebar {
     }
 
     /// Home: open (Ctrl: in a new tab behind); while it is shown it stays, closing no tab (#581).
-    fn rail_home(&self, home_open: bool) -> AnyElement {
-        rail_button(
-            "rail-home",
-            icon(Icon::KfHome, home_open),
-            &t!("home.title"),
-            home_open,
-        )
-        .when(home_open, |d| self.rail_selection(d))
-        .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
-            if !this.ctrl_clicked_page(super::pages::PageKind::Home, e.modifiers(), window, cx) {
-                this.open_home(false, window, cx);
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            self.on_window(|this, e: &MouseDownEvent, window, cx| {
-                this.open_page_in_background(
-                    super::pages::PageKind::Home,
-                    e.modifiers.control,
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
+    fn rail_home(&self, home_open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let art = self
+            .window_home_icon(theme::icon(), cx)
+            .or_else(|| crate::media::stock_place_icon(Icon::KfHome, theme::icon()))
+            .map_or_else(
+                || crate::media::icon_placeholder(theme::icon()),
+                |image| crate::media::icon_element(image, theme::icon()),
+            );
+        rail_button("rail-home", art, &t!("home.title"), home_open)
+            .when(home_open, |d| self.rail_selection(d))
+            .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
+                if !this.ctrl_clicked_page(super::pages::PageKind::Home, e.modifiers(), window, cx)
+                {
+                    this.open_home(false, window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                self.on_window(|this, e: &MouseDownEvent, window, cx| {
+                    this.open_page_in_background(
+                        super::pages::PageKind::Home,
+                        e.modifiers.control,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .into_any_element()
     }
 
     /// Settings, with a dot for a new version where the full sidebar shows "Update available".
@@ -1015,13 +1060,19 @@ impl Sidebar {
         let mut out = Vec::new();
         if recycle_pinned {
             let open = self.props.recycle_open;
+            let art = self
+                .window_recycle_bin_icon(theme::icon(), cx)
+                .or_else(|| crate::media::stock_recycle_bin_icon(theme::icon()))
+                .map_or_else(
+                    || crate::media::icon_placeholder(theme::icon()),
+                    |image| {
+                        #[cfg(test)]
+                        self.rendered_recycle_win_icon.set(true);
+                        crate::media::icon_element(image, theme::icon())
+                    },
+                );
             out.push(
-                rail_button(
-                    "rail-recycle",
-                    icon(Icon::Trash, open),
-                    &t!("recycle.title"),
-                    open,
-                )
+                rail_button("rail-recycle", art, &t!("recycle.title"), open)
                 // Files dropped on it are recycled (Shift: deleted permanently).
                 .drop_target(DropPlace::new(
                     DropTarget::RecycleBin,
@@ -1201,8 +1252,11 @@ impl Sidebar {
                     .id("sidebar-peek")
                     .debug_selector(|| "sidebar-peek".to_owned())
                     .occlude()
-                    .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, _, cx| {
+                    .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, window, cx| {
                         this.peek_pointer_moved(e, cx);
+                        this.sidebar.update(cx, |s, cx| {
+                            s.more_locations_pointer_moved(e.position, window, cx);
+                        });
                     }))
                     .into_any_element()
             } else {
@@ -1241,8 +1295,10 @@ impl Sidebar {
                         .occlude()
                         // The window's own listener doesn't see moves over this cover:
                         // coming back here must still cancel a pending close.
-                        .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, _, cx| {
+                        .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, window, cx| {
                             this.peek_pointer_moved(e, cx);
+                            this.sidebar
+                                .update(cx, |s, cx| s.more_locations_pointer_moved(e.position, window, cx));
                         }))
                         .child(body),
                 )

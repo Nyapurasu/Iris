@@ -51,7 +51,16 @@ struct LinkTargets {
     generation: Option<Gen>,
     /// Listing generation and version, and Details tree revision, last scanned for links.
     seen: Option<(Gen, u64, u64)>,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     targets: HashMap<Arc<str>, LinkState>,
+}
+
+impl Drop for LinkTargets {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// The Details view's own state: the column divider being dragged, widths not saved yet, and
@@ -657,7 +666,7 @@ impl Explorer {
     /// scrolled by `handle`.
     fn rows_on_screen(&self, handle: &gpui::UniformListScrollHandle) -> std::ops::Range<usize> {
         let row = self.row_height();
-        let top = -handle.0.borrow().base_handle.offset().y;
+        let top = -crate::media::clamped_scroll_offset(&handle.0.borrow().base_handle).y;
         let height = self.list_bounds.get().size.height;
         // Row counts on screen, never negative.
         let (first, last) = (
@@ -727,6 +736,9 @@ impl Explorer {
         let links = &mut self.details.link_targets;
         links.seen = Some(seen);
         if links.generation != Some(model.generation) {
+            if let Some(prev) = links.cancel.take() {
+                prev.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             links.generation = Some(model.generation);
             links.targets.clear();
         }
@@ -746,19 +758,27 @@ impl Explorer {
         for name in &missing {
             links.targets.insert(Arc::clone(name), LinkState::Reading);
         }
+        if let Some(prev) = links.cancel.take() {
+            prev.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        links.cancel = Some(Arc::clone(&cancel));
         let fs = Arc::clone(&self.services.fs);
         let tx = self.events_tx.clone();
         let dir = model.path.clone();
         let generation = model.generation;
         spawn_thread("link-targets", move || {
-            let found = missing
-                .into_iter()
-                .map(|name| {
-                    let target = fs.read_link(&dir.join(&*name)).ok();
-                    (name, target)
-                })
-                .collect();
-            let _ = tx.send(AppEvent::LinkTargets { generation, found });
+            let mut found = Vec::with_capacity(missing.len());
+            for name in missing {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let target = fs.read_link(&dir.join(&*name)).ok();
+                found.push((name, target));
+            }
+            if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = tx.send(AppEvent::LinkTargets { generation, found });
+            }
         });
     }
 

@@ -778,7 +778,7 @@ impl Explorer {
         } else {
             path_blank_min()
         };
-        px(2.) + theme::s_4() * 2. + theme::s_20() * 2. + blank
+        px(2.) + theme::s_6() * 2. + theme::s_20() * 2. + blank
     }
 
     /// Segments to draw (index, name and path; None is the collapsed "…"), total count, and the
@@ -949,7 +949,7 @@ impl Explorer {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "builds the path bar breadcrumbs, search chips, and dropdown anchor"
+        reason = "handles both inline path editing and breadcrumb bar rendering"
     )]
     fn render_path_bar(
         &mut self,
@@ -962,7 +962,7 @@ impl Explorer {
         let capture = canvas(
             move |b, window, _| {
                 if bounds.replace(b) != b {
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             },
             |_, (), _, _| {},
@@ -999,7 +999,8 @@ impl Explorer {
                         this.stop_edit_path(window, cx);
                     }
                 }))
-                .px(theme::s_8())
+                .pl(theme::s_12())
+                .pr(theme::s_6())
                 .child(self.address_glyph())
                 .on_action(cx.listener(Self::dropdown_open_location))
                 .map(|bar| Self::bind_scope_actions(bar, cx))
@@ -2163,14 +2164,58 @@ impl Explorer {
     }
 
     /// The › folder menu's panel, drawn in its own window.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "resolves Windows menu icons and builds the scrollable popup menu"
+    )]
     fn path_popup_panel(
         &mut self,
         _: Pixels,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.path_bar.popup.as_ref()?;
         let owner = popup.popup.owner();
+        let scale = window.scale_factor();
+        let icon_px = f32::from(theme::icon());
+        let resolved_icons: Vec<Option<Arc<gpui::RenderImage>>> = match &popup.items {
+            Some(items) if !items.is_empty() => {
+                let mut key_indices = Vec::new();
+                let mut keys = Vec::new();
+                for (ix, item) in items.iter().enumerate() {
+                    let key = if matches!(item.go, Go::Home) {
+                        Some((crate::media::MediaKey::windows_home(icon_px, scale), None))
+                    } else {
+                        item.path()
+                            .filter(|_| item.icon != Some(Icon::Lock))
+                            .map(|path| {
+                                crate::media::MediaKey::windows_place(
+                                    path,
+                                    item.icon.unwrap_or(Icon::Folder),
+                                    icon_px,
+                                    scale,
+                                )
+                            })
+                    };
+                    if let Some(k) = key {
+                        key_indices.push(ix);
+                        keys.push(k);
+                    }
+                }
+                let mut images = vec![None; items.len()];
+                if !keys.is_empty() {
+                    let view_id = cx.entity_id();
+                    let fetched = self
+                        .media
+                        .update(cx, |media, cx| media.window_icons(view_id, &keys, cx));
+                    for (ix, image) in key_indices.into_iter().zip(fetched) {
+                        images[ix] = image;
+                    }
+                }
+                images
+            }
+            _ => Vec::new(),
+        };
         let body: AnyElement = match &popup.items {
             None => note(t!("info.loading").into_owned()),
             Some(items) if items.is_empty() => note(t!("path.no_folders").into_owned()),
@@ -2188,10 +2233,24 @@ impl Explorer {
                         .children(items.iter().enumerate().flat_map(|(ix, item)| {
                     let current =
                         popup.current.is_some() && item.path() == popup.current.as_deref();
-                    let icon = item.icon.map_or_else(
-                        || kind_icon(FileKind::Folder, theme::icon()),
-                        |icon| crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
-                    );
+                    let icon = resolved_icons
+                        .get(ix)
+                        .and_then(Clone::clone)
+                        .map_or_else(
+                            || {
+                                item.icon.map_or_else(
+                                    || kind_icon(FileKind::Folder, theme::icon()),
+                                    |icon| {
+                                        crate::assets::tinted(
+                                            icon,
+                                            theme::icon(),
+                                            theme::text_muted(),
+                                        )
+                                    },
+                                )
+                            },
+                            |image| crate::media::icon_element(image, theme::icon()),
+                        );
                     let line = (item.group && ix > 0).then(|| {
                         div()
                             .h(px(1.))
@@ -2318,7 +2377,7 @@ fn path_tag_element(label: String, filter: bool, cx: &mut Context<Explorer>) -> 
         .ml(theme::s_4())
         .h(theme::s_20())
         .px(theme::s_6())
-        .rounded(theme::r_4())
+        .rounded(theme::R_FULL)
         .bg(theme::signal_wash())
         .text_size(theme::fs_12())
         .text_color(theme::text())
@@ -2401,7 +2460,7 @@ fn home_crumb(label: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-/// Shared address field used by folder panes and virtual directory sources.
+/// Shared by folder panes and virtual directory sources.
 pub(crate) fn address_field(id: &'static str, editing: bool) -> gpui::Stateful<gpui::Div> {
     let (fill, line) = path_field(editing);
     div()
@@ -2414,8 +2473,8 @@ pub(crate) fn address_field(id: &'static str, editing: bool) -> gpui::Stateful<g
         .h(theme::h_ctl())
         .flex()
         .items_center()
-        .px(theme::s_4())
-        .rounded(theme::r_8())
+        .px(theme::s_6())
+        .rounded(theme::R_FULL)
         .border_1()
         .bg(fill)
         .border_color(line)
@@ -2432,7 +2491,7 @@ pub(crate) fn breadcrumb_chip(
         .relative()
         .px(theme::s_6())
         .py(theme::s_2())
-        .rounded(theme::r_4())
+        .rounded(theme::R_FULL)
         .cursor_pointer()
         .whitespace_nowrap()
         // When space runs out earlier segments truncate first; the current folder truncates last.
@@ -2684,5 +2743,12 @@ impl Explorer {
 
     pub(crate) fn path_text(&self, cx: &App) -> String {
         self.path_bar.input.read(cx).text().to_owned()
+    }
+}
+
+impl Explorer {
+    /// Width of the path bar's title-row slot from the previous frame.
+    pub(crate) fn path_bar_slot_width(&self) -> Pixels {
+        self.path_bar.slot.get()
     }
 }

@@ -829,7 +829,7 @@ impl Explorer {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "draws the visible icon rows and their loading states"
+        reason = "builds visible grid tile rows with batch cut-state and media lookups"
     )]
     pub(in crate::explorer) fn render_tile_rows(
         &mut self,
@@ -840,14 +840,6 @@ impl Explorer {
         let Some(entries) = self.view() else {
             return Vec::new();
         };
-        let start = rows.first().map_or(0, |r| r.start).min(entries.len());
-        let end = rows
-            .last()
-            .map_or(0, |r| r.end)
-            .min(entries.len())
-            .max(start);
-        let names = names_in(&entries, start..end);
-        let cut = self.cut_flags(&names, cx);
         let mut visible_ranges: Vec<Range<usize>> = Vec::new();
         for row in &rows {
             if let Some(last) = visible_ranges
@@ -859,6 +851,22 @@ impl Explorer {
                 visible_ranges.push(row.clone());
             }
         }
+        let visible_ranges: Vec<Range<usize>> = visible_ranges
+            .into_iter()
+            .filter_map(|range| {
+                let s = range.start.min(entries.len());
+                let e = range.end.min(entries.len());
+                (s < e).then_some(s..e)
+            })
+            .collect();
+        let cut: Vec<bool> = visible_ranges
+            .iter()
+            .flat_map(|range| {
+                let names = names_in(&entries, range.clone());
+                self.cut_flags(&names, cx)
+            })
+            .collect();
+        let mut cut = cut.into_iter();
         let images: Vec<_> = visible_ranges
             .into_iter()
             .flat_map(|range| self.media_for(&entries, range, true, cx))
@@ -877,7 +885,6 @@ impl Explorer {
                 let tiles: Vec<AnyElement> = (row.start..row.end.min(entries.len()))
                     .map(|ix| {
                         let entry = &entries[ix];
-                        let k = ix - start;
                         let is_selected = self.selection.contains(&entry.name);
                         let is_cursor = cursor == Some(ix) && !(single && is_selected);
                         let rename_input = renaming
@@ -902,6 +909,7 @@ impl Explorer {
                                 .children(cloud)
                                 .children(compare)
                         });
+                        let is_cut = cut.next().unwrap_or(false);
                         let check = self.tile_check(ix, is_selected, cx);
                         let drops = (self.drop_dir(ix), self.drop_program(ix));
                         self.item_shell(ix, is_selected, is_cursor, focused, drops, cx)
@@ -920,7 +928,7 @@ impl Explorer {
                             .px(theme::s_4())
                             .gap(theme::s_4())
                             .when(entry.is_hidden(), |d| d.text_color(theme::text_subtle()))
-                            .when(cut.get(k).copied().unwrap_or(false), |d| d.opacity(0.5))
+                            .when(is_cut, |d| d.opacity(0.5))
                             .child(
                                 div()
                                     .debug_selector(move || format!("tile-visual-{ix}"))
@@ -989,7 +997,10 @@ impl Explorer {
             cx.processor(
                 move |this, range: Range<usize>, window, cx| {
                     if let Some(model) = &this.model {
-                        let offset = this.scroll.0.borrow().base_handle.offset().y;
+                        let offset = crate::media::clamped_scroll_offset(
+                            &this.scroll.0.borrow().base_handle,
+                        )
+                        .y;
                         this.icons.thumbnail_scroll.update(model.generation, offset, cx);
                     }
                     if !window.is_visible() {

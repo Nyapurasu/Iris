@@ -641,7 +641,9 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (_, query) = iris_core::index_query::split_file_formats(&self.query);
-        bar.gap(theme::s_6())
+        bar.pl(theme::s_12())
+            .pr(theme::s_6())
+            .gap(theme::s_6())
             .child(glyph(Icon::Search))
             .child(div().flex_1().min_w_0().truncate().child(query))
             .when(self.search.mode, |d| {
@@ -672,6 +674,10 @@ impl Explorer {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "coordinates address candidate preview state and anchored popup overlay"
+    )]
     pub(super) fn render_address_overlay(
         &self,
         bar: Bounds<Pixels>,
@@ -726,55 +732,18 @@ impl Explorer {
         let preview = preview.as_ref()?;
         let width = super::scope::panel_width(bar.size.width)
             .min(window.viewport_size().width - theme::s_8() * 2.);
-        let panel = self.render_address_panel(
-            preview,
-            live && search_input && (!typed.is_empty() || has_formats),
-            width,
-            window,
-            cx,
-        );
-        let popup_bounds = std::rc::Rc::clone(&self.top_row.address_popup);
-        Some(
-            deferred(
-                anchored()
-                    .position(point(bar.left(), bar.bottom() + theme::s_4()))
-                    .snap_to_window_with_margin(theme::s_8())
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                gpui::canvas(
-                                    move |bounds, _, _| popup_bounds.set(bounds),
-                                    |_, (), _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            )
-                            .child(frame.panel(panel, false)),
-                    ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
-    }
-
-    fn render_address_panel(
-        &self,
-        preview: &AddressPreview,
-        show_formats: bool,
-        width: Pixels,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
         let rows = div()
-            .when(show_formats, |d| {
-                d.child(crate::motion::appear_in_place(
-                    self.draft_format_row(cx).pb(theme::s_4()),
-                    "address-formats-appear",
-                ))
-            })
+            .when(
+                live && search_input && (!typed.is_empty() || has_formats),
+                |d| {
+                    d.child(crate::motion::appear_in_place(
+                        self.draft_format_row(cx).pb(theme::s_4()),
+                        "address-formats-appear",
+                    ))
+                },
+            )
             .child(Self::render_address_candidates(preview, cx));
-        if preview.strip {
+        let panel = if preview.strip {
             let rows = rows.into_any_element();
             self.render_search_panel(width, Some(rows), window, cx)
         } else if let Some(search) = &preview.search {
@@ -800,7 +769,30 @@ impl Explorer {
                 .p(theme::s_8())
                 .map(|d| theme::flyout_surface(d, false))
                 .into_any_element()
-        }
+        };
+        let popup_bounds = std::rc::Rc::clone(&self.top_row.address_popup);
+        Some(
+            deferred(
+                anchored()
+                    .position(point(bar.left(), bar.bottom() + theme::s_4()))
+                    .snap_to_window_with_margin(theme::s_8())
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, _, _| popup_bounds.set(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(frame.panel(panel, false)),
+                    ),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 
     fn render_address_candidates(address: &AddressPreview, cx: &mut Context<Self>) -> gpui::Div {

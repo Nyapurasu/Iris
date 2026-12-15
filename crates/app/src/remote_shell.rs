@@ -1509,6 +1509,18 @@ impl Shell for RemoteShell {
     fn drive_icon(&self, remote: bool, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
         self.inner.drive_icon(remote, px)
     }
+    fn home_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.inner.home_icon(px)
+    }
+    fn this_pc_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.inner.this_pc_icon(px)
+    }
+    fn recycle_bin_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.inner.recycle_bin_icon(px)
+    }
+    fn supports_stock_warmup(&self) -> bool {
+        self.inner.supports_stock_warmup()
+    }
     fn custom_drive_icon(&self, root: &Path, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
         self.inner.custom_drive_icon(root, px)
     }

@@ -1278,29 +1278,35 @@ fn date_word(s: &str) -> String {
 
 /// One date term -> [start, end) in Unix seconds.
 fn parse_date_span(s: &str, clock: Clock) -> Option<(i64, i64)> {
-    let local_day = (clock.now + clock.utc_offset).div_euclid(DAY);
+    const MIN_YEAR: i64 = 1;
+    const MAX_YEAR: i64 = 9999;
+    let local_day = clock.now.checked_add(clock.utc_offset)?.div_euclid(DAY);
     // Unix seconds at local midnight of a day.
-    let start = |day: i64| day * DAY - clock.utc_offset;
+    let start = |day: i64| -> Option<i64> { day.checked_mul(DAY)?.checked_sub(clock.utc_offset) };
     let (y, m, _) = civil_from_days(local_day);
     let word = date_word(&s.to_lowercase());
     let span = match word.as_str() {
-        "today" => (start(local_day), start(local_day + 1)),
-        "yesterday" => (start(local_day - 1), start(local_day)),
+        "today" => (start(local_day)?, start(local_day.checked_add(1)?)?),
+        "yesterday" => (start(local_day.checked_sub(1)?)?, start(local_day)?),
         "thisweek" => {
             // Weeks start on Monday (1970-01-01 was a Thursday).
-            let monday = local_day - (local_day + 3).rem_euclid(7);
-            (start(monday), start(monday + 7))
+            let monday = local_day.checked_sub(local_day.checked_add(3)?.rem_euclid(7))?;
+            (start(monday)?, start(monday.checked_add(7)?)?)
         }
         "thismonth" => {
-            let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+            let (ny, nm) = if m == 12 {
+                (y.checked_add(1)?, 1)
+            } else {
+                (y, m + 1)
+            };
             (
-                start(days_from_civil(y, m, 1)),
-                start(days_from_civil(ny, nm, 1)),
+                start(days_from_civil(y, m, 1))?,
+                start(days_from_civil(ny, nm, 1))?,
             )
         }
         "thisyear" => (
-            start(days_from_civil(y, 1, 1)),
-            start(days_from_civil(y + 1, 1, 1)),
+            start(days_from_civil(y, 1, 1))?,
+            start(days_from_civil(y.checked_add(1)?, 1, 1))?,
         ),
         other => {
             // 7d, 24h, 2w: a recent period.
@@ -1308,36 +1314,50 @@ fn parse_date_span(s: &str, clock: Clock) -> Option<(i64, i64)> {
                 'd' => DAY,
                 'h' => 3600,
                 'w' => 7 * DAY,
-                _ => return parse_calendar(other, start),
+                _ => return parse_calendar(other, start, MIN_YEAR, MAX_YEAR),
             };
             let n: i64 = other[..other.len() - 1].parse().ok()?;
-            (clock.now - n * unit, i64::MAX)
+            if n < 0 {
+                return None;
+            }
+            let delta = n.checked_mul(unit)?;
+            let from = clock.now.checked_sub(delta)?;
+            (from, i64::MAX)
         }
     };
     Some(span)
 }
 
 /// 2026, 2026-11, 2026-11-08 (`/` and `.` also accepted).
-fn parse_calendar(s: &str, start: impl Fn(i64) -> i64) -> Option<(i64, i64)> {
+fn parse_calendar(
+    s: &str,
+    start: impl Fn(i64) -> Option<i64>,
+    min_year: i64,
+    max_year: i64,
+) -> Option<(i64, i64)> {
     let parts: Vec<i64> = s
         .split(['-', '/', '.'])
         .map(|p| p.parse().ok())
         .collect::<Option<_>>()?;
     match parts.as_slice() {
-        [y] if *y >= 1970 => Some((
-            start(days_from_civil(*y, 1, 1)),
-            start(days_from_civil(y + 1, 1, 1)),
+        [y] if (1970..=max_year).contains(y) => Some((
+            start(days_from_civil(*y, 1, 1))?,
+            start(days_from_civil(y + 1, 1, 1))?,
         )),
-        [y, m] if (1..=12).contains(m) => {
+        [y, m] if (min_year..=max_year).contains(y) && (1..=12).contains(m) => {
             let (ny, nm) = if *m == 12 { (y + 1, 1) } else { (*y, m + 1) };
             Some((
-                start(days_from_civil(*y, *m, 1)),
-                start(days_from_civil(ny, nm, 1)),
+                start(days_from_civil(*y, *m, 1))?,
+                start(days_from_civil(ny, nm, 1))?,
             ))
         }
-        [y, m, d] if (1..=12).contains(m) && (1..=31).contains(d) => {
+        [y, m, d]
+            if (min_year..=max_year).contains(y)
+                && (1..=12).contains(m)
+                && (1..=31).contains(d) =>
+        {
             let day = days_from_civil(*y, *m, *d);
-            Some((start(day), start(day + 1)))
+            Some((start(day)?, start(day + 1)?))
         }
         _ => None,
     }
@@ -1821,5 +1841,19 @@ mod tests {
         assert!(hyphen.rules.is_empty());
         assert!(!has_filter_syntax("/usr/local/"));
         assert!(has_filter_syntax("ext:pdf"));
+    }
+
+    #[test]
+    fn extreme_date_filters_do_not_overflow() {
+        for raw in [
+            "dm:999999999999999d",
+            "dm:99999999999999w",
+            "dm:-5d",
+            "dm:9223372036854775807",
+            "dm:9999999999999999-01-01",
+            "dm:10000",
+        ] {
+            assert_eq!(Query::parse(raw, tw()).modified, None, "{raw}");
+        }
     }
 }

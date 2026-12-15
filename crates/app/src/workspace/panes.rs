@@ -34,12 +34,11 @@ impl Workspace {
             return;
         }
         let pane = self.make_pane(path, None, Instant::now(), window, cx);
+        self.split_exit = None;
         self.split_cue.0 = Some(pane.view.entity_id());
         self.split_cue.1.fire();
-        if !self.tabs_horizontal(cx) {
-            self.tab_lifecycle
-                .split_changed(self.tabs[tab_ix].id, None, cx);
-        }
+        self.tab_lifecycle
+            .split_changed(self.tabs[tab_ix].id, None, cx);
         let tab = &mut self.tabs[tab_ix];
         tab.panes.push(pane);
         tab.active_pane = 1;
@@ -80,11 +79,10 @@ impl Workspace {
         }
         let moved = self.tabs.remove(from);
         let mut into = if from < into { into - 1 } else { into };
+        self.split_exit = None;
         self.tabs[into].synced = false;
-        if !self.tabs_horizontal(cx) {
-            self.tab_lifecycle
-                .split_changed(self.tabs[into].id, None, cx);
-        }
+        self.tab_lifecycle
+            .split_changed(self.tabs[into].id, None, cx);
         let tab = &mut self.tabs[into];
         let carries_pin = moved.pinned && !tab.pinned;
         tab.pinned |= moved.pinned;
@@ -154,9 +152,15 @@ impl Workspace {
             })
             .collect();
         let last = tab.panes.len() - 1;
-        let toolbar_at_top = !split
-            && !self.tabs_horizontal(cx)
-            && (!self.page_shown() || self.layout_editor.is_some());
+        let toolbar_at_top = !self.tabs_horizontal(cx)
+            && (split || !self.page_shown() || self.layout_editor.is_some());
+        let exit_share = if split {
+            0.
+        } else {
+            self.active_split_exit(tab.id, cx).map_or(0., |(exit, t)| {
+                exit.start_ratio * (1. - crate::motion::ease_out_soft(t))
+            })
+        };
         for (i, pane) in tab.panes.iter().enumerate() {
             let info = PaneInfo {
                 layout_edit: self
@@ -176,13 +180,14 @@ impl Workspace {
                 comparing: split && !has_archive && tab.compare.is_some(),
                 pair_toggles: split && i == last,
                 share: match (split, i) {
-                    (false, _) => 1.,
+                    (false, _) => (1. - exit_share).max(0.1),
                     (true, 0) => tab.ratio,
                     (true, _) => 1. - tab.ratio,
                 },
                 reserve,
                 trailing: shared.is_some() && i == last,
                 preview_host: shared.filter(|_| i == tab.active_pane),
+                exiting_split: false,
             };
             pane.view.update(cx, |e, cx| e.set_pane_info(info, cx));
         }
@@ -215,9 +220,83 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(super) fn active_split_exit(
+        &self,
+        tab_id: u64,
+        cx: &gpui::App,
+    ) -> Option<(&super::SplitExitTransition, f32)> {
+        if !crate::motion::enabled() || self.tabs[self.active].is_split() {
+            return None;
+        }
+        let exit = self.split_exit.as_ref()?;
+        if exit.tab_id != tab_id || exit.horizontal != self.tabs_horizontal(cx) {
+            return None;
+        }
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(exit.started);
+        let t = crate::motion::progress(elapsed, super::SPLIT_EXIT);
+        (t < 1.).then_some((exit, t))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders single, split, or split-exit ghost panes with splitter handle"
+    )]
     fn render_pane_area(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[self.active];
         if !tab.is_split() {
+            if let Some((exit, t)) = self.active_split_exit(tab.id, cx) {
+                window.request_animation_frame();
+                let eased = crate::motion::ease_out_soft(t);
+                let remain = (1. - eased).max(0.);
+                let fade = (1. - crate::motion::ease_out_soft((t * 1.15).min(1.))).max(0.);
+                let slide = px(crate::motion::SLIDE_LG * crate::motion::ease_in(t));
+                let closing_full_w = (self.panes_width_hint(cx) * exit.start_ratio).max(px(1.));
+                let closing_visible_w = closing_full_w * remain;
+                let ghost_content = if let Some(view) = &exit.view {
+                    view.clone().into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .mr(theme::paper_gap())
+                        .mb(theme::paper_gap())
+                        .rounded(theme::r_paper())
+                        .bg(theme::paper())
+                        .into_any_element()
+                };
+                let ghost_inner = div()
+                    .relative()
+                    .w(closing_full_w)
+                    .h_full()
+                    .flex_none()
+                    .left(if exit.side == 0 { -slide } else { slide })
+                    .child(ghost_content);
+                let ghost_slot = div()
+                    .id(("split-pane-exit", exit.serial))
+                    .debug_selector(|| "split-pane-exit".to_owned())
+                    .w(closing_visible_w)
+                    .h_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .flex()
+                    .when(exit.side == 0, gpui::Styled::justify_end)
+                    .opacity(fade)
+                    .child(crate::motion::inert(ghost_inner));
+                let surviving_slot = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(tab.panes[0].view.clone());
+                let row = div().relative().flex().flex_1().min_h_0().w_full();
+                return if exit.side == 0 {
+                    row.child(ghost_slot).child(surviving_slot)
+                } else {
+                    row.child(surviving_slot).child(ghost_slot)
+                }
+                .into_any_element();
+            }
             return div()
                 .flex_1()
                 .min_h_0()
@@ -281,7 +360,11 @@ impl Workspace {
             Some(
                 div()
                     .absolute()
-                    .top(theme::h_ctx())
+                    .top(if self.tabs_horizontal(cx) {
+                        theme::h_ctx()
+                    } else {
+                        px(0.)
+                    })
                     .bottom(gap)
                     .right(gap)
                     .w(shared.width * preview_factor)
@@ -350,6 +433,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = &tab.panes[index].view;
+        if !self.tabs_horizontal(cx) {
+            let Some(page) = self.render_archive_pane_body(view, width, cx) else {
+                return view.clone().into_any_element();
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_w_0()
+                .capture_any_mouse_down(cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
+                    if ws.tabs[ws.active].active_pane != index {
+                        ws.activate_pane(ws.active, index, window, cx);
+                    }
+                }))
+                .child(page)
+                .into_any_element();
+        }
         let Some((toolbar, page)) = self.render_archive_pane(view, width, cx) else {
             return view.clone().into_any_element();
         };

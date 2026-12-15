@@ -1,9 +1,7 @@
 //! Embedded UI icons (simple SVGs drawn for this project).
 //!
 //! Each SVG is a single-color shape; GPUI draws it as a mask and `theme` picks the color.
-//! Multi-color icons are stacked layers: folders and file pages (see `explorer::kind_icon`) and
-//! colored place icons, a tinted fill under the line (see [`Icon::tint_layer`]; the app's
-//! `assets::tinted` draws them).
+//! Multi-color custom favorite folder icons stack two folder layers in [`explorer::colored_folder_icon`].
 
 use std::borrow::Cow;
 
@@ -19,7 +17,7 @@ macro_rules! icons {
             &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*];
 
         /// An icon, one per SVG in `assets/icons` (each variant names its file).
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[expect(missing_docs, reason = "each variant is named after its SVG file")]
         pub enum Icon {
             $($variant),*
@@ -88,7 +86,6 @@ icons![
     // File icon layers
     FolderBack => "folder-back",
     FolderFront => "folder-front",
-    PageFill => "page-fill",
     PageLine => "page-line",
     // Type glyphs on the file page
     FtImage => "ft-image",
@@ -115,20 +112,6 @@ icons![
     KfMusic => "kf-music",
     KfVideos => "kf-videos",
     Folder => "folder",
-    // Tint layers under colored place icons (`theme::place_tint`), see `tinted`
-    KfHomeFill => "kf-home-fill",
-    KfUserFill => "kf-user-fill",
-    KfDesktopFill => "kf-desktop-fill",
-    KfDownloadFill => "kf-download-fill",
-    KfDocumentsFill => "kf-documents-fill",
-    KfPicturesFill => "kf-pictures-fill",
-    KfMusicFill => "kf-music-fill",
-    KfVideosFill => "kf-videos-fill",
-    CloudFill => "cloud-fill",
-    DriveFill => "drive-fill",
-    NetDriveFill => "net-drive-fill",
-    TerminalFill => "terminal-fill",
-    PhoneFill => "phone-fill",
     // Large folder art (grid, preview): back panel, paper, front flap, lit edge
     FolderLgBack => "folder-lg-back",
     FolderLgPaper => "folder-lg-paper",
@@ -217,28 +200,6 @@ icons![
     StatusBar => "status-bar",
 ];
 
-impl Icon {
-    /// The fill drawn under a colored place icon, if it has one.
-    pub const fn tint_layer(self) -> Option<Self> {
-        Some(match self {
-            Self::KfHome => Self::KfHomeFill,
-            Self::KfUser => Self::KfUserFill,
-            Self::KfDesktop => Self::KfDesktopFill,
-            Self::KfDownload => Self::KfDownloadFill,
-            Self::KfDocuments => Self::KfDocumentsFill,
-            Self::KfPictures => Self::KfPicturesFill,
-            Self::KfMusic => Self::KfMusicFill,
-            Self::KfVideos => Self::KfVideosFill,
-            Self::Cloud => Self::CloudFill,
-            Self::Drive => Self::DriveFill,
-            Self::NetDrive => Self::NetDriveFill,
-            Self::Terminal => Self::TerminalFill,
-            Self::Phone => Self::PhoneFill,
-            _ => return None,
-        })
-    }
-}
-
 /// Progress ring track: the whole circle the arcs of [`ring_arc`] run along.
 pub const RING_TRACK: &str = "ring/track.svg";
 /// Arc lengths the ring is drawn with: `ring_arc` rounds to 1/RING_STEPS of a turn.
@@ -308,7 +269,6 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme;
 
     /// The progress ring's layers load for every length it can be drawn with, and nothing else.
     #[test]
@@ -335,34 +295,6 @@ mod tests {
         for (name, bytes) in ICONS {
             let svg = String::from_utf8_lossy(bytes);
             assert!(svg.contains(r#"viewBox="0 0 16 16""#), "{name}");
-        }
-    }
-
-    /// A place gets a color exactly when it has a fill layer to show it with.
-    #[test]
-    fn tinted_places_have_a_fill_layer() {
-        let places = [
-            Icon::KfHome,
-            Icon::KfUser,
-            Icon::KfDesktop,
-            Icon::KfDownload,
-            Icon::KfDocuments,
-            Icon::KfPictures,
-            Icon::KfMusic,
-            Icon::KfVideos,
-            Icon::Cloud,
-            Icon::Drive,
-            Icon::NetDrive,
-            Icon::Terminal,
-            Icon::Folder,
-            Icon::Copy,
-        ];
-        for icon in places {
-            assert_eq!(
-                theme::place_tint(icon).is_some(),
-                icon.tint_layer().is_some(),
-                "{icon:?}"
-            );
         }
     }
 }

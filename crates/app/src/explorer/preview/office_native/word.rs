@@ -528,6 +528,7 @@ fn retire_process(id: u32, start: u64, _guard: PendingGuard) {
             }
             FrameState::HiddenDocument => {
                 if idle_started.elapsed() >= Duration::from_millis(1500) {
+                    forget_spawned(id, start);
                     return;
                 }
             }
@@ -564,6 +565,9 @@ fn retire_process(id: u32, start: u64, _guard: PendingGuard) {
                 }
             }
         }
+    }
+    if !is_owned_live(id, start) {
+        forget_spawned(id, start);
     }
 }
 

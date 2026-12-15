@@ -123,7 +123,7 @@ impl Shared {
                 continue;
             };
             match self.follow_root(journal.as_ref(), i, cursor) {
-                Ok(f) => followers.push(f),
+                Ok(f) => followers.push((i, f)),
                 Err(err) => {
                     log::warn!("can't follow journal {}: {err}", root.display());
                     fallback.push(i);
@@ -190,7 +190,8 @@ impl Shared {
                         Ok(follower) => {
                             let mut followers = shared.followers.lock();
                             if !shared.stopped.load(Ordering::Acquire) {
-                                followers.push(follower);
+                                followers.retain(|(root_ix, _)| *root_ix != i);
+                                followers.push((i, follower));
                             }
                             drop(followers);
                             return;
@@ -272,12 +273,20 @@ impl Shared {
     /// The journal can't be followed any more: rebuild, after a short wait, and spaced further
     /// apart while gaps keep coming back. Until then the current index keeps serving searches.
     fn journal_gap(self: &Arc<Self>) {
+        const GAP_COALESCE: Duration = Duration::from_secs(2);
         let now = Instant::now();
         let repeats = {
             let mut recent = self.gap_rebuilds.lock();
             recent.retain(|t| now.duration_since(*t) < GAP_REPEAT_WINDOW);
-            recent.push(now);
-            recent.len() - 1
+            if recent
+                .last()
+                .is_some_and(|t| now.duration_since(*t) < GAP_COALESCE)
+            {
+                recent.len().saturating_sub(1)
+            } else {
+                recent.push(now);
+                recent.len() - 1
+            }
         };
         let wait = gap_wait(repeats);
         if repeats > 0 {

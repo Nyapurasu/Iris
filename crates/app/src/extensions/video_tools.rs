@@ -240,6 +240,7 @@ pub(crate) fn detect_local_ffmpeg() -> Option<PathBuf> {
 }
 
 fn probe_local_version(ffmpeg: &Path) -> io::Result<Option<String>> {
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     let mut command = std::process::Command::new(ffmpeg);
     #[cfg(windows)]
     iris_platform::windows::process::as_background_helper(&mut command);
@@ -247,21 +248,56 @@ fn probe_local_version(ffmpeg: &Path) -> io::Result<Option<String>> {
         .arg("-version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::null());
     let mut child = command.spawn().map_err(|error| {
         log::debug!("Local ffmpeg spawn failed: {error}");
         io::Error::other(t!("video_convert.local_invalid").into_owned())
     })?;
-    let mut buf = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        let mut limited = stdout.take(4096);
-        let _ = limited.read_to_end(&mut buf);
-        let _ = io::copy(&mut limited.into_inner(), &mut io::sink());
-    }
-    let status = child.wait().map_err(|error| {
-        log::debug!("Local ffmpeg wait failed: {error}");
-        io::Error::other(t!("video_convert.local_invalid").into_owned())
-    })?;
+    #[cfg(windows)]
+    iris_platform::windows::process::end_with_arke(&child);
+    let reader = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut limited = stdout.take(4096);
+            let _ = limited.read_to_end(&mut buf);
+            let _ = io::copy(&mut limited.into_inner(), &mut io::sink());
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(reader) = reader {
+                    let _ = reader.join();
+                }
+                log::debug!("Local ffmpeg version probe timed out");
+                return Err(io::Error::other(
+                    t!("video_convert.local_invalid").into_owned(),
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(reader) = reader {
+                    let _ = reader.join();
+                }
+                log::debug!("Local ffmpeg wait failed: {error}");
+                return Err(io::Error::other(
+                    t!("video_convert.local_invalid").into_owned(),
+                ));
+            }
+        }
+    };
+    let buf = reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
     if !status.success() {
         return Err(io::Error::other(
             t!("video_convert.local_invalid").into_owned(),

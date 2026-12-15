@@ -23,6 +23,13 @@ pub(super) struct HomeView {
     _events: Subscription,
 }
 
+type HomeSyncState = (
+    Entity<HomePage>,
+    Arc<[crate::shell::Place]>,
+    Vec<Favorite>,
+    Vec<(String, Vec<Favorite>)>,
+);
+
 /// The favorites as the sidebar's tiles show them: same list and order, a name of its own first
 /// (#259), otherwise the place's (mapped drives keep their custom name) or the folder's; same icons.
 fn sidebar_favorites(places: &[crate::shell::Place], cx: &mut App) -> Vec<Favorite> {
@@ -40,7 +47,10 @@ fn sidebar_favorite_groups(
 impl super::sidebar::Sidebar {
     /// Sidebar Home button. Shows as selected while open; clicking again closes it. `None` while
     /// Home is hidden (#323): a right click on it offers that.
-    pub(super) fn render_home_button(&self, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_home_button(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         use crate::settings::SidebarSection;
         if self.section_hidden_live(SidebarSection::Home, cx) {
             return None;
@@ -84,7 +94,18 @@ impl super::sidebar::Sidebar {
                 d.text_color(theme::text_muted())
                     .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
             })
-            .child(crate::assets::tinted(Icon::KfHome, theme::icon(), theme::text()))
+            .child(
+                self.window_home_icon(theme::icon(), cx)
+                    .or_else(|| crate::media::stock_place_icon(Icon::KfHome, theme::icon()))
+                    .map_or_else(
+                        || crate::media::icon_placeholder(theme::icon()),
+                        |image| {
+                            #[cfg(test)]
+                            self.rendered_home_win_icon.set(true);
+                            crate::media::icon_element(image, theme::icon())
+                        },
+                    ),
+            )
             .child(t!("home.title").into_owned())
             .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
                 // Home while it is shown stays: closing it would close the tab that was
@@ -502,10 +523,30 @@ impl Workspace {
     }
 
     /// Called before paint: closes each Home once its tab is gone or has navigated elsewhere.
+    pub(super) fn sync_home_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some((view, places, favorites, favorite_groups)) = self.sync_home_state(cx) else {
+            return;
+        };
+        let mut all_favorites = favorites;
+        for (_, items) in &favorite_groups {
+            for item in items {
+                if !all_favorites.iter().any(|(p, ..)| p == &item.0) {
+                    all_favorites.push(item.clone());
+                }
+            }
+        }
+        let images = self.home_favorite_images(&all_favorites, &places, window.scale_factor(), cx);
+        view.update(cx, |home, cx| home.set_favorite_images(images, cx));
+    }
+
     /// Also follows drive changes of the one shown (the others catch up when their tab shows).
     pub(super) fn home_follow_navigation(&mut self, cx: &mut App) {
+        let _ = self.sync_home_state(cx);
+    }
+
+    fn sync_home_state(&mut self, cx: &mut App) -> Option<HomeSyncState> {
         if self.pages.homes.is_empty() {
-            return;
+            return None;
         }
         if self
             .pages
@@ -519,9 +560,7 @@ impl Workspace {
                 .filter(|p| self.owner_alive(&p.owner, cx))
                 .collect();
         }
-        let Some(page) = self.home_here() else {
-            return;
-        };
+        let view = self.home_here()?.view.clone();
         let places = Arc::clone(&self.active_view().read(cx).places);
         let rename = self
             .sidebar
@@ -538,34 +577,14 @@ impl Workspace {
         let favorites = sidebar_favorites(&places, cx);
         let favorite_groups = sidebar_favorite_groups(&places, cx);
         // This runs on every frame Home is shown: the settings are lent, not copied.
-        page.view.update(cx, |home, cx| {
+        view.update(cx, |home, cx| {
             let settings = &SettingsStore::global(cx).read(cx).settings;
-            home.set_locations(places, &settings.net_places);
-            home.set_favorites(favorites);
-            home.set_favorite_groups(favorite_groups);
+            home.set_locations(Arc::clone(&places), &settings.net_places);
+            home.set_favorites(favorites.clone());
+            home.set_favorite_groups(favorite_groups.clone());
             home.set_names(&settings.place_names, rename, favorite_rename);
         });
-    }
-
-    /// Gives the Home page shown the custom icons of the favorites that have one (#274), at the
-    /// size its cards draw them, asked of the media cache each frame it is drawn (so it keeps
-    /// them) as the sidebar's tiles ask for theirs. None while the favorites are hidden.
-    pub(super) fn home_sync_favorite_images(&self, window: &Window, cx: &mut Context<Self>) {
-        let Some(page) = self.home_here() else {
-            return;
-        };
-        let places = Arc::clone(&self.active_view().read(cx).places);
-        let mut favorites = sidebar_favorites(&places, cx);
-        for (_, items) in sidebar_favorite_groups(&places, cx) {
-            for item in items {
-                if !favorites.iter().any(|(p, ..)| p == &item.0) {
-                    favorites.push(item);
-                }
-            }
-        }
-        let images = self.home_favorite_images(&favorites, &places, window.scale_factor(), cx);
-        page.view
-            .update(cx, |home, cx| home.set_favorite_images(images, cx));
+        Some((view, places, favorites, favorite_groups))
     }
 
     fn home_favorite_images(
@@ -643,7 +662,7 @@ impl Workspace {
             e.render_page_toolbar(width, focus, None, Some(refresh), window, cx)
         });
         let top_bar = self.page_toolbar(path_row, window, cx);
-        let toasts = view.update(cx, super::super::explorer::Explorer::render_toast_stack);
+        let toasts = view.update(cx, crate::explorer::Explorer::render_toast_stack);
         Some((
             top_bar,
             div()

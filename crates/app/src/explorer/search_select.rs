@@ -314,7 +314,10 @@ impl Explorer {
             return;
         };
         let at = self.similar_row().map(|(at, _)| at);
-        let hits = self.marquee_rows(area, keys.len(), |row| self.search_hit_at_row(row, at));
+        let row_len = self.search_row_count();
+        let hits = self.marquee_rows(area, keys.len(), row_len, |row| {
+            self.search_hit_at_row(row, at)
+        });
         // The selection before the drag (kept with Ctrl) and the hits in the box.
         let selection = &mut self.search_pick.selection;
         selection.select_names(

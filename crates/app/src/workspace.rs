@@ -345,6 +345,41 @@ const MENU_KEYS: &[&str] = &[
     "up", "down", "home", "end", "left", "right", "enter", "escape",
 ];
 
+pub(super) const SPLIT_EXIT: std::time::Duration = std::time::Duration::from_millis(180);
+
+pub(super) struct SplitExitTransition {
+    pub(super) serial: u64,
+    pub(super) tab_id: u64,
+    pub(super) side: usize,
+    pub(super) horizontal: bool,
+    pub(super) start_ratio: f32,
+    pub(super) caption_bar_width: gpui::Pixels,
+    pub(super) caption_half: gpui::Pixels,
+    pub(super) view: Option<Entity<Explorer>>,
+    pub(super) started: Instant,
+}
+
+#[derive(Default)]
+struct SplitCaptionLayout {
+    pair: std::cell::Cell<Option<(gpui::EntityId, gpui::EntityId)>>,
+    total: Rc<std::cell::Cell<gpui::Pixels>>,
+    left_bar: Rc<std::cell::Cell<gpui::Pixels>>,
+    right_bar: Rc<std::cell::Cell<gpui::Pixels>>,
+}
+
+impl SplitCaptionLayout {
+    fn clear(&self) {
+        self.reset(None);
+    }
+
+    fn reset(&self, pair: Option<(gpui::EntityId, gpui::EntityId)>) {
+        self.pair.set(pair);
+        self.total.set(gpui::px(0.));
+        self.left_bar.set(gpui::px(0.));
+        self.right_bar.set(gpui::px(0.));
+    }
+}
+
 pub(crate) struct Workspace {
     layout_editor: Option<edit_layout::Editor>,
     settings_dialog: Option<settings_panel::SettingsDialog>,
@@ -367,6 +402,8 @@ pub(crate) struct Workspace {
     menu_return: Option<(gpui::FocusHandle, gpui::FocusHandle)>,
     /// A tab was just split: the new right pane (its view) slides in from the right as it fades in.
     split_cue: (Option<gpui::EntityId>, crate::motion::Cue),
+    split_exit: Option<SplitExitTransition>,
+    split_exit_serial: u64,
     /// The window a settings dropdown's list was drawn in last frame, drawn again after this one.
     /// The Settings page sets it as it draws; it stays here so the list goes once the page does.
     dropdown_window: Rc<std::cell::Cell<Option<gpui::AnyWindowHandle>>>,
@@ -413,6 +450,7 @@ pub(crate) struct Workspace {
     _redraw: Vec<Subscription>,
     last_viewport_width: gpui::Pixels,
     narrow_sidebar_open: bool,
+    split_caption: SplitCaptionLayout,
     /// What the window's title was last set to: it follows the active tab, so it's kept per
     /// window, not per pane.
     window_title: String,
@@ -589,6 +627,8 @@ impl Workspace {
             menu: None,
             menu_return: None,
             split_cue: (None, crate::motion::Cue::default()),
+            split_exit: None,
+            split_exit_serial: 0,
             dropdown_window: Rc::default(),
             tab_flash: None,
             opener_run: None,
@@ -619,6 +659,7 @@ impl Workspace {
             _redraw: redraw,
             last_viewport_width: crate::theme::scaled_px(1200.),
             narrow_sidebar_open: false,
+            split_caption: SplitCaptionLayout::default(),
             window_title: String::new(),
             shared_preview: None,
             _appearance: appearance,

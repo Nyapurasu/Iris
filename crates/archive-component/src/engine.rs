@@ -1238,10 +1238,12 @@ fn extract_zip_entry<R: Read + io::Seek>(
     }
     let target = dest.join(rel);
     if entry.is_dir() {
-        fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
-            path: target.clone(),
-            source,
-        })?;
+        if !opts.test_only {
+            fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
+                path: target.clone(),
+                source,
+            })?;
+        }
         return Ok(ZipOutcome::Dir);
     }
     let size = entry.size();
@@ -1360,10 +1362,12 @@ fn extract_tar_with_counter(
         let target = dest.join(&rel);
         match entry.header().entry_type() {
             tar::EntryType::Directory => {
-                fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
-                    path: target.clone(),
-                    source,
-                })?;
+                if !opts.test_only {
+                    fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
+                        path: target.clone(),
+                        source,
+                    })?;
+                }
                 summary.dirs += 1;
             }
             tar::EntryType::Regular | tar::EntryType::Continuous => {

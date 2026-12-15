@@ -370,13 +370,14 @@ pub(super) struct MoreLocationsState {
     pub(super) open: bool,
     /// Bitmask of hovered surfaces: bottom fold zone (1), locations area (2).
     pub(super) hover_mask: u8,
-    pub(super) serial: u64,
     pub(super) from_h: Pixels,
     pub(super) drawn_h: Rc<std::cell::Cell<Pixels>>,
+    pub(super) anim_started: Option<std::time::Instant>,
     pub(super) anim_until: Option<std::time::Instant>,
     pub(super) max_places_h: std::cell::Cell<Option<Pixels>>,
     pub(super) area_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(super) fold_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(super) peek_open_pos: Option<Point<Pixels>>,
     pub(super) open_task: Option<gpui::Task<()>>,
     pub(super) close_task: Option<gpui::Task<()>>,
     pub(super) drag_task: Option<gpui::Task<()>>,
@@ -395,6 +396,19 @@ impl MoreLocationsState {
     pub(super) fn is_animating(&self, cx: &App) -> bool {
         self.anim_until
             .is_some_and(|end| cx.background_executor().now() < end)
+    }
+
+    pub(super) fn has_live_state(&self) -> bool {
+        self.open
+            || self.hover_mask != 0
+            || self.anim_started.is_some()
+            || self.anim_until.is_some()
+            || self.open_task.is_some()
+            || self.close_task.is_some()
+            || self.drag_task.is_some()
+            || self.peek_open_pos.is_some()
+            || self.area_bounds.get().size.height > gpui::px(0.)
+            || self.fold_bounds.get().size.height > gpui::px(0.)
     }
 
     /// Whether `pos` lies inside the in-flow locations area.
@@ -481,6 +495,14 @@ pub(crate) struct Sidebar {
     /// Tests: how many follows were scheduled after a frame.
     #[cfg(test)]
     pub(super) follows_scheduled: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(super) rendered_place_icons: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    #[cfg(test)]
+    pub(super) rendered_home_win_icon: std::cell::Cell<bool>,
+    #[cfg(test)]
+    pub(super) rendered_this_pc_win_icon: std::cell::Cell<bool>,
+    #[cfg(test)]
+    pub(super) rendered_recycle_win_icon: std::cell::Cell<bool>,
     /// Index among the places of the current folder's row under This PC, while drawing it.
     pub(super) here_row: std::cell::Cell<Option<usize>>,
     /// A section heading was just clicked: its chevron turns and, expanding, its rows drop in.
@@ -548,6 +570,14 @@ impl Sidebar {
             window_scale: std::cell::Cell::new(1.),
             #[cfg(test)]
             follows_scheduled: std::cell::Cell::new(0),
+            #[cfg(test)]
+            rendered_place_icons: std::cell::RefCell::new(HashSet::new()),
+            #[cfg(test)]
+            rendered_home_win_icon: std::cell::Cell::new(false),
+            #[cfg(test)]
+            rendered_this_pc_win_icon: std::cell::Cell::new(false),
+            #[cfg(test)]
+            rendered_recycle_win_icon: std::cell::Cell::new(false),
             here_row: std::cell::Cell::new(None),
             section_cue: (None, crate::motion::Cue::default()),
             shelf_cue: crate::motion::Cue::default(),
@@ -625,6 +655,13 @@ impl Sidebar {
         if self.props != props {
             self.props = props;
             cx.notify();
+        }
+        if (!self.props.vertical
+            || self.props.dock_offset.is_some()
+            || (self.props.collapsed && !self.props.use_drawer && !self.peek.is_open()))
+            && self.more_locations.has_live_state()
+        {
+            self.reset_more_locations_state();
         }
     }
 
@@ -711,6 +748,31 @@ impl Sidebar {
     pub(crate) fn scroll_places(&mut self, y: Pixels, cx: &mut Context<Self>) {
         self.places_scroll.set_offset(gpui::point(px(0.), -y));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_rendered_place_win_icon(&self, path: &Path) -> bool {
+        self.rendered_place_icons.borrow().contains(path)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn has_rendered_home_win_icon(&self) -> bool {
+        self.rendered_home_win_icon.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn has_rendered_this_pc_win_icon(&self) -> bool {
+        self.rendered_this_pc_win_icon.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn has_rendered_recycle_win_icon(&self) -> bool {
+        self.rendered_recycle_win_icon.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_rendered_recycle_win_icon(&self) {
+        self.rendered_recycle_win_icon.set(false);
     }
 }
 
@@ -1042,6 +1104,13 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
         self.window_scale.set(window.scale_factor());
+        #[cfg(test)]
+        {
+            self.rendered_place_icons.borrow_mut().clear();
+            self.rendered_home_win_icon.set(false);
+            self.rendered_this_pc_win_icon.set(false);
+            self.rendered_recycle_win_icon.set(false);
+        }
         let collapsed = self.props.collapsed && !self.props.use_drawer;
         let contents = if let Some(offset) = self.props.dock_offset {
             let width = if self.props.vertical {

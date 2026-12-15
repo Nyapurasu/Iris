@@ -109,10 +109,189 @@ pub(crate) enum WindowsIconSource {
     Folder,
     Drive,
     NetworkDrive,
+    Home,
+    ThisPc,
+    RecycleBin,
     DrivePath,
     PlacePath,
     FilePath,
     FolderPath,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StockIcon {
+    Folder,
+    File(FileKind),
+    Drive,
+    NetworkDrive,
+    Home,
+    ThisPc,
+    RecycleBin,
+    Known(crate::assets::Icon),
+}
+
+type StockIconCache = Mutex<HashMap<(StockIcon, u32), Arc<RenderImage>>>;
+
+static STOCK_ICONS: LazyLock<StockIconCache> = LazyLock::new(Mutex::default);
+
+fn lookup_stock(kind: StockIcon, size: gpui::Pixels) -> Option<Arc<RenderImage>> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel edge"
+    )]
+    let target = f32::from(size).round().clamp(16., f32::from(u16::MAX)) as u32;
+    let map = STOCK_ICONS.lock();
+    if let Some(exact) = map.get(&(kind, target)) {
+        return Some(Arc::clone(exact));
+    }
+    map.iter()
+        .filter(|((k, _), _)| *k == kind)
+        .min_by_key(|((_, px), _)| {
+            if *px >= target {
+                (0u8, px - target)
+            } else {
+                (1u8, target - px)
+            }
+        })
+        .map(|(_, img)| Arc::clone(img))
+}
+
+/// Cached Windows system icon for a generic file or folder kind (from background warmup or prior loads).
+pub(crate) fn stock_file_icon(kind: FileKind, size: gpui::Pixels) -> Option<Arc<RenderImage>> {
+    if kind == FileKind::Folder {
+        return lookup_stock(StockIcon::Folder, size);
+    }
+    lookup_stock(StockIcon::File(kind), size)
+        .or_else(|| lookup_stock(StockIcon::File(FileKind::Other), size))
+}
+
+/// Cached Windows system icon for a sidebar place / known-folder role.
+pub(crate) fn stock_place_icon(
+    icon: crate::assets::Icon,
+    size: gpui::Pixels,
+) -> Option<Arc<RenderImage>> {
+    use crate::assets::Icon;
+    match icon {
+        Icon::Folder => lookup_stock(StockIcon::Folder, size),
+        Icon::Drive => lookup_stock(StockIcon::Drive, size),
+        Icon::NetDrive => lookup_stock(StockIcon::NetworkDrive, size),
+        Icon::KfHome => lookup_stock(StockIcon::Home, size),
+        Icon::KfUser
+        | Icon::KfDesktop
+        | Icon::KfDownload
+        | Icon::KfDocuments
+        | Icon::KfPictures
+        | Icon::KfMusic
+        | Icon::KfVideos
+        | Icon::Cloud => lookup_stock(StockIcon::Known(icon), size)
+            .or_else(|| lookup_stock(StockIcon::Folder, size)),
+        _ => None,
+    }
+}
+
+/// Cached Windows This PC icon.
+pub(crate) fn stock_this_pc_icon(size: gpui::Pixels) -> Option<Arc<RenderImage>> {
+    lookup_stock(StockIcon::ThisPc, size)
+}
+
+/// Cached Windows Recycle Bin icon.
+pub(crate) fn stock_recycle_bin_icon(size: gpui::Pixels) -> Option<Arc<RenderImage>> {
+    lookup_stock(StockIcon::RecycleBin, size)
+}
+
+/// Fixed-size transparent placeholder while a Windows icon is warming in the background.
+pub(crate) fn icon_placeholder(size: gpui::Pixels) -> gpui::AnyElement {
+    use gpui::prelude::*;
+    gpui::div().size(size).flex_none().into_any_element()
+}
+
+const fn representative_ext(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Folder | FileKind::Other => "",
+        FileKind::Pdf => "pdf",
+        FileKind::Document => "docx",
+        FileKind::Spreadsheet => "xlsx",
+        FileKind::Presentation => "pptx",
+        FileKind::Text => "txt",
+        FileKind::Archive => "zip",
+        FileKind::Image => "png",
+        FileKind::Video => "mp4",
+        FileKind::Audio => "mp3",
+        FileKind::Code => "rs",
+        FileKind::Executable => "exe",
+        FileKind::Shortcut => "lnk",
+        FileKind::Font => "ttf",
+        FileKind::DiskImage => "iso",
+    }
+}
+
+fn cache_stock_thumb(kind: StockIcon, px: u32, thumb: Option<Thumbnail>) {
+    let Some(image) = thumb
+        .and_then(|t| fit_icon(t, px))
+        .and_then(to_render_image)
+    else {
+        return;
+    };
+    STOCK_ICONS.lock().entry((kind, px)).or_insert(image);
+}
+
+fn warm_stock_icons(shell: &dyn crate::shell::Shell) {
+    use crate::assets::Icon;
+    use crate::shell::{KnownFolder, PlaceKind};
+    const SIZES: [u32; 5] = [16, 20, 24, 32, 48];
+    const FILE_KINDS: [FileKind; 14] = [
+        FileKind::Pdf,
+        FileKind::Document,
+        FileKind::Spreadsheet,
+        FileKind::Presentation,
+        FileKind::Text,
+        FileKind::Archive,
+        FileKind::Image,
+        FileKind::Video,
+        FileKind::Audio,
+        FileKind::Code,
+        FileKind::Executable,
+        FileKind::Shortcut,
+        FileKind::Font,
+        FileKind::DiskImage,
+    ];
+    for px in SIZES {
+        cache_stock_thumb(StockIcon::Folder, px, shell.attribute_icon("", true, px));
+        cache_stock_thumb(StockIcon::Drive, px, shell.drive_icon(false, px));
+        cache_stock_thumb(StockIcon::NetworkDrive, px, shell.drive_icon(true, px));
+        cache_stock_thumb(StockIcon::Home, px, shell.home_icon(px));
+        cache_stock_thumb(StockIcon::ThisPc, px, shell.this_pc_icon(px));
+        cache_stock_thumb(StockIcon::RecycleBin, px, shell.recycle_bin_icon(px));
+        cache_stock_thumb(
+            StockIcon::File(FileKind::Other),
+            px,
+            shell.attribute_icon("", false, px),
+        );
+        for kind in FILE_KINDS {
+            let ext = representative_ext(kind);
+            let thumb = shell
+                .type_icon(ext, px)
+                .or_else(|| shell.attribute_icon(ext, false, px));
+            cache_stock_thumb(StockIcon::File(kind), px, thumb);
+        }
+    }
+    for place in shell.load_places() {
+        let icon = match place.kind {
+            PlaceKind::Folder(KnownFolder::Profile) => Icon::KfUser,
+            PlaceKind::Folder(KnownFolder::Desktop) => Icon::KfDesktop,
+            PlaceKind::Folder(KnownFolder::Downloads) => Icon::KfDownload,
+            PlaceKind::Folder(KnownFolder::Documents) => Icon::KfDocuments,
+            PlaceKind::Folder(KnownFolder::Pictures) => Icon::KfPictures,
+            PlaceKind::Folder(KnownFolder::Music) => Icon::KfMusic,
+            PlaceKind::Folder(KnownFolder::Videos) => Icon::KfVideos,
+            PlaceKind::Cloud => Icon::Cloud,
+            _ => continue,
+        };
+        for px in [16u32, 32] {
+            cache_stock_thumb(StockIcon::Known(icon), px, shell.file_icon(&place.path, px));
+        }
+    }
 }
 
 impl MediaKind {
@@ -195,6 +374,9 @@ fn icon_is_per_file(ext: &str) -> bool {
     if let Some(&known) = state.known.get(ext) {
         return known;
     }
+    if state.asked.len() >= 4096 {
+        state.asked.clear();
+    }
     if let Some(probe) = PROBE.get()
         && state.asked.insert(ext.to_owned())
     {
@@ -204,9 +386,6 @@ fn icon_is_per_file(ext: &str) -> bool {
     false
 }
 
-/// Starts the thread that reads the `DefaultIcon` registered for each extension asked about
-/// (`source`; the registry is never read on the UI thread). `changed` runs after answers
-/// arrived, so views ask for the right icons.
 pub(crate) fn start_icon_probe(
     source: impl Fn(&str) -> Option<String> + Send + 'static,
     changed: impl Fn() + Send + 'static,
@@ -221,7 +400,12 @@ pub(crate) fn start_icon_probe(
             while let Ok(ext) = rx.recv() {
                 let per_file = source(&ext)
                     .is_some_and(|icon| iris_core::filetype::default_icon_is_the_file(&icon));
-                PER_FILE_ICONS.lock().known.insert(ext, per_file);
+                let mut state = PER_FILE_ICONS.lock();
+                if state.known.len() >= 4096 {
+                    state.known.clear();
+                }
+                state.known.insert(ext, per_file);
+                drop(state);
                 changed();
             }
         });
@@ -268,6 +452,23 @@ impl MediaKey {
             WindowsIconSource::Drive
         };
         Self::windows_icon(PathBuf::new(), source, logical, scale)
+    }
+
+    pub(crate) fn windows_home(logical: f32, scale: f32) -> Self {
+        Self::windows_icon(PathBuf::new(), WindowsIconSource::Home, logical, scale)
+    }
+
+    pub(crate) fn windows_this_pc(logical: f32, scale: f32) -> Self {
+        Self::windows_icon(PathBuf::new(), WindowsIconSource::ThisPc, logical, scale)
+    }
+
+    pub(crate) fn windows_recycle_bin(logical: f32, scale: f32) -> Self {
+        Self::windows_icon(
+            PathBuf::new(),
+            WindowsIconSource::RecycleBin,
+            logical,
+            scale,
+        )
     }
 
     pub(crate) fn windows_place(
@@ -748,7 +949,8 @@ fn load_windows_icon(
     cancel: &AtomicBool,
 ) -> Option<Thumbnail> {
     use WindowsIconSource::{
-        Drive, DrivePath, FilePath, Folder, FolderPath, NetworkDrive, PlacePath, Type,
+        Drive, DrivePath, FilePath, Folder, FolderPath, Home, NetworkDrive, PlacePath, RecycleBin,
+        ThisPc, Type,
     };
     if cancel.load(Ordering::Acquire) {
         return None;
@@ -758,6 +960,9 @@ fn load_windows_icon(
         Type => shell.attribute_icon(key.path.to_str()?, false, px),
         Folder => shell.attribute_icon("", true, px),
         Drive | NetworkDrive => shell.drive_icon(source == NetworkDrive, px),
+        Home => shell.home_icon(px),
+        ThisPc => shell.this_pc_icon(px),
+        RecycleBin => shell.recycle_bin_icon(px),
         DrivePath => shell.custom_drive_icon(&key.path, px),
         FilePath | FolderPath | PlacePath => {
             if iris_core::remote::is_remote(&key.path) || iris_core::fs::is_network_path(&key.path)
@@ -820,6 +1025,7 @@ enum MediaEvent {
     CancelledIcon(MediaKey),
     LocalDisk(PathBuf, bool),
     ThumbnailHandler(String, bool),
+    StockWarmed,
 }
 
 struct GlobalMedia(Entity<MediaStore>);
@@ -1032,9 +1238,23 @@ pub(crate) fn icon_element(image: Arc<RenderImage>, size: gpui::Pixels) -> gpui:
         .into_any_element()
 }
 
+/// Scroll handle's offset clamped to `[-max_offset, 0]`.
+///
+/// GPUI's wheel listener adds `delta` and notifies the view before `prepaint` clamps it, so
+/// reading `.offset()` raw during `render` can see an out-of-bounds offset when scrolling past
+/// the start/end or in a non-overflowing container.
+pub(crate) fn clamped_scroll_offset(scroll: &gpui::ScrollHandle) -> gpui::Point<gpui::Pixels> {
+    let max = scroll.max_offset();
+    let offset = scroll.offset();
+    gpui::point(
+        offset.x.clamp(-max.x.max(gpui::px(0.)), gpui::px(0.)),
+        offset.y.clamp(-max.y.max(gpui::px(0.)), gpui::px(0.)),
+    )
+}
+
 pub(crate) fn visible_scroll_row(scroll: &gpui::ScrollHandle, row: usize) -> bool {
     let mut viewport = scroll.bounds();
-    viewport.origin -= scroll.offset();
+    viewport.origin -= clamped_scroll_offset(scroll);
     scroll
         .bounds_for_item(row)
         .map_or(row == 0, |item| viewport.intersects(&item))
@@ -1314,9 +1534,32 @@ impl MediaStore {
             })
         };
         thumb_cache().count_in_background();
+        if services.shell.supports_stock_warmup() {
+            let shell = Arc::clone(&services.shell);
+            let tx = tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("stock-icons-warmup".into())
+                .spawn(move || {
+                    warm_stock_icons(shell.as_ref());
+                    let _ = tx.send(MediaEvent::StockWarmed);
+                });
+            if let Err(err) = spawned {
+                log::warn!("stock icon warmup thread: {err}");
+            }
+        }
         let task = cx.spawn(async move |this, cx| {
-            while let Ok(event) = rx.recv_async().await {
-                if this.update(cx, |this, cx| this.handle(event, cx)).is_err() {
+            while let Ok(first) = rx.recv_async().await {
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    batch.push(more);
+                    if batch.len() >= 64 {
+                        break;
+                    }
+                }
+                if this
+                    .update(cx, |this, cx| this.handle_batch(batch, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1352,7 +1595,29 @@ impl MediaStore {
         }
     }
 
-    fn handle(&mut self, event: MediaEvent, cx: &mut Context<Self>) {
+    fn handle_batch(&mut self, batch: Vec<MediaEvent>, cx: &mut Context<Self>) {
+        let mut notify = false;
+        let mut loaded_any = false;
+        for event in batch {
+            match &event {
+                MediaEvent::Loaded(..) => {
+                    loaded_any = true;
+                    notify = true;
+                }
+                MediaEvent::Unavailable(_) => {}
+                _ => notify = true,
+            }
+            self.process_event(event);
+        }
+        if loaded_any {
+            self.evict(cx);
+        }
+        if notify {
+            cx.notify();
+        }
+    }
+
+    fn process_event(&mut self, event: MediaEvent) {
         match event {
             MediaEvent::Loaded(key, thumb) => {
                 // Tell the queue the result was taken (it's redone only if evicted and requested
@@ -1371,7 +1636,6 @@ impl MediaStore {
                 if !matches!(key.kind, MediaKind::WindowsIcon { .. }) || self.pins.is_pinned(&key) {
                     self.insert(key, thumb);
                 }
-                self.evict(cx);
             }
             MediaEvent::Unavailable(key) => {
                 match key.kind {
@@ -1380,7 +1644,6 @@ impl MediaStore {
                 }
                 // A changed set of visible items can retry. Avoid issuing the same requests on
                 // every frame while the host is in its cooldown.
-                return;
             }
             MediaEvent::CancelledIcon(key) => {
                 self.icons.acknowledge(&key);
@@ -1400,12 +1663,29 @@ impl MediaStore {
                 self.local_pending.remove(&root);
                 self.local_disk.insert(root, local);
             }
+            MediaEvent::StockWarmed => {}
         }
-        cx.notify();
     }
 
     fn insert(&mut self, key: MediaKey, thumb: Option<Thumbnail>) {
         let image = thumb.and_then(to_render_image);
+        if let (Some(img), MediaKind::WindowsIcon { source, .. }) = (&image, key.kind) {
+            let stock = match source {
+                WindowsIconSource::Folder => Some(StockIcon::Folder),
+                WindowsIconSource::Drive => Some(StockIcon::Drive),
+                WindowsIconSource::NetworkDrive => Some(StockIcon::NetworkDrive),
+                WindowsIconSource::Home => Some(StockIcon::Home),
+                WindowsIconSource::ThisPc => Some(StockIcon::ThisPc),
+                WindowsIconSource::RecycleBin => Some(StockIcon::RecycleBin),
+                _ => None,
+            };
+            if let Some(stock) = stock {
+                STOCK_ICONS
+                    .lock()
+                    .entry((stock, key.px))
+                    .or_insert_with(|| Arc::clone(img));
+            }
+        }
         self.insert_image(key, image);
     }
 
@@ -1768,6 +2048,21 @@ impl MediaStore {
         let mut seen = HashSet::new();
         for key in &keys {
             if self.cache(key).contains(key) {
+                continue;
+            }
+            if let MediaKind::WindowsIcon { source, .. } = key.kind
+                && let Some(stock) = match source {
+                    WindowsIconSource::Folder => Some(StockIcon::Folder),
+                    WindowsIconSource::Drive => Some(StockIcon::Drive),
+                    WindowsIconSource::NetworkDrive => Some(StockIcon::NetworkDrive),
+                    WindowsIconSource::Home => Some(StockIcon::Home),
+                    WindowsIconSource::ThisPc => Some(StockIcon::ThisPc),
+                    WindowsIconSource::RecycleBin => Some(StockIcon::RecycleBin),
+                    _ => None,
+                }
+                && let Some(img) = STOCK_ICONS.lock().get(&(stock, key.px)).cloned()
+            {
+                self.insert_image(key.clone(), Some(img));
                 continue;
             }
             match key.kind {

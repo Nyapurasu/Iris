@@ -748,6 +748,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "the icon probe thread's queue; never drawn",
     ),
     (
+        "media.rs STOCK_ICONS",
+        "pre-warmed Windows stock icon cache; warmup sends MediaEvent::StockWarmed which notifies observers",
+    ),
+    (
         "menu_order.rs RANKS",
         "memo of the ranks of the stored order, which comes from the settings",
     ),

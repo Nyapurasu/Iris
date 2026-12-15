@@ -15,7 +15,8 @@ impl Explorer {
             .last_item_size
             .filter(|size| size.item.height > gpui::px(0.))
             .map_or(0, |size| {
-                (-scroll.base_handle.offset().y / size.item.height).max(0.) as usize
+                (-crate::media::clamped_scroll_offset(&scroll.base_handle).y / size.item.height)
+                    .max(0.) as usize
             });
         ArchiveFolderState {
             selection: self.selection.clone(),

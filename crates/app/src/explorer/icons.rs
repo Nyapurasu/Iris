@@ -438,7 +438,8 @@ impl Explorer {
         if height <= px(0.) {
             return None;
         }
-        let position = (-scroll.base_handle.offset().y / height).max(0.) as usize;
+        let position =
+            (-crate::media::clamped_scroll_offset(&scroll.base_handle).y / height).max(0.) as usize;
         if self.grid_active() {
             if let Some(groups) = self.grid_groups() {
                 let end = position.saturating_add(super::groups::TILE_SLOTS);

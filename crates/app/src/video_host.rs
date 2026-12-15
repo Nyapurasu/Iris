@@ -182,7 +182,7 @@ impl Report {
     }
 
     /// The texture handles the report hands over (Iris's to close).
-    fn handles(&self) -> &[u64] {
+    pub(crate) fn handles(&self) -> &[u64] {
         match self {
             Self::Opened { handles, .. } | Self::Resized { handles, .. } => handles,
             _ => &[],
@@ -493,6 +493,11 @@ impl Drop for VideoSession {
         for handle in self.handles.get_mut().drain(..) {
             (self.release)(handle);
         }
+        while let Ok(report) = self.reports.try_recv() {
+            for &handle in report.handles() {
+                (self.release)(handle);
+            }
+        }
     }
 }
 
@@ -635,6 +640,7 @@ fn drive(d: &Drive) {
             Ok(Inbox::Report(Ok(report))) => {
                 // A spare host's last words about the video it had before.
                 if report.session() != d.id {
+                    close_handles(report.handles());
                     continue;
                 }
                 answered |= log_answer(d, &report);
@@ -753,7 +759,7 @@ fn finish(mut host: Host, id: u64, abandoned: bool) {
             Ok(Report::Closed { session }) if session == id => break,
             // Textures of a video already closed on this side.
             Ok(report) if report.session() == id => close_handles(report.handles()),
-            Ok(_) => {}
+            Ok(report) => close_handles(report.handles()),
             Err(_) => {
                 end(host);
                 return;

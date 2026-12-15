@@ -326,13 +326,21 @@ impl ClosedTabVisual {
             .px(theme::s_8())
             .rounded(theme::r_8())
             .when(self.active, |d| d.bg(theme::active_tab_fill()))
-            .child(
-                svg()
-                    .path(self.icon.path())
-                    .size(theme::icon())
-                    .flex_none()
-                    .text_color(theme::text_muted()),
-            )
+            .child(if self.icon == Icon::Trash {
+                crate::media::stock_recycle_bin_icon(theme::icon()).map_or_else(
+                    || {
+                        svg()
+                            .path(self.icon.path())
+                            .size(theme::icon())
+                            .flex_none()
+                            .text_color(theme::text_muted())
+                            .into_any_element()
+                    },
+                    |image| crate::media::icon_element(image, theme::icon()),
+                )
+            } else {
+                crate::assets::tinted(self.icon, theme::icon(), theme::text_muted())
+            })
             .child(
                 div()
                     .truncate()

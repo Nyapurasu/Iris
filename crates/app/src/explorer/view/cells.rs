@@ -379,71 +379,18 @@ pub(crate) fn colored_folder_icon(rgb: u32, size: Pixels) -> AnyElement {
         .into_any_element()
 }
 
-/// Layered kind icon: folders are two amber layers, files are white paper, outline and a colored
-/// glyph.
+/// Windows system icon for a generic file or folder kind (or an empty placeholder until warmed).
 pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
-    let layer = |icon: Icon, color: gpui::Rgba| {
-        svg()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size(size)
-            .path(icon.path())
-            .text_color(color)
-    };
-    let base = div().relative().size(size).flex_none();
-    let small = size <= small_icon();
-    if kind == FileKind::Folder {
-        let (back, front) = theme::folder_colors();
-        if small {
-            return base
-                .child(layer(Icon::FolderBack, back))
-                .child(layer(Icon::FolderFront, front))
-                .into_any_element();
-        }
-        // Large: a deeper back panel, a sheet of paper peeking out and a lit front flap edge, so
-        // the folder has depth next to thumbnails instead of being a flat block.
-        let (deep, paper, lip) = theme::folder_depth_colors();
-        return base
-            .child(layer(Icon::FolderLgBack, deep))
-            .child(layer(Icon::FolderLgPaper, paper))
-            .child(layer(Icon::FolderLgFront, front))
-            .child(layer(Icon::FolderLgLip, lip))
-            .into_any_element();
-    }
-    let glyph = theme::file_glyph(kind);
-    // Small icons: tint the paper with the kind color and enlarge the glyph around its center,
-    // staying within the paper.
-    let (fill, line) = match glyph {
-        Some((_, color)) if small => theme::small_page_colors(color),
-        _ => theme::page_colors(),
-    };
-    base.child(layer(Icon::PageFill, fill))
-        .child(layer(Icon::PageLine, line))
-        .children(glyph.map(|(icon, color)| {
-            if !small {
-                return layer(icon, color);
-            }
-            // The glyph is centered at roughly (8, 9.8) on the 16-unit canvas; scale by GLYPH_ZOOM
-            // around that center.
-            let big = size * GLYPH_ZOOM;
-            svg()
-                .absolute()
-                .left(size * (-(GLYPH_ZOOM - 1.) * 0.5))
-                .top(size * (-(GLYPH_ZOOM - 1.) * (9.8 / 16.)))
-                .size(big)
-                .path(icon.path())
-                .text_color(color)
-        }))
-        .into_any_element()
+    crate::media::stock_file_icon(kind, size).map_or_else(
+        || crate::media::icon_placeholder(size),
+        |image| crate::media::icon_element(image, size),
+    )
 }
 
 /// Icons at or below this size count as small (list, Ctrl+T, menus)
 fn small_icon() -> gpui::Pixels {
     crate::theme::scaled_px(20.)
 }
-/// Glyph scale for small icons
-const GLYPH_ZOOM: f32 = 1.25;
 
 /// Size column: files show their own size; folders use the background result (a dim "…" or the last
 /// value while computing).

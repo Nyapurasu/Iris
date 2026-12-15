@@ -646,7 +646,9 @@ impl Explorer {
             return None;
         }
         let scroll = self.search.scroll.0.borrow();
-        let offset = (-scroll.base_handle.offset().y / self.row_height()).max(0.) as usize;
+        let offset = (-crate::media::clamped_scroll_offset(&scroll.base_handle).y
+            / self.row_height())
+        .max(0.) as usize;
         let part = self.search.parts.sticky_at(offset)?;
         Some(
             div()

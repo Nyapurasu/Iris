@@ -350,7 +350,10 @@ impl Explorer {
                 _ => {}
             }
         }
-        if edit.is_none() && !self.path_bar.on_home() {
+        if edit.is_none()
+            && !self.path_bar.on_home()
+            && (!self.pane.split || self.pane.pair_toggles)
+        {
             row = row.children(self.render_op_center(window, cx));
         }
         row

@@ -578,7 +578,7 @@ impl Explorer {
         if row_h <= px(0.) {
             return None;
         }
-        let top = -self.scroll.0.borrow().base_handle.offset().y;
+        let top = -crate::media::clamped_scroll_offset(&self.scroll.0.borrow().base_handle).y;
         let ix = if let Some(name) = name {
             view.iter().position(|e| e.name == *name)?
         } else {

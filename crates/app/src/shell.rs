@@ -1085,6 +1085,26 @@ pub(crate) trait Shell: Send + Sync + 'static {
         None
     }
 
+    /// Windows' Home navigation icon. Background threads only.
+    fn home_icon(&self, _px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        None
+    }
+
+    /// Windows' This PC icon. Background threads only.
+    fn this_pc_icon(&self, _px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        None
+    }
+
+    /// Windows' Recycle Bin icon. Background threads only.
+    fn recycle_bin_icon(&self, _px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        None
+    }
+
+    /// Whether this shell provides native stock icons to pre-warm at startup.
+    fn supports_stock_warmup(&self) -> bool {
+        false
+    }
+
     /// The icon registered for this drive letter, without opening the drive. Background only.
     fn custom_drive_icon(&self, _root: &Path, _px: u32) -> Option<iris_core::thumbs::Thumbnail> {
         None

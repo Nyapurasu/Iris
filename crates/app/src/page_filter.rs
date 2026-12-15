@@ -254,7 +254,23 @@ impl SearchBox {
                 d.bg(theme::signal_wash()).text_color(theme::text())
             })
             .when(!elsewhere, |d| d.text_color(theme::text_muted()))
-            .child(
+            .child(if labels.icon == Icon::Trash {
+                crate::media::stock_recycle_bin_icon(theme::icon_sm()).map_or_else(
+                    || {
+                        svg()
+                            .path(labels.icon.path())
+                            .size(theme::icon_sm())
+                            .flex_none()
+                            .text_color(if elsewhere {
+                                theme::signal()
+                            } else {
+                                theme::text_subtle()
+                            })
+                            .into_any_element()
+                    },
+                    |image| crate::media::icon_element(image, theme::icon_sm()),
+                )
+            } else {
                 svg()
                     .path(labels.icon.path())
                     .size(theme::icon_sm())
@@ -263,8 +279,9 @@ impl SearchBox {
                         theme::signal()
                     } else {
                         theme::text_subtle()
-                    }),
-            )
+                    })
+                    .into_any_element()
+            })
             .child(labels.scope.clone())
             .into_any_element()
     }

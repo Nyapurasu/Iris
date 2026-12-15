@@ -135,41 +135,89 @@ impl Sidebar {
             .tooltip_below(tip)
     }
 
-    /// Dual-pane tab: one row split in half, the active half tinted; clicking a half focuses that pane.
+    /// Dual-pane tab: two halves sharing the row as the closing/opening half eases its width.
     fn horizontal_tab_halves(
         &self,
         ix: usize,
-        active_pane: Option<usize>,
-        titles: Vec<SharedString>,
-        folder_icon: Option<std::sync::Arc<gpui::RenderImage>>,
-    ) -> Vec<AnyElement> {
-        titles
-            .into_iter()
-            .enumerate()
-            .map(|(pane, title)| {
-                div()
-                    .id(("tab-half", ix * 2 + pane))
-                    .flex_1()
+        tab: &super::TabRow,
+        active: bool,
+        request_icon: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first = tab.titles.first().cloned().unwrap_or_default();
+        let (titles, closing) = match &tab.split_exit {
+            Some(exit) if exit.side == 0 => ([exit.title.clone(), first], Some(0)),
+            Some(exit) => ([first, exit.title.clone()], Some(1)),
+            None => (
+                [first, tab.titles.get(1).cloned().unwrap_or_default()],
+                None,
+            ),
+        };
+        let shrinking = usize::from(closing != Some(0));
+        let steady = if closing.is_some() { 1 - shrinking } else { 0 };
+        let folder_icon = tab
+            .drop_folder
+            .as_deref()
+            .filter(|_| request_icon && (tab.is_split() || closing.is_some()))
+            .and_then(|path| self.window_place_icon(path, Icon::Folder, theme::icon(), cx));
+        let mut glyph = Some(self.tab_glyph(tab, request_icon, cx));
+        let narrow = tab.split_progress / 2.;
+        let split = tab.is_split();
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .children(titles.into_iter().enumerate().filter_map(|(side, title)| {
+                if side == 1 && !split && closing.is_none() {
+                    return None;
+                }
+                let narrow_side = side == shrinking;
+                let share = if narrow_side { narrow } else { 1. - narrow };
+                let icon = (side == steady)
+                    .then(|| glyph.take())
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        folder_icon.clone().map_or_else(
+                            || kind_icon(FileKind::Folder, theme::icon()),
+                            |image| crate::media::icon_element(image, theme::icon()),
+                        )
+                    });
+                let cell = div()
+                    .id(("tab-half", ix * 2 + side))
+                    .debug_selector(move || format!("horizontal-tab-{ix}-pane-{side}"))
+                    .w(gpui::relative(share))
                     .min_w_0()
-                    .h(theme::h_ctl_sm())
-                    .px(theme::s_6())
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_6())
-                    .rounded(theme::r_4())
-                    .when(active_pane == Some(pane), |d| d.bg(theme::signal_wash()))
-                    .child(folder_icon.clone().map_or_else(
-                        || kind_icon(FileKind::Folder, theme::icon()),
-                        |image| crate::media::icon_element(image, theme::icon()),
-                    ))
-                    .child(div().min_w_0().truncate().child(title))
-                    .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.activate_pane(ix, pane, window, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect()
+                    .flex_none()
+                    .overflow_hidden()
+                    .opacity(if narrow_side { tab.split_progress } else { 1. })
+                    .child(
+                        div()
+                            .h(theme::h_ctl_sm())
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_6())
+                            .px(theme::s_6() * tab.split_progress)
+                            .rounded(theme::r_4())
+                            .when(split && active && tab.active_pane == side, |d| {
+                                d.bg(theme::blend(
+                                    theme::clear(),
+                                    theme::signal_wash(),
+                                    tab.split_progress,
+                                ))
+                            })
+                            .child(icon)
+                            .child(div().min_w_0().truncate().child(title)),
+                    )
+                    .when(split, |d| {
+                        d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.activate_pane(ix, side, window, cx);
+                        }))
+                    });
+                Some(cell)
+            }))
+            .into_any_element()
     }
 
     fn vertical_tab_titles(
@@ -285,15 +333,37 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let glyph = tab.page.unwrap_or(tab.location_icon);
-        if tab.page.is_none()
-            && request_icon
-            && let Some(path) = tab.drop_folder.as_deref()
-            && let Some(image) = self.window_place_icon(path, glyph, theme::icon(), cx)
-        {
-            return crate::media::icon_element(image, theme::icon());
+        if tab.page == Some(Icon::KfHome) {
+            return self
+                .window_home_icon(theme::icon(), cx)
+                .or_else(|| crate::media::stock_place_icon(Icon::KfHome, theme::icon()))
+                .map_or_else(
+                    || crate::media::icon_placeholder(theme::icon()),
+                    |image| crate::media::icon_element(image, theme::icon()),
+                );
         }
-        if glyph == Icon::Folder {
-            return kind_icon(FileKind::Folder, theme::icon());
+        if tab.page == Some(Icon::Trash) {
+            return self
+                .window_recycle_bin_icon(theme::icon(), cx)
+                .or_else(|| crate::media::stock_recycle_bin_icon(theme::icon()))
+                .map_or_else(
+                    || crate::media::icon_placeholder(theme::icon()),
+                    |image| crate::media::icon_element(image, theme::icon()),
+                );
+        }
+        if tab.page.is_none() {
+            if request_icon
+                && let Some(path) = tab.drop_folder.as_deref()
+                && let Some(image) = self.window_place_icon(path, glyph, theme::icon(), cx)
+            {
+                return crate::media::icon_element(image, theme::icon());
+            }
+            if glyph != Icon::Lock {
+                return crate::media::stock_place_icon(glyph, theme::icon()).map_or_else(
+                    || crate::media::icon_placeholder(theme::icon()),
+                    |image| crate::media::icon_element(image, theme::icon()),
+                );
+            }
         }
         svg()
             .path(glyph.path())
@@ -362,11 +432,7 @@ impl Sidebar {
             .flex_none()
             .items_center()
             .gap(theme::s_4())
-            .pl(if horizontal {
-                if split { theme::s_4() } else { theme::s_8() }
-            } else {
-                theme::s_8() - (theme::s_8() - theme::s_4()) * tab.split_progress
-            })
+            .pl(theme::s_8() - (theme::s_8() - theme::s_4()) * tab.split_progress)
             .pr(if close_shown {
                 theme::s_6() + super::super::tabstrip::close_room()
             } else {
@@ -468,18 +534,8 @@ impl Sidebar {
         );
         let row = if !horizontal {
             row.child(self.vertical_tab_titles(ix, tab, active, request_icon, cx))
-        } else if split {
-            let folder_icon = tab
-                .drop_folder
-                .as_deref()
-                .filter(|_| request_icon)
-                .and_then(|path| self.window_place_icon(path, Icon::Folder, theme::icon(), cx));
-            row.children(self.horizontal_tab_halves(
-                ix,
-                active.then_some(tab.active_pane),
-                titles,
-                folder_icon,
-            ))
+        } else if split || tab.split_exit.is_some() {
+            row.child(self.horizontal_tab_halves(ix, tab, active, request_icon, cx))
         } else {
             let title = titles.into_iter().next().unwrap_or_default();
             let icon = self.tab_glyph(tab, request_icon, cx);

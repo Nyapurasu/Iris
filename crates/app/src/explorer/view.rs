@@ -195,18 +195,20 @@ impl Explorer {
     /// Before each render: measure widths, collect background results, start background work as
     /// needed (preview, parent, folder sizes).
     fn before_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.on_frame(window, cx);
-        self.prepare_bitlocker(window, cx);
-        self.follow_localized(cx);
-        // Windows' type names arrive after the first sort: order by what the column shows.
-        if self.sort.uses(SortColumn::Type)
-            && self.resort.type_names != Some(iris_core::format::type_names_version())
-        {
-            self.ensure_sorted(cx);
+        if !self.pane.exiting_split {
+            self.on_frame(window, cx);
+            self.prepare_bitlocker(window, cx);
+            self.follow_localized(cx);
+            // Windows' type names arrive after the first sort: order by what the column shows.
+            if self.sort.uses(SortColumn::Type)
+                && self.resort.type_names != Some(iris_core::format::type_names_version())
+            {
+                self.ensure_sorted(cx);
+            }
+            self.track_progress_toasts(cx);
+            self.sync_error_keys(window, cx);
+            self.sync_failed_keys(window, cx);
         }
-        self.track_progress_toasts(cx);
-        self.sync_error_keys(window, cx);
-        self.sync_failed_keys(window, cx);
         self.measured.screen = (window.viewport_size(), window.scale_factor());
         let window_w = window.viewport_size().width;
         // A split tab's shared preview takes its room first; the panes share the rest.
@@ -248,6 +250,9 @@ impl Explorer {
             .flatten();
         self.measured.cols = self.compute_columns(held_name);
         self.measured.header_x.set(None);
+        if self.pane.exiting_split {
+            return;
+        }
         self.poll_pending_create(cx);
         self.poll_pending_rename(window, cx);
         self.poll_too_big_ask(window, cx);
@@ -273,9 +278,11 @@ impl Render for Explorer {
             self.renders += 1;
         }
         // What the lists below ask of the media cache this frame replaces what they asked before.
-        let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
-        self.media
-            .update(cx, |m, cx| m.drawing(window_id, view, cx));
+        if !self.pane.exiting_split {
+            let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
+            self.media
+                .update(cx, |m, cx| m.drawing(window_id, view, cx));
+        }
         if self.archive_location.is_some() {
             self.sync_parent_column();
             self.measured.ui_scale = window.scale_factor();

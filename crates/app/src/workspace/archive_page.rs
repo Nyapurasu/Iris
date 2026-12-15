@@ -153,6 +153,7 @@ struct ArchivePage {
     read_only_edits: std::collections::VecDeque<(String, PathBuf)>,
     edit_focus: FocusHandle,
     address: Option<navigation::Address>,
+    address_width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     history: iris_core::History,
     initial_member: Option<String>,
     search: navigation::Search,
@@ -187,6 +188,10 @@ struct ArchivePage {
 impl gpui::EventEmitter<navigation::Navigation> for ArchivePage {}
 
 impl ArchivePage {
+    pub(super) fn address_width(&self) -> gpui::Pixels {
+        self.address_width.get()
+    }
+
     fn reload(&mut self, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading || self.opening {
             return;
@@ -785,6 +790,7 @@ impl Workspace {
                 read_only_edits: std::collections::VecDeque::default(),
                 edit_focus: cx.focus_handle(),
                 address: None,
+                address_width: std::rc::Rc::default(),
                 history: iris_core::History::default(),
                 initial_member: (!member.is_empty()).then_some(member),
                 search: navigation::Search::default(),
@@ -911,24 +917,44 @@ impl Workspace {
         width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, AnyElement)> {
+        let toolbar = self.render_archive_pane_toolbar(view, cx)?;
+        let body = self.render_archive_pane_body(view, width, cx)?;
+        Some((toolbar, body))
+    }
+
+    pub(super) fn render_archive_pane_toolbar(
+        &self,
+        view: &Entity<Explorer>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let tab = self.archive_tab(view.entity_id())?;
         let focus = tab.focus(cx);
-        let (navigation, address, extract, error, notice) = tab.page.update(cx, |page, cx| {
+        let (navigation, address, extract) = tab.page.update(cx, |page, cx| {
+            page.toolbar(self.tabs[self.active].is_split(), cx)
+        });
+        Some(view.update(cx, |view, cx| {
+            view.archive_toolbar(focus, navigation, address, extract, cx)
+        }))
+    }
+
+    pub(super) fn render_archive_pane_body(
+        &self,
+        view: &Entity<Explorer>,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tab = self.archive_tab(view.entity_id())?;
+        let (error, notice) = tab.page.update(cx, |page, cx| {
             page.list
                 .update(cx, |list, cx| list.archive_width(width, cx));
-            let (navigation, address, extract) =
-                page.toolbar(self.tabs[self.active].is_split(), cx);
             (
-                navigation,
-                address,
-                extract,
                 page.error.take(),
                 (!page.opening && !page.reading)
                     .then(|| page.notice.take())
                     .flatten(),
             )
         });
-        let (path, toasts) = view.update(cx, |view, cx| {
+        let toasts = view.update(cx, |view, cx| {
             if let Some(error) = error {
                 view.error = Some(error);
                 view.error_action = None;
@@ -937,13 +963,9 @@ impl Workspace {
                 view.notice.text = Some(notice);
             }
             view.track_progress_toasts(cx);
-            (
-                view.archive_toolbar(focus, navigation, address, extract, cx),
-                view.render_toast_stack(cx),
-            )
+            view.render_toast_stack(cx)
         });
-        Some((
-            path,
+        Some(
             div()
                 .relative()
                 .flex()
@@ -954,7 +976,16 @@ impl Workspace {
                 .child(tab.page.clone())
                 .children(toasts)
                 .into_any_element(),
-        ))
+        )
+    }
+
+    pub(super) fn archive_address_width(
+        &self,
+        view: &Entity<Explorer>,
+        cx: &App,
+    ) -> Option<gpui::Pixels> {
+        let tab = self.archive_tab(view.entity_id())?;
+        Some(tab.page.read(cx).address_width())
     }
 }
 

@@ -319,18 +319,39 @@ fn split_toolbars_align_and_keep_the_three_controls_on_the_right(cx: &mut TestAp
         crate::settings::TabLayout::Vertical,
     ] {
         set_tabs(cx, layout);
+        let title = bounds(cx, "title-row");
         let left = bounds(cx, "left-pane-toolbar");
         let right = bounds(cx, "right-pane-toolbar");
         assert_eq!(left.top(), right.top());
-        assert!(left.top() >= bounds(cx, "title-row").bottom());
+        match layout {
+            crate::settings::TabLayout::Horizontal => {
+                assert!(left.top() >= title.bottom());
+            }
+            crate::settings::TabLayout::Vertical => {
+                assert!(
+                    left.top() >= title.top() && left.bottom() <= title.bottom(),
+                    "left toolbar should sit inside title-row: left={left:?}, title={title:?}"
+                );
+                assert!(
+                    right.top() >= title.top() && right.bottom() <= title.bottom(),
+                    "right toolbar should sit inside title-row: right={right:?}, title={title:?}"
+                );
+            }
+        }
         if let Some(height) = reference {
             assert_eq!(height, right.size.height);
         }
         reference = Some(right.size.height);
-        for button in ["toggle-preview", "toggle-split-off", "toggle-compare"] {
+        for button in ["toggle-preview", "toggle-split-off"] {
             let x = bounds(cx, button).center().x;
             assert!(x > right.left() && x < right.right(), "{layout:?} {button}");
         }
+        let status = bounds(cx, "status-row");
+        let compare_x = bounds(cx, "toggle-compare").center().x;
+        assert!(
+            compare_x > status.left() && compare_x < status.right() && compare_x > left.right(),
+            "{layout:?} toggle-compare"
+        );
     }
 }
 
@@ -1660,7 +1681,7 @@ fn address_submit_pill_and_quick_look_follow_the_draft_selection(cx: &mut TestAp
 #[gpui::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "checks the same preview across recent files and the Recycle Bin"
+    reason = "end-to-end Quick Look sequence across recent and recycle bin items"
 )]
 fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContext) {
     use super::dialog_keys::release;
@@ -3211,7 +3232,7 @@ fn collapsed_vertical_tabs_animate_their_icon_slots(cx: &mut TestAppContext) {
 #[gpui::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "verifies hover expand and leave collapse behavior for vertical More Locations"
+    reason = "verifies hover expansion, push-up layout, ease-out curve, and scroll expansion"
 )]
 fn vertical_more_locations_auto_opens_on_hover_and_closes_on_leave(cx: &mut TestAppContext) {
     use std::time::Duration;
@@ -3348,4 +3369,707 @@ fn vertical_more_locations_auto_opens_on_hover_and_closes_on_leave(cx: &mut Test
     settle(cx);
     assert_eq!(expanded_attr(cx), Some(true));
     assert!(bounds(cx, "more-locations").size.height > peek.size.height);
+}
+
+#[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies more-locations stays closed across collapse, peek, retreat, and re-collapse"
+)]
+fn vertical_more_locations_stays_closed_during_collapse_and_collapsed_peek(
+    cx: &mut TestAppContext,
+) {
+    use std::time::Duration;
+
+    let (ws, _, cx) = open_deep(cx, 1000.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    for i in 0..8 {
+        ws.update_in(cx, |ws, window, cx| {
+            let at = ws.tab_views().count();
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\tab{i}")),
+                at,
+                i == 7,
+                window,
+                cx,
+            );
+        });
+    }
+    screen::connect(cx);
+    crate::motion::force_for_test(true);
+    settle(cx);
+
+    let peek_h = bounds(cx, "more-locations").size.height;
+    let fold_y = bounds(cx, "more-locations-fold").center().y;
+    let expanded_attr = |cx: &mut VisualTestContext| {
+        let screen = screen::Screen::read(cx);
+        screen
+            .nodes()
+            .find(|node| node.made_as("more-locations"))
+            .and_then(|node| node.json()["aria"]["expanded"].as_bool())
+    };
+
+    // 1. Open and close "More locations" in expanded sidebar, then collapse via Ctrl+B.
+    // Reparenting into `sidebar-dock-content` must NOT replay any shrink animation or bounce.
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(150));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(true));
+    assert!(bounds(cx, "more-locations").size.height > peek_h + px(1.));
+
+    let outside = bounds(cx, "paper").center();
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(260));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(false));
+
+    cx.simulate_keystrokes("ctrl-b");
+    for step_ms in [50, 60] {
+        cx.executor().advance_clock(Duration::from_millis(step_ms));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if let Some(b) = cx.debug_bounds("more-locations") {
+            assert!(
+                b.size.height <= peek_h + px(1.),
+                "collapsing sidebar replayed/bounced more-locations height: {:?} vs peek {peek_h:?}",
+                b.size.height
+            );
+        }
+    }
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-rail").is_some());
+
+    // 2. Hovering bottom of collapsed `sidebar-rail` (same Y as `more-locations-fold`) opens
+    // `sidebar-peek` directly under the cursor, which must NOT auto-open `more-locations`.
+    let rail = bounds(cx, "sidebar-rail");
+    let rail_bottom = point(rail.center().x, fold_y);
+    cx.simulate_mouse_move(rail_bottom, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(220));
+    settle(cx);
+    assert!(
+        cx.debug_bounds("sidebar-peek").is_some(),
+        "rail hover opens peek"
+    );
+    cx.executor().advance_clock(Duration::from_millis(240));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(180));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(false));
+    assert!(
+        bounds(cx, "more-locations").size.height <= peek_h + px(1.),
+        "stationary pointer after peek open must not auto-open more-locations"
+    );
+
+    // 3. Moving off `sidebar-peek` into `paper` closes peek and retreats without bouncing.
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(240));
+    settle(cx);
+    for step_ms in [50, 70] {
+        cx.executor().advance_clock(Duration::from_millis(step_ms));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if let Some(b) = cx.debug_bounds("more-locations") {
+            assert!(
+                b.size.height <= peek_h + px(1.),
+                "peek retreat bounced more-locations height: {:?} vs peek {peek_h:?}",
+                b.size.height
+            );
+        }
+    }
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-leaving").is_none());
+
+    // 4. Expand sidebar, open `more-locations`, then collapse while open: closes cleanly without bounce.
+    cx.simulate_keystrokes("ctrl-b");
+    cx.executor().advance_clock(Duration::from_millis(240));
+    settle(cx);
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(true));
+
+    cx.simulate_keystrokes("ctrl-b");
+    for step_ms in [50, 60] {
+        cx.executor().advance_clock(Duration::from_millis(step_ms));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if let Some(b) = cx.debug_bounds("more-locations") {
+            assert!(
+                b.size.height <= peek_h + px(1.),
+                "collapsing while open bounced more-locations: {:?} vs peek {peek_h:?}",
+                b.size.height
+            );
+        }
+    }
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-rail").is_some());
+
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies Windows icon retention on scroll alongside Home and This PC Windows icons"
+)]
+fn vertical_more_locations_scroll_keeps_windows_icons_and_home_this_pc_use_windows_icons(
+    cx: &mut TestAppContext,
+) {
+    use crate::settings::{SettingsStore, TabLayout};
+    use crate::shell::{KnownFolder, Place, PlaceKind};
+
+    let fs = FakeFs::new();
+    let desktop = PathBuf::from(r"C:\home\Desktop");
+    let downloads = PathBuf::from(r"C:\home\Downloads");
+    let extra_folders = [
+        ("Downloads", downloads.as_path(), KnownFolder::Downloads),
+        (
+            "Documents",
+            Path::new(r"C:\home\Documents"),
+            KnownFolder::Documents,
+        ),
+        (
+            "Pictures",
+            Path::new(r"C:\home\Pictures"),
+            KnownFolder::Pictures,
+        ),
+        ("Music", Path::new(r"C:\home\Music"), KnownFolder::Music),
+        ("Videos", Path::new(r"C:\home\Videos"), KnownFolder::Videos),
+    ];
+    fs.insert_many(DEEP, 3);
+    fs.insert_many(desktop.clone(), 1);
+    for (_, path, _) in extra_folders {
+        fs.insert_many(path.to_path_buf(), 1);
+    }
+    fs.insert_many(r"C:\", 1);
+    fs.insert_many(r"D:\", 1);
+    fs.insert_many(r"E:\", 1);
+
+    let shell = Arc::new(FakeShell::default());
+    shell.enable_stock_icons();
+    {
+        let mut places = shell.extra_places.lock();
+        for (label, path, kf) in extra_folders {
+            places.push(Place {
+                label: label.into(),
+                path: path.to_path_buf(),
+                kind: PlaceKind::Folder(kf),
+            });
+        }
+        for drive in [r"C:\", r"D:\", r"E:\"] {
+            places.push(Place {
+                label: drive.into(),
+                path: PathBuf::from(drive),
+                kind: PlaceKind::Drive {
+                    remote: false,
+                    locked: false,
+                    space: Some((50 * 1024 * 1024, 100 * 1024 * 1024)),
+                },
+            });
+        }
+    }
+
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), DEEP);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(DEEP));
+    let pinned: Vec<PathBuf> = std::iter::once(desktop.clone())
+        .chain(extra_folders.iter().map(|(_, p, _)| p.to_path_buf()))
+        .collect();
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.tab_layout = TabLayout::Vertical;
+                    st.pinned = pinned;
+                },
+                cx,
+            );
+        });
+    });
+    cx.simulate_resize(size(px(1000.), px(460.)));
+    settle(cx);
+
+    let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+
+    // Wait for background icon loader threads (`system-icon`) to deliver all Windows icons.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        settle(cx);
+        let ready = sidebar.read_with(cx, |s, _| {
+            s.has_rendered_home_win_icon()
+                && s.has_rendered_this_pc_win_icon()
+                && s.has_rendered_recycle_win_icon()
+                && s.has_rendered_place_win_icon(&desktop)
+                && s.has_rendered_place_win_icon(&downloads)
+        });
+        if ready || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_home_win_icon()),
+        "Home row should render native Windows icon"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_this_pc_win_icon()),
+        "This PC heading should render native Windows icon"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_place_win_icon(&desktop)),
+        "Desktop should render native Windows icon before scrolling"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_place_win_icon(&downloads)),
+        "Downloads should render native Windows icon before scrolling"
+    );
+
+    // Scroll `places_scroll` past the rule + Favorites heading (`> 36 px`) so the buggy
+    // index-0/1 check previously hid Desktop/Downloads' Windows icons.
+    assert!(
+        sidebar.read_with(cx, |s, _| s.places_overflow() > px(0.)),
+        "expanded more-locations should overflow places_scroll for this window height"
+    );
+    sidebar.update(cx, |s, cx| s.scroll_places(px(48.), cx));
+    settle(cx);
+    assert!(sidebar.read_with(cx, |s, _| s.places_offset() < px(-20.)));
+
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_place_win_icon(&desktop)),
+        "Desktop must keep its Windows icon after scrolling downward"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_place_win_icon(&downloads)),
+        "Downloads must keep its Windows icon after scrolling downward"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_home_win_icon()),
+        "Home row must keep its Windows icon"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_this_pc_win_icon()),
+        "This PC heading must keep its Windows icon after scrolling"
+    );
+    assert!(
+        sidebar.read_with(cx, |s, _| s.has_rendered_recycle_win_icon()),
+        "Recycle Bin row must render its Windows icon"
+    );
+    assert!(
+        crate::media::stock_file_icon(iris_core::filetype::FileKind::Folder, theme::icon())
+            .is_some(),
+        "stock folder icon should be pre-warmed"
+    );
+    assert!(
+        crate::media::stock_recycle_bin_icon(theme::icon()).is_some(),
+        "stock Recycle Bin icon should be pre-warmed"
+    );
+}
+
+#[gpui::test]
+fn vertical_peek_scroll_down_keeps_first_tab_visible(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent};
+
+    let (ws, _, cx) = open_deep(cx, 1000.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    for i in 0..2 {
+        ws.update_in(cx, |ws, window, cx| {
+            let at = ws.tab_views().count();
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\fit{i}")),
+                at,
+                i == 1,
+                window,
+                cx,
+            );
+        });
+    }
+    cx.simulate_resize(size(px(1000.), px(720.)));
+    settle(cx);
+
+    cx.simulate_keystrokes("ctrl-b");
+    cx.executor().advance_clock(Duration::from_millis(320));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-rail").is_some());
+
+    let rail = bounds(cx, "sidebar-rail");
+    cx.simulate_mouse_move(
+        point(rail.center().x, rail.top() + px(80.)),
+        None,
+        Modifiers::none(),
+    );
+    cx.executor().advance_clock(Duration::from_millis(240));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(240));
+    settle(cx);
+    assert!(cx.debug_bounds("sidebar-peek").is_some());
+    assert!(cx.debug_bounds("vertical-tab-slot-0").is_some());
+
+    let list = bounds(cx, "fusion-tab-list");
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-96.))),
+        ..ScrollEvent::default()
+    });
+    settle(cx);
+    assert!(
+        cx.debug_bounds("vertical-tab-slot-0").is_some(),
+        "first tab must remain visible after scrolling down when all tabs fit"
+    );
+
+    // Also verify scrolling a long tab list past its bounds in peek keeps valid rendering.
+    for i in 0..14 {
+        ws.update_in(cx, |ws, window, cx| {
+            let at = ws.tab_views().count();
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\many{i}")),
+                at,
+                false,
+                window,
+                cx,
+            );
+        });
+    }
+    settle(cx);
+    let list = bounds(cx, "fusion-tab-list");
+    for _ in 0..12 {
+        cx.simulate_event(ScrollEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            ..ScrollEvent::default()
+        });
+    }
+    settle(cx);
+    assert!(
+        cx.debug_bounds("tab-list-end").is_some(),
+        "scrolling down past bottom of overflowing peek tab list should still render the end slot"
+    );
+    for _ in 0..16 {
+        cx.simulate_event(ScrollEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+            ..ScrollEvent::default()
+        });
+    }
+    settle(cx);
+    assert!(
+        cx.debug_bounds("vertical-tab-slot-0").is_some(),
+        "scrolling back to top in peek must show the first tab"
+    );
+}
+
+#[gpui::test]
+fn vertical_more_locations_scroll_down_does_not_dim_downloads_or_show_false_shadow(
+    cx: &mut TestAppContext,
+) {
+    use crate::settings::{SettingsStore, TabLayout};
+    use crate::shell::{KnownFolder, Place, PlaceKind};
+    use gpui::{ScrollDelta, ScrollEvent};
+
+    let fs = FakeFs::new();
+    let desktop = PathBuf::from(r"C:\home\Desktop");
+    let downloads = PathBuf::from(r"C:\home\Downloads");
+    let extra_folders = [
+        ("Downloads", downloads.as_path(), KnownFolder::Downloads),
+        (
+            "Documents",
+            Path::new(r"C:\home\Documents"),
+            KnownFolder::Documents,
+        ),
+        (
+            "Pictures",
+            Path::new(r"C:\home\Pictures"),
+            KnownFolder::Pictures,
+        ),
+        ("Music", Path::new(r"C:\home\Music"), KnownFolder::Music),
+        ("Videos", Path::new(r"C:\home\Videos"), KnownFolder::Videos),
+    ];
+    fs.insert_many(DEEP, 3);
+    fs.insert_many(desktop.clone(), 1);
+    for (_, path, _) in extra_folders {
+        fs.insert_many(path.to_path_buf(), 1);
+    }
+
+    let shell = Arc::new(FakeShell::default());
+    {
+        let mut places = shell.extra_places.lock();
+        for (label, path, kf) in extra_folders {
+            places.push(Place {
+                label: label.into(),
+                path: path.to_path_buf(),
+                kind: PlaceKind::Folder(kf),
+            });
+        }
+    }
+
+    let (ws, cx) = setup_workspace_with(cx, fs, shell, DEEP);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(DEEP));
+    let pinned: Vec<PathBuf> = std::iter::once(desktop)
+        .chain(extra_folders.iter().map(|(_, p, _)| p.to_path_buf()))
+        .collect();
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.tab_layout = TabLayout::Vertical;
+                    st.pinned = pinned;
+                },
+                cx,
+            );
+        });
+    });
+    cx.simulate_resize(size(px(1000.), px(780.)));
+    settle(cx);
+
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx);
+
+    let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
+    assert!(
+        sidebar.read_with(cx, |s, _| s.places_overflow() <= px(0.5)),
+        "expanded more-locations should fit all places in a tall window"
+    );
+
+    let places_frame = bounds(cx, "sidebar-places-frame");
+    cx.simulate_event(ScrollEvent {
+        position: places_frame.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-96.))),
+        ..ScrollEvent::default()
+    });
+    settle(cx);
+
+    assert!(
+        cx.debug_bounds("cut-row-dimmed").is_none(),
+        "non-overflowing expanded more-locations must not dim Favorites rows such as Downloads on downward scroll"
+    );
+    assert!(
+        cx.debug_bounds("sidebar-scroll-shadow").is_none(),
+        "non-overflowing expanded more-locations must not draw a false scroll shadow"
+    );
+}
+
+#[gpui::test]
+fn vertical_split_caption_keeps_equal_address_widths_and_hides_left_op_center(
+    cx: &mut TestAppContext,
+) {
+    use crate::{op_center::OpCenter, shell::OpOutcome};
+
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    let right = split(&ws, &left, cx);
+    settle(cx);
+
+    let check_vertical = |cx: &mut VisualTestContext, has_op_center: bool| {
+        let title = bounds(cx, "title-row");
+        let left_bar = bounds(cx, "left-pane-toolbar");
+        let right_bar = bounds(cx, "right-pane-toolbar");
+        assert!(
+            left_bar.top() >= title.top() && left_bar.bottom() <= title.bottom(),
+            "left={left_bar:?}, title={title:?}"
+        );
+        assert!(
+            right_bar.top() >= title.top() && right_bar.bottom() <= title.bottom(),
+            "right={right_bar:?}, title={title:?}"
+        );
+
+        let left_path = left.read_with(cx, |e, _| e.path_bar_bounds_for_test());
+        let right_path = right.read_with(cx, |e, _| e.path_bar_bounds_for_test());
+        assert!(
+            left_path.top() >= title.top() && left_path.bottom() <= title.bottom(),
+            "left_path={left_path:?}, title={title:?}"
+        );
+        assert!(
+            right_path.top() >= title.top() && right_path.bottom() <= title.bottom(),
+            "right_path={right_path:?}, title={title:?}"
+        );
+        assert!(
+            (left_path.size.width - right_path.size.width).abs() <= px(1.),
+            "split address widths must match: left={:?}, right={:?}",
+            left_path.size.width,
+            right_path.size.width
+        );
+
+        if has_op_center {
+            let op = bounds(cx, "op-center").center();
+            assert!(
+                right_bar.contains(&op),
+                "op-center ({op:?}) should be inside right toolbar ({right_bar:?})"
+            );
+            assert!(
+                !left_bar.contains(&op),
+                "op-center ({op:?}) must not be inside left toolbar ({left_bar:?})"
+            );
+            screen::connect(cx);
+            let op_count = screen::Screen::read(cx)
+                .with_role("Button")
+                .filter(|node| {
+                    node.json()["element_id"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("\"op-center\""))
+                })
+                .count();
+            assert_eq!(
+                op_count, 1,
+                "expected exactly one op-center button in split view"
+            );
+        }
+    };
+
+    check_vertical(cx, false);
+
+    // Add an operation history entry so op-center is rendered, then verify only the right pane shows it
+    // and both address bars remain the same width.
+    cx.update(|window, cx| {
+        let (job, _) = OpCenter::begin(cx, "op.copy", None);
+        OpCenter::finish::<String>(cx, job, "op.copy", &Ok(OpOutcome::Done));
+        window.refresh();
+    });
+    settle(cx);
+    check_vertical(cx, true);
+
+    // Clicking the inactive left pane's toolbar inside title-row activates the left pane.
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_pane()), 1);
+    let left_path_center = left
+        .read_with(cx, |e, _| e.path_bar_bounds_for_test())
+        .center();
+    press(cx, left_path_center);
+    settle(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_pane()), 0);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // Horizontal split view must also hide op-center on the left split pane.
+    set_tabs(cx, crate::settings::TabLayout::Horizontal);
+    settle(cx);
+    let right_bar = bounds(cx, "right-pane-toolbar");
+    let left_bar = bounds(cx, "left-pane-toolbar");
+    let op = bounds(cx, "op-center").center();
+    assert!(right_bar.contains(&op));
+    assert!(!left_bar.contains(&op));
+    screen::connect(cx);
+    let op_count = screen::Screen::read(cx)
+        .with_role("Button")
+        .filter(|node| {
+            node.json()["element_id"]
+                .as_str()
+                .is_some_and(|id| id.contains("\"op-center\""))
+        })
+        .count();
+    assert_eq!(op_count, 1);
+}
+
+#[gpui::test]
+fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (ws, left, cx) = open_deep(cx, 1600.);
+
+    // 1. Horizontal tab bar layout: closing right pane via left toolbar slides/shrinks closing pane and animates tab halves.
+    set_tabs(cx, crate::settings::TabLayout::Horizontal);
+    let _right = split(&ws, &left, cx);
+    crate::motion::force_for_test(true);
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    settle(cx);
+
+    cx.executor().advance_clock(Duration::from_millis(65));
+    settle(cx);
+    let exit_pane = bounds(cx, "split-pane-exit");
+    assert!(
+        exit_pane.size.width > px(0.) && exit_pane.size.width < px(700.),
+        "horizontal split-pane-exit should animate mid-flight: {exit_pane:?}"
+    );
+    let tab_w = bounds(cx, "tab-0").size.width;
+    let half_w = bounds(cx, "horizontal-tab-0-pane-0").size.width;
+    assert!(
+        half_w > px(0.) && half_w < tab_w,
+        "horizontal split tab title should ease toward full width: half={half_w:?}, tab={tab_w:?}"
+    );
+
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert!(cx.debug_bounds("split-pane-exit").is_none());
+    crate::motion::force_for_test(false);
+
+    // 2. Vertical tab bar layout: closing left pane via right toolbar animates both the closing pane and top caption toolbar.
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    let right = split(&ws, &left, cx);
+    let split_path_w = right.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
+    crate::motion::force_for_test(true);
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    settle(cx);
+
+    cx.executor().advance_clock(Duration::from_millis(65));
+    settle(cx);
+    let exit_pane = bounds(cx, "split-pane-exit");
+    let exit_caption = bounds(cx, "split-caption-exit");
+    assert!(
+        exit_pane.size.width > px(0.),
+        "vertical split-pane-exit should animate mid-flight: {exit_pane:?}"
+    );
+    assert!(
+        exit_caption.size.width > px(0.),
+        "vertical split-caption-exit should animate mid-flight: {exit_caption:?}"
+    );
+
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert!(cx.debug_bounds("split-pane-exit").is_none());
+    assert!(cx.debug_bounds("split-caption-exit").is_none());
+    let final_path_w = right.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
+    assert!(
+        final_path_w > split_path_w,
+        "surviving address bar should expand after split exit: {split_path_w:?} -> {final_path_w:?}"
+    );
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn collapsed_rail_recycle_bin_uses_windows_icon(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(DEEP, 3);
+    let shell = Arc::new(FakeShell::default());
+    shell.enable_stock_icons();
+    let (ws, cx) = setup_workspace_with(cx, fs, shell, DEEP);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(DEEP));
+    cx.simulate_resize(size(px(1100.), px(650.)));
+    settle(cx);
+
+    cx.simulate_keystrokes("ctrl-b");
+    settle(cx);
+    let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
+    sidebar.read_with(cx, |s, _| s.reset_rendered_recycle_win_icon());
+
+    let rail_selector: &'static str =
+        Box::leak(format!("rail {}", t!("recycle.title")).into_boxed_str());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        sidebar.update(cx, |_, cx| cx.notify());
+        settle(cx);
+        if cx.debug_bounds(rail_selector).is_some()
+            && sidebar.read_with(cx, |s, _| s.has_rendered_recycle_win_icon())
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "collapsed rail Recycle Bin button must render the Windows Recycle Bin icon"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }

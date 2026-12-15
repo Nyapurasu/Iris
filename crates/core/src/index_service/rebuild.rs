@@ -289,15 +289,20 @@ impl Shared {
                 let _ = std::fs::write(walked_path(cache), now.to_string());
             }
         }
-        let (index, replaced) = self.save_and_map(index);
+        let (mut index, replaced) = self.save_and_map(index);
+        index.index_children();
         self.record_scan(SystemTime::now());
         self.scheduled
             .lock()
             .take_if(|(reason, _)| *reason == Rebuild::Planned);
-        self.overlay.lock().prune_before(seq);
+        {
+            let mut overlay = self.overlay.lock();
+            *self.index.write() = Some(Arc::new(index));
+            overlay.prune_before(seq);
+        }
         self.fresh_epoch.store(watched_from, Ordering::Release);
         self.building.store(false, Ordering::Release);
-        self.set_index(index);
+        (self.on_change)();
         // After the new index is in: until then the old one's totals still need the marks.
         self.skipped.lock().rebuilt(skipped_since);
         // Old file: can't be deleted while queries still use it; leave it (overwritten next save,
@@ -380,15 +385,20 @@ impl Shared {
             merged = merged.with_cursors(cursors);
         }
         let items = merged.len();
-        let (merged, replaced) = self.save_and_map(merged);
-        self.overlay.lock().prune_merged(seq, &unplaced);
+        let (mut merged, replaced) = self.save_and_map(merged);
+        merged.index_children();
+        {
+            let mut overlay = self.overlay.lock();
+            *self.index.write() = Some(Arc::new(merged));
+            overlay.prune_merged(seq, &unplaced);
+        }
         // The checkpoint on disk belongs to the old index: write one for this one soon.
         *self.last_checkpoint.lock() = None;
         self.checkpointed.lock().clear();
         self.merges.fetch_add(1, Ordering::Relaxed);
         self.merging.store(false, Ordering::Release);
         self.building.store(false, Ordering::Release);
-        self.set_index(merged);
+        (self.on_change)();
         if let Some(old) = replaced {
             let _ = std::fs::remove_file(old);
         }

@@ -481,6 +481,9 @@ fn children_of_finds_each_folder_once() {
         PathBuf::from(r"D:\elsewhere"),
     ];
     let got = index.children_of(&dirs, &AtomicBool::new(false));
+    index.index_children();
+    let indexed = index.children_of(&dirs, &AtomicBool::new(false));
+    assert_eq!(indexed, got);
     let names = |d: &str| -> Option<Vec<(String, bool)>> {
         got.iter()
             .find(|(p, _)| p == Path::new(d))

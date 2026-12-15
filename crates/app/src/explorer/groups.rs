@@ -292,7 +292,11 @@ impl GridGroups {
         s0: usize,
         s1: usize,
     ) -> impl Iterator<Item = &std::ops::Range<usize>> {
-        self.rows
+        let start = self
+            .rows
+            .partition_point(|(_, first)| first + TILE_SLOTS <= s0);
+        let end = self.rows.partition_point(|(_, first)| *first <= s1);
+        self.rows[start..end]
             .iter()
             .filter(move |(_, first)| *first <= s1 && first + TILE_SLOTS > s0)
             .map(|(range, _)| range)

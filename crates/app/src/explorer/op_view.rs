@@ -137,6 +137,11 @@ impl OpsList {
     pub(crate) const fn is_open(&self) -> bool {
         self.open
     }
+
+    pub(super) fn dismiss(&mut self) {
+        self.open = false;
+        self.closing = None;
+    }
 }
 
 impl Explorer {

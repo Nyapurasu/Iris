@@ -41,6 +41,7 @@ pub(crate) fn enter(cx: &mut App) {
         *resident = true;
     }
     crate::media::MediaStore::release_all(cx);
+    crate::explorer::preview::clear_pdf_page_cache();
     log::info!("no window open: freed caches");
 }
 

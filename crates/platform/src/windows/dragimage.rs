@@ -230,6 +230,64 @@ pub fn drive_icon(remote: bool, px: u32) -> Option<Thumbnail> {
     sized_index_icon(info.iSysImageIndex, px)
 }
 
+fn system32_dll(name: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&root).join("System32").join(name)
+}
+
+/// Native Windows Home navigation icon (`shell32.dll,-51380` on Windows 11, or the Home
+/// namespace item when resolved by the shell). Returns `None` on older Windows without it so
+/// callers fall back to the built-in Home icon.
+pub fn home_icon(px: u32) -> Option<Thumbnail> {
+    let side = if px == 0 { 32 } else { px };
+    crate::windows::icons::file_icon(Path::new("::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"), side)
+        .or_else(|| crate::windows::icons::resource_icon(&system32_dll("shell32.dll"), -51380, px))
+}
+
+/// Native Windows This PC icon (resolved via the Computer CLSID or `SIID_DESKTOPPC`).
+pub fn this_pc_icon(px: u32) -> Option<Thumbnail> {
+    use windows::Win32::UI::Shell::{
+        SHGSI_SYSICONINDEX, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_DESKTOPPC,
+    };
+    let side = if px == 0 { 32 } else { px };
+    if let Some(icon) = crate::windows::icons::file_icon(
+        Path::new("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+        side,
+    ) {
+        return Some(icon);
+    }
+    let _com = Com::init().ok()?;
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: COM is initialized and info is a correctly sized writable output struct.
+    unsafe { SHGetStockIconInfo(SIID_DESKTOPPC, SHGSI_SYSICONINDEX, &raw mut info) }.ok()?;
+    sized_index_icon(info.iSysImageIndex, px)
+}
+
+/// Native Windows Recycle Bin icon (resolved via the Recycle Bin CLSID or `SIID_RECYCLER`).
+pub fn recycle_bin_icon(px: u32) -> Option<Thumbnail> {
+    use windows::Win32::UI::Shell::{
+        SHGSI_SYSICONINDEX, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLER,
+    };
+    let side = if px == 0 { 32 } else { px };
+    if let Some(icon) = crate::windows::icons::file_icon(
+        Path::new("::{645FF040-5081-101B-9F08-00AA002F954E}"),
+        side,
+    ) {
+        return Some(icon);
+    }
+    let _com = Com::init().ok()?;
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: COM is initialized and info is a correctly sized writable output struct.
+    unsafe { SHGetStockIconInfo(SIID_RECYCLER, SHGSI_SYSICONINDEX, &raw mut info) }.ok()?;
+    sized_index_icon(info.iSysImageIndex, px)
+}
+
 /// Shell image-list entry for a mounted drive. The caller checks that it is a fixed drive.
 pub fn mounted_drive_icon(root: &Path, px: u32) -> Option<Thumbnail> {
     let _com = Com::init().ok()?;
@@ -974,5 +1032,26 @@ mod tests {
         assert!(picked.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         // Nothing visible at all: nothing to show.
         assert_eq!(pick_icon([Some(square(48, (0, 0, 0, 0)))]), None);
+    }
+
+    #[test]
+    fn home_icon_loads_on_windows() {
+        let icon = home_icon(16).expect("Windows Home icon");
+        assert!(icon.width > 0 && icon.height > 0 && !icon.rgba.is_empty());
+        assert!(icon.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
+    }
+
+    #[test]
+    fn this_pc_icon_loads_on_windows() {
+        let icon = this_pc_icon(16).expect("Windows This PC icon");
+        assert!(icon.width > 0 && icon.height > 0 && !icon.rgba.is_empty());
+        assert!(icon.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
+    }
+
+    #[test]
+    fn recycle_bin_icon_loads_on_windows() {
+        let icon = recycle_bin_icon(16).expect("Windows Recycle Bin icon");
+        assert!(icon.width > 0 && icon.height > 0 && !icon.rgba.is_empty());
+        assert!(icon.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
     }
 }

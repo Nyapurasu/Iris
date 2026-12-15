@@ -445,7 +445,7 @@ pub(super) fn overlay(
                     Session::start(request.parent, cx)
                 });
                 *navigation.session.borrow_mut() = Some(state.downgrade());
-                let started_new = state.update(cx, |s, _| {
+                let started_new = state.update(cx, |s, cx| {
                     s.pane = Some(pane.clone());
                     if s.last.as_ref() != Some(&request) {
                         let new_file = !s.last.as_ref().is_some_and(|r| r.same_file(&request));
@@ -453,11 +453,25 @@ pub(super) fn overlay(
                             s.pages = None;
                             s.status = Some(Status::Loading);
                         }
-                        if let Some(tx) = &s.tx {
-                            let _ = tx.send(Command::Show(request.clone()));
+                        let sent =
+                            s.tx.as_ref()
+                                .is_some_and(|tx| tx.send(Command::Show(request.clone())).is_ok());
+                        if !sent {
+                            let pane_ref = s.pane.clone();
+                            *s = Session::start(request.parent, cx);
+                            s.pane = pane_ref;
+                            let restarted = s
+                                .tx
+                                .as_ref()
+                                .is_some_and(|tx| tx.send(Command::Show(request.clone())).is_ok());
+                            s.status = Some(if restarted {
+                                Status::Loading
+                            } else {
+                                Status::Unavailable
+                            });
                         }
                         s.last = Some(request);
-                        return new_file;
+                        return new_file || !sent;
                     }
                     false
                 });
@@ -838,7 +852,6 @@ fn pump(
                 if active.position(req, place).is_err() {
                     let _ =
                         updates.send(WorkerUpdate::Status(req.path.clone(), Status::Unavailable));
-                    host.take();
                     return finish_pump(host, warm);
                 }
                 if !reported_ready {

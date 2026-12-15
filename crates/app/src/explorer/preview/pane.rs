@@ -188,6 +188,8 @@ impl PreviewPane {
         events_tx: flume::Sender<AppEvent>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut redraw = crate::redraw::follow(crate::redraw::Stores::PREFS, cx);
+        redraw.push(cx.on_release(Self::release_images));
         Self {
             props: PreviewProps::default(),
             office_navigation: super::office_native::Navigation::default(),
@@ -209,7 +211,7 @@ impl PreviewPane {
             preview: None,
             previewer: Previewer::new(),
             dates: std::cell::RefCell::default(),
-            _redraw: crate::redraw::follow(crate::redraw::Stores::PREFS, cx),
+            _redraw: redraw,
         }
     }
 
@@ -343,6 +345,15 @@ impl PreviewPane {
     pub(in crate::explorer) fn forget(&mut self, cx: &mut Context<Self>) {
         self.previewer.drop_read();
         self.clear(cx);
+    }
+
+    fn release_images(&mut self, cx: &mut gpui::App) {
+        self.previewer.drop_read();
+        super::release_preview(self.previewer.leaving.take(), cx);
+        super::release_preview(self.preview.take(), cx);
+        if let Some(image) = self.previewer.zoom.full.take() {
+            crate::media::drop_image_later(image, cx);
+        }
     }
 
     /// Quick Look is closed (and done fading): back to normal zoom, and the item goes unless the
@@ -1538,7 +1549,7 @@ impl PreviewPane {
             },
             move |bounds, (), window, _| {
                 if bounds.size.height.clamp(pane_frame_min_h(), frame_h) != shown.height {
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             },
         )
@@ -1559,7 +1570,7 @@ impl PreviewPane {
             },
             move |bounds, (), window, _| {
                 if share_set && bounds.size.height != used_column {
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             },
         )

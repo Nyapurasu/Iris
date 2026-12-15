@@ -812,15 +812,25 @@ impl Workspace {
             return;
         };
         let side = side.min(1);
-        if !self.tabs_horizontal(cx) {
-            let title = tab.panes[side].view.read(cx).tab_title();
-            self.tab_lifecycle.split_changed(
-                tab.id,
-                Some(super::tab_lifecycle::SplitExit { side, title }),
-                cx,
-            );
-        }
-        if let Some(path) = tab.panes[side]
+        let is_active_tab = tab_ix == self.active;
+        let id = tab.id;
+        let horizontal = self.tabs_horizontal(cx);
+        let start_ratio = if side == 0 { tab.ratio } else { 1. - tab.ratio };
+        let closing_id = tab.panes[side].view.entity_id();
+        let title = tab.panes[side].view.read(cx).tab_title();
+        self.tab_lifecycle.split_changed(
+            id,
+            Some(super::tab_lifecycle::SplitExit { side, title }),
+            cx,
+        );
+        let is_archive = self.archive_tab(closing_id).is_some();
+        let caption_bar_width = if side == 0 {
+            self.split_caption.left_bar.get()
+        } else {
+            self.split_caption.right_bar.get()
+        };
+        let caption_half = (self.split_caption.total.get() - gpui::px(1.)).max(gpui::px(0.)) / 2.;
+        if let Some(path) = self.tabs[tab_ix].panes[side]
             .view
             .read(cx)
             .display_path()
@@ -851,7 +861,49 @@ impl Workspace {
             }
         }
         self.pages.close_owned_by(closed.view.entity_id());
-        drop(closed);
+        let super::Pane {
+            view: closed_view,
+            _subscriptions: subscriptions,
+            ..
+        } = closed;
+        drop(subscriptions);
+        if crate::motion::enabled() && is_active_tab {
+            let ghost_view = (!is_archive).then(|| {
+                closed_view.update(cx, |e, cx| e.prepare_split_exit(horizontal, cx));
+                closed_view
+            });
+            self.split_exit_serial += 1;
+            let serial = self.split_exit_serial;
+            self.split_exit = Some(super::SplitExitTransition {
+                serial,
+                tab_id: id,
+                side,
+                horizontal,
+                start_ratio,
+                caption_bar_width,
+                caption_half,
+                view: ghost_view,
+                started: cx.background_executor().now(),
+            });
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(super::SPLIT_EXIT + std::time::Duration::from_millis(40))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .split_exit
+                        .as_ref()
+                        .is_some_and(|exit| exit.serial == serial)
+                    {
+                        this.split_exit = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.split_exit = None;
+        }
         self.active = tab_ix;
         self.focus_active(window, cx);
         cx.notify();

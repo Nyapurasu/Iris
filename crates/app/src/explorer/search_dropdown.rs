@@ -178,6 +178,9 @@ impl Explorer {
             .cloned();
         self.close_quick_look(cx);
         let draft = self.top_row.draft.take();
+        if hit.is_none() {
+            self.top_row.draft_workers = None;
+        }
         self.clear_dropdown();
         if self.path_bar.editing {
             self.stop_edit_path(window, cx);

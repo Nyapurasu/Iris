@@ -46,24 +46,31 @@ fn scrolling_over(
     frame: Div,
 ) -> Div {
     // Row positions are laid out unscrolled (from the last frame); the edges in those terms follow
-    // the current scroll. A row cut off at either edge fades by how much of it is hidden, so the
-    // top reads like the bottom instead of a hard cut.
-    let top = scroll.bounds().top() - scroll.offset().y;
-    let edge = scroll.bounds().bottom() - scroll.offset().y;
+    // the clamped current scroll. A row cut off at either edge fades by how much of it is hidden,
+    // so the top reads like the bottom instead of a hard cut.
+    let max_y = scroll.max_offset().y.max(px(0.));
+    let offset_y = crate::media::clamped_scroll_offset(scroll).y;
+    let top = scroll.bounds().top() - offset_y;
+    let edge = scroll.bounds().bottom() - offset_y;
     let items = items.into_iter().enumerate().map(|(ix, item)| {
-        let cut = scroll.bounds_for_item(ix).and_then(|b| {
-            if b.top() < edge && b.bottom() > edge + px(0.5) {
-                Some((b.bottom() - edge) / b.size.height)
-            } else if b.bottom() > top && b.top() < top - px(0.5) {
-                Some((top - b.top()) / b.size.height)
-            } else {
-                None
-            }
-        });
+        let cut = if max_y <= px(0.5) {
+            None
+        } else {
+            scroll.bounds_for_item(ix).and_then(|b| {
+                if b.top() < edge && b.bottom() > edge + px(0.5) {
+                    Some((b.bottom() - edge) / b.size.height)
+                } else if b.bottom() > top && b.top() < top - px(0.5) {
+                    Some((top - b.top()) / b.size.height)
+                } else {
+                    None
+                }
+            })
+        };
         match cut {
             Some(hidden) => {
                 let hidden = hidden.clamp(0., 1.);
                 div()
+                    .debug_selector(|| "cut-row-dimmed".to_owned())
                     .flex()
                     .flex_col()
                     .opacity(CUT_ROW_OPACITY.0 + CUT_ROW_OPACITY.1 * (1. - hidden))
@@ -283,7 +290,7 @@ impl Sidebar {
             }
         }
         // The tiles and rows went under the Home row: a shadow there says so.
-        let scrolled = self.places_scroll.offset().y < px(-0.5);
+        let scrolled = crate::media::clamped_scroll_offset(&self.places_scroll).y < px(-0.5);
         let places = div()
             .id("sidebar-places")
             .flex()

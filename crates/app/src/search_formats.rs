@@ -500,7 +500,7 @@ pub(crate) fn row<T: 'static>(
             canvas(
                 move |bounds, window, _| {
                     if trigger.replace(bounds) != bounds && open {
-                        window.refresh();
+                        window.on_next_frame(|window, _| window.refresh());
                     }
                 },
                 |_, (), _, _| {},

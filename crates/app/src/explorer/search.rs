@@ -251,13 +251,24 @@ impl Explorer {
         );
     }
 
-    /// Whether the hit (below `root`) was deleted or moved away.
-    fn hit_gone(&self, root: &Path, hit: &iris_core::SearchHit) -> bool {
-        let path = root.join(&*hit.rel);
+    fn gone_keys(&self) -> Vec<String> {
         self.search
             .gone
             .iter()
-            .any(|g| iris_core::path::is_within(&path, g))
+            .map(|g| iris_core::path::key(g))
+            .collect()
+    }
+
+    /// Whether the hit (below `root`) was deleted or moved away using precomputed keys.
+    fn hit_gone_with_keys(gone_keys: &[String], root: &Path, hit: &iris_core::SearchHit) -> bool {
+        let path = root.join(&*hit.rel);
+        let key = iris_core::path::key(&path);
+        gone_keys.iter().any(|root_key| {
+            key == *root_key
+                || (key.len() > root_key.len()
+                    && key.starts_with(root_key.as_str())
+                    && (root_key.ends_with('\\') || key.as_bytes()[root_key.len()] == b'\\'))
+        })
     }
 
     /// `results` without hits that were deleted or moved away (see `Search::gone`).
@@ -265,21 +276,23 @@ impl Explorer {
         if self.search.gone.is_empty() {
             return results;
         }
-        let gone = |hit: &iris_core::SearchHit| self.hit_gone(&results.root, hit);
-        if results.hits.iter().any(|hit| gone(hit)) {
-            // The similar ones stay last and counted apart.
-            let split = results.hits.len().saturating_sub(results.similar);
-            results.similar = results.hits[split..]
-                .iter()
-                .filter(|hit| !gone(hit))
-                .count();
-            let kept: Vec<_> = results
-                .hits
-                .iter()
-                .filter(|hit| !gone(hit))
-                .cloned()
-                .collect();
-            let dropped = results.hits.len() - kept.len();
+        let gone_keys = self.gone_keys();
+        let split = results.hits.len().saturating_sub(results.similar);
+        let mut kept = Vec::with_capacity(results.hits.len());
+        let mut dropped = 0usize;
+        let mut dropped_similar = 0usize;
+        for (ix, hit) in results.hits.iter().enumerate() {
+            if Self::hit_gone_with_keys(&gone_keys, &results.root, hit) {
+                dropped += 1;
+                if ix >= split {
+                    dropped_similar += 1;
+                }
+            } else {
+                kept.push(Arc::clone(hit));
+            }
+        }
+        if dropped > 0 {
+            results.similar = results.similar.saturating_sub(dropped_similar);
             results.matched = results
                 .matched
                 .saturating_sub(u32::try_from(dropped).unwrap_or(u32::MAX));
@@ -303,9 +316,10 @@ impl Explorer {
             let results = self.without_gone(results);
             // The relevance order loses them too.
             if let Some(relevance) = self.search.relevance.take() {
+                let gone_keys = self.gone_keys();
                 let kept: Vec<_> = relevance
                     .iter()
-                    .filter(|hit| !self.hit_gone(&results.root, hit))
+                    .filter(|hit| !Self::hit_gone_with_keys(&gone_keys, &results.root, hit))
                     .cloned()
                     .collect();
                 self.search.relevance = Some(Arc::new(kept));

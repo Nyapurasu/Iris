@@ -192,13 +192,8 @@ impl IndexService {
                 narrows.fuzzy = kept;
             }
         }
-        let mut hits = self.shared.overlay.lock().apply_with_spelling(
-            result.hits,
-            &query,
-            limit,
-            show_hidden,
-            index.spelling(),
-        );
+        let mut hits =
+            self.apply_overlay(result.hits, &query, limit, show_hidden, index.spelling());
         if let Some(folder) = outside {
             hits.retain(|hit| {
                 !hit.path
@@ -212,6 +207,30 @@ impl IndexService {
             result.total.max(hits.len())
         };
         Some((hits, total))
+    }
+
+    fn apply_overlay(
+        &self,
+        hits: Vec<IndexHit>,
+        query: &Query,
+        limit: usize,
+        show_hidden: bool,
+        spelling: crate::Transliteration,
+    ) -> Vec<IndexHit> {
+        let cloned = {
+            let guard = self.shared.overlay.lock();
+            (guard.len() >= 128).then(|| guard.clone())
+        };
+        match cloned {
+            Some(overlay) => overlay.apply_with_spelling(hits, query, limit, show_hidden, spelling),
+            None => self.shared.overlay.lock().apply_with_spelling(
+                hits,
+                query,
+                limit,
+                show_hidden,
+                spelling,
+            ),
+        }
     }
 
     /// Visited items matching `input` that this index covers, read from disk: the index's top hits

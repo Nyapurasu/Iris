@@ -132,7 +132,9 @@ pub(super) fn extract(
         };
         let target = dest.join(&rel);
         if entry.is_directory {
-            if let Err(source) = fs::create_dir_all(&target) {
+            if !opts.test_only
+                && let Err(source) = fs::create_dir_all(&target)
+            {
                 failure = Some(ArchiveError::Create {
                     path: target,
                     source,

@@ -286,17 +286,16 @@ fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
             Some((&raw mut bm).cast()),
         )
     };
-    if got == 0 || bm.bmWidth <= 0 || bm.bmHeight == 0 {
+    if got == 0 {
         return None;
     }
-    let width = bm.bmWidth;
-    let height = bm.bmHeight.abs();
+    let (width, height, byte_len) = bitmap_buffer_len(bm.bmWidth, bm.bmHeight)?;
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
+            biWidth: i32::try_from(width).ok()?,
             // Negative: top-down row order.
-            biHeight: -height,
+            biHeight: -i32::try_from(height).ok()?,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -304,7 +303,7 @@ fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         },
         ..Default::default()
     };
-    let mut buf = vec![0u8; (width * height * 4) as usize];
+    let mut buf = vec![0u8; byte_len];
     // SAFETY: the screen's device context, released below. Not an `Owned`: a DC from GetDC is
     // released with ReleaseDC, not deleted.
     let hdc = unsafe { GetDC(None) };
@@ -314,7 +313,7 @@ fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
             hdc,
             bitmap,
             0,
-            height as u32,
+            height,
             Some(buf.as_mut_ptr().cast()),
             &raw mut info,
             DIB_RGB_COLORS,
@@ -323,7 +322,26 @@ fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     // Ignored: nothing to do if releasing fails.
     // SAFETY: hdc came from GetDC above and is released once.
     unsafe { ReleaseDC(None, hdc) };
-    (lines != 0).then_some((width as u32, height as u32, buf))
+    (lines != 0).then_some((width, height, buf))
+}
+
+const MAX_BITMAP_DIM: u32 = 16_384;
+const MAX_BITMAP_BYTES: usize = 128 * 1024 * 1024;
+
+fn bitmap_buffer_len(raw_width: i32, raw_height: i32) -> Option<(u32, u32, usize)> {
+    if raw_width <= 0 || raw_height == 0 {
+        return None;
+    }
+    let width = u32::try_from(raw_width).ok()?;
+    let height = raw_height.unsigned_abs();
+    if width > MAX_BITMAP_DIM || height > MAX_BITMAP_DIM || i32::try_from(height).is_err() {
+        return None;
+    }
+    let byte_len = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    (byte_len > 0 && byte_len <= MAX_BITMAP_BYTES).then_some((width, height, byte_len))
 }
 
 /// GDI returns premultiplied BGRA. A bitmap whose alpha channel is missing is opaque, or, with
@@ -523,5 +541,16 @@ mod tests {
             .filter(|p| p[3] == 255)
             .count();
         assert_eq!(visible, 20);
+    }
+
+    #[test]
+    fn bitmap_buffer_len_rejects_overflow_and_extremes() {
+        assert_eq!(bitmap_buffer_len(64, -64), Some((64, 64, 16_384)));
+        assert_eq!(bitmap_buffer_len(0, 10), None);
+        assert_eq!(bitmap_buffer_len(10, 0), None);
+        assert_eq!(bitmap_buffer_len(-4, 10), None);
+        assert_eq!(bitmap_buffer_len(10, i32::MIN), None);
+        assert_eq!(bitmap_buffer_len(65_536, 8_193), None);
+        assert_eq!(bitmap_buffer_len(16_384, 16_384), None);
     }
 }

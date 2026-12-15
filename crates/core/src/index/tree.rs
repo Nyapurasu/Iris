@@ -476,6 +476,9 @@ impl Index {
             /// Index into `dirs` when this step is one of them.
             target: Option<usize>,
         }
+        if let Some(children) = self.children.as_ref() {
+            return self.children_of_indexed(children, dirs, cancel);
+        }
         // The folders as paths of lowercase names under their root's step.
         let mut steps: Vec<Step> = Vec::new();
         let mut root_steps: Vec<(String, usize)> = Vec::new();
@@ -557,5 +560,38 @@ impl Index {
             .zip(found)
             .filter_map(|(dir, children)| children.map(|c| (dir, c)))
             .collect()
+    }
+
+    fn children_of_indexed(
+        &self,
+        children: &Children,
+        dirs: &[PathBuf],
+        cancel: &AtomicBool,
+    ) -> Vec<(PathBuf, Vec<(String, bool)>)> {
+        let mut out = Vec::new();
+        for dir in dirs {
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            let Some(id) = self.resolve(dir, cancel) else {
+                continue;
+            };
+            let Some(node) = self.nodes.get(id as usize) else {
+                continue;
+            };
+            if node.flags() & FLAG_DIR == 0 {
+                continue;
+            }
+            let list = children
+                .of_folder(id)
+                .iter()
+                .filter_map(|&cid| {
+                    let child = self.nodes.get(cid as usize)?;
+                    Some((self.name(child).to_owned(), child.flags() & FLAG_DIR != 0))
+                })
+                .collect();
+            out.push((dir.clone(), list));
+        }
+        out
     }
 }

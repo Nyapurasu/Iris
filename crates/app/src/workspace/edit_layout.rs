@@ -929,7 +929,11 @@ impl ToolbarEdit {
                 .inset_0()
                 .occlude()
                 .when(other_zone, |d| {
-                    d.rounded(theme::r_4())
+                    let radius = match zone {
+                        ActionZone::Address => theme::R_FULL,
+                        ActionZone::Status => theme::r_4(),
+                    };
+                    d.rounded(radius)
                         .border_1()
                         .border_dashed()
                         .border_color(theme::signal())

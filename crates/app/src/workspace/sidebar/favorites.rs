@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity,
     Focusable as _, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Subscription,
-    Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -222,15 +222,26 @@ fn fit_favorites(total: usize, slots: usize, more_row: bool) -> usize {
     }
 }
 
-fn favorite_glyph(path: &Path, icon: Icon) -> AnyElement {
+fn favorite_glyph(
+    path: &Path,
+    icon: Icon,
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
+) -> AnyElement {
     if let Some(rgb) = crate::prefs::favorite_color(path) {
         crate::explorer::colored_folder_icon(rgb, theme::icon())
+    } else if let Some(image) = image {
+        crate::media::icon_element(image, theme::icon())
     } else {
         crate::assets::tinted(icon, theme::icon(), theme::text_muted())
     }
 }
 
-fn favorite_ghost(path: &Path, label: String, icon: Icon) -> AnyElement {
+fn favorite_ghost(
+    path: &Path,
+    label: String,
+    icon: Icon,
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
+) -> AnyElement {
     div()
         .h(favorite_row_height())
         .flex_none()
@@ -239,7 +250,7 @@ fn favorite_ghost(path: &Path, label: String, icon: Icon) -> AnyElement {
         .gap(theme::s_4())
         .pl(theme::s_4() + theme::s_20() + theme::s_4())
         .pr(theme::s_8())
-        .child(favorite_glyph(path, icon))
+        .child(favorite_glyph(path, icon, image))
         .child(div().min_w_0().truncate().child(label))
         .into_any_element()
 }
@@ -386,13 +397,15 @@ impl Sidebar {
             .take(layout.len())
             .map(|path| favorite_entry(settings, places, path))
             .collect();
+        let row_offset = usize::from(heading) * (1 + usize::from(!home_hidden));
         let mut pinned_rows = Vec::new();
         let mut pinned_keys = Vec::new();
         for (ix, (path, label, icon)) in favorites.into_iter().enumerate() {
             let amount = layout.amount(ix);
             if ix >= shown {
+                let image = self.cached_window_place_icon(&path, icon, theme::icon(), cx);
                 pinned_rows.push(folding_favorite(
-                    favorite_ghost(&path, label, icon),
+                    favorite_ghost(&path, label, icon, image),
                     favorite_row_height(),
                     theme::s_2(),
                     amount,
@@ -409,6 +422,7 @@ impl Sidebar {
                     None,
                     current,
                     true,
+                    row_offset,
                     &mut pinned_rows,
                     cx,
                 );
@@ -578,8 +592,76 @@ impl Sidebar {
         })
     }
 
+    fn window_stock_icon(
+        &self,
+        key: crate::media::MediaKey,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        let media = self.props.view.as_ref()?.read(cx).media.clone();
+        let owner = self.workspace.entity_id();
+        media.update(cx, |media, cx| {
+            media
+                .window_icons(owner, &[(key, None)], cx)
+                .pop()
+                .flatten()
+        })
+    }
+
+    pub(in crate::workspace) fn window_home_icon(
+        &self,
+        size: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        self.window_stock_icon(
+            crate::media::MediaKey::windows_home(f32::from(size), self.window_scale.get()),
+            cx,
+        )
+    }
+
+    pub(in crate::workspace) fn window_this_pc_icon(
+        &self,
+        size: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        self.window_stock_icon(
+            crate::media::MediaKey::windows_this_pc(f32::from(size), self.window_scale.get()),
+            cx,
+        )
+    }
+
+    pub(in crate::workspace) fn window_recycle_bin_icon(
+        &self,
+        size: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        self.window_stock_icon(
+            crate::media::MediaKey::windows_recycle_bin(f32::from(size), self.window_scale.get()),
+            cx,
+        )
+    }
+
+    pub(in crate::workspace) fn cached_window_place_icon(
+        &self,
+        path: &Path,
+        icon: Icon,
+        size: Pixels,
+        cx: &App,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        if icon == Icon::Lock {
+            return None;
+        }
+        let media = self.props.view.as_ref()?.read(cx).media.clone();
+        let key = crate::media::MediaKey::windows_place(
+            path,
+            icon,
+            f32::from(size),
+            self.window_scale.get(),
+        );
+        media.read(cx).window_icon(&key)
+    }
+
     /// Pinned-list row for the Recycle Bin. Click opens it here (Ctrl: new tab; middle click: a new tab behind).
-    fn render_recycle_row(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_recycle_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.props.recycle_open;
         let menu = vec![
             (
@@ -613,11 +695,16 @@ impl Sidebar {
             // Same width as a tree chevron, so the icon lines up with the folders above.
             .child(div().size(theme::s_20()).flex_none())
             .child(
-                svg()
-                    .path(Icon::Trash.path())
-                    .size(theme::icon())
-                    .flex_none()
-                    .text_color(theme::text_muted()),
+                self.window_recycle_bin_icon(theme::icon(), cx)
+                    .or_else(|| crate::media::stock_recycle_bin_icon(theme::icon()))
+                    .map_or_else(
+                        || crate::media::icon_placeholder(theme::icon()),
+                        |image| {
+                            #[cfg(test)]
+                            self.rendered_recycle_win_icon.set(true);
+                            crate::media::icon_element(image, theme::icon())
+                        },
+                    ),
             )
             .child(
                 div()
@@ -879,7 +966,8 @@ impl Sidebar {
                 let row = if ix >= shown {
                     self.render_more_folder_row(("fav-more-item", ix), path, label, icon, cx)
                 } else {
-                    more_folder_face(&path, label, icon).into_any_element()
+                    let image = self.cached_window_place_icon(&path, icon, theme::icon(), cx);
+                    more_folder_face(&path, label, icon, image).into_any_element()
                 };
                 Some(folding_favorite(row, theme::h_row_side(), px(0.), amount))
             })
@@ -1201,7 +1289,8 @@ impl Sidebar {
         icon: Icon,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let face = more_folder_face(&path, label, icon);
+        let image = self.window_place_icon(&path, icon, theme::icon(), cx);
+        let face = more_folder_face(&path, label, icon, image);
         let open = path.clone();
         let tab_path = path.clone();
         let menu_path = path;
@@ -1247,7 +1336,12 @@ impl Sidebar {
     }
 }
 
-fn more_folder_face(path: &Path, label: String, icon: Icon) -> gpui::Div {
+fn more_folder_face(
+    path: &Path,
+    label: String,
+    icon: Icon,
+    image: Option<Arc<gpui::RenderImage>>,
+) -> gpui::Div {
     div()
         .h(theme::h_row_side())
         .mx(theme::s_4())
@@ -1258,7 +1352,7 @@ fn more_folder_face(path: &Path, label: String, icon: Icon) -> gpui::Div {
         .rounded(theme::r_8())
         .text_size(theme::fs_13())
         .text_color(theme::text())
-        .child(favorite_glyph(path, icon))
+        .child(favorite_glyph(path, icon, image))
         .child(div().flex_1().min_w_0().truncate().child(label))
 }
 

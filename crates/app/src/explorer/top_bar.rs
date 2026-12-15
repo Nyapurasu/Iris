@@ -36,6 +36,7 @@ fn path_min_split() -> gpui::Pixels {
 #[derive(Default)]
 pub(crate) struct TopRow {
     pub(super) draft: Option<super::search_draft::DraftSearch>,
+    pub(super) draft_workers: Option<super::search_draft::DraftWorkers>,
     pub(super) address_formats: Vec<iris_core::index_query::FileFormat>,
     pub(super) format_bar: crate::search_formats::Bar,
     pub(super) draft_generation: u64,
@@ -168,10 +169,21 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selector = match (self.pane.split, self.pane.pair_toggles) {
+            (true, true) => "right-pane-toolbar",
+            (true, false) => "left-pane-toolbar",
+            _ => "caption-toolbar",
+        };
         div()
-            .id("caption-toolbar")
+            .id(selector)
+            .when(self.pane.split, |d| {
+                d.debug_selector(move || selector.to_owned())
+            })
             .flex_1()
             .min_w_0()
+            .on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.activate_on_press(cx);
+            }))
             .map(|d| Self::root_actions(d, cx))
             .child(self.render_file_toolbar(width, window, cx))
             .into_any_element()

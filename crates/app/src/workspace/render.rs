@@ -111,8 +111,7 @@ impl Render for Workspace {
         self.tab_layout.borrow_mut().clear();
         self.sync_panes(gesture_overlay, window, cx);
         self.recycle_follow_navigation(cx);
-        self.home_follow_navigation(cx);
-        self.home_sync_favorite_images(window, cx);
+        self.sync_home_page(window, cx);
         self.sync_history_pages(cx);
         self.whats_new_follow_navigation(cx);
         Self::whats_new_on_startup(window, cx);
@@ -143,6 +142,23 @@ impl Render for Workspace {
                 || self.sidebar.read(cx).peek.is_open())
         {
             window.request_animation_frame();
+        }
+        if let Some(exit) = self.split_exit.as_ref() {
+            let active_id = self.tabs[self.active].id;
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(exit.started);
+            if !crate::motion::enabled()
+                || exit.tab_id != active_id
+                || self.tabs[self.active].is_split()
+                || exit.horizontal != horizontal
+                || elapsed >= super::SPLIT_EXIT
+            {
+                self.split_exit = None;
+            } else {
+                window.request_animation_frame();
+            }
         }
         let mut props = self.sidebar_props(cx);
         let peek_full = if horizontal {
@@ -972,12 +988,32 @@ impl Workspace {
             .w_full()
             .min_w_0();
         if horizontal {
+            self.split_caption.clear();
             caption = caption.child(self.render_tab_strip(cx));
         } else {
             caption = caption.children(self.narrow_sidebar_trigger(cx));
             caption = if self.tabs[self.active].is_split() {
-                caption.child(drag_area("split-caption-fill", cx).flex_1().h_full())
+                caption.child(self.render_split_caption_toolbars(window, cx))
+            } else if let Some((exit, t)) = self.active_split_exit(self.tabs[self.active].id, cx) {
+                let (serial, side, caption_bar_width, caption_half, view) = (
+                    exit.serial,
+                    exit.side,
+                    exit.caption_bar_width,
+                    exit.caption_half,
+                    exit.view.clone(),
+                );
+                caption.child(self.render_split_exit_caption_toolbars(
+                    serial,
+                    side,
+                    caption_bar_width,
+                    caption_half,
+                    view,
+                    t,
+                    window,
+                    cx,
+                ))
             } else {
+                self.split_caption.clear();
                 let tools_width = self.caption_tools_width(window, cx);
                 let tools = self.active_view().clone().update(cx, |view, cx| {
                     view.render_caption_toolbar(tools_width, window, cx)
@@ -1004,6 +1040,227 @@ impl Workspace {
                 ))
                 .into_any_element(),
         )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "balances caption address bar widths across left and right split panes"
+    )]
+    fn render_split_caption_toolbars(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let tab = &self.tabs[self.active];
+        let left_view = tab.panes[0].view.clone();
+        let right_view = tab.panes[1].view.clone();
+        let pair = (left_view.entity_id(), right_view.entity_id());
+        if self.split_caption.pair.get() != Some(pair) {
+            self.split_caption.reset(Some(pair));
+        }
+        let sep = px(1.);
+        let total = if self.split_caption.total.get() > px(0.) {
+            self.split_caption.total.get()
+        } else {
+            self.caption_tools_width(window, cx)
+        };
+        let avail = (total - sep).max(px(0.));
+        let half = avail / 2.;
+        let render_side = |index: usize,
+                           view: &gpui::Entity<crate::explorer::Explorer>,
+                           cx: &mut Context<Self>| {
+            if let Some(toolbar) = self.render_archive_pane_toolbar(view, cx) {
+                let selector = if index == 0 {
+                    "left-pane-toolbar"
+                } else {
+                    "right-pane-toolbar"
+                };
+                div()
+                    .id(selector)
+                    .debug_selector(move || selector.to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .capture_any_mouse_down(cx.listener(
+                        move |ws, _: &MouseDownEvent, window, cx| {
+                            if ws.tabs[ws.active].active_pane != index {
+                                ws.activate_pane(ws.active, index, window, cx);
+                            }
+                        },
+                    ))
+                    .child(toolbar)
+                    .into_any_element()
+            } else {
+                view.clone()
+                    .update(cx, |view, cx| view.render_caption_toolbar(half, window, cx))
+            }
+        };
+        let left_toolbar = render_side(0, &left_view, cx);
+        let right_toolbar = render_side(1, &right_view, cx);
+        let left_bar = self.split_caption.left_bar.get();
+        let right_bar = self.split_caption.right_bar.get();
+        let addr_width = |view: &gpui::Entity<crate::explorer::Explorer>, cx: &App| {
+            self.archive_address_width(view, cx)
+                .unwrap_or_else(|| view.read(cx).path_bar_slot_width())
+        };
+        let left_addr = addr_width(&left_view, cx);
+        let right_addr = addr_width(&right_view, cx);
+        let left_w =
+            (left_bar > px(0.) && right_bar > px(0.) && left_addr > px(0.) && right_addr > px(0.))
+                .then(|| {
+                    let left_chrome = (left_bar - left_addr).max(px(0.));
+                    let right_chrome = (right_bar - right_addr).max(px(0.));
+                    let addr_target = ((avail - left_chrome - right_chrome) / 2.).max(px(0.));
+                    let min_addr = theme::scaled_px(64.);
+                    let min_left = (left_chrome + min_addr).min(avail);
+                    let max_left = (avail - right_chrome - min_addr).max(px(0.));
+                    let raw_left = left_chrome + addr_target;
+                    if min_left <= max_left {
+                        raw_left.clamp(min_left, max_left)
+                    } else {
+                        raw_left.clamp(px(0.), avail)
+                    }
+                });
+        let probe = |cell: std::rc::Rc<std::cell::Cell<gpui::Pixels>>| {
+            gpui::canvas(
+                move |b, window, _| {
+                    let prev = cell.get();
+                    if (b.size.width - prev).abs() > px(0.5) {
+                        cell.set(b.size.width);
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
+        let left_slot = div()
+            .id(("split-caption-pane", left_view.entity_id().as_u64()))
+            .relative()
+            .h_full()
+            .flex()
+            .items_center()
+            .when_some(left_w, |d, w| d.w(w).flex_none())
+            .when(left_w.is_none(), |d| d.flex_1().min_w_0())
+            .child(left_toolbar)
+            .child(probe(std::rc::Rc::clone(&self.split_caption.left_bar)));
+        let right_slot = div()
+            .id(("split-caption-pane", right_view.entity_id().as_u64()))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(right_toolbar)
+            .child(probe(std::rc::Rc::clone(&self.split_caption.right_bar)));
+        div()
+            .id("split-caption-toolbars")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(left_slot)
+            .child(div().w(sep).h(theme::s_16()).flex_none().bg(theme::line()))
+            .child(right_slot)
+            .child(probe(std::rc::Rc::clone(&self.split_caption.total)))
+            .into_any_element()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "renders the surviving toolbar alongside the sliding-out split toolbar ghost"
+    )]
+    fn render_split_exit_caption_toolbars(
+        &self,
+        serial: u64,
+        side: usize,
+        caption_bar_width: gpui::Pixels,
+        caption_half: gpui::Pixels,
+        view: Option<gpui::Entity<crate::explorer::Explorer>>,
+        t: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let eased = crate::motion::ease_out_soft(t);
+        let remain = (1. - eased).max(0.);
+        let fade = (1. - crate::motion::ease_out_soft((t * 1.15).min(1.))).max(0.);
+        let offset = px(crate::motion::SLIDE_LG * crate::motion::ease_in(t));
+        let total = self.caption_tools_width(window, cx);
+        let sep = px(1.);
+        let closing_bar_w = if caption_bar_width > px(0.) {
+            caption_bar_width
+        } else {
+            (total - sep).max(px(0.)) / 2.
+        };
+        let closing_visible_w = closing_bar_w * remain;
+        let live_tools_w = (total - closing_visible_w - sep).max(px(0.));
+        let live_slot = div()
+            .id("split-caption-live")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(self.active_view().clone().update(cx, |view, cx| {
+                view.render_caption_toolbar(live_tools_w, window, cx)
+            }));
+        let ghost_toolbar = view.map_or_else(
+            || div().w(closing_bar_w).h_full().into_any_element(),
+            |v| {
+                let measure_w = if caption_half > px(0.) {
+                    caption_half
+                } else {
+                    closing_bar_w
+                };
+                div()
+                    .w(closing_bar_w)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(v.update(cx, |v, cx| v.render_caption_toolbar(measure_w, window, cx)))
+                    .into_any_element()
+            },
+        );
+        let ghost_slot = div()
+            .id(("split-caption-exit", serial))
+            .debug_selector(|| "split-caption-exit".to_owned())
+            .w(closing_visible_w)
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .when(side == 0, gpui::Styled::justify_end)
+            .opacity(fade)
+            .child(crate::motion::inert(
+                div()
+                    .relative()
+                    .w(closing_bar_w)
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .left(if side == 0 { -offset } else { offset })
+                    .child(ghost_toolbar),
+            ));
+        let divider = div()
+            .w(sep)
+            .h(theme::s_16())
+            .flex_none()
+            .bg(theme::line())
+            .opacity(fade);
+        let row = div()
+            .id("split-caption-exit-row")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center();
+        if side == 0 {
+            row.child(ghost_slot).child(divider).child(live_slot)
+        } else {
+            row.child(live_slot).child(divider).child(ghost_slot)
+        }
+        .into_any_element()
     }
 
     #[expect(
@@ -1303,7 +1560,7 @@ impl Workspace {
                             move |bounds, window, _| {
                                 if (bounds.size.width - drawn).abs() > px(0.5) {
                                     width_cell.set(bounds.size.width);
-                                    window.refresh();
+                                    window.on_next_frame(|window, _| window.refresh());
                                 }
                             },
                             |_, (), _, _| {},

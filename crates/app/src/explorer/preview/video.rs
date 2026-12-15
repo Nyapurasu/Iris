@@ -359,6 +359,14 @@ impl PreviewPane {
         let visible = view.controls.shown;
         let (mut notify, mut present, mut failed) = (false, false, false);
         for report in reports {
+            if failed {
+                if !report.handles().is_empty()
+                    && let Some(session) = &view.session
+                {
+                    session.release_handles(report.handles());
+                }
+                continue;
+            }
             match (report, &mut view.status) {
                 (
                     Report::Opened {
@@ -460,7 +468,6 @@ impl PreviewPane {
                 (Report::Error { text, .. }, _) => {
                     log::info!("video {}: {text}", view.path.display());
                     failed = true;
-                    break;
                 }
                 _ => {}
             }

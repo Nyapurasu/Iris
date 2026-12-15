@@ -184,7 +184,7 @@ impl PreviewPane {
         let base = view.pane.scroll.0.borrow().base_handle.clone();
         // From the scroll offset, not the range the list asks to build: it also builds the first
         // row on every frame to measure it, which would keep the first pages wanted.
-        let top = -base.offset().y;
+        let top = -crate::media::clamped_scroll_offset(&base).y;
         let visible = in_view(top, frame.height, slot + gap(), pages);
         // The page in the middle; at the end the last one, which may never get there.
         let at_end = top > px(0.) && top + frame.height + px(1.) >= (slot + gap()) * pages as f32;

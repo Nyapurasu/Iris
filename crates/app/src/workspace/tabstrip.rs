@@ -89,7 +89,7 @@ impl StripEdges {
     /// From the strip's scroll handle.
     pub(super) fn of(scroll: &ScrollHandle) -> Self {
         let max = scroll.max_offset().x;
-        let x = scroll.offset().x;
+        let x = crate::media::clamped_scroll_offset(scroll).x;
         let overflow = max > EDGE;
         Self {
             overflow,
@@ -131,7 +131,10 @@ fn tab_at(scroll: &ScrollHandle, mouse: Point<Pixels>) -> Option<usize> {
     if !scroll.bounds().contains(&mouse) {
         return None;
     }
-    let at = point(mouse.x - scroll.offset().x, mouse.y);
+    let at = point(
+        mouse.x - crate::media::clamped_scroll_offset(scroll).x,
+        mouse.y,
+    );
     (0..scroll.children_count()).find(|&ix| {
         scroll
             .bounds_for_item(ix)
@@ -217,7 +220,7 @@ impl Workspace {
                     .and_then(|slot| indices.get(slot).copied().flatten());
                 if width_changed || StripEdges::of(&scroll) != drawn || hover != drawn_hover {
                     hovered.set(hover);
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             },
             |_, (), _, _| {},

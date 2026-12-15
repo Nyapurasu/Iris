@@ -74,6 +74,7 @@ mod video;
 mod zoom;
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme;
+pub(crate) use load::clear_pdf_page_cache;
 use load::{PdfCache, PdfKey};
 pub(super) use pane::preview_frame;
 pub(crate) use pane::{PreviewEvent, PreviewPane, PreviewProps};
@@ -1479,6 +1480,9 @@ impl Explorer {
         }
         let lost_host = self.pane.preview_host.is_some() && info.preview_host.is_none();
         self.pane = info;
+        if self.pane.split && !self.pane.pair_toggles {
+            self.ops_list.dismiss();
+        }
         if lost_host
             && !self.quick_look.open
             && !self.preview_shown()
@@ -1486,6 +1490,17 @@ impl Explorer {
         {
             self.preview.update(cx, PreviewPane::forget);
         }
+    }
+
+    pub(crate) fn prepare_split_exit(&mut self, horizontal: bool, cx: &mut Context<Self>) {
+        self.pane.active = false;
+        self.pane.split = true;
+        self.pane.toolbar_at_top = !horizontal;
+        self.pane.exiting_split = true;
+        if self.pane.preview_host.take().is_some() {
+            self.preview.update(cx, PreviewPane::forget);
+        }
+        self.ops_list.dismiss();
     }
 
     /// Divider on the preview pane's left edge: drag to resize the pane (app-wide), double click

@@ -200,7 +200,7 @@ struct FailureKeys {
     take: bool,
 }
 
-type RecycleChunks = Vec<Arc<Vec<RecycledItem>>>;
+type PendingSort = (Vec<Arc<Vec<RecycledItem>>>, gpui::Task<()>);
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -212,7 +212,7 @@ pub(crate) struct RecycleBin {
     owner: Option<WindowRef>,
     items: Arc<Vec<RecycledItem>>,
     shown_bytes: u64,
-    pending_sort: Option<(RecycleChunks, gpui::Task<()>)>,
+    pending_sort: Option<PendingSort>,
     /// A listing has finished (don't say "empty" before that)
     loaded: bool,
     /// `items` is a whole listing, not the first part of one still coming in or cut short.
@@ -620,11 +620,9 @@ impl RecycleBin {
         }
         let sort = self.sort;
         let count: usize = chunks.iter().map(|chunk| chunk.len()).sum();
-        let order = move |mut chunks: RecycleChunks| {
-            let mut items = if chunks.len() == 1
-                && let Some(chunk) = chunks.pop()
-            {
-                Arc::unwrap_or_clone(chunk)
+        let order = move |mut chunks: Vec<Arc<Vec<RecycledItem>>>| {
+            let mut items = if chunks.len() == 1 {
+                chunks.pop().map_or_else(Vec::new, Arc::unwrap_or_clone)
             } else {
                 chunks
                     .iter()
@@ -2078,12 +2076,24 @@ fn message(icon: Icon, title: SharedString, hint: Option<SharedString>) -> AnyEl
         .items_center()
         .justify_center()
         .gap(theme::s_8())
-        .child(
+        .child(if icon == Icon::Trash {
+            crate::media::stock_recycle_bin_icon(theme::icon_empty()).map_or_else(
+                || {
+                    svg()
+                        .path(icon.path())
+                        .size(theme::icon_empty())
+                        .text_color(theme::text_subtle())
+                        .into_any_element()
+                },
+                |image| crate::media::icon_element(image, theme::icon_empty()),
+            )
+        } else {
             svg()
                 .path(icon.path())
                 .size(theme::icon_empty())
-                .text_color(theme::text_subtle()),
-        )
+                .text_color(theme::text_subtle())
+                .into_any_element()
+        })
         .child(
             div()
                 .id("recycle-message")

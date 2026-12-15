@@ -107,6 +107,11 @@ impl PdfCache {
     }
 }
 
+/// Drops cached decoded PDF pages held by the UI thread when entering background resident mode.
+pub(crate) fn clear_pdf_page_cache() {
+    PDF_PAGES.with_borrow_mut(std::collections::VecDeque::clear);
+}
+
 /// A rendered size close enough to the wanted one that rerendering wouldn't show.
 pub(super) fn close_enough(have: (u32, u32), want: (u32, u32)) -> bool {
     let near = |a: u32, b: u32| a.abs_diff(b) * 10 <= b.max(1);

@@ -10,6 +10,10 @@ use std::cell::Cell;
 
 /// Maximum VM steps per match attempt so pathological regexes never stall the UI.
 const MAX_REGEX_STEPS: usize = 50_000;
+/// Maximum group nesting depth accepted when compiling a regex.
+const MAX_REGEX_DEPTH: usize = 64;
+/// Maximum matcher call recursion depth per match attempt.
+const MAX_MATCH_DEPTH: usize = 256;
 
 #[derive(Clone, Debug)]
 enum RegexNode {
@@ -78,6 +82,7 @@ struct RegexParser<'a> {
     chars: &'a [char],
     pos: usize,
     groups: usize,
+    depth: usize,
 }
 
 /// Compiles `pattern` into a [`CompiledRegex`].
@@ -90,6 +95,7 @@ pub fn parse_regex(pattern: &str, case_sensitive: bool) -> Result<CompiledRegex,
         chars: &chars,
         pos: 0,
         groups: 0,
+        depth: 0,
     };
     let root = parser.parse_alt()?;
     if parser.pos < parser.chars.len() {
@@ -167,6 +173,10 @@ impl RegexParser<'_> {
             .ok_or_else(|| "Unexpected end of pattern".to_owned())?;
         match c {
             '(' => {
+                if self.depth >= MAX_REGEX_DEPTH {
+                    return Err("Regex nesting too deep".to_owned());
+                }
+                self.depth += 1;
                 let non_capturing =
                     self.peek() == Some('?') && self.chars.get(self.pos + 1) == Some(&':');
                 let id = if non_capturing {
@@ -176,7 +186,9 @@ impl RegexParser<'_> {
                     self.groups += 1;
                     Some(self.groups)
                 };
-                let inner = self.parse_alt()?;
+                let inner = self.parse_alt();
+                self.depth -= 1;
+                let inner = inner?;
                 if self.next() != Some(')') {
                     return Err("Unclosed '('".to_owned());
                 }
@@ -337,14 +349,26 @@ impl CompiledRegex {
     /// Returns `true` if this regex matches anywhere within `text`.
     pub fn is_match(&self, text: &str) -> bool {
         let chars: Vec<(usize, char)> = text.char_indices().collect();
-        let len = chars.len();
-        let mut caps = vec![None; self.groups + 1];
-        for index in 0..=len {
-            let steps = Cell::new(0usize);
-            caps.fill(None);
-            if self.match_node(&self.root, &chars, index, &mut caps, &steps, &mut |_, _| {
-                true
-            }) {
+        let max_start = if starts_with_anchor(&self.root) {
+            0
+        } else {
+            chars.len()
+        };
+        let steps = Cell::new(0usize);
+        let mut no_caps = [];
+        for index in 0..=max_start {
+            if steps.get() > MAX_REGEX_STEPS {
+                break;
+            }
+            if self.match_node(
+                &self.root,
+                &chars,
+                index,
+                &mut no_caps,
+                &steps,
+                0,
+                &mut |_, _| true,
+            ) {
                 return true;
             }
         }
@@ -354,19 +378,28 @@ impl CompiledRegex {
     /// Finds the first match (`match_all = false`) or all non-overlapping matches (`match_all = true`).
     pub fn find_all(&self, text: &str, match_all: bool) -> Vec<RegexMatch> {
         let chars: Vec<(usize, char)> = text.char_indices().collect();
-        let len = chars.len();
+        let max_start = if starts_with_anchor(&self.root) {
+            0
+        } else {
+            chars.len()
+        };
+        let steps = Cell::new(0usize);
         let mut results = Vec::new();
         let mut index = 0;
-        while index <= len {
-            let steps = Cell::new(0usize);
+        let mut caps = vec![None; self.groups + 1];
+        while index <= max_start {
+            if steps.get() > MAX_REGEX_STEPS {
+                break;
+            }
             let mut best = None;
-            let mut caps = vec![None; self.groups + 1];
+            caps.fill(None);
             self.match_node(
                 &self.root,
                 &chars,
                 index,
                 &mut caps,
                 &steps,
+                0,
                 &mut |end, caps| {
                     best = Some((end, caps.to_vec()));
                     true
@@ -415,22 +448,30 @@ impl CompiledRegex {
         pos: usize,
         caps: &mut [CaptureSpan],
         steps: &Cell<usize>,
+        depth: usize,
         next_match: &mut MatchContinuation<'_>,
     ) -> bool {
         let next_step = steps.get() + 1;
         steps.set(next_step);
-        if next_step > MAX_REGEX_STEPS {
+        if next_step > MAX_REGEX_STEPS || depth > MAX_MATCH_DEPTH {
             return false;
         }
         match node {
             RegexNode::Atom(atom) => self
                 .match_atom(atom, chars, pos)
                 .is_some_and(|next| next_match(next, caps)),
-            RegexNode::Seq(items) => self.match_seq(items, chars, pos, caps, steps, next_match),
+            RegexNode::Seq(items) => {
+                self.match_seq(items, chars, pos, caps, steps, depth + 1, next_match)
+            }
             RegexNode::Alt(branches) => {
+                if caps.is_empty() {
+                    return branches.iter().any(|branch| {
+                        self.match_node(branch, chars, pos, caps, steps, depth + 1, next_match)
+                    });
+                }
                 for branch in branches {
                     let saved = caps.to_owned();
-                    if self.match_node(branch, chars, pos, caps, steps, next_match) {
+                    if self.match_node(branch, chars, pos, caps, steps, depth + 1, next_match) {
                         return true;
                     }
                     caps.copy_from_slice(&saved);
@@ -438,12 +479,26 @@ impl CompiledRegex {
                 false
             }
             RegexNode::Group(id, inner) => {
+                if caps.is_empty() {
+                    return self.match_node(inner, chars, pos, caps, steps, depth + 1, next_match);
+                }
                 let prev = caps[*id];
-                let ok = self.match_node(inner, chars, pos, caps, steps, &mut |end, inner_caps| {
-                    let mut updated = inner_caps.to_vec();
-                    updated[*id] = Some((pos, end));
-                    next_match(end, &updated)
-                });
+                let ok = self.match_node(
+                    inner,
+                    chars,
+                    pos,
+                    caps,
+                    steps,
+                    depth + 1,
+                    &mut |end, inner_caps| {
+                        with_caps_copy(inner_caps, |updated| {
+                            if let Some(slot) = updated.get_mut(*id) {
+                                *slot = Some((pos, end));
+                            }
+                            next_match(end, updated)
+                        })
+                    },
+                );
                 if !ok {
                     caps[*id] = prev;
                 }
@@ -462,6 +517,7 @@ impl CompiledRegex {
                 pos,
                 caps,
                 steps,
+                depth + 1,
                 next_match,
             ),
         }
@@ -474,28 +530,43 @@ impl CompiledRegex {
         pos: usize,
         caps: &mut [CaptureSpan],
         steps: &Cell<usize>,
+        depth: usize,
         next_match: &mut MatchContinuation<'_>,
     ) -> bool {
+        if depth > MAX_MATCH_DEPTH {
+            return false;
+        }
         let Some((first, rest)) = items.split_first() else {
             return next_match(pos, caps);
         };
-        let mut next_caps = caps.to_owned();
-        self.match_node(
-            first,
-            chars,
-            pos,
-            &mut next_caps,
-            steps,
-            &mut |next_pos, mid_caps| {
-                let mut rest_caps = mid_caps.to_vec();
-                self.match_seq(rest, chars, next_pos, &mut rest_caps, steps, next_match)
-            },
-        )
+        with_caps_copy(caps, |next_caps| {
+            self.match_node(
+                first,
+                chars,
+                pos,
+                next_caps,
+                steps,
+                depth + 1,
+                &mut |next_pos, mid_caps| {
+                    with_caps_copy(mid_caps, |rest_caps| {
+                        self.match_seq(
+                            rest,
+                            chars,
+                            next_pos,
+                            rest_caps,
+                            steps,
+                            depth + 1,
+                            next_match,
+                        )
+                    })
+                },
+            )
+        })
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "backtracking regex repeat needs cursor, bounds, captures, and continuation"
+        reason = "backtracking regex repeat needs cursor, bounds, captures, shared step budget, and depth"
     )]
     fn match_repeat(
         &self,
@@ -506,11 +577,12 @@ impl CompiledRegex {
         pos: usize,
         caps: &mut [CaptureSpan],
         steps: &Cell<usize>,
+        depth: usize,
         next_match: &mut MatchContinuation<'_>,
     ) -> bool {
         let next_step = steps.get() + 1;
         steps.set(next_step);
-        if next_step > MAX_REGEX_STEPS {
+        if next_step > MAX_REGEX_STEPS || depth > MAX_MATCH_DEPTH {
             return false;
         }
         let can_more = max.is_none_or(|m| count < m);
@@ -518,31 +590,35 @@ impl CompiledRegex {
             return true;
         }
         if can_more {
-            let mut next_caps = caps.to_owned();
-            let matched = self.match_node(
-                inner,
-                chars,
-                pos,
-                &mut next_caps,
-                steps,
-                &mut |next_pos, mid_caps| {
-                    // Prevent infinite loop on empty matches once `min` is satisfied.
-                    if next_pos == pos && count >= min {
-                        return false;
-                    }
-                    let mut rec_caps = mid_caps.to_vec();
-                    self.match_repeat(
-                        inner,
-                        (min, max, lazy),
-                        count + 1,
-                        chars,
-                        next_pos,
-                        &mut rec_caps,
-                        steps,
-                        next_match,
-                    )
-                },
-            );
+            let matched = with_caps_copy(caps, |next_caps| {
+                self.match_node(
+                    inner,
+                    chars,
+                    pos,
+                    next_caps,
+                    steps,
+                    depth + 1,
+                    &mut |next_pos, mid_caps| {
+                        // Prevent infinite loop on empty matches once `min` is satisfied.
+                        if next_pos == pos && count >= min {
+                            return false;
+                        }
+                        with_caps_copy(mid_caps, |rec_caps| {
+                            self.match_repeat(
+                                inner,
+                                (min, max, lazy),
+                                count + 1,
+                                chars,
+                                next_pos,
+                                rec_caps,
+                                steps,
+                                depth + 1,
+                                next_match,
+                            )
+                        })
+                    },
+                )
+            });
             if matched {
                 return true;
             }
@@ -598,6 +674,26 @@ impl CompiledRegex {
     }
 }
 
+fn starts_with_anchor(node: &RegexNode) -> bool {
+    match node {
+        RegexNode::Atom(Atom::Start) => true,
+        RegexNode::Group(_, inner) => starts_with_anchor(inner),
+        RegexNode::Seq(items) => items.first().is_some_and(starts_with_anchor),
+        RegexNode::Alt(branches) => !branches.is_empty() && branches.iter().all(starts_with_anchor),
+        RegexNode::Repeat { node, min, .. } => *min > 0 && starts_with_anchor(node),
+        RegexNode::Atom(_) => false,
+    }
+}
+
+fn with_caps_copy(caps: &[CaptureSpan], f: impl FnOnce(&mut [CaptureSpan]) -> bool) -> bool {
+    if caps.is_empty() {
+        f(&mut [])
+    } else {
+        let mut copy = caps.to_vec();
+        f(&mut copy)
+    }
+}
+
 fn byte_at(chars: &[(usize, char)], idx: usize, total: usize) -> usize {
     chars.get(idx).map_or(total, |&(b, _)| b)
 }
@@ -645,5 +741,15 @@ mod tests {
         let glob = parse_regex(&glob_to_regex_pattern("report_202?.pdf"), false).unwrap();
         assert!(glob.is_match("report_2026.pdf"));
         assert!(!glob.is_match("report_20260.pdf"));
+    }
+
+    #[test]
+    fn deep_nesting_and_redos_are_bounded() {
+        let deep = format!("{}a{}", "(".repeat(100), ")".repeat(100));
+        assert!(parse_regex(&deep, false).is_err());
+
+        let evil = parse_regex("(a+)+b", false).unwrap();
+        let long = "a".repeat(120);
+        assert!(!evil.is_match(&long));
     }
 }

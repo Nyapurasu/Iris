@@ -16,7 +16,11 @@ use std::time::Instant;
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::Diagnostics::Debug::{CONTEXT, GetThreadContext};
-use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+use windows::Win32::System::Memory::{
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READONLY,
+    PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
+};
 use windows::Win32::System::ProcessStatus::{
     K32EnumProcessModules, K32GetModuleFileNameExW, K32GetModuleInformation, MODULEINFO,
 };
@@ -221,14 +225,38 @@ fn copy_stack(thread: HANDLE, words: &mut [usize]) -> Option<(usize, usize)> {
             size_of::<MEMORY_BASIC_INFORMATION>(),
         )
     };
-    if got == 0 || info.State != MEM_COMMIT {
+    if got == 0 || info.State != MEM_COMMIT || !is_readable_page(info.Protect) {
         return Some((pc, 0));
     }
-    let end = info.BaseAddress as usize + info.RegionSize;
+    let Some(end) = (info.BaseAddress as usize).checked_add(info.RegionSize) else {
+        return Some((pc, 0));
+    };
     let len = (end.saturating_sub(sp) / size_of::<usize>()).min(words.len());
-    // SAFETY: [sp, end) is committed memory of the paused thread's stack, in this process.
-    unsafe { std::ptr::copy_nonoverlapping(sp as *const usize, words.as_mut_ptr(), len) };
+    let src = sp as *const usize;
+    for (i, slot) in words[..len].iter_mut().enumerate() {
+        // SAFETY: [sp, sp + len * size_of::<usize>()) lies inside a committed readable region.
+        let ptr = unsafe { src.add(i) };
+        // SAFETY: `ptr` is in-bounds of the readable committed page; `read_unaligned` avoids UB
+        // when the suspended thread's stack pointer is misaligned.
+        *slot = unsafe { std::ptr::read_unaligned(ptr) };
+    }
     Some((pc, len))
+}
+
+fn is_readable_page(protect: PAGE_PROTECTION_FLAGS) -> bool {
+    if (protect.0 & (PAGE_GUARD.0 | PAGE_NOACCESS.0)) != 0 {
+        return false;
+    }
+    let base = PAGE_PROTECTION_FLAGS(protect.0 & 0xFF);
+    matches!(
+        base,
+        PAGE_READONLY
+            | PAGE_READWRITE
+            | PAGE_WRITECOPY
+            | PAGE_EXECUTE_READ
+            | PAGE_EXECUTE_READWRITE
+            | PAGE_EXECUTE_WRITECOPY
+    )
 }
 
 /// `CONTEXT`, 16-byte aligned as `GetThreadContext` wants.
@@ -352,5 +380,13 @@ mod tests {
             whole_read_stuck().is_none(),
             "nothing under way once it ended"
         );
+    }
+
+    #[test]
+    fn copy_stack_guard_rejects_unreadable_pages() {
+        assert!(is_readable_page(PAGE_READWRITE));
+        assert!(is_readable_page(PAGE_READONLY));
+        assert!(!is_readable_page(PAGE_NOACCESS));
+        assert!(!is_readable_page(PAGE_READWRITE | PAGE_GUARD));
     }
 }

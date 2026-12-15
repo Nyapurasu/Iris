@@ -468,10 +468,12 @@ pub(super) fn extract(
         let target = dest.join(&rel);
         match header.kind {
             EntryType::Dir => {
-                fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
-                    path: target.clone(),
-                    source,
-                })?;
+                if !opts.test_only {
+                    fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
+                        path: target.clone(),
+                        source,
+                    })?;
+                }
                 summary.dirs += 1;
             }
             EntryType::File => {

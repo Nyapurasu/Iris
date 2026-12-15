@@ -130,7 +130,11 @@ impl Shared {
                     let known = self.cargo_targets.lock().get(&prefix).copied();
                     known.unwrap_or_else(|| {
                         let found = self.fs.stat(&prefix.join("Cargo.toml")).is_ok();
-                        self.cargo_targets.lock().insert(prefix.clone(), found);
+                        let mut targets = self.cargo_targets.lock();
+                        if targets.len() >= 4096 {
+                            targets.clear();
+                        }
+                        targets.insert(prefix.clone(), found);
                         found
                     })
                 });
@@ -165,9 +169,8 @@ impl Shared {
         let activity = self.opts.folder_activity.as_deref().filter(|_| live);
         let mut counts = HashMap::<PathBuf, u64>::new();
         let mut skipped: Vec<PathBuf> = Vec::new();
-        let too_many = {
-            let mut pending = self.pending.lock();
-            pending.extend(paths.filter(|(p, _)| {
+        let queued: Vec<(PathBuf, bool)> = paths
+            .filter(|(p, _)| {
                 if !is_indexable(roots, p) {
                     return false;
                 }
@@ -188,7 +191,11 @@ impl Shared {
                     skipped.push(folder);
                 }
                 false
-            }));
+            })
+            .collect();
+        let too_many = {
+            let mut pending = self.pending.lock();
+            pending.extend(queued);
             // Too many at once (e.g. replaying a long absence): a rebuild is faster.
             let too_many = (pending.len() > OVERLAY_MAX).then_some(pending.len());
             if too_many.is_some() {

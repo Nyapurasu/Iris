@@ -2014,6 +2014,11 @@ impl HomePage {
 
     /// Drive, network location or Recycle Bin card: large icon, name, and for drives a usage bar
     /// with free space.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "renders drive/recycle cards with native icons, usage bar, and actions"
+    )]
     fn place_card(
         &self,
         id: (&'static str, usize),
@@ -2022,6 +2027,7 @@ impl HomePage {
         detail: Option<String>,
         space: Option<(u64, u64)>,
         event: HomeEvent,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let selected = self.card_picked(id);
@@ -2054,15 +2060,34 @@ impl HomePage {
                 1. - free as f32 / total as f32
             }
         });
-        let visual = menu_path
-            .as_ref()
-            .filter(|_| icon != Icon::Lock)
-            .and_then(|path| self.favorite_images.get(path))
-            .cloned()
-            .map_or_else(
-                || crate::assets::tinted(icon, card_icon(), theme::text_muted()),
-                |image| crate::media::icon_element(image, card_icon()),
-            );
+        let visual = if matches!(event, HomeEvent::OpenRecycle) {
+            let key = crate::media::MediaKey::windows_recycle_bin(f32::from(card_icon()), scale);
+            let loaded = crate::media::MediaStore::existing(cx).and_then(|media| {
+                let owner = cx.entity_id();
+                media.update(cx, |media, cx| {
+                    media
+                        .window_icons(owner, &[(key, None)], cx)
+                        .pop()
+                        .flatten()
+                })
+            });
+            loaded
+                .or_else(|| crate::media::stock_recycle_bin_icon(card_icon()))
+                .map_or_else(
+                    || crate::media::icon_placeholder(card_icon()),
+                    |image| crate::media::icon_element(image, card_icon()),
+                )
+        } else {
+            menu_path
+                .as_ref()
+                .filter(|_| icon != Icon::Lock)
+                .and_then(|path| self.favorite_images.get(path))
+                .cloned()
+                .map_or_else(
+                    || crate::assets::tinted(icon, card_icon(), theme::text_muted()),
+                    |image| crate::media::icon_element(image, card_icon()),
+                )
+        };
         let card = div()
             .id(id)
             .a11y_lazy(gpui::Role::Button, || {
@@ -2442,6 +2467,11 @@ impl Render for HomePage {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
+        if let Some(media) = crate::media::MediaStore::existing(cx) {
+            let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
+            media.update(cx, |media, cx| media.drawing(window_id, view, cx));
+        }
+        let scale = window.scale_factor();
         // A card drag that ended without a drop on a card (empty space, Esc): forgotten, so a
         // later drag of something else doesn't hide that card.
         self.cards.frame(cx.has_active_drag());
@@ -2495,6 +2525,7 @@ impl Render for HomePage {
                     None,
                     space,
                     HomeEvent::OpenFolder(p.path.clone()),
+                    scale,
                     cx,
                 );
                 self.key_spot(
@@ -2521,6 +2552,7 @@ impl Render for HomePage {
                 None,
                 None,
                 HomeEvent::OpenRecycle,
+                scale,
                 cx,
             );
             let card = self.key_spot(
@@ -2622,6 +2654,7 @@ impl Render for HomePage {
                     detail,
                     None,
                     HomeEvent::OpenFolder(path.clone()),
+                    scale,
                     cx,
                 );
                 self.key_spot(

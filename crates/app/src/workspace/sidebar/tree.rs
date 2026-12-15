@@ -179,10 +179,29 @@ impl Tree {
 
     /// `dir`'s subfolders arrived; `leaves` are those of them with no subfolders of their own.
     fn listed(&mut self, dir: PathBuf, dirs: Vec<PathBuf>, leaves: Vec<PathBuf>) {
+        const TREE_CHILDREN_CAP: usize = 512;
+        const TREE_LEAF_CAP: usize = 2048;
         for child in &dirs {
             self.leaf.remove(child);
         }
+        if self.leaf.len().saturating_add(leaves.len()) > TREE_LEAF_CAP {
+            let open = &self.open;
+            let fav_open = &self.fav_open;
+            self.leaf.retain(|p| {
+                p.parent()
+                    .is_some_and(|parent| open.contains(parent) || fav_open.contains(parent))
+            });
+            if self.leaf.len().saturating_add(leaves.len()) > TREE_LEAF_CAP {
+                self.leaf.clear();
+            }
+        }
         self.leaf.extend(leaves);
+        if self.children.len() >= TREE_CHILDREN_CAP && !self.children.contains_key(&dir) {
+            let open = &self.open;
+            let fav_open = &self.fav_open;
+            self.children
+                .retain(|p, _| open.contains(p) || fav_open.contains(p));
+        }
         let was_loading = matches!(self.children.get(&dir), Some(None));
         let is_cued =
             self.cue.0.as_deref() == Some(dir.as_path()) && self.is_open(&dir, self.cue_fav);
@@ -282,6 +301,7 @@ impl Sidebar {
         parent: Option<&SharedString>,
         current: Option<&Path>,
         favorite: bool,
+        row_offset: usize,
         out: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
@@ -331,10 +351,14 @@ impl Sidebar {
             // F6 lands here when the current folder's own row isn't shown.
             self.keys.note_ancestor(path.components().count(), &key);
         }
-        let visible = crate::media::visible_scroll_row(&self.places_scroll, out.len());
-        let system_icon = visible
-            .then(|| self.window_place_icon(path, icon.unwrap_or(Icon::Folder), theme::icon(), cx))
-            .flatten();
+        let scroll_row = row_offset + out.len();
+        let place_icon = icon.unwrap_or(Icon::Folder);
+        let system_icon =
+            if depth == 0 || crate::media::visible_scroll_row(&self.places_scroll, scroll_row) {
+                self.window_place_icon(path, place_icon, theme::icon(), cx)
+            } else {
+                self.cached_window_place_icon(path, place_icon, theme::icon(), cx)
+            };
         let row = div()
                 .id(key.clone())
                 .a11y_lazy(gpui::Role::TreeItem, || label.clone())
@@ -386,7 +410,13 @@ impl Sidebar {
                             }
                             None => kind_icon(FileKind::Folder, theme::icon()),
                         },
-                        |image| crate::media::icon_element(image, theme::icon()),
+                        |image| {
+                            #[cfg(test)]
+                            self.rendered_place_icons
+                                .borrow_mut()
+                                .insert(path.to_path_buf());
+                            crate::media::icon_element(image, theme::icon())
+                        },
                     )
                 })
                 .child(match renaming {
@@ -524,6 +554,7 @@ impl Sidebar {
                         Some(&key),
                         current,
                         favorite,
+                        row_offset,
                         out,
                         cx,
                     );
@@ -777,6 +808,7 @@ impl Sidebar {
                 None,
                 current,
                 false,
+                0,
                 out,
                 cx,
             );
@@ -791,6 +823,7 @@ impl Sidebar {
                 None,
                 current,
                 false,
+                0,
                 out,
                 cx,
             );
@@ -834,6 +867,7 @@ impl Sidebar {
             None,
             current,
             false,
+            0,
             out,
             cx,
         );

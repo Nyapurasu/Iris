@@ -490,9 +490,27 @@ pub(crate) struct FakeShell {
     elevate_gate: Mutex<Option<flume::Receiver<()>>>,
     /// The system's permission prompt is answered no: nothing runs as administrator.
     refuse_elevation: std::sync::atomic::AtomicBool,
+    /// When set, `attribute_icon`, `drive_icon`, `home_icon`, and `this_pc_icon` return
+    /// dummy bitmaps for sidebar icon tests.
+    stock_icons: std::sync::atomic::AtomicBool,
 }
 
 impl FakeShell {
+    pub(crate) fn enable_stock_icons(&self) {
+        self.stock_icons.store(true, Ordering::Relaxed);
+    }
+
+    fn dummy_stock_icon(&self, px: u32, shade: u8) -> Option<iris_core::thumbs::Thumbnail> {
+        if !self.stock_icons.load(Ordering::Relaxed) {
+            return None;
+        }
+        let side = px.max(16);
+        Some(iris_core::thumbs::Thumbnail {
+            width: side,
+            height: side,
+            rgba: vec![shade; (side * side * 4) as usize],
+        })
+    }
     /// A rename refused like a delete is (`fail_delete` names the item): nothing changes.
     fn refused_rename(&self, op: &FileOp) -> Option<ShellError> {
         let FileOp::Rename { path, .. } = op else {
@@ -1844,6 +1862,39 @@ impl Shell for FakeShell {
             height: 48,
             rgba: vec![255; 48 * 48 * 4],
         })
+    }
+
+    fn attribute_icon(
+        &self,
+        ext: &str,
+        folder: bool,
+        px: u32,
+    ) -> Option<iris_core::thumbs::Thumbnail> {
+        if folder {
+            self.dummy_stock_icon(px, 210)
+        } else {
+            self.type_icon(ext, px)
+        }
+    }
+
+    fn drive_icon(&self, _remote: bool, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.dummy_stock_icon(px, 220)
+    }
+
+    fn home_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.dummy_stock_icon(px, 230)
+    }
+
+    fn this_pc_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.dummy_stock_icon(px, 240)
+    }
+
+    fn recycle_bin_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        self.dummy_stock_icon(px, 245)
+    }
+
+    fn supports_stock_warmup(&self) -> bool {
+        self.stock_icons.load(Ordering::Relaxed)
     }
 
     fn has_thumbnail_handler(&self, extension: &str) -> bool {

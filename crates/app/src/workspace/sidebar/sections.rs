@@ -3,6 +3,7 @@
 //! space that brings hidden sections back (#323).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
@@ -42,6 +43,10 @@ impl Sidebar {
     /// (remembered), like File Explorer's groups. The chevron at its right shows on hover, and
     /// always while collapsed so the section doesn't seem to be gone. `buttons` sit before the
     /// chevron and keep their clicks to themselves. Callers add the drops the heading takes.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "builds sidebar section header with animated chevron, Windows icon, and actions"
+    )]
     pub(super) fn section_header(
         &self,
         section: SidebarSection,
@@ -74,6 +79,16 @@ impl Sidebar {
                 .into_any_element(),
             None => glyph.with_transformation(turn(1.)).into_any_element(),
         };
+        let header_image = (section == SidebarSection::ThisPc)
+            .then(|| {
+                self.window_this_pc_icon(theme::icon(), cx)
+                    .or_else(|| crate::media::stock_this_pc_icon(theme::icon()))
+            })
+            .flatten();
+        #[cfg(test)]
+        if section == SidebarSection::ThisPc && header_image.is_some() {
+            self.rendered_this_pc_win_icon.set(true);
+        }
         let header = div()
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -96,7 +111,12 @@ impl Sidebar {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .child(section_label(id, section_icon(section), title))
+                    .child(section_label_with_image(
+                        id,
+                        (section != SidebarSection::ThisPc).then(|| section_icon(section)),
+                        header_image,
+                        title,
+                    ))
                     .child(
                         div()
                             .h(theme::h_row_side())
@@ -171,7 +191,36 @@ pub(super) fn section_label(
     icon: Icon,
     text: impl Into<SharedString>,
 ) -> impl IntoElement {
+    section_label_with_image(id, Some(icon), None, text)
+}
+
+fn section_label_with_image(
+    id: &'static str,
+    icon: Option<Icon>,
+    image: Option<Arc<gpui::RenderImage>>,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
     let text: SharedString = text.into();
+    let glyph = match (image, icon) {
+        (Some(image), _) => div()
+            .debug_selector(move || format!("{id}-icon"))
+            .flex_none()
+            .size(theme::icon())
+            .child(crate::media::icon_element(image, theme::icon()))
+            .into_any_element(),
+        (None, Some(icon)) => svg()
+            .debug_selector(move || format!("{id}-icon"))
+            .path(icon.path())
+            .flex_none()
+            .size(theme::icon())
+            .text_color(theme::text_muted())
+            .into_any_element(),
+        (None, None) => div()
+            .debug_selector(move || format!("{id}-icon"))
+            .flex_none()
+            .size(theme::icon())
+            .into_any_element(),
+    };
     div()
         .flex_none()
         .h(theme::h_row_side())
@@ -186,14 +235,7 @@ pub(super) fn section_label(
         .text_size(theme::fs_14())
         .font_weight(theme::FW_STRONG)
         .text_color(theme::text())
-        .child(
-            svg()
-                .debug_selector(move || format!("{id}-icon"))
-                .path(icon.path())
-                .flex_none()
-                .size(theme::icon())
-                .text_color(theme::text_muted()),
-        )
+        .child(glyph)
         .child(text)
 }
 

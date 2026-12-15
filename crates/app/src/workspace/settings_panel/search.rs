@@ -522,6 +522,7 @@ pub(super) fn search_box(
     let focused = search.input.focus_handle(cx).is_focused(window);
     let typed = !search.input.read(cx).text().is_empty();
     crate::components::search_frame(focused, typed)
+        .rounded(theme::R_FULL)
         .debug_selector(|| "settings-search".to_owned())
         .w_full()
         .min_w_0()

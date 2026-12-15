@@ -1511,6 +1511,25 @@ impl Shell for WinShell {
         crate::platform::windows::dragimage::drive_icon(remote, px)
     }
 
+    fn home_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::dragimage::home_icon(px)
+    }
+
+    fn this_pc_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::dragimage::this_pc_icon(px)
+    }
+
+    fn recycle_bin_icon(&self, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::dragimage::recycle_bin_icon(px)
+    }
+
+    fn supports_stock_warmup(&self) -> bool {
+        true
+    }
+
     fn custom_drive_icon(&self, root: &Path, px: u32) -> Option<iris_core::thumbs::Thumbnail> {
         use std::path::{Component, Prefix};
         use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -2048,6 +2067,20 @@ impl Shell for WinShell {
             !iris_core::fs::is_ui_thread(),
             "run_program must not run on the UI thread"
         );
+        if program
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("bat")
+                    || ext.eq_ignore_ascii_case("cmd")
+                    || ext.eq_ignore_ascii_case("btm")
+            })
+        {
+            return Err(ShellError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "batch scripts cannot be launched with raw arguments",
+            )));
+        }
         // Raw: the arguments are already quoted (`external.rs`), and a template may need text
         // such as `*"list"` exactly as written, which normal argument quoting would rewrite.
         std::process::Command::new(program).raw_arg(args).spawn()?;
@@ -3147,7 +3180,13 @@ fn through_terminal(program: &str, args: &str, dir: &Path) -> Option<String> {
         return None;
     }
     let escape = |s: &str| s.replace(';', "\\;");
-    let dir = escape(&dir.to_string_lossy());
+    let mut dir = escape(&dir.to_string_lossy());
+    // Double trailing backslashes before the closing quote so `CommandLineToArgvW` doesn't treat `\"`
+    // (e.g. from `C:\`) as an escaped literal quote.
+    let trailing_slashes = dir.bytes().rev().take_while(|&b| b == b'\\').count();
+    for _ in 0..trailing_slashes {
+        dir.push('\\');
+    }
     let mut out = format!("-d \"{dir}\" {name}");
     if !args.is_empty() {
         out.push(' ');
@@ -3702,6 +3741,18 @@ mod network_shortcut_tests {
                 locked: false,
                 space: None,
             }
+        );
+    }
+
+    #[test]
+    fn through_terminal_doubles_trailing_backslashes_for_drive_roots() {
+        assert_eq!(
+            through_terminal("powershell", "", Path::new(r"C:\")).as_deref(),
+            Some(r#"-d "C:\\" powershell"#)
+        );
+        assert_eq!(
+            through_terminal("cmd.exe", "/k echo hi", Path::new(r"D:\a;b")).as_deref(),
+            Some(r#"-d "D:\a\;b" cmd /k echo hi"#)
         );
     }
 }
