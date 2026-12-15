@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>Un explorateur de fichiers Windows rapide, efficace et élégant.</b><br>
-Développé en Rust &amp; GPUI, il propose bien au-delà de la gestion de fichiers de nombreuses fonctionnalités de productivité dans un seul exécutable léger.<br>
+<p align="center"><b>Trouvez plus vite. Voyez plus. Faites plus.</b><br>
+Un gestionnaire de fichiers moderne pour Windows, développé en Rust.<br>
 <sub>Inspiré par <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> et <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">

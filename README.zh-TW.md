@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>快速、高效、優雅的 Windows 檔案總管。</b><br>
-以 Rust 與 GPUI 打造，除核心檔案管理外更內建多項高效率實用功能，輕巧流暢、開箱即用。<br>
+<p align="center"><b>找得更快。看得更多。做得更多。</b><br>
+以 Rust 打造的現代化 Windows 檔案管理員。<br>
 <sub>靈感來自 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 與 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>。</sub></p>
 
 <p align="center">

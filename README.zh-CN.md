@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>开源的 Windows 文件管理器。</b><br>
-鼠标悬停在标签上就能看文件列表，选中文件按空格即可预览，也能在地址栏按文件类型筛选搜索结果。基于 Rust 与 GPUI 构建。<br>
+<p align="center"><b>找得更快。看得更多。做得更多。</b><br>
+用 Rust 打造的现代 Windows 文件管理器。<br>
 <sub>本项目受到 <a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a> 与 <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> 的启发。</sub></p>
 
 <p align="center">

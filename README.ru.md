@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>Быстрый, эффективный и элегантный проводник для Windows.</b><br>
-Создан на Rust и GPUI — помимо управления файлами включает множество инструментов для эффективной повседневной работы в одном лёгком исполняемом файле.<br>
+<p align="center"><b>Находите быстрее. Смотрите больше. Успевайте больше.</b><br>
+Современный файловый менеджер для Windows, написанный на Rust.<br>
 <sub>Вдохновлён проектами <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a> и <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">

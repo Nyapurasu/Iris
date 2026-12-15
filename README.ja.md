@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>高速で高効率、エレガントな Windows ファイルマネージャー。</b><br>
-Rust と GPUI で構築され、ファイル管理にとどまらず日々の作業を快適にする多彩な効率化機能を軽快な 1 つのアプリに凝縮しています。<br>
+<p align="center"><b>もっと速く探す。もっと見える。もっとできる。</b><br>
+Rust で開発した、Windows 向けのモダンなファイルマネージャー。<br>
 <sub><a href="https://github.com/Koimsurai/Arke">Arke</a>、<a href="https://www.voidtools.com/">Everything</a>、<a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a> に着想を得て開発されました。</sub></p>
 
 <p align="center">

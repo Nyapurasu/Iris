@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>빠르고 가벼운 Windows 파일 탐색기</b><br>
-Rust와 GPUI로 만든 Iris는 파일 탐색, 검색, 미리 보기, 실행기를 하나의 앱에 담았습니다.<br>
+<p align="center"><b>더 빠르게 찾고, 더 많이 보고, 더 많은 일을 하세요.</b><br>
+Rust로 만든 현대적인 Windows용 파일 관리자입니다.<br>
 <sub><a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a>, <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>에서 영감을 얻었습니다.</sub></p>
 
 <p align="center">

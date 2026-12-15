@@ -2,8 +2,8 @@
 
 <h1 align="center">Iris</h1>
 
-<p align="center"><b>An open-source file manager for Windows.</b><br>
-Preview a folder by hovering over its tab, inspect a file with Space, or search by file type from the address bar. Built with Rust &amp; GPUI.<br>
+<p align="center"><b>Find faster. See more. Do more.</b><br>
+A modern file manager for Windows, built with Rust.<br>
 <sub>Inspired by <a href="https://github.com/Koimsurai/Arke">Arke</a>, <a href="https://www.voidtools.com/">Everything</a>, and <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.</sub></p>
 
 <p align="center">
