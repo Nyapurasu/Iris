@@ -11,12 +11,7 @@ use iris_core::NavKind;
 use rust_i18n::t;
 
 use super::{BitLockerRequest, ErrorAction, Explorer, spawn_thread};
-use crate::a11y::A11yExt as _;
-use crate::assets::Icon;
-use crate::components::{
-    Button, Dialog, DialogButtons, DialogSlot, DialogWidth, IconButton, IconButtonSize, error_line,
-    field_frame,
-};
+use crate::components::{Button, Dialog, DialogButtons, DialogSlot, DialogWidth, error_line};
 use crate::net_dialog::label;
 use crate::settings::SettingsStore;
 use crate::shell::{PlaceKind, ShellError, WindowRef};
@@ -573,8 +568,13 @@ impl Explorer {
                                 .flex_col()
                                 .gap(theme::s_4())
                                 .child(label(t!("net.password").into_owned()))
-                                .child(Self::bitlocker_password_field(
-                                    form, leaving, busy, window, cx,
+                                .child(crate::net_dialog::password_field(
+                                    "bitlocker",
+                                    &form.password,
+                                    leaving,
+                                    busy,
+                                    window,
+                                    cx,
                                 )),
                         )
                     })
@@ -594,70 +594,6 @@ impl Explorer {
                 .with_priority(4)
                 .into_any_element(),
         )
-    }
-
-    fn bitlocker_password_field(
-        form: &UnlockForm,
-        leaving: bool,
-        busy: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let input = form.password.clone();
-        let focused = !leaving && input.focus_handle(cx).is_focused(window);
-        let revealed = !leaving && input.read(cx).password_revealed();
-        let reveal_label = if revealed {
-            t!("bitlocker.hide_password")
-        } else {
-            t!("bitlocker.show_password")
-        }
-        .into_owned();
-        field_frame(focused)
-            .debug_selector(|| "bitlocker-password".into())
-            .gap(theme::s_4())
-            .on_modifiers_changed(
-                cx.listener(|_, _: &gpui::ModifiersChangedEvent, _, cx| cx.notify()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "bitlocker-password-input".into())
-                    .flex_1()
-                    .min_w_0()
-                    .when(!leaving, |d| d.child(input.clone())),
-            )
-            .when(window.capslock().on, |field| {
-                let label = t!("bitlocker.caps_lock").into_owned();
-                field.child(
-                    div()
-                        .id("bitlocker-caps-lock")
-                        .debug_selector(|| "bitlocker-caps-lock".into())
-                        .a11y(gpui::Role::Status, label.clone())
-                        .flex_none()
-                        .tooltip(crate::workspace::tooltip(label))
-                        .child(crate::assets::tinted(
-                            Icon::CapsLock,
-                            theme::icon(),
-                            theme::text_muted(),
-                        )),
-                )
-            })
-            .child(
-                IconButton::new(
-                    "bitlocker-reveal",
-                    if revealed { Icon::EyeOff } else { Icon::Eye },
-                    reveal_label.clone(),
-                )
-                .size(IconButtonSize::Compact)
-                .key_stop()
-                .disabled(busy || leaving)
-                .tooltip(crate::workspace::tooltip(reveal_label))
-                .on_click(move |_, window, cx| {
-                    input.update(cx, |input, cx| {
-                        input.reveal_password(!input.password_revealed(), cx);
-                        window.focus(&input.focus_handle(cx), cx);
-                    });
-                }),
-            )
     }
 
     #[cfg(test)]

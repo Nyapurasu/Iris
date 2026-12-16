@@ -10,6 +10,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-words]
+# Windows notification area messages (NIN_BALLOON*)
+NIN = "NIN"
 # Windows shell API: FOF_* flags of SHFILEOPSTRUCT, and the `fo` variable holding one
 FOF = "FOF"
 fo = "fo"

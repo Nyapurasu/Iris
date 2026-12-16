@@ -3,6 +3,110 @@
 use super::screen::{self, Node, Screen};
 use super::*;
 
+fn external_bin_drop(
+    cx: &mut VisualTestContext,
+    surface: &'static str,
+    paths: &[PathBuf],
+    submit: bool,
+) {
+    use gpui::{ExternalPaths, FileDropEvent, point, px};
+    cx.run_until_parked();
+    let at = cx.debug_bounds(surface).expect("bin drop surface").center();
+    let _ = crate::platform::sys::take_shown_drop_effect();
+    cx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths: ExternalPaths(paths.iter().cloned().collect()),
+    });
+    let position = at + point(px(1.), px(0.));
+    cx.simulate_event(FileDropEvent::Pending { position });
+    cx.run_until_parked();
+    assert_eq!(
+        crate::platform::sys::take_shown_drop_effect(),
+        Some(Some(crate::platform::DropEffect::Move))
+    );
+    cx.simulate_event(if submit {
+        FileDropEvent::Submit { position }
+    } else {
+        FileDropEvent::Exited
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn dropping_desktop_files_on_an_empty_bin_recycles_and_refreshes(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (_, cx) = open_recycle_page(cx, &shell, &[]);
+    let paths = vec![
+        PathBuf::from(r"C:\Users\tester\Desktop\note.txt"),
+        PathBuf::from(r"D:\docs\note.txt"),
+    ];
+    external_bin_drop(cx, "recycle-drop-surface", &paths, false);
+    assert!(shell.ops().is_empty());
+    let before = shell.recycle_listings.load(Ordering::Relaxed);
+    external_bin_drop(cx, "recycle-drop-surface", &paths, true);
+    wait_shell_in(cx, "bin refresh after drop", || {
+        shell.recycle_listings.load(Ordering::Relaxed) > before
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths,
+            recycle: true
+        }]
+    );
+    assert!(shell.purged.lock().is_empty());
+}
+
+#[gpui::test]
+fn dropping_on_bin_details_never_silently_purges(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    shell.no_bin.lock().push(PathBuf::from(r"D:\"));
+    let (ws, cx) = open_recycle_page(cx, &shell, &["old.txt"]);
+    let paths = [PathBuf::from(r"D:\docs\keep.txt")];
+    external_bin_drop(cx, "recycle-row-0", &paths, true);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    view.update(cx, |v, _| {
+        assert_eq!(
+            v.confirm_title().as_deref(),
+            Some(&*t!("recycle.confirm_purge_title"))
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shell.ops().is_empty());
+    assert!(shell.purged.lock().is_empty());
+}
+
+#[gpui::test]
+fn dropping_on_bin_icons_honors_confirmation_and_escape(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (_, cx) = open_recycle_page(cx, &shell, &["old.txt"]);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.confirm_recycle = true, cx));
+    });
+    click_drawn(cx, "view-options");
+    click_drawn(cx, "recycle-mode-3");
+    let paths = vec![PathBuf::from(r"C:\Desktop\folder")];
+    external_bin_drop(cx, "recycle-row-0", &paths, true);
+    assert!(shell.ops().is_empty());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shell.ops().is_empty());
+    assert!(bin_focused(cx));
+    external_bin_drop(cx, "recycle-row-0", &paths, true);
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "confirmed recycle", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths,
+            recycle: true
+        }]
+    );
+    assert!(shell.purged.lock().is_empty());
+}
+
 /// Sizes the window to show the page and connects a screen reader to it.
 pub(super) fn read_bin(cx: &mut VisualTestContext) {
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
@@ -77,9 +181,9 @@ pub(super) fn bin_focused(cx: &mut VisualTestContext) -> bool {
         .is_some_and(|f| f.id() == list.id() || list.descendants().iter().any(|n| n.id() == f.id()))
 }
 
-/// The command bar's status line.
+/// The status text, whether in the footer or the command bar.
 pub(super) fn bin_status(cx: &mut VisualTestContext) -> String {
-    bin_nodes(cx, "Label")
+    bin_nodes(cx, "Status")
         .into_iter()
         .next()
         .map_or_default(|(label, _)| label)
@@ -89,7 +193,7 @@ pub(super) fn bin_status(cx: &mut VisualTestContext) -> String {
 fn bin_message(cx: &mut VisualTestContext) -> Option<String> {
     bin_nodes(cx, "Label")
         .into_iter()
-        .nth(1)
+        .next()
         .map(|(label, _)| label)
 }
 
@@ -807,6 +911,11 @@ fn a_big_bin_shows_its_first_items_while_the_rest_is_read(cx: &mut TestAppContex
     );
     assert!(!offers_whole_bin(cx), "Restore all and Empty wait");
 
+    // Opening combined search in another tab shares the page's pending listing.
+    let catalog = cx.update(|_, cx| {
+        crate::recycle_bin::RecycleCatalog::request(std::sync::Arc::<FakeShell>::clone(&shell), cx)
+    });
+
     // Window activation goes on with the listing running, rather than starting over.
     for _ in 0..3 {
         page.update(cx, crate::recycle_bin::RecycleBin::refresh);
@@ -828,6 +937,22 @@ fn a_big_bin_shows_its_first_items_while_the_rest_is_read(cx: &mut TestAppContex
     .into_owned();
     wait_screen(cx, "the whole bin", |cx| bin_status(cx) == summary);
     assert_eq!(bin_count(cx), TOTAL as u64);
+    assert_eq!(shell.recycle_listings.load(Ordering::Relaxed), 1);
+    let rows = catalog.update(cx, |catalog, _| Arc::clone(&catalog.rows));
+    assert_eq!(rows.items.len(), TOTAL);
+    assert!(!crate::recycle_bin::recycled_matches(&rows, "folder").is_empty());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.run_until_parked();
+    assert_eq!(
+        bin_status(cx),
+        t!(
+            "recycle.selected",
+            count = iris_core::format::format_count(TOTAL),
+            size = iris_core::format::format_size(size)
+        )
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     assert_eq!(
         bin_rows(cx).first().map(String::as_str),
         Some("file 19999.txt"),
@@ -1062,4 +1187,250 @@ fn the_bin_error_message_takes_the_keyboard(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(bin_alerts(cx), Vec::<String>::new());
     assert!(bin_focused(cx), "{:?}", bin_reads(cx));
+}
+
+/// What restoring `names` into `parent` is, as the fake shell records it (items listed from
+/// `open_recycle_page`).
+fn put_back(names: &[&str], parent: &str) -> crate::shell::Undo {
+    crate::shell::Undo::PutBack(
+        names
+            .iter()
+            .map(|name| crate::shell::PutBack {
+                now: format!(r"C:\$Recycle.Bin\S-1\$R{name}"),
+                parent: PathBuf::from(parent),
+                name: (*name).to_owned(),
+            })
+            .collect(),
+    )
+}
+
+/// A drag that starts on row `ix` of the open Recycle Bin page.
+fn bin_drag(
+    ws: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+    ix: usize,
+) -> crate::explorer::DraggedFiles {
+    cx.update(|_, cx| bin_drag_now(ws, cx, ix))
+}
+
+/// #739: items dragged from the bin onto a folder are moved out of it there, as File Explorer
+/// does: restored into that folder, not where they were deleted from. The selection goes along
+/// when the row dragged is in it; a row that isn't goes alone. Folders of a server, and the
+/// places that take files in other ways (the bin, the shelf), take none.
+#[gpui::test]
+fn bin_items_dragged_onto_a_folder_are_moved_out_of_the_bin_there(cx: &mut TestAppContext) {
+    use crate::explorer::drop_policy::{Op, Role, Target, Transfer};
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = open_recycle_page(cx, &shell, &["a.txt", "b.txt", "c.txt"]);
+    let row = Target::Folder(Role::ListRow);
+
+    cx.update(|window, cx| {
+        let drag = bin_drag_now(&ws, cx, 0);
+        let takes = |target, dest: Option<&str>| {
+            crate::explorer::decide_for_test(&drag, target, dest.map(Path::new), window, cx)
+                .expect("a drag of the bin's items")
+        };
+        let local = takes(row, Some(r"C:\dest"));
+        assert!(local.accepts);
+        assert_eq!(
+            local.op,
+            Op::Transfer(Transfer::Move),
+            "a move, never a copy"
+        );
+        assert!(takes(row, Some(r"D:\other")).accepts, "another drive too");
+        assert!(
+            !takes(row, Some("sftp://u@h/dir")).accepts,
+            "not to a server"
+        );
+        assert!(
+            !takes(Target::RecycleBin, None).accepts,
+            "not onto the bin itself"
+        );
+        assert!(!takes(Target::Shelf, None).accepts, "not onto the shelf");
+    });
+
+    // A row that isn't selected is dragged alone.
+    click_row(cx, "b.txt");
+    let drag = bin_drag(&ws, cx, 0);
+    cx.update(|window, cx| {
+        crate::explorer::drop_for_test(&drag, row, Some(PathBuf::from(r"C:\dest")), window, cx);
+    });
+    wait_shell_in(cx, "a.txt restored", || !shell.undone.lock().is_empty());
+    assert_eq!(*shell.undone.lock(), [put_back(&["a.txt"], r"C:\dest")]);
+    wait_screen(cx, "a.txt left the list", |cx| {
+        bin_rows(cx) == ["b.txt", "c.txt"]
+    });
+
+    // A row in the selection takes the whole selection.
+    cx.simulate_keystrokes("ctrl-a");
+    let drag = bin_drag(&ws, cx, 0);
+    cx.update(|window, cx| {
+        crate::explorer::drop_for_test(&drag, row, Some(PathBuf::from(r"D:\other")), window, cx);
+    });
+    wait_shell_in(cx, "both restored", || shell.undone.lock().len() == 2);
+    assert_eq!(
+        shell.undone.lock()[1],
+        put_back(&["b.txt", "c.txt"], r"D:\other")
+    );
+    wait_screen(cx, "the bin is empty", |cx| bin_rows(cx).is_empty());
+    assert!(shell.purged.lock().is_empty());
+}
+
+/// The drag's items, read for a drag that is not started from a row.
+fn bin_drag_now(ws: &Entity<Workspace>, cx: &mut App, ix: usize) -> crate::explorer::DraggedFiles {
+    let page = ws.read(cx).recycle_for_test().expect("the page is open");
+    let source = ws.read(cx).active_view().downgrade();
+    crate::explorer::DraggedFiles::from_recycled(
+        source,
+        crate::explorer::RecycledDrag {
+            page: page.downgrade(),
+            ix,
+        },
+    )
+}
+
+/// #739: dragging bin items starts reading the shell's IDs of them in the background (what lets
+/// the drag leave the window to the desktop or File Explorer), for the selection when the row
+/// is in it.
+#[gpui::test]
+fn dragging_bin_items_reads_their_shell_ids_in_the_background(cx: &mut TestAppContext) {
+    use crate::explorer::{DragPreview, PendingDragOut};
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = open_recycle_page(cx, &shell, &["a.txt", "b.txt"]);
+    click_row(cx, "b.txt");
+    let drag = bin_drag(&ws, cx, 1);
+    cx.update(|_, cx| {
+        let _card = DragPreview::start(&drag, gpui::point(gpui::px(4.), gpui::px(4.)), cx);
+        let carried = cx
+            .global::<PendingDragOut>()
+            .recycled
+            .as_ref()
+            .map(|r| r.items.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+        assert_eq!(carried, Some(vec!["b.txt".to_owned()]));
+    });
+    wait_shell_in(cx, "the IDs are read", || {
+        !shell.recycle_ids_read.lock().is_empty()
+    });
+    assert_eq!(
+        *shell.recycle_ids_read.lock(),
+        [vec![r"C:\$Recycle.Bin\S-1\$Rb.txt".to_owned()]]
+    );
+    // The bin lists what is left however the drag ended.
+    cx.update(|_, cx| {
+        crate::explorer::end_list_drag(cx);
+        let _ = cx.remove_global::<PendingDragOut>();
+    });
+}
+
+#[gpui::test]
+fn bin_view_switcher_cycles_at_the_bottom_right(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (_, cx) = open_recycle_page(cx, &shell, &["a.txt", "b.txt"]);
+    let paper = cx.debug_bounds("recycle-drop-surface").unwrap();
+    let status = cx.debug_bounds("status-row").unwrap();
+    let switcher = cx.debug_bounds("view-switcher").unwrap();
+    assert_eq!(status.bottom(), paper.bottom());
+    assert!(status.contains(&switcher.center()));
+    assert!(paper.right() - switcher.right() <= crate::theme::s_16() + gpui::px(1.));
+    click_row(cx, "a.txt");
+    let row = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap();
+    click_drawn(cx, "view-cycle");
+    assert_eq!(
+        row(cx, "recycle-row-0").top(),
+        row(cx, "recycle-row-1").top()
+    );
+    click_drawn(cx, "view-cycle");
+    let columns = row(cx, "recycle-row-0").size.width;
+    click_drawn(cx, "view-cycle");
+    assert!(row(cx, "recycle-row-0").size.width > columns);
+    assert_eq!(bin_selected(cx), ["a.txt"]);
+    click_drawn(cx, "view-options");
+    assert!(row(cx, "recycle-mode-5").bottom() <= switcher.top() + gpui::px(4.));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("recycle-mode-5").is_none());
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.status_chip = false, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("status-row").is_none());
+    click_drawn(cx, "view-options");
+    assert!(row(cx, "recycle-mode-0").top() > row(cx, "view-switcher").center().y);
+    click_drawn(cx, "recycle-mode-2");
+    assert_eq!(bin_selected(cx), ["a.txt"]);
+}
+
+#[gpui::test]
+fn bin_grid_preserves_selection_and_drag_source(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (_, cx) = open_recycle_page(cx, &shell, &["a.txt", "b.txt", "c.txt"]);
+    click_row(cx, "a.txt");
+    click_drawn(cx, "view-options");
+    cx.run_until_parked();
+    click_drawn(cx, "recycle-mode-2");
+    cx.run_until_parked();
+    let row = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap();
+    assert_eq!(
+        row(cx, "recycle-row-0").top(),
+        row(cx, "recycle-row-1").top()
+    );
+    assert_eq!(bin_selected(cx), ["a.txt"]);
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(bin_selected(cx), ["b.txt"]);
+    let p = row(cx, "recycle-row-1").center();
+    cx.simulate_mouse_down(p, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(
+        p + gpui::point(gpui::px(22.), gpui::px(0.)),
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    wait_shell_in(cx, "native bin drag", || {
+        !shell.recycle_ids_read.lock().is_empty()
+    });
+    cx.simulate_mouse_up(p, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(shell.undone.lock().is_empty());
+    assert!(shell.purged.lock().is_empty());
+    click_drawn(cx, "view-options");
+    click_drawn(cx, "recycle-mode-5");
+    cx.run_until_parked();
+    assert!(row(cx, "recycle-row-0").top() < row(cx, "recycle-row-1").top());
+    click_drawn(cx, "view-options");
+    click_drawn(cx, "recycle-mode-0");
+    cx.run_until_parked();
+    assert_eq!(bin_rows(cx), ["a.txt", "b.txt", "c.txt"]);
+}
+
+#[gpui::test]
+fn bin_drag_to_desktop_hands_the_selection_to_windows_once(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let shell = Arc::new(FakeShell::default());
+    let (_, cx) = open_recycle_page(cx, &shell, &["first.txt", "second.txt"]);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.run_until_parked();
+    let start = cx.debug_bounds("recycle-row-0").unwrap().center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        start + point(px(30.), px(4.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    cx.simulate_mouse_move(
+        point(px(-20.), start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    wait_shell_in(cx, "recycled selection handed off", || {
+        !shell.dragged_recycled.lock().is_empty()
+    });
+    assert_eq!(*shell.dragged_recycled.lock(), [2]);
+    assert!(
+        shell.dragged_out.lock().is_empty(),
+        "never offer physical bin paths"
+    );
+    assert!(shell.undone.lock().is_empty() && shell.purged.lock().is_empty());
 }

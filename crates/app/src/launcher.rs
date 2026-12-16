@@ -2,6 +2,7 @@
 //! indexes belong to GlobalSearch and the application catalog is shared across opens.
 mod clock;
 mod confirm;
+mod duplicates;
 pub(crate) mod filters;
 mod platform;
 pub(crate) mod preferences;
@@ -102,6 +103,7 @@ struct FileFacts {
 #[derive(Default)]
 struct Catalog {
     apps: Vec<Row>,
+    commands: duplicates::Commands,
     paths: Arc<std::collections::HashMap<String, String>>,
     locations: std::collections::HashMap<String, PathBuf>,
     refreshed: Option<Instant>,
@@ -119,7 +121,8 @@ impl Catalog {
         self.loading = true;
         let (tx, rx) = flume::bounded(1);
         crate::explorer::spawn_thread("launcher-apps", move || {
-            let (rows, paths) = platform::catalog();
+            let (rows, paths, mut commands) = platform::catalog();
+            commands.index_names(&rows);
             let mut locations = std::collections::HashMap::new();
             let mut by_path: Vec<_> = paths.iter().collect();
             by_path.sort_by_key(|(path, _)| {
@@ -149,14 +152,15 @@ impl Catalog {
                     }
                 }
             }
-            let _ = tx.send((rows, paths, locations));
+            let _ = tx.send((rows, paths, locations, commands));
         });
         cx.spawn(async move |this, cx| {
             let result = rx.recv_async().await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((rows, paths, locations)) => {
+                    Ok((rows, paths, locations, commands)) => {
+                        this.commands = commands;
                         this.locations = locations;
                         this.paths = Arc::new(paths);
                         this.apps = rows;
@@ -344,9 +348,9 @@ struct Launcher {
     format_bar: crate::search_formats::Bar,
     catalog: Entity<Catalog>,
     shell: Arc<dyn Shell>,
-    candidates: Vec<Row>,
+    candidates: Vec<Candidate>,
     names: Vec<String>,
-    instant: Vec<usize>,
+    instant: Vec<(Priority, Arc<Row>)>,
     files: Vec<(Priority, Arc<Row>)>,
     rows: Vec<Arc<Row>>,
     selected: usize,
@@ -602,34 +606,7 @@ impl Launcher {
     }
     fn rebuild_candidates(&mut self, cx: &App) {
         let mut catalog = vec![];
-        for (key, label) in [
-            ("settings", t!("launcher.settings")),
-            ("recycle", t!("recycle.title")),
-            ("taskmgr", t!("launcher.taskmgr")),
-            ("control", t!("launcher.control")),
-            ("display", t!("launcher.display")),
-            ("network", t!("launcher.network")),
-            ("sound", t!("launcher.sound")),
-            ("bluetooth", t!("launcher.bluetooth")),
-            ("appsfeatures", t!("launcher.apps_features")),
-            ("update", t!("launcher.windows_update")),
-            ("personalization", t!("launcher.personalization")),
-            ("privacy", t!("launcher.privacy")),
-            ("storage", t!("launcher.storage")),
-            ("time", t!("launcher.time_language")),
-            ("power", t!("launcher.power_settings")),
-            ("cmd", t!("launcher.cmd")),
-            ("powershell", t!("launcher.powershell")),
-            ("devmgmt", t!("launcher.devmgmt")),
-            ("services", t!("launcher.services")),
-            ("regedit", t!("launcher.regedit")),
-            ("lock", t!("launcher.lock")),
-            ("sleep", t!("launcher.sleep")),
-            ("hibernate", t!("launcher.hibernate")),
-            ("signout", t!("launcher.signout")),
-            ("restart", t!("launcher.restart")),
-            ("shutdown", t!("launcher.shutdown")),
-        ] {
+        for (key, label) in system_commands() {
             if self.mode == Mode::Exclude {
                 break;
             }
@@ -655,7 +632,7 @@ impl Launcher {
         }
         catalog.retain(|r| !self.filters.hides_command(&r.target));
         self.names = catalog.iter().map(|r| r.label.clone()).collect();
-        self.candidates = catalog;
+        self.candidates = catalog.into_iter().map(Candidate::new).collect();
     }
     fn immediate(&mut self, cx: &mut Context<Self>) {
         let committed = self.input.read(cx).committed_text();
@@ -663,19 +640,29 @@ impl Launcher {
         self.instant.clear();
         if !text.is_empty() && !self.formats_active() {
             let lower = text.to_lowercase();
+            let history = self
+                .prefs
+                .frequent
+                .then(|| self.history.read(cx).snapshot());
             let mut matched = vec![false; self.candidates.len()];
-            for result in iris_core::filter::rank_paths(&self.names, text) {
-                matched[result.index] = true;
-                self.instant.push(result.index);
+            for index in iris_core::filter::rank_path_indices(&self.names, text) {
+                matched[index] = true;
+                let candidate = &self.candidates[index];
+                self.instant.push(candidate.ranked(
+                    &lower,
+                    candidate.alias_tier(&lower),
+                    history.as_deref(),
+                ));
             }
-            for (i, row) in self.candidates.iter().enumerate() {
-                if matched[i] {
-                    continue;
-                }
-                if row.alias_tier(&lower).is_some() {
-                    self.instant.push(i);
+            for (i, candidate) in self.candidates.iter().enumerate() {
+                if !matched[i]
+                    && let Some(tier) = candidate.alias_tier(&lower)
+                {
+                    self.instant
+                        .push(candidate.ranked(&lower, Some(tier), history.as_deref()));
                 }
             }
+            self.instant.sort_by_key(|(priority, _)| *priority);
         }
         self.merge(cx);
         cx.notify();
@@ -712,28 +699,16 @@ impl Launcher {
             self.selected = 0;
             return;
         }
-        let history = self
-            .prefs
-            .frequent
-            .then(|| self.history.read(cx).snapshot());
-        let mut commands: Vec<_> = self
-            .instant
-            .iter()
-            .map(|&index| {
-                let row = &self.candidates[index];
-                (row.priority(&query, history.as_deref()), row)
-            })
-            .collect();
-        commands.sort_by_key(|(key, _)| *key);
         let mut files = self.files.as_slice();
-        for (priority, row) in commands {
+        for &(priority, ref row) in &self.instant {
             let cut = files.partition_point(|(key, _)| *key < priority);
             self.rows
                 .extend(files[..cut].iter().map(|(_, r)| Arc::clone(r)));
-            self.rows.push(Arc::new(row.clone()));
+            self.rows.push(Arc::clone(row));
             files = &files[cut..];
         }
         self.rows.extend(files.iter().map(|(_, r)| Arc::clone(r)));
+        let mut pinned_count = 0;
         if self.mode == Mode::Search
             && let Some(store) = SettingsStore::try_global(cx)
         {
@@ -753,8 +728,16 @@ impl Launcher {
                     }
                 }
                 pinned.sort_by_key(|(rank, _)| *rank);
+                pinned_count = pinned.len();
                 self.rows = pinned.into_iter().map(|(_, row)| row).chain(rest).collect();
             }
+        }
+        if self.mode == Mode::Search && self.prefs.apps {
+            duplicates::collapse(
+                &mut self.rows,
+                pinned_count,
+                &self.catalog.read(cx).commands,
+            );
         }
         if self.prefs.max_results > 0 {
             self.rows.truncate(usize::from(self.prefs.max_results));
@@ -1078,7 +1061,21 @@ impl Row {
         query: &str,
         history: Option<&iris_core::frecency::FrecencySnapshot>,
     ) -> Priority {
-        let name = self.label.to_lowercase();
+        self.priority_with(
+            query,
+            history,
+            &self.label.to_lowercase(),
+            self.alias_tier(query),
+        )
+    }
+
+    fn priority_with(
+        &self,
+        query: &str,
+        history: Option<&iris_core::frecency::FrecencySnapshot>,
+        name: &str,
+        alias: Option<u8>,
+    ) -> Priority {
         let tier = if name == query {
             0
         } else if name.starts_with(query) {
@@ -1088,7 +1085,7 @@ impl Row {
         } else {
             3
         };
-        let tier = tier.min(self.alias_tier(query).unwrap_or(3));
+        let tier = tier.min(alias.unwrap_or(3));
         let native = matches!(self.target, Target::App(_) | Target::System(_));
         let (score, specific) = history
             .filter(|h| !h.is_empty())
@@ -1106,8 +1103,7 @@ impl Row {
             })
             .unwrap_or((0., 0.));
         (
-            !(matches!(self.target, Target::System(_))
-                && (name == query || self.alias_tier(query) == Some(0))),
+            !(matches!(self.target, Target::System(_)) && (name == query || alias == Some(0))),
             std::cmp::Reverse(
                 if native { 50 } else { 0 }
                     + [36, 26, 14, 0][usize::from(tier)]
@@ -1123,31 +1119,8 @@ impl Row {
         )
     }
     fn alias_tier(&self, query: &str) -> Option<u8> {
-        if let Target::App(id) = &self.target {
-            let stem = std::path::Path::new(id)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(id)
-                .to_lowercase();
-            return self
-                .label
-                .split(|c: char| !c.is_alphanumeric())
-                .map(str::to_lowercase)
-                .chain(
-                    stem.split(|c: char| !c.is_alphanumeric())
-                        .map(str::to_owned),
-                )
-                .chain(std::iter::once(stem.clone()))
-                .filter(|s| !s.is_empty() && s.starts_with(query))
-                .map(|s| u8::from(s != query))
-                .min()
-                .map(|t| {
-                    if self.label.eq_ignore_ascii_case(query) || stem == query {
-                        0
-                    } else {
-                        t.max(1)
-                    }
-                });
+        if matches!(self.target, Target::App(_)) {
+            return Candidate::new(self.clone()).alias_tier(query);
         }
         let Target::System(key) = self.target else {
             return None;
@@ -1159,6 +1132,104 @@ impl Row {
             .min()
     }
 }
+/// Normalized once per catalog change, not on every keystroke or file-result batch.
+struct Candidate {
+    row: Arc<Row>,
+    lower: String,
+    stem: Option<String>,
+    words: Vec<String>,
+}
+
+impl Candidate {
+    fn new(row: Row) -> Self {
+        let lower = row.label.to_lowercase();
+        let stem = if let Target::App(id) = &row.target {
+            Some(
+                std::path::Path::new(id)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(id)
+                    .to_lowercase(),
+            )
+        } else {
+            None
+        };
+        let words = stem.as_ref().map_or_else(Vec::new, |stem| {
+            let boundary = |c: char| !c.is_alphanumeric();
+            row.label
+                .split(boundary)
+                .map(str::to_lowercase)
+                .chain(stem.split(boundary).map(str::to_owned))
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
+        Self {
+            row: Arc::new(row),
+            lower,
+            stem,
+            words,
+        }
+    }
+
+    fn alias_tier(&self, query: &str) -> Option<u8> {
+        let Some(stem) = &self.stem else {
+            return self.row.alias_tier(query);
+        };
+        if (!stem.is_empty() && stem.starts_with(query))
+            || self.words.iter().any(|s| s.starts_with(query))
+        {
+            Some(u8::from(
+                !(self.row.label.eq_ignore_ascii_case(query) || stem == query),
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn ranked(
+        &self,
+        query: &str,
+        alias: Option<u8>,
+        history: Option<&iris_core::frecency::FrecencySnapshot>,
+    ) -> (Priority, Arc<Row>) {
+        (
+            self.row.priority_with(query, history, &self.lower, alias),
+            Arc::clone(&self.row),
+        )
+    }
+}
+
+fn system_commands() -> [(&'static str, std::borrow::Cow<'static, str>); 26] {
+    [
+        ("settings", t!("launcher.settings")),
+        ("recycle", t!("recycle.title")),
+        ("taskmgr", t!("launcher.taskmgr")),
+        ("control", t!("launcher.control")),
+        ("display", t!("launcher.display")),
+        ("network", t!("launcher.network")),
+        ("sound", t!("launcher.sound")),
+        ("bluetooth", t!("launcher.bluetooth")),
+        ("appsfeatures", t!("launcher.apps_features")),
+        ("update", t!("launcher.windows_update")),
+        ("personalization", t!("launcher.personalization")),
+        ("privacy", t!("launcher.privacy")),
+        ("storage", t!("launcher.storage")),
+        ("time", t!("launcher.time_language")),
+        ("power", t!("launcher.power_settings")),
+        ("cmd", t!("launcher.cmd")),
+        ("powershell", t!("launcher.powershell")),
+        ("devmgmt", t!("launcher.devmgmt")),
+        ("services", t!("launcher.services")),
+        ("regedit", t!("launcher.regedit")),
+        ("lock", t!("launcher.lock")),
+        ("sleep", t!("launcher.sleep")),
+        ("hibernate", t!("launcher.hibernate")),
+        ("signout", t!("launcher.signout")),
+        ("restart", t!("launcher.restart")),
+        ("shutdown", t!("launcher.shutdown")),
+    ]
+}
+
 fn system_aliases(key: &str) -> &'static str {
     match key {
         "recycle" => "recycle bin|recycle|trash|回收站|資源回收筒",

@@ -72,7 +72,7 @@ mod uninstall_page;
 pub(crate) mod update_page;
 mod welcome;
 pub(crate) mod whats_new_page;
-pub(crate) use follow_rename::follow_rename_everywhere;
+pub(crate) use follow_rename::{Renames, follow_own_renames, follow_rename_everywhere};
 pub(crate) use look::{apply_launcher_theme, apply_theme, chosen_accent};
 #[cfg(feature = "plugins")]
 pub(crate) use look::{effective_material, resolved_dark};
@@ -598,6 +598,7 @@ impl Workspace {
             this.sync_look(window, cx);
             this.start_from_settings(&store, window, cx);
             this.sync_nav_buttons(cx);
+            this.tree_rehide(cx);
             cx.notify();
         });
         let redraw = crate::redraw::follow(

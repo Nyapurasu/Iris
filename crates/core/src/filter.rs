@@ -190,6 +190,26 @@ pub fn rank_paths(candidates: &[String], query: &str) -> Vec<PathMatch> {
     scored.into_iter().map(|(_, m)| m).collect()
 }
 
+/// Same scoring and tie order as rank_paths, without allocating unused highlight ranges.
+pub fn rank_path_indices(candidates: &[String], query: &str) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return (0..candidates.len()).collect();
+    }
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut matcher = Matcher::new(nucleo::Config::DEFAULT.match_paths());
+    let mut buf = Vec::new();
+    let mut scored: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, text)| {
+            let score = pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)?;
+            Some((std::cmp::Reverse(score), index))
+        })
+        .collect();
+    scored.sort_unstable();
+    scored.into_iter().map(|(_, index)| index).collect()
+}
+
 /// nucleo returns char positions (possibly duplicated, unsorted); convert to merged byte ranges.
 pub(crate) fn char_ranges_to_bytes(
     text: &str,
@@ -220,6 +240,28 @@ pub(crate) fn char_ranges_to_bytes(
 mod tests {
     use super::*;
     use crate::entry::EntryKind;
+
+    #[test]
+    fn ranking_without_highlights_preserves_order() {
+        let candidates = [
+            "windows powershell",
+            "PowerShell",
+            "Power",
+            "任务管理器",
+            "power",
+            "Power Shell",
+        ]
+        .map(str::to_owned);
+        for query in ["", "pw", "p", "Power", "power shell", "任务", "不存在"] {
+            assert_eq!(
+                rank_path_indices(&candidates, query),
+                rank_paths(&candidates, query)
+                    .into_iter()
+                    .map(|m| m.index)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 
     #[test]
     fn rank_paths_scores_and_highlights() {

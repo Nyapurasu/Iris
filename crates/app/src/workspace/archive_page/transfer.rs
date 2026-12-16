@@ -1,8 +1,7 @@
 use super::*;
 use crate::components::{Button, Dialog, DialogButtons};
-use crate::explorer::DraggedFiles;
 use crate::theme;
-use gpui::{ClickEvent, ExternalPaths, WeakEntity};
+use gpui::{ClickEvent, WeakEntity};
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -266,7 +265,7 @@ impl ArchiveDrag {
         });
     }
 
-    pub(crate) fn drop_into(&self, dest: PathBuf, window: &mut Window, cx: &mut App) {
+    pub(crate) fn extract_into(&self, dest: PathBuf, window: &mut Window, cx: &mut App) {
         if let Some(export) = self.snapshot(cx) {
             let _ = self.page.update(cx, |page, cx| {
                 page.work(Retry::Export(export, dest), window, cx);
@@ -548,7 +547,6 @@ impl ArchivePage {
     ) -> gpui::Stateful<gpui::Div> {
         let writable = self.can_add();
         let move_folder = folder.clone();
-        let external_folder = folder.clone();
         let archive_name = self.path.file_name().unwrap_or_default().to_string_lossy();
         let destination = if folder.is_empty() {
             archive_name.into_owned()
@@ -559,78 +557,40 @@ impl ArchivePage {
             t!("archive.drag_compress", dest = destination.as_str())
                 .into_owned()
                 .into();
-        let external_label = add_label.clone();
         let move_label: gpui::SharedString = t!("archive.drag_move", dest = destination)
             .into_owned()
             .into();
         let source = cx.entity_id();
-        d.on_drag_move::<ArchiveDrag>(move |e, window, cx| {
-            if writable && e.drag(cx).page.entity_id() == source {
-                crate::explorer::report_archive_drop(
-                    e,
-                    window,
-                    move_label.clone(),
-                    crate::assets::Icon::Folder,
-                    false,
-                    cx,
-                );
-            }
-        })
-        .on_drag_move::<DraggedFiles>(move |e, window, cx| {
-            if writable {
-                crate::explorer::report_archive_drop(
-                    e,
-                    window,
-                    add_label.clone(),
-                    crate::assets::Icon::Zip,
-                    false,
-                    cx,
-                );
-            }
-        })
-        .on_drop(cx.listener(move |page, drag: &ArchiveDrag, w, cx| {
-            if drag.page.entity_id() == cx.entity_id()
-                && let Some(export) = drag.export.get()
-            {
-                page.relocate(export.clone(), move_folder.clone(), w, cx);
-            }
-            cx.stop_propagation();
-        }))
-        .on_drop(cx.listener(move |page, drag: &DraggedFiles, w, cx| {
-            let paths = drag.paths(cx);
-            page.offer_add(paths, false, folder.clone(), w, cx);
-            cx.stop_propagation();
-        }))
-        .on_drop(cx.listener(move |page, drag: &ExternalPaths, w, cx| {
-            page.offer_add(drag.paths().to_vec(), true, external_folder.clone(), w, cx);
-            cx.stop_propagation();
-        }))
-        .drag_over::<DraggedFiles>(move |s, _, _, _| {
-            if writable {
-                s.bg(theme::signal_wash())
-            } else {
-                s
-            }
-        })
-        .on_drag_move::<ExternalPaths>(move |e, window, cx| {
-            if !e.bounds.contains(&e.event.position) {
-                return;
-            }
-            let effect = crate::platform::DropEffect::Copy;
-            let allowed = writable && crate::platform::sys::drop_allows(effect);
-            crate::platform::sys::show_drop_effect(allowed.then_some(effect));
-            if allowed {
-                crate::explorer::report_archive_drop(
-                    e,
-                    window,
-                    external_label.clone(),
-                    crate::assets::Icon::Zip,
-                    true,
-                    cx,
-                );
-            }
-            window.refresh();
-        })
+        let d = d
+            .on_drag_move::<ArchiveDrag>(move |e, window, cx| {
+                if writable && e.drag(cx).page.entity_id() == source {
+                    crate::explorer::report_archive_drop(
+                        e,
+                        window,
+                        move_label.clone(),
+                        crate::assets::Icon::Folder,
+                        false,
+                        cx,
+                    );
+                }
+            })
+            .on_drop(cx.listener(move |page, drag: &ArchiveDrag, w, cx| {
+                if drag.page.entity_id() == cx.entity_id()
+                    && let Some(export) = drag.export.get()
+                {
+                    page.relocate(export.clone(), move_folder.clone(), w, cx);
+                }
+                cx.stop_propagation();
+            }));
+        crate::explorer::archive_target(
+            d,
+            writable,
+            add_label,
+            cx,
+            move |page, paths, external, w, cx| {
+                page.offer_add(paths, external, folder.clone(), w, cx);
+            },
+        )
     }
 
     fn relocate(

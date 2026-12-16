@@ -326,9 +326,7 @@ fn pin_zone(
 /// The tabs in the sidebar: the drag that reorders them and the drops they take. The tabs' order
 /// and drag stay with the window, which the strip on top shares.
 impl Sidebar {
-    /// Tab `ix` as a place that takes file drags (from Iris or from Windows): a tab showing a
-    /// folder drops into it, as a folder does, and one showing a page takes nothing. Either comes
-    /// forward after a pause when it isn't the active tab, so the list shows where they go.
+    /// Folders and the Recycle Bin take file drops directly. All tabs come forward on hover.
     pub(super) fn tab_drop_place(&self, ix: usize) -> DropPlace {
         let tabs = &self.props.tabs;
         let active = ix == tabs.active;
@@ -339,6 +337,7 @@ impl Sidebar {
         };
         let place = match tab.drop_folder.clone() {
             Some(dest) => DropPlace::folder(dest, Role::Tab { active }, runs),
+            None if tab.drop_recycle => DropPlace::new(Target::RecycleTab { active }, runs),
             None => DropPlace::new(Target::TabPage { active }, runs),
         };
         place.key(tab_spring_key(tab.id)).tab_id(tab.id)

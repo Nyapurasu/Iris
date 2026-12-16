@@ -1423,6 +1423,28 @@ impl Shell for RemoteShell {
     ) -> Result<OpOutcome, ShellError> {
         self.inner.recycle_restore(items, owner)
     }
+    fn recycle_restore_to(
+        &self,
+        items: &[RecycledItem],
+        dest: &Path,
+        owner: Option<WindowRef>,
+    ) -> Result<OpOutcome, ShellError> {
+        self.inner.recycle_restore_to(items, dest, owner)
+    }
+    fn recycle_drag_ids(
+        &self,
+        items: &[RecycledItem],
+    ) -> Result<crate::shell::RecycleIds, ShellError> {
+        self.inner.recycle_drag_ids(items)
+    }
+    fn drag_out_recycled(
+        &self,
+        ids: &crate::shell::RecycleIds,
+        image: Option<&DragImage>,
+        after_lost_press: bool,
+    ) -> Result<DragOutEnd, ShellError> {
+        self.inner.drag_out_recycled(ids, image, after_lost_press)
+    }
     fn recycle_purge(
         &self,
         items: &[RecycledItem],
@@ -1477,6 +1499,12 @@ impl Shell for RemoteShell {
     fn clipboard_seq(&self) -> u32 {
         self.inner.clipboard_seq()
     }
+    fn clipboard_has_content(&self) -> bool {
+        self.inner.clipboard_has_content()
+    }
+    fn clipboard_content(&self, seq: u32) -> Result<(&'static str, Vec<u8>), ShellError> {
+        self.inner.clipboard_content(seq)
+    }
     fn clipboard_has_files(&self) -> bool {
         self.inner.clipboard_has_files()
     }
@@ -1528,6 +1556,26 @@ impl Shell for RemoteShell {
         self.inner.has_thumbnail_handler(extension)
     }
 
+    fn onedrive_thumbnail(
+        &self,
+        path: &Path,
+        px: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        if remote(path).is_some() {
+            return Ok(None);
+        }
+        self.inner.onedrive_thumbnail(path, px)
+    }
+    fn shell_thumbnail_cached(
+        &self,
+        path: &Path,
+        px: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        if remote(path).is_some() {
+            return Ok(None);
+        }
+        self.inner.shell_thumbnail_cached(path, px)
+    }
     fn shell_thumbnail(
         &self,
         path: &Path,
@@ -1679,8 +1727,27 @@ impl Shell for RemoteShell {
         self.inner.set_clipboard_text(text)
     }
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
-        if remote(path).is_some() {
-            return Err(ShellError::NotOnRemote);
+        const FTP_PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+            .remove(b'/')
+            .remove(b'.')
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'~');
+        if let Some(url) = remote(path) {
+            // File Explorer asks for its own credentials. Never pass userinfo on the command
+            // line or rewrite a secure protocol as FTP.
+            if select
+                || url.scheme != iris_core::remote::Scheme::Ftp
+                || !url
+                    .host
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || ".-_:".contains(c))
+            {
+                return Err(ShellError::NotOnRemote);
+            }
+            let encoded = percent_encoding::utf8_percent_encode(&url.path, FTP_PATH);
+            let target = format!("ftp://{}{encoded}", url.host_port());
+            return self.inner.reveal_in_explorer(Path::new(&target), false);
         }
         self.inner.reveal_in_explorer(path, select)
     }
@@ -1824,7 +1891,7 @@ impl Shell for RemoteShell {
     fn net_probe(&self) -> Option<Arc<dyn iris_core::net::NetProbe>> {
         self.inner.net_probe()
     }
-    fn net_connect(&self, request: &NetConnect) -> Result<(), ShellError> {
+    fn net_connect(&self, request: &NetConnect) -> Result<Option<u32>, ShellError> {
         self.inner.net_connect(request)
     }
     fn net_disconnect(&self, drive: &Path) -> Result<(), ShellError> {

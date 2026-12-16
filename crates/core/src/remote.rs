@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 /// Protocol of a remote location.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scheme {
+    /// FTP over a cleartext connection.
+    Ftp,
+    /// Explicit FTP over TLS (AUTH TLS on the normal FTP port).
+    Ftps,
     /// SSH file transfer (`sftp://`).
     Sftp,
     /// WebDAV over plain HTTP (`http://`).
@@ -31,6 +35,7 @@ impl Scheme {
     /// Port used when the URL names none.
     pub const fn default_port(self) -> u16 {
         match self {
+            Self::Ftp | Self::Ftps => 21,
             Self::Sftp => 22,
             Self::Dav => 80,
             Self::Davs => 443,
@@ -42,11 +47,18 @@ impl Scheme {
     /// URL scheme as written in the canonical form.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Ftp => "ftp",
+            Self::Ftps => "ftps",
             Self::Sftp => "sftp",
             Self::Dav => "http",
             Self::Davs => "https",
             Self::Mtp => "mtp",
         }
+    }
+
+    /// FTP with or without explicit TLS.
+    pub const fn is_ftp(self) -> bool {
+        matches!(self, Self::Ftp | Self::Ftps)
     }
 
     /// WebDAV (either transport).
@@ -61,6 +73,8 @@ impl Scheme {
 
     fn parse(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
+            "ftp" => Some(Self::Ftp),
+            "ftps" => Some(Self::Ftps),
             "sftp" | "ssh" => Some(Self::Sftp),
             "http" | "dav" | "webdav" => Some(Self::Dav),
             "https" | "davs" | "webdavs" => Some(Self::Davs),
@@ -185,6 +199,16 @@ impl RemoteUrl {
         } else {
             raw_path.to_owned()
         };
+        // Passwords belong in the sign-in dialog, never in history or a saved URL.
+        if scheme.is_ftp()
+            && (user
+                .as_deref()
+                .is_some_and(|u| u.contains([':', '/', '\\']) || u.contains(char::is_control))
+                || host.contains(char::is_control)
+                || path.contains(char::is_control))
+        {
+            return None;
+        }
         Some(Self {
             scheme,
             user,
@@ -375,12 +399,23 @@ mod tests {
     }
 
     #[test]
+    fn ftp_locations() {
+        let ftp = url("ftp://alice@NAS:21/docs");
+        assert_eq!(ftp.to_string(), "ftp://alice@nas/docs");
+        assert_eq!(url("ftps://nas").port, 21);
+        assert_ne!(ftp.origin(), url("ftps://alice@nas/docs").origin());
+        assert_eq!(url("ftp://[::1]:2121/").port, 2121);
+        assert!(RemoteUrl::parse_input("ftp://a%3Asecret@nas/").is_none());
+        assert!(RemoteUrl::parse_input("ftps://host/a%0D%0Ab").is_none());
+    }
+
+    #[test]
     fn rejects_non_urls() {
         for bad in [
             r"C:\Users",
             r"\\nas\share",
             "sftp:/one-slash",
-            "ftp://h/x",
+            "ftp://user:password@h/x",
             "sftp://",
             "sftp://h:99999/x",
             "sftp://h:0/x",

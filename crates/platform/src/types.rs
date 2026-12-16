@@ -735,10 +735,25 @@ pub struct RecycledItem {
     pub is_dir: bool,
 }
 
+/// The shell's own IDs of Recycle Bin items, read in the background when a drag of them starts
+/// so the drag can leave the window (see `drag_out_recycled`): plain bytes, so they can cross
+/// threads. Empty (the default) when nothing could be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecycleIds {
+    /// The Recycle Bin folder's ID list.
+    pub folder: Vec<u8>,
+    /// Each dragged item's ID (a child of the folder), in the order of the items asked for.
+    pub children: Vec<Vec<u8>>,
+}
+
 /// File operation progress. Iris draws its own progress instead of the Windows progress window.
 /// Written by the background thread, read by the UI thread.
 #[derive(Default)]
 pub struct OpProgress {
+    /// Items on their way to the Recycle Bin were deleted for good instead: Windows asked, as
+    /// they didn't fit, and the user agreed (#1132).
+    pub deleted_for_good: std::sync::atomic::AtomicBool,
+
     /// Original selected names, supplied as soon as a copy or move is known.
     pub transfer_items: std::sync::OnceLock<std::sync::Arc<[String]>>,
     /// Transfer roots left after resolving name conflicts.

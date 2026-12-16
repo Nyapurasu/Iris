@@ -9,6 +9,25 @@ use super::{Workspace, menuprefs, pindrop};
 use crate::explorer::Explorer;
 
 impl Workspace {
+    /// The user may already be holding still over the desktop when the IDs arrive.
+    pub(crate) fn resume_bin_drag(
+        shell: &Arc<dyn crate::shell::Shell>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let p = window.mouse_position();
+        let size = window.viewport_size();
+        if cx.has_active_drag()
+            && (p.x < px(0.)
+                || p.y < px(0.)
+                || p.x >= size.width
+                || p.y >= size.height
+                || shell.covered_at_cursor(Explorer::owner_from(window)))
+        {
+            hand_drag_to_windows(shell, window, cx, false);
+        }
+    }
+
     /// When dragged files leave the window, hand off from Iris's drag to Windows drag and drop so they can
     /// land in browsers, mail, the desktop and so on. Mouse moves are only tracked while a drag is active.
     pub(super) fn render_drag_out_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -173,7 +192,17 @@ fn hand_drag_to_windows(
     if !cx.has_global::<PendingDragOut>() {
         return;
     }
+    if let Some(recycled) = cx.global_mut::<PendingDragOut>().recycled.as_mut()
+        && recycled.ids.is_none()
+    {
+        if !after_lost_press {
+            recycled.waiting = Some(window.window_handle());
+        }
+        return;
+    }
     let pending = cx.remove_global::<PendingDragOut>();
+    // The page lists the bin again once the drag is over: what was let go on a folder is gone.
+    let bin_page = pending.recycled.as_ref().map(|r| r.page.clone());
     // What the program it ends in may do with the files: the drop policy's answer for a drag
     // leaving the window, with the keys held as it leaves.
     let offers = pending
@@ -200,6 +229,15 @@ fn hand_drag_to_windows(
                 after_lost_press,
                 &mut archive_error,
             )
+        } else if let Some(recycled) = &pending.recycled {
+            match &recycled.ids {
+                Some(ids)
+                    if ids.children.len() == recycled.items.len() && !ids.children.is_empty() =>
+                {
+                    shell.drag_out_recycled(ids, pending.image.as_ref(), after_lost_press)
+                }
+                _ => Ok(crate::shell::DragOutEnd::Finished),
+            }
         } else {
             match &pending.remote {
                 Some(items) => {
@@ -217,6 +255,12 @@ fn hand_drag_to_windows(
             log::warn!("drag out to another program failed: {err}");
         }
         let _ = cx.update_window(handle, |_, window, cx| {
+            if let Some(page) = &bin_page
+                && !matches!(end, Ok(crate::shell::DragOutEnd::Returned))
+            {
+                crate::recycle_bin::RecycleCatalog::refresh_if_present(Arc::clone(&shell), cx);
+                let _ = page.update(cx, super::super::recycle_bin::RecycleBin::reload);
+            }
             if let Some((_, drag)) = &pending.archive
                 && let Some(error) = archive_error.take()
             {

@@ -66,7 +66,12 @@ impl Explorer {
     }
 
     /// An unselected item reserves the checkbox space and reveals its box on hover.
-    pub(super) fn item_checkbox(ix: usize, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn item_checkbox(
+        ix: usize,
+        selected: bool,
+        show_all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = if selected { Check::On } else { Check::Off };
         div()
             .id(("item-check", ix))
@@ -77,7 +82,7 @@ impl Explorer {
             .m(px(-2.))
             .cursor_pointer()
             .child(
-                check_box(state, selected)
+                check_box(state, selected || show_all)
                     .debug_selector(move || format!("item-check-{ix}"))
                     .group_hover(Self::check_group(ix), gpui::Styled::visible),
             )
@@ -101,7 +106,10 @@ impl Explorer {
     }
 
     fn toggle_checked(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(view) = self.view() {
+        if self.search.mode {
+            self.search_check(ix);
+            cx.notify();
+        } else if let Some(view) = self.view() {
             self.selection.toggle(&view, ix);
             self.cursor = Some(ix);
             self.press.narrow_to = None;
@@ -119,7 +127,14 @@ impl Explorer {
             .sum::<usize>();
         let total = total.saturating_sub(hidden);
         let label = rust_i18n::t!("checks.select_all");
-        let chosen = self.selection.len();
+        let (total, chosen) = if self.search.mode {
+            (
+                self.search.results.as_ref().map_or(0, |r| r.hits.len()),
+                self.search_selected_count(),
+            )
+        } else {
+            (total, self.selection.len())
+        };
         let state = match chosen {
             0 => Check::Off,
             n if n >= total && total > 0 => Check::On,
@@ -127,6 +142,7 @@ impl Explorer {
         };
         div()
             .id("header-check")
+            .debug_selector(|| "header-check".to_owned())
             .debug_selector(|| "selection-header-checkbox".into())
             .a11y(gpui::Role::CheckBox, label.clone())
             .a11y_disabled(total == 0)
@@ -151,7 +167,10 @@ impl Explorer {
                         return;
                     }
                     window.focus(&this.list_focus, cx);
-                    if state == Check::On {
+                    if this.search.mode {
+                        this.search_check_all(state != Check::On);
+                        cx.notify();
+                    } else if state == Check::On {
                         this.selection.clear();
                         this.cursor = None;
                         cx.notify();

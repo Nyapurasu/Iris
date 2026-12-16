@@ -2,6 +2,120 @@
 
 use super::*;
 
+/// #845: with the menu open, Delete and Shift+Delete do nothing, as in File Explorer; the
+/// menu's own D still deletes.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn delete_does_nothing_while_the_menu_is_open(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\d", vec![file("a.txt", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\d");
+    wait_until(cx, &view, "load", loaded(r"C:\d"));
+
+    right_click(&view, cx, Some(0));
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-delete");
+    cx.run_until_parked();
+    assert!(shell.ops().is_empty(), "{:?}", shell.ops());
+    assert!(view.update(cx, |v, _| v.confirm_title().is_none()));
+    assert!(view.update(cx, |v, _| v.context_menu.open.is_some()));
+
+    cx.simulate_keystrokes("d");
+    wait_shell_in(cx, "deleted with D", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths: vec![PathBuf::from(r"C:\d\a.txt")],
+            recycle: true,
+        }]
+    );
+}
+
+/// A paste right after a copy that isn't on the clipboard yet (slow for a server's files) waits
+/// for it, instead of pasting what was copied before.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_paste_waits_for_the_copy_before_it(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let names = ["a.txt", "b.txt", "c.txt"];
+    fs.insert_dir(r"C:\a", names.iter().map(|n| file(n, 1)).collect());
+    fs.insert_dir(r"C:\b", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\a");
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
+
+    cx.simulate_keystrokes("down ctrl-c");
+    wait_shell("one on clipboard", || shell.clipboard().is_some());
+
+    let (open, gate) = flume::bounded(0);
+    *shell.clipboard_gate.lock() = Some(gate);
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    view.update(cx, |v, cx| {
+        v.navigate(PathBuf::from(r"C:\b"), NavKind::New, cx);
+    });
+    wait_until(cx, &view, "load b", loaded(r"C:\b"));
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| v.running.count()),
+        0,
+        "nothing is pasted before the copy is there"
+    );
+    assert!(shell.ops().is_empty());
+
+    open.send(()).unwrap();
+    wait_until(cx, &view, "paste done", |v| {
+        v.running.count() == 0 && !shell.ops().is_empty()
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Copy {
+            sources: names.iter().map(|n| Path::new(r"C:\a").join(n)).collect(),
+            dest: PathBuf::from(r"C:\b"),
+        }]
+    );
+}
+
+/// A folder isn't pasted into itself or a folder inside it, cut or copied, as a drop there isn't
+/// offered: nothing is handed to the copy engine, the error says why, and what was cut is still
+/// on the clipboard for another folder.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_folder_is_not_pasted_into_itself(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\a", vec![dir("docs"), file("a.txt", 1)]);
+    fs.insert_dir(r"C:\a\docs", vec![dir("in")]);
+    fs.insert_dir(r"C:\a\docs\in", Vec::new());
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\a");
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
+    let on_clipboard = |cut| ClipboardFiles {
+        paths: [r"C:\a\a.txt", r"C:\a\docs"].map(PathBuf::from).to_vec(),
+        cut,
+    };
+    for (cut, dest) in [(true, r"C:\a\docs\in"), (false, r"C:\a\docs")] {
+        view.update(cx, |v, cx| {
+            v.navigate(PathBuf::from(dest), NavKind::New, cx);
+        });
+        wait_until(cx, &view, dest, loaded(dest));
+        *shell.clipboard.lock() = Some((on_clipboard(cut), 1));
+        cx.simulate_keystrokes("ctrl-v");
+        wait_until(cx, &view, "pasted or refused", |v| v.running.count() == 0);
+        assert!(shell.ops().is_empty(), "{:?}", shell.ops());
+        let error = view.update(cx, |v, _| v.error.take());
+        let why = t!("fail.into_itself").into_owned();
+        assert!(
+            error
+                .as_ref()
+                .is_some_and(|e| e.contains("docs") && e.contains(&why)),
+            "{error:?}"
+        );
+        assert_eq!(shell.clipboard(), Some(on_clipboard(cut)));
+    }
+}
+
 /// Filtering drops the items it hides from the selection, so the selection bar counts only what's
 /// on screen and Delete can never reach an item the user can't see.
 #[gpui::test]
@@ -24,8 +138,8 @@ fn delete_after_filtering_never_hits_hidden_items(cx: &mut TestAppContext) {
     // nothing.
     cx.simulate_keystrokes("down down");
     assert_eq!(view.update(cx, |v, _| selected_names(v)), ["beta.txt"]);
-    cx.dispatch_action(FocusFilter);
-    cx.simulate_input("gamma");
+    // FocusFilter opens the address dropdown in Iris. Exercise the list filter itself.
+    view.update(cx, |v, cx| v.filter_list_for_test("gamma", cx));
     view.update(cx, |v, _| {
         assert_eq!(view_names(v), ["gamma.txt"]);
         assert!(v.selection.is_empty(), "hidden beta still selected");
@@ -36,7 +150,7 @@ fn delete_after_filtering_never_hits_hidden_items(cx: &mut TestAppContext) {
     assert!(shell.ops().is_empty(), "deleted a hidden item");
 
     // Clearing the filter doesn't bring the dropped selection back.
-    cx.simulate_keystrokes("escape");
+    view.update(cx, |v, cx| v.filter_list_for_test("", cx));
     view.update(cx, |v, _| {
         assert_eq!(view_names(v).len(), 3);
         assert!(v.selection.is_empty());
@@ -48,8 +162,7 @@ fn delete_after_filtering_never_hits_hidden_items(cx: &mut TestAppContext) {
         view.update(cx, |v, _| selected_names(v)),
         ["alpha.txt", "beta.txt"]
     );
-    cx.dispatch_action(FocusFilter);
-    cx.simulate_input("alp");
+    view.update(cx, |v, cx| v.filter_list_for_test("alp", cx));
     assert_eq!(view.update(cx, |v, _| v.selection.len()), 1);
     cx.dispatch_action(DeleteFiles);
     wait_until(cx, &view, "delete runs", |_| !shell.ops().is_empty());
@@ -364,14 +477,15 @@ fn deleting_a_search_hit_removes_it_from_the_results(cx: &mut TestAppContext) {
     fs.insert_dir(r"C:\sr\docs", vec![file("report_b.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
-    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\sr");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\sr");
     wait_until(cx, &view, "load", loaded(r"C:\sr"));
-
+    super::search::enable_fake_index(fs, cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "search results", |v| final_hits(v).len() == 2);
     let first = view.update(cx, |v, _| final_hits(v)[0].clone());
-    cx.simulate_keystrokes("down");
+    view.update(cx, |v, cx| v.select_index(0, cx));
     cx.dispatch_action(DeleteFiles);
     wait_until(cx, &view, "hit removed", |v| {
         v.running.count() == 0 && final_hits(v).len() == 1
@@ -387,7 +501,8 @@ fn deleting_a_search_hit_removes_it_from_the_results(cx: &mut TestAppContext) {
     assert!(!left.contains(&first), "{left:?}");
     // Refining the query reuses the walk; the deleted hit doesn't come back.
     cx.dispatch_action(FocusSearch);
-    cx.simulate_input("_");
+    cx.simulate_input("report_");
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "requery", |v| final_hits(v).len() == 1);
     assert_eq!(view.update(cx, |v, _| final_hits(v)), left);
 }

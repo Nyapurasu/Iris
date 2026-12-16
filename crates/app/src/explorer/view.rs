@@ -167,6 +167,30 @@ fn accept_drops_into(
 }
 
 impl Explorer {
+    /// The bin replaces the file pane, but drops still run through this tab's file operations.
+    pub(crate) fn render_recycle_overlays(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.quick_look.target.is_some() {
+            // Quick Look already draws the confirmation and toasts.
+            return Vec::new();
+        }
+        self.poll_too_big_ask(window, cx);
+        self.poll_admin_ask(window, cx);
+        self.track_progress_toasts(cx);
+        self.schedule_notice_dismiss(cx);
+        [
+            self.render_context_menu(cx),
+            self.render_toast_stack(cx),
+            self.render_confirm(window, cx),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// Floating menus and dialogs over the file view.
     fn render_floating(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         [

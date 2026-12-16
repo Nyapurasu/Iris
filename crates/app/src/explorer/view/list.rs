@@ -17,7 +17,7 @@ use gpui::{
 use iris_core::filetype::{FileKind, file_kind, maybe_transport_stream};
 use iris_core::format::format_size;
 use iris_core::path::NameError;
-use iris_core::{Entry, NavKind};
+use iris_core::{Entry, NavKind, SearchHit};
 
 use super::super::drop_policy::Role;
 use super::super::layout;
@@ -530,7 +530,7 @@ impl Explorer {
                 let check = self
                     .display
                     .show_checkboxes
-                    .then(|| Self::item_checkbox(ix, is_selected, cx));
+                    .then(|| Self::item_checkbox(ix, is_selected, false, cx));
                 self.row_shell(ix, is_selected, is_cursor, focused, cx)
                     .when(tips.get(k).copied().unwrap_or(false), |d| {
                         d.tooltip(crate::workspace::tooltip(SharedString::from(&*entry.name)))
@@ -808,7 +808,7 @@ impl Explorer {
                 .absolute()
                 .top(theme::s_6())
                 .left(theme::s_6())
-                .child(Self::item_checkbox(ix, is_selected, cx))
+                .child(Self::item_checkbox(ix, is_selected, false, cx))
         })
     }
 
@@ -1376,10 +1376,14 @@ impl Explorer {
     }
 
     /// One search hit's row (`ix` in the hits).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the search row layout and its event handlers together"
+    )]
     fn search_row(
         &self,
         ix: usize,
-        hit: &Arc<iris_core::SearchHit>,
+        hit: &Arc<SearchHit>,
         cursor: Option<usize>,
         visual: (Option<&Path>, Option<Arc<RenderImage>>),
         shell: &Arc<dyn crate::shell::Shell>,
@@ -1389,9 +1393,39 @@ impl Explorer {
         let entry = &hit.entry;
         let (base, image) = visual;
         let location = hit_location(base, hit);
+        let path = self.search.results.as_ref().map(|r| r.root.join(&*hit.rel));
+        // Sync state is keyed by name inside the current folder. A hit in a different
+        // folder may have the same name but only its own attributes are trustworthy.
+        let here = self.current_path().filter(|dir| {
+            path.as_deref()
+                .and_then(Path::parent)
+                .is_some_and(|parent| iris_core::path::same(parent, dir))
+        });
+        let status = if let Some(dir) = here {
+            self.cloud.google_status(&entry.name).or_else(|| {
+                entry.cloud_status(
+                    self.in_cloud(dir),
+                    self.cloud.snapshot().get(&entry.name).copied(),
+                )
+            })
+        } else {
+            entry.cloud_status(false, None)
+        };
+        let name = name_cell(
+            entry,
+            None,
+            self.shown_name_of(entry),
+            true,
+            None,
+            rename_box_h(self.row_height()),
+        );
         let is_selected = self.hit_selected(ix, hit);
         // As in a folder's rows: no ring when the cursor is the only selected item.
         let is_cursor = cursor == Some(ix) && !(is_selected && self.search_selected_count() <= 1);
+        let check = self
+            .display
+            .show_checkboxes
+            .then(|| Self::item_checkbox(ix, is_selected, self.search_picked_some(), cx));
         self.row_shell(ix, is_selected, is_cursor, focused, cx)
             .a11y_item(ix, is_selected, cursor == Some(ix), || {
                 let modified = entry.modified.map(|t| shell.format_time(t));
@@ -1412,6 +1446,7 @@ impl Explorer {
             // after the name.
             .child(
                 self.name_block()
+                    .children(check)
                     .child(entry_visual(
                         entry,
                         image,
@@ -1437,7 +1472,7 @@ impl Explorer {
                                     })
                                     .min_w_0()
                                     .truncate()
-                                    .child(SharedString::from(Arc::clone(&entry.name))),
+                                    .child(name),
                             )
                             .children(hit.snippet.clone().map(|line| {
                                 div()
@@ -1447,7 +1482,9 @@ impl Explorer {
                                     .text_size(theme::fs_12())
                                     .text_color(theme::text_muted())
                                     .child(SharedString::from(line))
-                            })),
+                            }))
+                            // At the end of the column, where Details has it.
+                            .children(cloud_badge(ix, status)),
                     ),
             )
             .child(Self::location_cell(ix, &hit.rel, location, cx))
@@ -1461,7 +1498,7 @@ impl Explorer {
                     move || format!("date:{rel}")
                 }),
             )
-            .child(size_cell(entry, super::super::sizes::FolderSize::Unknown))
+            .child(size_cell(entry, self.hit_size(hit)))
             .into_any_element()
     }
 

@@ -164,8 +164,9 @@ impl Explorer {
                 job,
                 result,
                 folder,
+                undo,
             } => {
-                self.handle_extract_done(job, result, folder, cx);
+                self.handle_extract_done(job, result, folder, undo, cx);
             }
             AppEvent::ArchiveJobDropped(job) => self.handle_archive_job_dropped(job, cx),
             event @ (AppEvent::Preview { .. }
@@ -474,6 +475,8 @@ impl Explorer {
         let restore = failed_nav
             .as_ref()
             .is_some_and(|p| p.kind != NavKind::Refresh);
+        // Prompt on navigation, never on the background refresh that restores the old folder.
+        let prompt = kind == FailKind::NeedsLogin && (restore || self.model.is_none());
         if let Some(pending) = failed_nav {
             // Staying put: the folder still on screen gets its own view back
             self.folder_view_on_fail(pending.folder_view, cx);
@@ -487,7 +490,7 @@ impl Explorer {
                 path: path.clone(),
                 reason: error,
             });
-        } else if kind == FailKind::BitLockerLocked {
+        } else if kind == FailKind::BitLockerLocked || prompt {
             self.error = None;
         } else if kind == FailKind::Offline {
             // The reason names the server already; with the path in front as well, the toast
@@ -499,6 +502,7 @@ impl Explorer {
         }
         self.error_action = match kind {
             FailKind::Offline => Some(ErrorAction::Retry(path.clone())),
+            FailKind::NeedsLogin if prompt && self.model.is_some() => None,
             FailKind::NeedsLogin => Some(ErrorAction::Login(path.clone())),
             FailKind::Other | FailKind::AccessDenied | FailKind::BitLockerLocked => None,
         };
@@ -514,8 +518,10 @@ impl Explorer {
         if restore && let Some(back) = self.current_path().map(Path::to_path_buf) {
             self.navigate(back, NavKind::Refresh, cx);
         }
-        // Server unreachable: reopen automatically when it comes back (e.g. VPN connects).
-        if offline {
+        if prompt {
+            cx.emit(ExplorerEvent::NetLogin(path));
+        } else if offline {
+            // Reopen automatically when the server comes back (e.g. VPN connects).
             self.schedule_auto_retry(path, cx);
         }
         if let Some(request) = unlock {

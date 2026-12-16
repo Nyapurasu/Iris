@@ -14,6 +14,14 @@ pub fn resolve_input(current: &Path, input: &str) -> Option<PathBuf> {
     if let Some(url) = crate::remote::RemoteUrl::parse_input(trimmed) {
         return Some(url.to_path());
     }
+    // Don't turn rejected FTP URLs (including password-bearing ones) into relative paths.
+    if crate::remote::is_remote(Path::new(trimmed))
+        && trimmed
+            .get(..3)
+            .is_some_and(|s| s.eq_ignore_ascii_case("ftp"))
+    {
+        return None;
+    }
     // Relative input inside a remote folder stays on that server; a local absolute path
     // (`C:\Windows`, `D:\`, `\\server\share`, `\\?\C:\x`) goes to that local location (#1343).
     if let Some(here) = crate::remote::RemoteUrl::from_path(current)
@@ -636,6 +644,11 @@ mod tests {
             Some(PathBuf::from("sftp://u@h/home/My Docs"))
         );
         let remote = Path::new("sftp://h/home/u");
+        assert_eq!(resolve_input(remote, "ftp://u:secret@host/x"), None);
+        assert_eq!(
+            resolve_input(cur, "ftps://host:21/My%20Docs/"),
+            Some(PathBuf::from("ftps://host/My Docs"))
+        );
         assert_eq!(
             resolve_input(remote, "../v"),
             Some(PathBuf::from("sftp://h/home/v"))

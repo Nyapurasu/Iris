@@ -13,14 +13,47 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::shell::{OpProgress, Shell};
+use crate::shell::{OpProgress, SettledOp, Shell};
 
 /// How often a waiting job checks for Cancel even without a wake-up.
 const POLL: Duration = Duration::from_millis(200);
+
+/// How much earlier than the job a folder may say it was made and still be the job's: a server's
+/// clock isn't this PC's.
+const CLOCKS_APART: Duration = Duration::from_secs(300);
+
+/// Where an item of a running copy or move lands ([`Turn::makes`]).
+enum Lands {
+    /// At this path ([`iris_core::path::key`]).
+    At(String),
+    /// Beside its source, under a name only the system knows ("a - Copy"): the source's key, and
+    /// since when the copy may have been made.
+    Beside(String, SystemTime),
+}
+
+impl Lands {
+    /// Whether the folder `key`, made at `created`, is where this item lands, holds it or is
+    /// inside it.
+    fn touches(&self, key: &str, created: Option<SystemTime>) -> bool {
+        use iris_core::path::key_within;
+        match self {
+            Self::At(target) => key_within(target, key) || key_within(key, target),
+            Self::Beside(source, since) => {
+                let holds_both = key != source && key_within(source, key);
+                // The name of the copy starts with the source's; an older folder that happens to
+                // be called so isn't it.
+                let copy = key
+                    .strip_prefix(source.as_str())
+                    .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['\\', '/']));
+                holds_both || (copy && created.is_none_or(|made| made >= *since))
+            }
+        }
+    }
+}
 
 struct Waiter {
     ticket: u64,
@@ -33,6 +66,7 @@ struct Waiter {
 struct State {
     paused: bool,
     next_ticket: u64,
+    targets: std::collections::HashMap<u64, Vec<Lands>>,
     /// Not started yet, in arrival order.
     waiting: Vec<Waiter>,
     /// Running jobs and their drive keys.
@@ -78,13 +112,31 @@ pub(crate) struct Turn<'a> {
     ticket: u64,
 }
 
+impl Turn<'_> {
+    /// The job is about to put the items of `settled` where they land. Until its turn ends, the
+    /// folders among them aren't renamed ([`Queue::fills`]), including "Keep both" targets.
+    pub(crate) fn makes(&self, settled: &SettledOp) {
+        use iris_core::path::key;
+        let now = SystemTime::now();
+        let since = now.checked_sub(CLOCKS_APART).unwrap_or(now);
+        let lands: Vec<Lands> = settled
+            .items
+            .iter()
+            .map(|item| match item.target() {
+                Some(target) => Lands::At(key(&target)),
+                None => Lands::Beside(key(&item.source), since),
+            })
+            .collect();
+        self.queue.state.lock().targets.insert(self.ticket, lands);
+    }
+}
+
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        self.queue
-            .state
-            .lock()
-            .running
-            .retain(|(t, _)| *t != self.ticket);
+        let mut state = self.queue.state.lock();
+        state.targets.remove(&self.ticket);
+        state.running.retain(|(t, _)| *t != self.ticket);
+        drop(state);
         self.queue.changed.notify_all();
     }
 }
@@ -160,6 +212,18 @@ pub(crate) fn enter(
     queue().enter(keys, serialize, progress)
 }
 
+/// Whether `path` is a folder a copy or move running in any window is still putting items into.
+/// Renamed now, the system would make the rest under its old name, which leaves two folders with
+/// part of the items each. A file never is: the system keeps one it is writing from being
+/// renamed, and one it is done with may be. Background thread: looks at the item, though only
+/// when some job is at work there.
+pub(crate) fn is_being_filled(fs: &dyn iris_core::Fs, path: &Path) -> bool {
+    queue().fills(path, None)
+        && fs
+            .stat(path)
+            .is_ok_and(|item| item.is_dir_like() && queue().fills(path, item.created))
+}
+
 /// Holds (or releases) jobs that haven't started.
 pub(crate) fn set_paused(paused: bool) {
     queue().set_paused(paused);
@@ -221,6 +285,21 @@ pub(crate) fn undo_paths(undo: &crate::shell::Undo) -> Vec<PathBuf> {
             .flat_map(|i| [PathBuf::from(&i.now), i.parent.clone()])
             .collect(),
         crate::shell::Undo::Remove(paths) => paths.clone(),
+    }
+}
+
+impl Queue {
+    /// Whether the folder at `path`, made at `created` (`None`: not known, taken as just now), is
+    /// one a running copy or move puts items into: what it makes, a folder around that, or a
+    /// folder inside it.
+    fn fills(&self, path: &Path, created: Option<SystemTime>) -> bool {
+        let key = iris_core::path::key(path);
+        self.state
+            .lock()
+            .targets
+            .values()
+            .flatten()
+            .any(|lands| lands.touches(&key, created))
     }
 }
 

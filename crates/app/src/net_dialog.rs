@@ -31,6 +31,7 @@ use rust_i18n::t;
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::components::{IconButton, IconButtonSize, field_frame};
 use crate::settings::RemotePlace;
 use crate::shell::{NetConnect, Shell};
 use crate::text_input::{InputEvent, TextInput};
@@ -60,8 +61,9 @@ pub(crate) enum NetDialogKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NetDialogEvent {
-    /// Connected
-    Connected,
+    /// Connected. `not_remembered`: "Remember my credentials" was ticked and Windows refused to
+    /// save them (its error code).
+    Connected { not_remembered: Option<u32> },
     /// Connected to an SFTP or WebDAV server; `save` adds it to the sidebar.
     RemoteConnected { place: RemotePlace, save: bool },
     /// Canceled or closed
@@ -76,6 +78,8 @@ pub(crate) enum Protocol {
     Smb,
     Sftp,
     WebDav,
+    Ftps,
+    Ftp,
 }
 
 /// A host key waiting for the user's decision.
@@ -114,7 +118,7 @@ pub(crate) struct NetDialog {
     leaving: bool,
     error: Option<SharedString>,
     pending_key: Option<PendingKey>,
-    /// Origin of a WebDAV server over plain http waiting for the user to allow it.
+    /// Origin awaiting confirmation for an unencrypted login (HTTP or FTP).
     pending_insecure: Option<String>,
     _inputs: Vec<Subscription>,
 }
@@ -140,10 +144,15 @@ impl NetDialog {
             input.set_masked(true, cx);
             input
         });
-        let inputs = [&folder, &host, &port, &path, &key_file, &user, &password]
+        let mut inputs: Vec<_> = [&folder, &host, &port, &path, &key_file, &user, &password]
             .into_iter()
             .map(|input| cx.subscribe_in(input, window, Self::on_input))
             .collect();
+        inputs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.hide_password(cx);
+            }
+        }));
         let letter = match &kind {
             // Pick from the end (Z, Y, ...) like Windows does.
             NetDialogKind::Map { letters } => letters.last().copied(),
@@ -154,10 +163,11 @@ impl NetDialog {
         if let NetDialogKind::RemoteLogin { url, key_file: key } = &kind
             && let Some(url) = RemoteUrl::from_path(url)
         {
-            protocol = if url.scheme == Scheme::Sftp {
-                Protocol::Sftp
-            } else {
-                Protocol::WebDav
+            protocol = match url.scheme {
+                Scheme::Sftp => Protocol::Sftp,
+                Scheme::Ftp => Protocol::Ftp,
+                Scheme::Ftps => Protocol::Ftps,
+                _ => Protocol::WebDav,
             };
             host.update(cx, |i, cx| i.set_text(url.host.clone(), cx));
             port.update(cx, |i, cx| i.set_text(url.port.to_string(), cx));
@@ -244,12 +254,21 @@ impl NetDialog {
     }
 
     fn clear_password(&mut self, cx: &mut Context<Self>) {
+        self.hide_password(cx);
         self.password.update(cx, |input, cx| input.set_text("", cx));
+    }
+
+    fn hide_password(&self, cx: &mut Context<Self>) {
+        if self.password.read(cx).password_revealed() {
+            self.password
+                .update(cx, |input, cx| input.reveal_password(false, cx));
+            cx.notify();
+        }
     }
 
     const fn is_remote(&self) -> bool {
         matches!(self.kind, NetDialogKind::RemoteLogin { .. })
-            || matches!(self.protocol, Protocol::Sftp | Protocol::WebDav)
+            || !matches!(self.protocol, Protocol::Smb)
     }
 
     fn set_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,15 +276,18 @@ impl NetDialog {
             return;
         }
         self.protocol = protocol;
+        self.hide_password(cx);
+        self.pending_insecure = None;
         self.error = None;
         self.pending_key = None;
         let default_port = match protocol {
             Protocol::WebDav => "443",
+            Protocol::Ftp | Protocol::Ftps => "21",
             _ => "22",
         };
         // Follow the protocol's default port unless the user typed another one.
         let typed = self.port.read(cx).text().trim().to_owned();
-        if typed.is_empty() || typed == "22" || typed == "443" {
+        if matches!(typed.as_str(), "" | "21" | "22" | "443") {
             self.port
                 .update(cx, |i, cx| i.set_text(default_port.to_owned(), cx));
         }
@@ -315,6 +337,11 @@ impl NetDialog {
             let mut url =
                 RemoteUrl::parse_input(&host).ok_or_else(|| t!("net.need_host").into_owned())?;
             if url.user.is_none() && !user.is_empty() {
+                if url.scheme.is_ftp()
+                    && (user.contains([':', '/', '\\']) || user.contains(char::is_control))
+                {
+                    return Err(t!("net.bad_address").into_owned());
+                }
                 url.user = Some(user);
             }
             return Ok(url);
@@ -331,10 +358,17 @@ impl NetDialog {
                 RemoteUrl::from_path(url).map_or("https", |u| u.scheme.as_str())
             }
             _ if self.protocol == Protocol::Sftp => "sftp",
+            _ if self.protocol == Protocol::Ftps => "ftps",
+            _ if self.protocol == Protocol::Ftp => "ftp",
             _ => "https",
         };
         let port = self.port.read(cx).committed_text().trim().to_owned();
         let path = self.path.read(cx).committed_text().trim().to_owned();
+        if matches!(scheme, "ftp" | "ftps")
+            && (user.contains(['/', '\\', ':']) || host.contains(['/', '\\', '@']))
+        {
+            return Err(t!("net.bad_address").into_owned());
+        }
         let authority = if user.is_empty() {
             host
         } else {
@@ -358,9 +392,10 @@ impl NetDialog {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.leaving {
             return;
         }
+        self.hide_password(cx);
         if self.is_remote() {
             self.submit_remote(cx);
             return;
@@ -402,7 +437,9 @@ impl NetDialog {
                 this.busy = false;
                 this.clear_password(cx);
                 match result {
-                    Ok(()) => cx.emit(NetDialogEvent::Connected),
+                    // Connected either way; when Windows wouldn't keep the credentials the window
+                    // that receives this says so after it has closed the dialog.
+                    Ok(not_remembered) => cx.emit(NetDialogEvent::Connected { not_remembered }),
                     Err(why) => {
                         this.error = Some(
                             if why.is_empty() {
@@ -420,7 +457,41 @@ impl NetDialog {
         .detach();
     }
 
-    /// SFTP or WebDAV: trusts a confirmed host key, signs in and checks the folder opens, all in
+    /// Hand the original location to Explorer without sharing the dialog's credentials.
+    fn use_explorer(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.leaving {
+            return;
+        }
+        let path = match &self.kind {
+            NetDialogKind::Login { share } => share.clone(),
+            NetDialogKind::RemoteLogin { url, .. } if self.protocol == Protocol::Ftp => url.clone(),
+            _ => return,
+        };
+        self.clear_password(cx);
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let shell = Arc::clone(&self.shell);
+        let (tx, rx) = flume::bounded(1);
+        crate::explorer::spawn_thread("network-explorer", move || {
+            let _ = tx.send(shell.reveal_in_explorer(&path, false));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv_async().await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(Ok(())) => this.cancel(cx),
+                    Ok(Err(err)) => this.error = Some(err.to_string().into()),
+                    Err(_) => this.error = Some(t!("net.failed").into_owned().into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Remote login: trusts a confirmed host key, signs in and checks the folder opens, all in
     /// the background.
     #[expect(
         clippy::too_many_lines,
@@ -497,7 +568,9 @@ impl NetDialog {
                     Ok(entry) => {
                         this.clear_password(cx);
                         // Remember the consent only once it led to a working sign-in.
-                        if url.scheme == Scheme::Dav && this.remotes.insecure_allowed(&url) {
+                        if matches!(url.scheme, Scheme::Dav | Scheme::Ftp)
+                            && this.remotes.insecure_allowed(&url)
+                        {
                             let origin = url.origin();
                             crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
                                 s.update(|st| st.set_insecure_http(&origin, true), cx);
@@ -567,6 +640,71 @@ pub(crate) fn label(text: impl Into<SharedString>) -> impl IntoElement {
 /// Input frame (accent border when focused).
 pub(crate) fn field(input: &Entity<TextInput>, window: &Window, cx: &App) -> gpui::Div {
     crate::components::field(input, window, cx)
+}
+
+/// Password input shared by drive unlock and network sign-in.
+pub(crate) fn password_field<V: 'static>(
+    prefix: &'static str,
+    input: &Entity<TextInput>,
+    leaving: bool,
+    busy: bool,
+    window: &Window,
+    cx: &mut Context<V>,
+) -> gpui::Div {
+    let input = input.clone();
+    let focused = !leaving && input.focus_handle(cx).is_focused(window);
+    let revealed = !leaving && input.read(cx).password_revealed();
+    let reveal_label = if revealed {
+        t!("bitlocker.hide_password")
+    } else {
+        t!("bitlocker.show_password")
+    }
+    .into_owned();
+    field_frame(focused)
+        .debug_selector(move || format!("{prefix}-password"))
+        .gap(theme::s_4())
+        .on_modifiers_changed(cx.listener(|_, _: &gpui::ModifiersChangedEvent, _, cx| cx.notify()))
+        .child(
+            div()
+                .debug_selector(move || format!("{prefix}-password-input"))
+                .flex_1()
+                .min_w_0()
+                .when(!leaving, |d| d.child(input.clone())),
+        )
+        .when(window.capslock().on, |field| {
+            let label = t!("bitlocker.caps_lock").into_owned();
+            field.child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-caps-lock")))
+                    .debug_selector(move || format!("{prefix}-caps-lock"))
+                    .a11y(gpui::Role::Status, label.clone())
+                    .flex_none()
+                    .tooltip(crate::workspace::tooltip(label))
+                    .child(crate::assets::tinted(
+                        Icon::CapsLock,
+                        theme::icon(),
+                        theme::text_muted(),
+                    )),
+            )
+        })
+        .child(
+            IconButton::new(
+                SharedString::from(format!("{prefix}-reveal")),
+                if revealed { Icon::EyeOff } else { Icon::Eye },
+                reveal_label.clone(),
+            )
+            .size(IconButtonSize::Compact)
+            .key_stop()
+            .disabled(busy || leaving)
+            .tooltip(crate::workspace::tooltip(reveal_label))
+            .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                input.update(cx, |input, cx| {
+                    input.reveal_password(!input.password_revealed(), cx);
+                    window.focus(&input.focus_handle(cx), cx);
+                });
+                cx.notify();
+            })),
+        )
 }
 
 /// A field the form ignores (the Server field holds a whole URL): the value that applies, dimmed,
@@ -728,10 +866,11 @@ impl NetDialog {
             }
             NetDialogKind::Map { .. } if self.is_remote() => (
                 t!("net.add_title").into_owned(),
-                if self.protocol == Protocol::Sftp {
-                    t!("net.sftp_intro").into_owned()
-                } else {
-                    t!("net.dav_intro").into_owned()
+                match self.protocol {
+                    Protocol::Sftp => t!("net.sftp_intro").into_owned(),
+                    Protocol::Ftp => t!("net.ftp_intro").into_owned(),
+                    Protocol::Ftps => t!("net.ftps_intro").into_owned(),
+                    _ => t!("net.dav_intro").into_owned(),
                 },
                 t!("net.map_ok").into_owned(),
             ),
@@ -744,7 +883,13 @@ impl NetDialog {
     }
 
     fn render_protocols(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        const ALL: [Protocol; 3] = [Protocol::Smb, Protocol::Sftp, Protocol::WebDav];
+        const ALL: [Protocol; 5] = [
+            Protocol::Smb,
+            Protocol::Sftp,
+            Protocol::WebDav,
+            Protocol::Ftps,
+            Protocol::Ftp,
+        ];
         let selected = ALL.iter().position(|p| *p == self.protocol);
         chip_group(
             "net-protocols",
@@ -759,6 +904,8 @@ impl NetDialog {
                 (Protocol::Smb, t!("net.proto_smb")),
                 (Protocol::Sftp, t!("net.proto_sftp")),
                 (Protocol::WebDav, t!("net.proto_dav")),
+                (Protocol::Ftps, "FTPS".into()),
+                (Protocol::Ftp, "FTP".into()),
             ]
             .into_iter()
             .enumerate()
@@ -828,7 +975,14 @@ impl NetDialog {
             }))
             .child(field(&self.user, window, cx))
             .child(label(t!("net.password").into_owned()))
-            .child(field(&self.password, window, cx))
+            .child(password_field(
+                "net",
+                &self.password,
+                self.leaving,
+                self.busy,
+                window,
+                cx,
+            ))
     }
 
     /// SFTP's sign-in method: password or key file.
@@ -933,11 +1087,11 @@ impl NetDialog {
                 } else {
                     t!("net.password").into_owned()
                 },
-                field(&self.password, window, cx),
+                password_field("net", &self.password, self.leaving, self.busy, window, cx),
             ))
     }
 
-    /// Plain http with a password: say what that means before the user allows it.
+    /// Explain unencrypted FTP and HTTP sign-in before the user allows it.
     fn render_insecure(&self) -> Option<gpui::Div> {
         self.pending_insecure.as_ref()?;
         Some(
@@ -1032,6 +1186,17 @@ impl Render for NetDialog {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
         )
         .danger(ok_danger)
+        .when(
+            !is_map && matches!(self.protocol, Protocol::Smb | Protocol::Ftp),
+            |d| {
+                d.child(
+                    Button::new("net-explorer", t!("bitlocker.use_explorer").into_owned())
+                        .key_stop()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.use_explorer(cx))),
+                )
+            },
+        )
         .when(is_map && !remote, |d| {
             d.child(
                 Link::new("net-system-dialog", t!("net.use_system").into_owned())
@@ -1045,9 +1210,13 @@ impl Render for NetDialog {
         });
         Dialog::new("net-dialog", title)
             .width(DialogWidth::Form)
+            .viewport(window.viewport_size())
+            .panel_slide(theme::scaled_px(crate::motion::SLIDE_LG))
             .leaving(self.leaving.then(|| "net-dialog-leave".into()))
             .key_context(CONTEXT)
             .focus_scope(&self.focus)
+            // The user name can still have focus when Caps Lock changes.
+            .on_modifiers_changed(cx.listener(|_, _: &gpui::ModifiersChangedEvent, _, cx| cx.notify()))
             .on_action(cx.listener(|this, _: &NetDialogCancel, _, cx| this.cancel(cx)))
             .on_dismiss(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.cancel(cx)))
             .when(is_map, |d| d.child(self.render_protocols(cx)))

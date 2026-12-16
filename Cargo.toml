@@ -21,7 +21,7 @@ default-members = ["crates/app", "crates/indexd"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -228,6 +228,8 @@ incremental = false
 # GPUI and its Windows renderer with Arke's changes on top (third_party/README.md lists them).
 # Re-apply when gpui-pre is upgraded.
 [patch.crates-io]
+# Fix exact suffix matching in non-ASCII names until nucleo-matcher ships a fix.
+nucleo-matcher = { path = "third_party/nucleo-matcher" }
 # Test windows build the accessibility tree, so tests can read it (#322).
 gpui-pre = { path = "third_party/gpui-pre" }
 gpui-pre-windows = { path = "third_party/gpui-pre-windows" }

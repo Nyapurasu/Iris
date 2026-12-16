@@ -618,7 +618,7 @@ impl Job {
                 keyed = entries.len();
                 let mut partial = entries.clone();
                 let sort_start = Instant::now();
-                opts.sort.sort(&mut partial);
+                opts.sort.sort_prepared(&mut partial);
                 self.send(IoEvent::Listing {
                     generation,
                     path: path.clone(),
@@ -642,7 +642,7 @@ impl Job {
         let enumerate = start.elapsed();
         let sort_start = Instant::now();
         crate::collate::prepare(&entries[keyed..]);
-        opts.sort.sort(&mut entries);
+        opts.sort.sort_prepared(&mut entries);
         let sort = sort_start.elapsed();
         log::info!(
             "listed {} entries ({hidden_count} hidden): enumerate {:.1} ms, sort {:.1} ms, {}",

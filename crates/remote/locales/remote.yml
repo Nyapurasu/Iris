@@ -73,14 +73,16 @@ remote.host_changed:
   ja: "%{host} のキーが変更されました。接続が傍受されている可能性があるため、Arke は接続しませんでした"
   ko: "%{host}의 키가 변경되었습니다. 누군가 연결을 가로채고 있을 수 있으므로 Arke는 연결하지 않았습니다"
 remote.insecure:
-  en: "The password would go unencrypted over http; sign in to allow it"
-  zh-TW: "密碼會以 http 明文傳送，登入時可選擇允許"
-  zh-CN: "密码会以 http 明文发送，登录时可选择允许"
-  de: Das Kennwort würde unverschlüsselt über http gesendet; melden Sie sich an, um dies zu erlauben
-  es: La contraseña viajaría sin cifrar por http; inicie sesión para permitirlo
-  pt-BR: A senha iria sem criptografia por http; entre para permitir
-  ja: パスワードが http で暗号化されずに送信されます。許可するにはサインインしてください
-  ko: "암호가 http를 통해 암호화되지 않은 상태로 전송됩니다. 허용하려면 로그인하세요"
+  en: "The password would be sent unencrypted. Sign in to allow this connection."
+  zh-TW: "密碼會以明文傳送，登入時可選擇允許。"
+  zh-CN: "密码会以明文发送，登录时可选择允许。"
+  de: Das Kennwort würde unverschlüsselt gesendet. Melden Sie sich an, um dies zu erlauben.
+  es: La contraseña se enviaría sin cifrar. Inicia sesión para permitirlo.
+  pt-BR: A senha seria enviada sem criptografia. Entre para permitir.
+  ja: パスワードが暗号化されずに送信されます。許可するにはサインインしてください。
+  ko: "암호가 암호화되지 않은 상태로 전송됩니다. 허용하려면 로그인하세요."
+  fr: "Le mot de passe sera envoyé en clair. Connectez-vous pour l’autoriser."
+  ru: "Пароль будет передан открытым текстом. Войдите, чтобы разрешить подключение."
 remote.bad_key:
   en: "Can't use the key file: %{reason}"
   zh-TW: "無法使用金鑰檔：%{reason}"

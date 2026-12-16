@@ -310,7 +310,7 @@ impl Explorer {
             return;
         }
         let query = self.query.clone();
-        let items = std::sync::Arc::clone(&catalog.read(cx).items);
+        let items = std::sync::Arc::clone(&catalog.read(cx).rows);
         let matches = cx
             .background_executor()
             .spawn(async move { crate::recycle_bin::recycled_matches(&items, &query) });

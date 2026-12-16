@@ -1,4 +1,4 @@
-//! iris-remote: remote locations (SFTP, WebDAV, and phones over Windows Portable Devices) behind
+//! iris-remote: remote locations (FTP/FTPS, SFTP, WebDAV, and phones over Windows Portable Devices) behind
 //! Arke's [`iris_core::Fs`] trait.
 //!
 //! A remote folder is a path holding its URL (see [`iris_core::remote`]). [`RoutingFs`] sends
@@ -21,6 +21,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub mod creds;
 pub mod dav;
 pub mod error;
+mod ftp;
 #[cfg(windows)]
 pub mod http;
 pub mod hub;

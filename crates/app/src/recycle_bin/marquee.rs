@@ -6,6 +6,18 @@ use super::*;
 use crate::explorer::marquee::Marquee;
 
 impl RecycleBin {
+    fn cell_size(&self) -> (Pixels, Pixels) {
+        let tile = self.icon_size.tile();
+        if self.view == ViewMode::Icons {
+            (tile.w, tile.h)
+        } else {
+            (
+                (self.list_bounds.get().size.width - theme::s_8() * 2.).max(px(1.)),
+                theme::h_row(),
+            )
+        }
+    }
+
     pub(super) fn start_marquee(
         &mut self,
         event: &MouseDownEvent,
@@ -18,20 +30,28 @@ impl RecycleBin {
         }
         window.focus(&self.focus, cx);
         let offset = self.scroll.0.borrow().base_handle.offset();
+        let point = event.position - bounds.origin - offset;
+        let y = point.y - theme::s_4();
+        let (width, height) = self.cell_size();
+        let col = ((point.x - theme::s_8()) / width).floor() as usize;
+        let row = (y / height).floor() as usize;
+        if !event.modifiers.control
+            && point.x >= theme::s_8()
+            && point.x <= bounds.size.width - theme::s_8()
+            && y >= px(0.)
+            && col < self.columns
+            && row * self.columns + col < self.row_count()
+        {
+            // Keep the selection intact for a drag starting on an item.
+            return;
+        }
         let base = if event.modifiers.control {
             self.selected.iter().copied().collect()
         } else {
-            let point = event.position - bounds.origin - offset;
-            let y = point.y - theme::s_4();
-            let over_row = point.x >= theme::s_8()
-                && point.x <= bounds.size.width - theme::s_8()
-                && y >= px(0.)
-                && (y / theme::h_row()) < self.row_count() as f32;
-            if !over_row {
-                self.selected.clear();
-                self.cursor = None;
-                self.notice = None;
-            }
+            self.selected.clear();
+            self.selected_bytes.take();
+            self.cursor = None;
+            self.notice = None;
             Vec::new()
         };
         self.marquee = Some(Marquee::new(
@@ -59,17 +79,24 @@ impl RecycleBin {
             && area.left() <= bounds.size.width - theme::s_8()
             && area.bottom() >= theme::s_4()
         {
-            let row_at = |y: Pixels| ((y - theme::s_4()) / theme::h_row()).floor() as usize;
+            let (width, height) = self.cell_size();
+            let row_at = |y: Pixels| ((y - theme::s_4()) / height).floor() as usize;
+            let col_at = |x: Pixels| ((x - theme::s_8()) / width).floor() as usize;
+            let cols = col_at(area.left())..(col_at(area.right()) + 1).min(self.columns);
             let range = row_at(area.top())
                 ..row_at(area.bottom())
                     .saturating_add(1)
-                    .min(self.row_count());
-            for ix in range.filter_map(|row| self.item_at(row)) {
+                    .min(self.row_count().div_ceil(self.columns));
+            for ix in range
+                .flat_map(|r| cols.clone().map(move |c| (r, c)))
+                .filter_map(|(r, c)| self.item_at(r * self.columns + c))
+            {
                 selected.insert(ix);
                 cursor = Some(ix);
             }
         }
         self.selected = selected;
+        self.selected_bytes.take();
         self.cursor = cursor;
         self.notice = None;
         cx.notify();
@@ -84,16 +111,24 @@ impl RecycleBin {
     pub(super) fn track_marquee(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = Rc::clone(&self.list_bounds);
         let bin = cx.weak_entity();
+        let id = cx.entity_id();
         // Paint before the rows so their click handlers see whether the mouse-up ends a drag.
         canvas(
-            move |b, _, _| bounds.set(b),
+            move |b, _, cx| {
+                if bounds.replace(b).size.width != b.size.width {
+                    cx.notify(id);
+                }
+            },
             move |_, (), window, _| {
                 let target = bin.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
+                    if phase == DispatchPhase::Capture {
                         let _ = target.update(cx, |this, cx| {
                             if event.pressed_button == Some(MouseButton::Left) {
                                 this.move_marquee(event.position, cx);
+                                if this.marquee.as_ref().is_some_and(|m| m.dragging) {
+                                    cx.stop_propagation();
+                                }
                             } else {
                                 this.end_marquee(cx);
                             }

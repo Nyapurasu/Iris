@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use super::Workspace;
 use crate::assets::Icon;
+use crate::explorer::drop_policy::Target as DropTarget;
+use crate::explorer::{DropPlace, TakesDrops as _};
 use crate::recycle_bin::{RecycleBin, RecycleEvent};
 use crate::settings::SettingsStore;
 use crate::theme;
@@ -66,6 +68,8 @@ impl Workspace {
     ) {
         let shell = Arc::clone(&self.services.shell);
         let view = cx.new(|cx| RecycleBin::new(shell, window, cx));
+        let runner = self.active_view().downgrade();
+        view.update(cx, |page, _| page.set_runner(runner));
         let events = cx.subscribe_in(&view, window, Self::on_recycle_event);
         self.pages.recycle = Some(RecyclePage {
             view,
@@ -180,12 +184,13 @@ impl Workspace {
     /// Reloads on window activation; another program may have changed the bin. A listing still
     /// running goes on rather than starting over (#660).
     pub(super) fn recycle_refresh(&self, cx: &mut App) {
-        crate::recycle_bin::RecycleCatalog::refresh_if_present(
-            std::sync::Arc::clone(&self.services.shell),
-            cx,
-        );
         if let Some(page) = &self.pages.recycle {
             page.view.update(cx, RecycleBin::refresh);
+        } else {
+            crate::recycle_bin::RecycleCatalog::on_activation(
+                std::sync::Arc::clone(&self.services.shell),
+                cx,
+            );
         }
     }
 
@@ -197,6 +202,16 @@ impl Workspace {
     /// Settings changes repaint the workspace, so no notify is needed.
     pub(super) fn set_recycle_pinned(pinned: bool, cx: &mut App) {
         SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.recycle_pinned = pinned, cx));
+    }
+
+    /// A deletion may need confirmation. Only offer it where the dialog can be shown.
+    pub(super) fn accepts_recycle_drop(&self, bin: &RecyclePage, cx: &App) -> bool {
+        let active = self.active_view();
+        let view = active.read(cx);
+        (active.entity_id() == bin.owner.view || self.page_icon(active.entity_id()).is_none())
+            && !view.confirm_dialog.is_open()
+            && !view.quick_look.open
+            && bin.view.read(cx).accepts_file_drop(cx)
     }
 
     /// Recycle Bin page for the content area, or `None` when closed.
@@ -228,9 +243,22 @@ impl Workspace {
             )
             .into_any_element()
         };
-        let path = self.active_view().clone().update(cx, |view, cx| {
-            view.render_virtual_path_row(focus, "recycle.title", Some(refresh), search, window, cx)
+        let (path, overlays) = self.active_view().clone().update(cx, |view, cx| {
+            let path = view.render_virtual_path_row(
+                focus,
+                "recycle.title",
+                Some(refresh),
+                search,
+                window,
+                cx,
+            );
+            let overlays = view.render_recycle_overlays(window, cx);
+            (path, overlays)
         });
+        let accepts = self.accepts_recycle_drop(page, cx);
+        let target = DropPlace::new(DropTarget::RecycleBin, Self::tab_target(&cx.weak_entity()))
+            .key("recycle-page")
+            .not_for_favorites();
         let pin = (!pinned).then(|| {
             crate::explorer::ghost_button(
                 "recycle-pin",
@@ -254,6 +282,9 @@ impl Workspace {
                 .child(
                     // Same paper surface as the file list.
                     div()
+                        .id("recycle-drop-surface")
+                        .debug_selector(|| "recycle-drop-surface".to_owned())
+                        .when(accepts, |d| d.drop_target(target))
                         .relative()
                         .flex()
                         .flex_col()
@@ -265,7 +296,8 @@ impl Workspace {
                         .bg(theme::paper())
                         .shadow(theme::elev_2())
                         .overflow_hidden()
-                        .child(page.view.clone()),
+                        .child(page.view.clone())
+                        .children(overlays),
                 )
                 .into_any_element(),
         ))

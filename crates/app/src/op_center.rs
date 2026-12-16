@@ -84,6 +84,8 @@ const TICK: Duration = Duration::from_millis(200);
 const RATE_WINDOW: Duration = Duration::from_secs(4);
 /// Estimate time left only past this fraction and running time (early estimates jump around)
 const ETA_MIN_FRACTION: f64 = 0.03;
+/// A job shorter than this ends without a system notification ([`OpCenter::notify_ended`]).
+const NOTICE_AFTER: Duration = Duration::from_secs(10);
 const ETA_MIN_ELAPSED: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +281,16 @@ impl Job {
                 let names = self.progress.transfer_items.get()?;
                 Some((names.first()?.as_str(), names.len()))
             });
-        title_parts(self.verb, subject, &rust_i18n::locale())
+        // Windows asked about items too big for the Recycle Bin, and the user agreed (#1132).
+        let for_good = self
+            .progress
+            .deleted_for_good
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let verb = match self.verb {
+            "op.recycle" if for_good => "op.delete_permanently",
+            verb => verb,
+        };
+        title_parts(verb, subject, &rust_i18n::locale())
     }
 
     /// Compact transfer status, shown with the progress bar.
@@ -341,6 +352,15 @@ impl Job {
             lines.push(metrics.join(&t!("ops.separator")));
         }
         Some(lines.join("\n"))
+    }
+
+    /// What a system notification says of it once it is done or failed, if it took long enough for
+    /// someone to have gone on to something else: a title and a line of text. Whoever cancelled it
+    /// knows.
+    fn notice(&self) -> Option<(String, String)> {
+        let ended = matches!(self.state, JobState::Done { .. } | JobState::Failed(_));
+        (ended && self.started.elapsed() >= NOTICE_AFTER)
+            .then(|| (self.title_parts().text(), self.detail()))
     }
 
     /// Line below the title: progress, speed, time left, or the final result.
@@ -573,6 +593,11 @@ pub(crate) struct OpCenter {
     ticking: bool,
     /// Something finished while the list was closed: mark the button (`true` if anything failed)
     unseen: Option<bool>,
+    /// Long jobs that just ended, for a system notification: a title and a line of text.
+    ended: Vec<(String, String)>,
+    /// Tests: the notifications asked for.
+    #[cfg(test)]
+    notified: Vec<(String, String)>,
 }
 
 impl Global for OpCenter {}
@@ -626,13 +651,53 @@ impl OpCenter {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                let more = cx.update(|cx| cx.update_global::<Self, _>(|center, _| center.tick()));
+                let more = cx.update(|cx| {
+                    let more = cx.update_global::<Self, _>(|center, _| center.tick());
+                    Self::notify_ended(cx);
+                    more
+                });
                 if !more {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    /// Long jobs that just ended get a notification of the system's when no window of Iris is in
+    /// front: whoever waits for them is in another program, where neither the list nor what a
+    /// screen reader is told ([`crate::op_news`]) reaches them.
+    fn notify_ended(cx: &mut App) {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|center| center.ended.is_empty())
+        {
+            return;
+        }
+        // Tests have no window on the desktop to be in front.
+        let in_front = cfg!(test) || crate::platform::sys::owns_foreground();
+        let away = cx.active_window().is_none() || !in_front;
+        cx.update_global::<Self, _>(|center, _| {
+            for (title, text) in std::mem::take(&mut center.ended) {
+                if away {
+                    crate::platform::tray::notify(&title, &text);
+                    #[cfg(test)]
+                    center.notified.push((title, text));
+                }
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate(cx: &mut App, took: Duration) {
+        cx.update_global::<Self, _>(|center, _| center.jobs.last_mut().unwrap().started -= took);
+    }
+
+    /// Tests: the notifications asked for, a title and a line of text each.
+    #[cfg(test)]
+    pub(crate) fn notified_for_test(cx: &App) -> Vec<(String, String)> {
+        cx.try_global::<Self>()
+            .map_or_default(|center| center.notified.clone())
     }
 
     /// Job done (or canceled, failed). `verb` may be more specific than at start (paste turns out
@@ -666,6 +731,7 @@ impl OpCenter {
                 Ok(OpOutcome::Cancelled) => JobState::Cancelled,
                 Err(why) => JobState::Failed(why.to_string()),
             };
+            center.ended.extend(job.notice());
             let failed = matches!(job.state, JobState::Failed(_));
             center.unseen = Some(center.unseen.unwrap_or(false) || failed);
             center.trim();
@@ -673,6 +739,7 @@ impl OpCenter {
                 center.activity.take();
             }
         });
+        Self::notify_ended(cx);
     }
 
     /// Drops a job that stopped only to ask something (an archive's password, #346): the retry
@@ -920,6 +987,7 @@ impl OpCenter {
                 job.state = JobState::Done {
                     took: job.started.elapsed(),
                 };
+                self.ended.extend(job.notice());
                 continue;
             }
             // Waiting in the queue: no speed, and time spent waiting doesn't count.
@@ -1080,6 +1148,15 @@ mod tests {
         assert_eq!(job.detail(), t!("ops.state_preparing"));
         progress.work_total.store(20_022, Ordering::Relaxed);
         assert_eq!(job.detail(), tn!("ops.state_preparing_items", 20_022));
+        // Too big for the Recycle Bin, and deleted for good once Windows had asked (#1132).
+        let recycled = t!("ops.recycle_one", name = "big");
+        assert_eq!(job.title(), recycled);
+        progress.deleted_for_good.store(true, Ordering::Relaxed);
+        assert!(
+            job.title().contains(&*t!("op.delete_permanently")),
+            "{}",
+            job.title()
+        );
     }
 
     /// A job counted in bytes that hasn't read any yet (a big file dragged out of a zip while

@@ -1,5 +1,5 @@
 //! Windows entry points used by the launcher.
-use super::{Row, Target};
+use super::{Row, Target, duplicates};
 use crate::platform::hotkey::{Chord, Registration, register};
 pub(crate) use crate::platform::windows::popup_window::{
     center_window, display, display_identity, frame, initial_bounds, show_error,
@@ -57,7 +57,37 @@ pub(super) fn register_hotkey(chord: &str, events: flume::Sender<()>) -> Option<
     }
 }
 
-pub(super) fn apps() -> Result<Vec<Row>, ShellError> {
+fn app_command(item: &IShellItem) -> Option<(String, String)> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::IShellItem2;
+    use windows::core::{GUID, Interface as _};
+    // System.Link.TargetParsingPath and System.Link.Arguments from propkey.h.
+    const TARGET: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+        pid: 2,
+    };
+    const ARGS: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x436f2667_14e2_4feb_b30a_146c53b5b674),
+        pid: 100,
+    };
+    let details = item.cast::<IShellItem2>().ok()?;
+    let get = |key: &PROPERTYKEY| {
+        // SAFETY: the catalog thread owns the live COM item and the property key.
+        let p = unsafe { details.GetString(key) }.ok()?;
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: GetString returned an allocated, NUL-terminated string.
+        let value = unsafe { p.to_string() }.ok();
+        // SAFETY: the returned allocation belongs to this caller and is no longer used.
+        unsafe { CoTaskMemFree(Some(p.0.cast())) };
+        value
+    };
+    Some((get(&TARGET)?, get(&ARGS).unwrap_or_default()))
+}
+
+pub(super) fn apps(commands: &mut duplicates::Commands) -> Result<Vec<Row>, ShellError> {
     let _com = crate::platform::windows::fileops::Com::init()?;
     // SAFETY: COM is initialized on this thread and the folder ID is a Windows constant.
     let folder: IShellItem =
@@ -83,6 +113,9 @@ pub(super) fn apps() -> Result<Vec<Row>, ShellError> {
             && let Some(id) = name(&item, SIGDN_PARENTRELATIVEPARSING)
             && seen.insert(id.to_lowercase())
         {
+            if let Some((target, args)) = app_command(&item) {
+                commands.record(&id, &target, &args);
+            }
             result.push(Row {
                 label,
                 detail: t!("launcher.app").into_owned(),
@@ -95,17 +128,22 @@ pub(super) fn apps() -> Result<Vec<Row>, ShellError> {
     Ok(result)
 }
 
-pub(super) fn catalog() -> (Vec<Row>, std::collections::HashMap<String, String>) {
-    let mut rows = apps().unwrap_or_else(|e| {
+pub(super) fn catalog() -> (
+    Vec<Row>,
+    std::collections::HashMap<String, String>,
+    duplicates::Commands,
+) {
+    let mut commands = duplicates::Commands::default();
+    let mut rows = apps(&mut commands).unwrap_or_else(|e| {
         log::warn!("AppsFolder: {e}");
         Vec::new()
     });
     let mut paths = std::collections::HashMap::new();
 
-    add_start_menu_shortcuts(&mut rows, &mut paths);
-    add_app_paths(&mut rows, &mut paths);
+    add_start_menu_shortcuts(&mut rows, &mut paths, &mut commands);
+    add_app_paths(&mut rows, &mut paths, &mut commands);
     rows.sort_by_key(|a| a.label.to_lowercase());
-    (rows, paths)
+    (rows, paths, commands)
 }
 
 pub(super) fn parse_exe_candidate(raw: &str) -> Option<PathBuf> {
@@ -147,7 +185,11 @@ pub(super) fn matches_app_stem(row: &Row, stem: &str) -> bool {
             .any(|part| !part.is_empty() && part.eq_ignore_ascii_case(stem))
 }
 
-fn add_app_paths(rows: &mut Vec<Row>, paths: &mut std::collections::HashMap<String, String>) {
+fn add_app_paths(
+    rows: &mut Vec<Row>,
+    paths: &mut std::collections::HashMap<String, String>,
+    commands: &mut duplicates::Commands,
+) {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     const KEYS: [&str; 2] = [
         r"Software\Microsoft\Windows\CurrentVersion\App Paths",
@@ -172,7 +214,8 @@ fn add_app_paths(rows: &mut Vec<Row>, paths: &mut std::collections::HashMap<Stri
                 if paths.contains_key(&path_key) {
                     continue;
                 }
-                let existing = rows.iter().find(|r| matches_app_stem(r, stem));
+                let existing = rows.iter().find(|r| matches_app_stem(r, stem)
+                    && matches!(&r.target, Target::App(id) if commands.compatible(id, &path_key, "")));
                 let id = if let Some(Row {
                     target: Target::App(id),
                     ..
@@ -181,6 +224,7 @@ fn add_app_paths(rows: &mut Vec<Row>, paths: &mut std::collections::HashMap<Stri
                     id.clone()
                 } else {
                     let id = path.to_string_lossy().into_owned();
+                    commands.record(&id, &id, "");
                     rows.push(Row {
                         label: stem.to_string(),
                         target: Target::App(id.clone()),
@@ -195,9 +239,14 @@ fn add_app_paths(rows: &mut Vec<Row>, paths: &mut std::collections::HashMap<Stri
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep shortcut discovery and command deduplication in one pass"
+)]
 fn add_start_menu_shortcuts(
     rows: &mut Vec<Row>,
     paths: &mut std::collections::HashMap<String, String>,
+    commands: &mut duplicates::Commands,
 ) {
     // Start-menu shortcuts cover installations with no App Paths registration. Reuse an
     // AppsFolder result when the shortcut has the same display name.
@@ -212,7 +261,7 @@ fn add_start_menu_shortcuts(
         if !visited.insert(iris_core::path::key(&folder)) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(folder) else {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -222,6 +271,11 @@ fn add_start_menu_shortcuts(
             };
             let path = entry.path();
             if meta.is_dir() {
+                // Startup links are background jobs, often named after the interactive app.
+                if entry.file_name().eq_ignore_ascii_case("Startup") && folder.ends_with("Programs")
+                {
+                    continue;
+                }
                 if meta.file_attributes() & 0x400 == 0 {
                     folders.push(path);
                 }
@@ -240,14 +294,24 @@ fn add_start_menu_shortcuts(
             if lower_name.starts_with("uninstall ") || lower_name.starts_with("卸载") {
                 continue;
             }
-            let shortcut = crate::platform::windows::read_shortcut(&path);
+            let shortcut = crate::platform::windows::read_shortcut_command(&path);
             let id = if let Some(Row {
                 target: Target::App(id),
                 ..
-            }) = rows.iter().find(|r| r.label.eq_ignore_ascii_case(name))
-            {
+            }) = rows.iter().find(|r| {
+                if !r.label.eq_ignore_ascii_case(name) {
+                    return false;
+                }
+                match (&r.target, &shortcut) {
+                    (Target::App(id), Some((target, false, Some(args)))) => {
+                        commands.compatible(id, &iris_core::path::key(target), args)
+                    }
+                    _ => true,
+                }
+            }) {
                 let id = id.clone();
-                if let Some((target, false)) = shortcut
+                if let Some((target, false, Some(args))) = shortcut
+                    && args.is_empty()
                     && target
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
@@ -257,7 +321,7 @@ fn add_start_menu_shortcuts(
                         .or_insert_with(|| id.clone());
                 }
                 id
-            } else if let Some((target, false)) = shortcut {
+            } else if let Some((target, false, args)) = shortcut {
                 if !target
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
@@ -273,7 +337,9 @@ fn add_start_menu_shortcuts(
                     continue;
                 }
                 let target_key = iris_core::path::key(&target);
-                if let Some(id) = paths.get(&target_key) {
+                if args.as_deref() == Some("")
+                    && let Some(id) = paths.get(&target_key)
+                {
                     id.clone()
                 } else {
                     let id = path.to_string_lossy().into_owned();
@@ -283,7 +349,12 @@ fn add_start_menu_shortcuts(
                         detail: t!("launcher.app").into_owned(),
                         file: None,
                     });
-                    paths.insert(target_key, id.clone());
+                    if let Some(args) = args {
+                        commands.record(&id, &target_key, &args);
+                        if args.is_empty() {
+                            paths.insert(target_key, id.clone());
+                        }
+                    }
                     id
                 }
             } else {

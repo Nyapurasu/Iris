@@ -334,7 +334,7 @@ impl Explorer {
                 .flex()
                 .items_center()
                 .gap(layout::col_gap())
-                .when(self.display.show_checkboxes && !self.search.mode, |d| {
+                .when(self.display.show_checkboxes, |d| {
                     d.child(self.header_checkbox(false, cx))
                 })
                 .child(div().w(self.name_lead_width()).flex_none())
@@ -547,7 +547,7 @@ impl Explorer {
     /// chevron at `depth`, and the icon, each with its gap.
     pub(super) fn name_lead(&self, depth: Option<u16>) -> Pixels {
         let mut w = theme::icon() + layout::col_gap();
-        if self.display.show_checkboxes && !self.search.mode {
+        if self.display.show_checkboxes {
             w += theme::icon() + layout::col_gap();
         }
         if let Some(depth) = depth {
@@ -647,15 +647,18 @@ impl Explorer {
             };
             let entry = &hit.entry;
             widths.push(match col {
-                Col::Name => self.name_lead(None) + text_w(&entry.name, theme::fs_14()),
+                Col::Name => {
+                    self.name_lead(None) + text_w(&self.shown_name_of(entry), theme::fs_14())
+                }
                 Col::Modified => text_w(&self.date_text(entry.modified, true), theme::fs_12()),
                 Col::Location => text_w(
                     &super::view::cells::hit_location(base.as_deref(), hit),
                     theme::fs_12(),
                 ),
-                Col::Size if !entry.is_dir_like() => {
-                    text_w(&iris_core::format::format_size(entry.size), theme::fs_14())
-                }
+                Col::Size => text_w(
+                    &super::view::cells::size_text(entry, self.hit_size(hit)).0,
+                    theme::fs_14(),
+                ),
                 _ => px(0.),
             });
         }

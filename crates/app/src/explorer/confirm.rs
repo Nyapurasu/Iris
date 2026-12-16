@@ -14,8 +14,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, KeyBinding, SharedString, Window, actions, anchored,
-    deferred, point, prelude::*, px,
+    App, ClickEvent, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, SharedString,
+    Window, actions, anchored, deferred, point, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -44,9 +44,175 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 /// One of the dialog's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ConfirmButton {
+pub(crate) enum ConfirmButton {
     Ok,
     Cancel,
+}
+
+/// The keyboard in a confirmation with a confirm and a cancel button (see the module docs): its
+/// focus handles, and the button Space is held down on.
+pub(crate) struct ConfirmKeys {
+    /// The dialog's own focus, which keeps Tab inside; it has the keyboard after a click on the
+    /// panel, and then the confirm button acts as the default.
+    pub(crate) scope: FocusHandle,
+    pub(crate) ok: FocusHandle,
+    pub(crate) cancel: FocusHandle,
+    /// Space went down on this button: drawn pressed, and its release presses it.
+    space_down: Option<ConfirmButton>,
+}
+
+impl ConfirmKeys {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            scope: cx.focus_handle(),
+            ok: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            space_down: None,
+        }
+    }
+
+    /// The button the keyboard is on.
+    fn keyboard_on(&self, window: &Window) -> Option<ConfirmButton> {
+        if self.cancel.is_focused(window) {
+            Some(ConfirmButton::Cancel)
+        } else if self.ok.is_focused(window) || self.scope.is_focused(window) {
+            Some(ConfirmButton::Ok)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `button` is drawn pressed: Space is held down on it.
+    pub(crate) fn pressed(&self, button: ConfirmButton) -> bool {
+        self.space_down == Some(button)
+    }
+
+    /// Lets a held Space go without pressing anything. Returns whether one was held.
+    pub(crate) const fn let_go(&mut self) -> bool {
+        self.space_down.take().is_some()
+    }
+}
+
+/// Gives a confirmation's panel its keys (see the module docs), for the view `T` that shows it:
+/// `keys` finds the open confirmation's [`ConfirmKeys`] (`None` while none is open, one fading
+/// out included), and `press` presses one of its buttons. The same code for every such dialog,
+/// so they all answer the keyboard alike (#844).
+pub(crate) fn confirm_keys<T: 'static>(
+    dialog: crate::components::Dialog,
+    keys: fn(&mut T) -> Option<&mut ConfirmKeys>,
+    press: fn(&mut T, ConfirmButton, &mut Window, &mut Context<T>),
+    cx: &mut Context<T>,
+) -> crate::components::Dialog {
+    dialog
+        .key_context(CONTEXT)
+        .on_action(cx.listener(move |this, _: &ConfirmOk, window, cx| {
+            press(this, ConfirmButton::Ok, window, cx);
+        }))
+        .on_action(cx.listener(move |this, _: &ConfirmCancel, window, cx| {
+            press(this, ConfirmButton::Cancel, window, cx);
+        }))
+        // A key bound to moving the focus reaches the dialog as its action, not as a key: it
+        // lets a held Space go too, and the focus still moves.
+        .capture_action(cx.listener(move |this, _: &DialogNext, _, cx| {
+            let_space_go(this, keys, cx);
+        }))
+        .capture_action(cx.listener(move |this, _: &DialogPrev, _, cx| {
+            let_space_go(this, keys, cx);
+        }))
+        .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            confirm_key_down(this, (keys, press), event, window, cx);
+        }))
+        .capture_key_up(cx.listener(move |this, event: &KeyUpEvent, window, cx| {
+            confirm_key_up(this, (keys, press), event, window, cx);
+        }))
+}
+
+/// How [`confirm_keys`] reaches a view's confirmation: its keys, and pressing a button.
+type ConfirmOf<T> = (
+    fn(&mut T) -> Option<&mut ConfirmKeys>,
+    fn(&mut T, ConfirmButton, &mut Window, &mut Context<T>),
+);
+
+/// Lets a held Space go without pressing anything.
+fn let_space_go<T: 'static>(
+    this: &mut T,
+    keys: fn(&mut T) -> Option<&mut ConfirmKeys>,
+    cx: &mut Context<T>,
+) {
+    if keys(this).is_some_and(ConfirmKeys::let_go) {
+        cx.notify();
+    }
+}
+
+/// Space and Enter press the button the keyboard is on, never one it isn't on (#564): Enter on
+/// the press, like a default button, Space on the release, like a button in Windows. Taken
+/// before the button sees the key (the capture phase), so the button doesn't press itself too,
+/// and kept from the list behind (Quick Look). Another key lets a held Space go. Shift makes no
+/// difference: after Shift+Delete it is often still down (#1609).
+fn confirm_key_down<T: 'static>(
+    this: &mut T,
+    (keys, press): ConfirmOf<T>,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    let Some(confirm) = keys(this) else {
+        return;
+    };
+    let held = gpui::Modifiers {
+        shift: false,
+        ..event.keystroke.modifiers
+    };
+    let plain = !held.modified();
+    match event.keystroke.key.as_str() {
+        "space" if plain => {
+            cx.stop_propagation();
+            // The button shows pressed while the key is down (a held key repeats: once).
+            if confirm.space_down.is_none()
+                && let Some(button) = confirm.keyboard_on(window)
+            {
+                confirm.space_down = Some(button);
+                cx.notify();
+            }
+        }
+        "enter" if plain => {
+            if let Some(button) = confirm.keyboard_on(window) {
+                cx.stop_propagation();
+                press(this, button, window, cx);
+            }
+        }
+        _ => {
+            if confirm.let_go() {
+                cx.notify();
+            }
+        }
+    }
+}
+
+/// The release of a Space that went down in the dialog presses the button it went down on, if
+/// the keyboard is still there. A release alone presses nothing.
+fn confirm_key_up<T: 'static>(
+    this: &mut T,
+    (keys, press): ConfirmOf<T>,
+    event: &KeyUpEvent,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    if event.keystroke.key != "space" {
+        return;
+    }
+    let Some(confirm) = keys(this) else {
+        return;
+    };
+    let Some(pressed) = confirm.space_down.take() else {
+        return;
+    };
+    cx.stop_propagation();
+    if confirm.keyboard_on(window) == Some(pressed) {
+        press(this, pressed, window, cx);
+    } else {
+        cx.notify();
+    }
 }
 
 /// Operation to run on confirm.
@@ -117,6 +283,8 @@ pub(crate) enum NoBinWhy {
 }
 
 pub(crate) struct Confirm {
+    /// The Recycle Bin covers this tab's normal list while a drop is confirmed.
+    bin_focus: Option<FocusHandle>,
     title: SharedString,
     body: SharedString,
     ok: SharedString,
@@ -179,6 +347,11 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let bin_focus = if self.page == Some(iris_core::NavPage::RecycleBin) {
+            window.focused(cx)
+        } else {
+            None
+        };
         let ok_focus = cx.focus_handle();
         let cancel_focus = cx.focus_handle();
         window.focus(
@@ -190,6 +363,7 @@ impl Explorer {
             cx,
         );
         self.confirm_dialog.dialog.show(Confirm {
+            bin_focus,
             title: title.into(),
             body: body.into(),
             ok: ok.into(),
@@ -516,7 +690,10 @@ impl Explorer {
         let Some(confirm) = self.confirm_dialog.dialog.take() else {
             return;
         };
-        window.focus(&self.look_confirmation_return_focus(cx), cx);
+        let focus = confirm
+            .bin_focus
+            .unwrap_or_else(|| self.look_confirmation_return_focus(cx));
+        window.focus(&focus, cx);
         match confirm.action {
             ConfirmAction::DeleteBatchPreset { name, .. } => {
                 self.delete_batch_preset(&name, window, cx);
@@ -664,7 +841,10 @@ impl Explorer {
             }
             let return_focus = match &confirm.action {
                 ConfirmAction::DeleteBatchPreset { return_focus, .. } => return_focus.clone(),
-                _ => self.look_confirmation_return_focus(cx),
+                _ => confirm
+                    .bin_focus
+                    .clone()
+                    .unwrap_or_else(|| self.look_confirmation_return_focus(cx)),
             };
             let skipped = match &mut confirm.action {
                 ConfirmAction::DropProperties(ask) => Some(std::mem::take(&mut ask.failed)),
@@ -761,7 +941,7 @@ impl Explorer {
         Dialog::new("confirm", confirm.title.clone())
             .alert(true)
             .when(admin.is_none(), |d| d.message(confirm.body.clone()))
-            .children(admin.map(|dialog| admin_item(dialog, waiting)))
+            .children(admin.map(|dialog| admin_item(&dialog.op, dialog.kind, waiting)))
             .viewport(viewport)
             .key_context(CONTEXT)
             .focus_scope(&confirm.focus)
@@ -813,9 +993,13 @@ impl Explorer {
 
 /// The item the dialog asking for administrator permission is about: its icon, its name and,
 /// fainter, the folder it is in; then, while the system's prompt is up, a line saying so.
-fn admin_item(dialog: &AdminDialog, waiting: bool) -> gpui::AnyElement {
-    let name = super::elevate::first_name(&dialog.op);
-    let parent = match &dialog.op {
+pub(crate) fn admin_item(
+    op: &FileOp,
+    kind: iris_core::filetype::FileKind,
+    waiting: bool,
+) -> gpui::AnyElement {
+    let name = super::elevate::first_name(op);
+    let parent = match op {
         FileOp::Rename { path, .. } => path.parent().map(std::path::Path::to_path_buf),
         FileOp::RenameMany { items } => items.first().and_then(|(p, _)| p.parent().map(Into::into)),
         FileOp::NewFolder { parent, .. } | FileOp::NewFile { parent, .. } => Some(parent.clone()),
@@ -832,7 +1016,7 @@ fn admin_item(dialog: &AdminDialog, waiting: bool) -> gpui::AnyElement {
                 .flex()
                 .items_center()
                 .gap(theme::s_12())
-                .child(super::kind_icon(dialog.kind, theme::icon_lg()))
+                .child(super::kind_icon(kind, theme::icon_lg()))
                 .child(
                     gpui::div()
                         .flex_1()

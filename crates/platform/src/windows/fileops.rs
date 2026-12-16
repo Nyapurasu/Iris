@@ -43,10 +43,14 @@ mod tests;
 mod undo;
 
 pub use clipboard::{
-    Global, clear_clipboard_if, clipboard_files, clipboard_has_files, clipboard_seq,
-    render_clipboard_on_quit, set_clipboard_files, set_clipboard_text,
+    Global, clear_clipboard_if, clipboard_content, clipboard_files, clipboard_has_content,
+    clipboard_has_files, clipboard_seq, render_clipboard_on_quit, set_clipboard_files,
+    set_clipboard_text,
 };
-pub use drag::{DragOutcome, drag_object_out, drag_out, other_window_at_cursor, window_at_cursor};
+pub use drag::{
+    DragOutcome, drag_object_out, drag_out, drag_out_recycled, other_window_at_cursor, recycle_ids,
+    window_at_cursor,
+};
 use engine::{long_form, recycled_key};
 pub use perform::{perform, perform_elevated, perform_settled, perform_tracked, perform_undoable};
 pub(crate) use recycle_bin::in_recycle_bin;
@@ -256,6 +260,11 @@ pub(crate) fn explain(failed: &mut [ItemFailure]) {
 thread_local! {
     /// Hide Windows' progress window for the operation on this thread; Iris draws its own.
     static HIDE_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Windows may have to ask whether to delete items for good that don't fit the Recycle Bin
+    /// ([`fast_recycle::Limits::take`] couldn't tell). It can only ask in its own progress window:
+    /// without one (`FOF_SILENT`) the question reads "An unknown error has occurred", and its
+    /// "Try Again" deletes everything for good (#1132). So the engine keeps its window then.
+    static WINDOWS_ASKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What the progress sink checks before each item it is about to write ([`guard`]).

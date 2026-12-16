@@ -8,9 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::cache::walked_path;
-use super::{
-    FULL_WALK_EVERY, OVER_BUDGET_RETRY, PROGRESS_TICK, ROOT_RETRY, Rebuild, Shared, spawn,
-};
+use super::{FULL_WALK_EVERY, OVER_BUDGET_RETRY, PROGRESS_TICK, Rebuild, Shared, spawn};
 use crate::index::Index;
 use crate::journal::Cursor;
 
@@ -61,9 +59,24 @@ impl Shared {
     }
 
     /// Rebuilds in the background. While one runs, this one is scheduled to follow it instead (a
-    /// journal gap during a merge, say, still gets its rebuild).
+    /// journal gap during a merge, say, still gets its rebuild). Soon after one that saved nothing
+    /// it waits ([`Shared::held_until`]): what asks for it would ask again and again (#1499).
     pub(super) fn request_build(self: &Arc<Self>, reason: Rebuild) {
         if self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        // Folded into the index there is, without a walk: no need to wait.
+        let merges = matches!(reason, Rebuild::OverlayFull(_)) && self.index.read().is_some();
+        if !merges
+            && !self.building.load(Ordering::Acquire)
+            && let Some(until) = self.held_until(reason)
+        {
+            self.schedule(reason, until);
+            // Waiting for its time now, not for resources.
+            *self.deferred_reason.lock() = None;
+            if self.deferred.swap(false, Ordering::Relaxed) {
+                (self.on_change)();
+            }
             return;
         }
         if self.building.swap(true, Ordering::AcqRel) {
@@ -85,8 +98,11 @@ impl Shared {
         });
     }
 
-    /// Walks all roots, swaps in and saves the result. Deferred while resources are tight (the
-    /// current index keeps serving).
+    /// Walks all roots, swaps in and saves the result; a root that can't be listed is left out, or
+    /// keeps what the current index has of it ([`RootFailure`]). Deferred while resources are tight
+    /// (the current index keeps serving).
+    ///
+    /// [`RootFailure`]: crate::index::RootFailure
     #[expect(clippy::too_many_lines, reason = "the build's steps, in order")]
     pub(super) fn build(self: &Arc<Self>, reason: Rebuild) {
         if self.stopped.load(Ordering::Acquire) {
@@ -106,8 +122,17 @@ impl Shared {
         self.deferred.store(false, Ordering::Relaxed);
         *self.deferred_reason.lock() = None;
         // Too many changes since the build: fold them in, no need to walk again.
-        if matches!(reason, Rebuild::OverlayFull(_)) && self.merge() {
-            return;
+        if matches!(reason, Rebuild::OverlayFull(_)) {
+            if self.merge() {
+                return;
+            }
+            // Not merged, so this is a walk after all.
+            if let Some(until) = self.held_until(reason) {
+                self.schedule(reason, until);
+                self.building.store(false, Ordering::Release);
+                (self.on_change)();
+                return;
+            }
         }
         *self.last_rebuild.lock() = Some(reason);
         self.rebuilds.fetch_add(1, Ordering::Relaxed);
@@ -193,6 +218,7 @@ impl Shared {
                 _ => Err(io::ErrorKind::Unsupported.into()),
             }
         };
+        self.recheck_left_out();
         // Watch again first if the watcher broke: changes during the walk are then caught, and
         // the index this walk makes counts as current only if it was watched all along.
         if !self.opts.passive
@@ -211,12 +237,11 @@ impl Shared {
         let current = self.index.read().clone();
         let base = self.refresh_base(current.as_ref(), reason);
         self.progress.reused.store(0, Ordering::Relaxed);
-        self.progress.failed_roots.store(0, Ordering::Relaxed);
+        self.progress.failed_roots.lock().clear();
         // Nothing to search yet: the walk shares what it has so far.
         self.progress
             .want_partial
             .store(current.is_none(), Ordering::Relaxed);
-        drop(current);
         let full = base.is_none();
         let index = match &base {
             Some((old, relist)) => Index::refresh(
@@ -239,10 +264,12 @@ impl Shared {
                 &move || init(),
                 &self.rules,
                 &lister,
+                current.as_deref(),
             ),
         }
         .with_cursors(cursors.clone());
         drop(base);
+        drop(current);
         self.progress.want_partial.store(false, Ordering::Relaxed);
         if self.stopped.load(Ordering::Relaxed) {
             return;
@@ -256,18 +283,22 @@ impl Shared {
                 crate::index::roots_label(&self.opts.roots),
                 OVER_BUDGET_RETRY.as_secs() / 60
             );
-            self.schedule(reason, Instant::now() + OVER_BUDGET_RETRY);
+            self.hold_builds(reason, OVER_BUDGET_RETRY);
             self.building.store(false, Ordering::Release);
             (self.on_change)();
             return;
         }
-        if Index::roots_failed(&self.progress) {
+        let failed = std::mem::take(&mut *self.progress.failed_roots.lock());
+        self.note_walk(&failed);
+        if !failed.is_empty() && failed.len() == self.opts.roots.len() {
             // An offline share lists as nothing: keep what we have and try again later.
+            let wait = self.count_failure();
             log::warn!(
-                "global search: can't list {}, keeping the current index ({reason})",
-                crate::index::roots_label(&self.opts.roots)
+                "global search: nothing could be listed, keeping the current index and trying \
+                 again in {} min ({reason})",
+                wait.as_secs() / 60
             );
-            self.schedule(reason, Instant::now() + ROOT_RETRY);
+            self.hold_builds(reason, wait);
             self.building.store(false, Ordering::Release);
             (self.on_change)();
             return;
@@ -290,6 +321,8 @@ impl Shared {
             }
         }
         let (mut index, replaced) = self.save_and_map(index);
+        self.save_left_out();
+        let away = self.away_roots();
         index.index_children();
         self.record_scan(SystemTime::now());
         self.scheduled
@@ -298,9 +331,14 @@ impl Shared {
         {
             let mut overlay = self.overlay.lock();
             *self.index.write() = Some(Arc::new(index));
-            overlay.prune_before(seq);
+            overlay.prune_before_outside(seq, &away);
         }
         self.fresh_epoch.store(watched_from, Ordering::Release);
+        self.build_saved();
+        if !away.is_empty() {
+            *self.last_checkpoint.lock() = None;
+            self.checkpointed.lock().clear();
+        }
         self.building.store(false, Ordering::Release);
         (self.on_change)();
         // After the new index is in: until then the old one's totals still need the marks.

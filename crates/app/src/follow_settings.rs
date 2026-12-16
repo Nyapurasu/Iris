@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use gpui::App;
 
 use crate::explorer::Services;
+use crate::global_search::GlobalSearch;
 use crate::open_request::{answer_taken_over, open_fresh};
 use crate::{
     explorer, media, paths, platform, remote_shell, settings, theme, update, update_route,
@@ -30,6 +31,11 @@ pub(crate) fn follow_drive_removals(cx: &mut App, remotes: Arc<iris_remote::Remo
                 }
                 platform::DriveEvent::Changed => {
                     cx.update(workspace::reload_places_everywhere);
+                    cx.update(|cx| {
+                        if let Some(global) = GlobalSearch::global(cx) {
+                            global.read(cx).drives_changed();
+                        }
+                    });
                 }
                 platform::DriveEvent::Phones => {
                     let remotes = Arc::clone(&remotes);

@@ -33,7 +33,11 @@ fn rename_balloon_w() -> gpui::Pixels {
 /// Name as displayed: the file name only (nested tree rows are named by their relative path),
 /// without the extension unless `show_ext`.
 pub(crate) fn shown_name(entry: &Entry, show_ext: bool) -> SharedString {
-    let name = iris_core::tree::leaf(&entry.name);
+    let name = match iris_core::tree::leaf(&entry.name) {
+        // A drive a search of the whole PC found, named by its path.
+        "" => &*entry.name,
+        leaf => leaf,
+    };
     if show_ext || entry.is_dir_like() {
         return SharedString::from(name.to_owned());
     }

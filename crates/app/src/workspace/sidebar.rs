@@ -252,6 +252,7 @@ pub(super) struct TabRow {
     pub(super) flash: Option<u32>,
     /// Where files dropped on it go: its active side's folder; none under a page.
     pub(super) drop_folder: Option<PathBuf>,
+    pub(super) drop_recycle: bool,
     pub(super) location_icon: Icon,
     /// Its active pane, which a drag resting on the tab brings forward.
     pub(super) view: gpui::WeakEntity<Explorer>,
@@ -996,6 +997,9 @@ impl Workspace {
                 split_exit,
                 flash: self.tab_flash(ix),
                 drop_folder,
+                drop_recycle: self.pages.recycle.as_ref().is_some_and(|bin| {
+                    bin.owner.view == tab.view().entity_id() && self.accepts_recycle_drop(bin, cx)
+                }),
                 location_icon,
                 view: tab.view().downgrade(),
             });
@@ -1272,7 +1276,7 @@ pub(crate) fn reload_places_everywhere(cx: &mut App) {
 pub(crate) fn reload_remote_everywhere(folder: &Path, cx: &mut App) {
     for window in cx.windows() {
         if let Some(workspace) = window.downcast::<Workspace>() {
-            let _ = workspace.update(cx, |ws, _, cx| ws.reload_remote(folder, cx));
+            let _ = workspace.update(cx, |ws, _, cx| ws.reload_remote(folder, None, cx));
         }
     }
 }

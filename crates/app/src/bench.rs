@@ -43,6 +43,8 @@ pub(crate) struct Bench {
     scroll_frames: Vec<f64>,
     rows_time: Vec<f64>,
     pub(crate) scroll_ix: usize,
+    passes: usize,
+    private_bytes: Vec<u64>,
 }
 
 pub(crate) enum BenchStep {
@@ -52,7 +54,7 @@ pub(crate) enum BenchStep {
 }
 
 impl Bench {
-    pub(crate) const fn new(mode: BenchMode, out: Option<PathBuf>) -> Self {
+    pub(crate) fn new(mode: BenchMode, out: Option<PathBuf>) -> Self {
         Self {
             mode,
             out,
@@ -62,6 +64,12 @@ impl Bench {
             scroll_frames: Vec::new(),
             rows_time: Vec::new(),
             scroll_ix: 0,
+            passes: std::env::var("IRIS_BENCH_PASSES")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1)
+                .clamp(1, 30),
+            private_bytes: Vec::new(),
         }
     }
 
@@ -104,6 +112,14 @@ impl Bench {
                     SCROLL_STEP
                 };
                 if self.scroll_ix >= entry_count {
+                    if let Some((_, _, _, private)) = crate::platform::sys::memory_use() {
+                        self.private_bytes.push(private);
+                    }
+                    if self.passes > 1 {
+                        self.passes -= 1;
+                        self.scroll_ix = 0;
+                        return BenchStep::ScrollTo(0);
+                    }
                     self.phase = Phase::Done;
                     BenchStep::Finish
                 } else {
@@ -124,6 +140,12 @@ impl Bench {
             let over = self.scroll_frames.iter().filter(|&&f| f > 33.4).count();
             let _ = writeln!(s, "scroll_frames_over_33ms: {over}");
             let _ = writeln!(s, "rows_build_ms: {}", stats(&self.rows_time));
+            for (index, bytes) in self.private_bytes.iter().enumerate() {
+                let _ = writeln!(s, "scroll_private_bytes_{}: {bytes}", index + 1);
+            }
+            if let Some((_, _, peak, _)) = crate::platform::sys::memory_use() {
+                let _ = writeln!(s, "scroll_peak_private_bytes: {peak}");
+            }
         }
         s
     }

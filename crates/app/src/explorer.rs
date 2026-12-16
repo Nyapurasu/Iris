@@ -36,6 +36,7 @@ mod compare;
 pub(crate) mod confirm;
 mod conflict_dialog;
 mod conflicts;
+mod copying;
 mod details;
 mod dnd;
 pub(crate) use dnd::hold_temp_drop;
@@ -46,6 +47,7 @@ mod bitlocker;
 pub(crate) mod drop_policy;
 pub(crate) mod elevate;
 mod events;
+mod extract_undo;
 mod filters;
 mod fold;
 mod folder_view;
@@ -81,7 +83,7 @@ mod selection;
 mod selection_totals;
 mod shelf_ops;
 pub(crate) mod similar;
-mod sizes;
+pub(crate) mod sizes;
 mod sort_filter;
 mod sortopts;
 mod status_chip;
@@ -89,19 +91,19 @@ mod toolbar;
 mod top_bar;
 mod tree;
 #[cfg(test)]
-pub(crate) use sizes::FolderSize;
+pub(crate) use sizes::{FolderSize, outdate as outdate_sizes};
 mod view;
 mod viewopts;
 
 pub(crate) use dnd::{
     Added, DragPreview, DraggedFiles, DraggingOutside, DropPlace, Look, PendingDragOut,
-    PendingDrop, RightDrag, ScrollAxis, ShelfDrag, TakesDrops, clear_drop_hover, decide_other,
-    edge_scroller, end_list_drag, favorite_leaves_at, hovered_at, list_drag_ended, new_drop_folder,
-    report_nothing, stop_drag, told_highlight,
+    PendingDrop, RecycledDrag, RightDrag, ScrollAxis, ShelfDrag, TakesDrops, archive_target,
+    clear_drop_hover, decide_other, edge_scroller, end_list_drag, favorite_leaves_at, hovered_at,
+    list_drag_ended, new_drop_folder, report_nothing, stop_drag, told_highlight,
 };
 #[cfg(test)]
 pub(crate) use dnd::{ListDragStart, decide_for_test, drop_for_test, drop_hover_for_test};
-pub(crate) use icons::IconSize;
+pub(crate) use icons::{IconSize, ZoomTarget, zoom as icon_zoom};
 pub(crate) use layout::{SharedPreview, shared_preview};
 pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
 // The keys of a menu, which the window's own menus (`workspace/sidebar/menu.rs`) answer too.
@@ -118,6 +120,8 @@ pub(crate) use preview::{PreviewBody, PreviewData};
 #[cfg(test)]
 pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test};
 
+// What the Properties window asks before and after a rename, as the list does.
+pub(crate) use confirm::{ConfirmButton, ConfirmKeys, admin_item, confirm_keys, extension_changed};
 pub(crate) use conflicts::Answers;
 #[cfg(test)]
 pub(crate) use conflicts::Choice;
@@ -430,6 +434,7 @@ pub(crate) enum AppEvent {
         job: u64,
         result: Result<iris_core::archive::ExtractSummary, iris_core::archive::ArchiveError>,
         folder: Option<String>,
+        undo: extract_undo::ExtractUndo,
     },
     /// The queued extraction or compression with this id was cancelled before it started.
     ArchiveJobDropped(u64),
@@ -625,6 +630,7 @@ pub(crate) enum ExplorerEvent {
     /// An operation changed this remote folder (servers send no change notifications; panes
     /// showing it relist).
     RemoteChanged(PathBuf),
+    FolderRescanned(PathBuf),
     /// Right-click on the empty part of the top bar (window drag area): window menu, owned by
     /// Workspace.
     #[cfg(test)]
@@ -1145,6 +1151,12 @@ pub(crate) use crate::platform::spawn_thread;
 pub(crate) const HISTORY_MENU_MAX: usize = 15;
 
 impl Explorer {
+    #[cfg(test)]
+    pub(crate) fn filter_list_for_test(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.query = query.to_owned();
+        self.on_query_changed(cx);
+    }
+
     pub(crate) fn new(
         services: Services,
         start_path: PathBuf,
@@ -1214,9 +1226,10 @@ impl Explorer {
         ];
         // The rest of the shared state the list draws from: the progress center (start, finish,
         // the periodic poll: the top bar's ring and overlay), Undo and Redo, the items cut to the
-        // clipboard (drawn faded) and the column widths, which a drag in any window changes.
+        // clipboard (drawn faded), the column widths, which a drag in any window changes, and
+        // folder sizes another tab found out of date.
         subscriptions.extend(crate::redraw::follow(
-            Stores::OPS | Stores::UNDO | Stores::CUT | Stores::PREFS,
+            Stores::OPS | Stores::UNDO | Stores::CUT | Stores::PREFS | Stores::SIZES,
             cx,
         ));
 

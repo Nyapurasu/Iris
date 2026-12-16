@@ -565,3 +565,10 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.
+
+## nucleo-matcher 0.3.1
+
+The bundled matcher includes [Arke's fix for #1648](https://github.com/Koimsurai/Arke/commit/5a28f1f2).
+In `src/exact.rs`, `Matcher::substring_match_non_ascii` checks the last possible start
+position so a query such as `.png` matches the end of `照片.png`. The copy retains the
+MPL-2.0 license. Remove the Cargo patch when a released matcher includes this fix.

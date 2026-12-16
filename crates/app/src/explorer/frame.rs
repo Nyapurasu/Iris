@@ -78,6 +78,7 @@ media_loaded: {}",
                 // Close only this window. In background mode the process stays; otherwise closing
                 // the last window exits.
                 window.remove_window();
+                return;
             }
         }
         window.request_animation_frame();

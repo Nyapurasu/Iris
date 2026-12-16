@@ -632,18 +632,25 @@ fn app_main(mut args: Args) {
             prewarm_shell_host();
             // What the system drive's Recycle Bin holds, for the first delete (#379).
             platform::sys::warm_up_recycle_bin();
-            // How pinned Windows commands looked, for the first menu (#278).
-            let pinned = settings::SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .menu_pinned
-                .clone();
-            let _ = std::thread::Builder::new()
-                .name("menu-icons-load".into())
-                .spawn(move || {
+            // Give the first listing and the asynchronous settings load a head start.
+            // In particular, don't scan archive scratch files during the first paint.
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(750))
+                    .await;
+                let pinned = cx.update(|cx| {
+                    settings::SettingsStore::global(cx)
+                        .read(cx)
+                        .settings
+                        .menu_pinned
+                        .clone()
+                });
+                explorer::spawn_thread("menu-icons-load", move || {
                     menu_pin_looks::load(&pinned);
                     extensions::maintain_archive_cache();
                 });
+            })
+            .detach();
         }
         if !background {
             cx.activate(true);

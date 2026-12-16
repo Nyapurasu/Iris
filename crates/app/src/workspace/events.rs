@@ -149,12 +149,18 @@ impl Workspace {
     }
 
     /// A remote folder changed (servers send no change notifications): every pane showing it
-    /// relists.
-    pub(crate) fn reload_remote(&self, path: &Path, cx: &mut Context<Self>) {
+    /// relists, but `except`: the pane that told us, which has relisted itself.
+    pub(crate) fn reload_remote(
+        &self,
+        path: &Path,
+        except: Option<&Entity<Explorer>>,
+        cx: &mut Context<Self>,
+    ) {
         let views: Vec<_> = self
             .tabs
             .iter()
             .flat_map(|t| t.panes.iter().map(|p| p.view.clone()))
+            .filter(|view| except != Some(view))
             .collect();
         for view in views {
             view.update(cx, |v, cx| v.reload_if_showing(path, cx));
@@ -223,6 +229,9 @@ impl Workspace {
                 self.activate_pane(tab_ix, pane_ix, window, cx);
             }
             ExplorerEvent::ConflictAsked => {}
+            // A slow reply in another tab must not take focus or replace a password being typed.
+            ExplorerEvent::NetLogin(_)
+                if self.active_view() != source || self.dialogs.net().is_some() => {}
             ExplorerEvent::NetLogin(path) if iris_core::remote::is_remote(path) => {
                 self.remote_login(path, source, window, cx);
             }
@@ -319,7 +328,8 @@ impl Workspace {
                 self.show_folder_menu(path, *position, cx);
             }
             ExplorerEvent::ToggleCompare => self.toggle_compare(tab_ix, cx),
-            ExplorerEvent::RemoteChanged(path) => self.reload_remote(path, cx),
+            ExplorerEvent::FolderRescanned(dir) => self.refresh_tree_folder(dir, cx),
+            ExplorerEvent::RemoteChanged(path) => self.reload_remote(path, Some(source), cx),
             #[cfg(test)]
             ExplorerEvent::WindowMenu(position) => self.open_window_menu(*position, window, cx),
             ExplorerEvent::ImportSettings(path) => {

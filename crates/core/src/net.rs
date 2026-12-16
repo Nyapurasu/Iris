@@ -329,7 +329,7 @@ pub fn tcp_reach_with(
 /// The Win32 error code in an `HRESULT_FROM_WIN32` value (`0x8007xxxx`), which shell APIs return
 /// for the same errors; other codes as they are. Without this, "network path not found" arriving
 /// as 0x80070035 showed its raw number and no Retry.
-const fn win32_code(code: i32) -> i32 {
+pub(crate) const fn win32_code(code: i32) -> i32 {
     const FACILITY_WIN32: u32 = 0x8007_0000;
     let bits = code.cast_unsigned();
     if bits & 0xFFFF_0000 == FACILITY_WIN32 {

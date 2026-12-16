@@ -86,7 +86,7 @@ pub(crate) enum MediaKind {
     SystemIcon,
     /// Windows thumbnail of a file, made in the thumbnail host.
     ShellThumbnail,
-    /// Local Windows thumbnail cache only (`SIIGBF_INCACHEONLY`) for cloud placeholders (#1317).
+    /// OneDrive provider thumbnails or the local Windows cache for other cloud placeholders.
     CloudThumbnail,
     /// A grid file whose format may have a Windows thumbnail handler.
     RegisteredThumbnail,
@@ -1019,6 +1019,7 @@ fn load_shell_thumbnail(
 
 enum MediaEvent {
     Loaded(MediaKey, Option<Thumbnail>),
+    CloudMiss(MediaKey),
     /// The thumbnail host couldn't be asked: nothing is kept, so the item is asked again the next
     /// time it's wanted (by then the host may start).
     Unavailable(MediaKey),
@@ -1050,6 +1051,8 @@ pub(crate) struct MediaStore {
     thumbs: Loader<MediaKey>,
     icons: Loader<MediaKey>,
     videos: Loader<MediaKey>,
+    clouds: Loader<MediaKey>,
+    cloud_wait: HashMap<MediaKey, std::time::Instant>,
     pdfs: Loader<MediaKey>,
     handler_probe: Loader<String>,
     thumbnail_handlers: HashMap<String, bool>,
@@ -1446,6 +1449,18 @@ impl MediaStore {
                 let _ = tx.send(event);
             })
         };
+        let clouds = {
+            let shell = Arc::clone(&services.shell);
+            let tx = tx.clone();
+            Loader::new("cloud-thumbnail", 1, move |key: &MediaKey| {
+                let thumb =
+                    load_shell_thumbnail(key, |path, px| shell.onedrive_thumbnail(path, px));
+                let _ = tx.send(match thumb {
+                    Ok(Some(image)) => MediaEvent::Loaded(key.clone(), Some(image)),
+                    _ => MediaEvent::CloudMiss(key.clone()),
+                });
+            })
+        };
         let videos = {
             let shell = Arc::clone(&services.shell);
             let fs = Arc::clone(&services.fs);
@@ -1460,15 +1475,7 @@ impl MediaStore {
                     let _ = tx.send(MediaEvent::Loaded(key.clone(), None));
                     return;
                 }
-                let thumb = if key.kind == MediaKind::CloudThumbnail {
-                    let Ok(made) = load_shell_thumbnail(key, |path, px| {
-                        shell.shell_thumbnail_cached(path, px)
-                    }) else {
-                        let _ = tx.send(MediaEvent::Unavailable(key.clone()));
-                        return;
-                    };
-                    made
-                } else if key.kind != MediaKind::FolderPreview
+                let thumb = if key.kind != MediaKind::FolderPreview
                     && is_ts_path(&key.path)
                     && !is_ts_stream(fs.as_ref(), &key.path, key.modified, key.size)
                 {
@@ -1580,6 +1587,8 @@ impl MediaStore {
             thumbs,
             icons,
             videos,
+            clouds,
+            cloud_wait: HashMap::new(),
             pdfs,
             handler_probe,
             thumbnail_handlers: HashMap::new(),
@@ -1599,6 +1608,39 @@ impl MediaStore {
         let mut notify = false;
         let mut loaded_any = false;
         for event in batch {
+            if let MediaEvent::CloudMiss(key) = event {
+                // A provider may populate the thumbnail cache asynchronously. Leave the key
+                // acknowledged only after the delay, so repainting cannot cause a busy loop.
+                if !self.pins.is_pinned(&key) {
+                    self.clouds.acknowledge(&key);
+                    self.cloud_wait.remove(&key);
+                    continue;
+                }
+                let elapsed = self
+                    .cloud_wait
+                    .entry(key.clone())
+                    .or_insert_with(std::time::Instant::now)
+                    .elapsed();
+                let retry = if elapsed >= Duration::from_secs(120) {
+                    self.cloud_wait.remove(&key);
+                    Duration::from_secs(600)
+                } else {
+                    (elapsed / 2).clamp(Duration::from_millis(400), Duration::from_secs(15))
+                };
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(retry).await;
+                    let _ = this.update(cx, |this, _| {
+                        this.clouds.acknowledge(&key);
+                        if this.pins.is_pinned(&key) {
+                            this.apply_wanted();
+                        } else {
+                            this.cloud_wait.remove(&key);
+                        }
+                    });
+                })
+                .detach();
+                continue;
+            }
             match &event {
                 MediaEvent::Loaded(..) => {
                     loaded_any = true;
@@ -1619,6 +1661,7 @@ impl MediaStore {
 
     fn process_event(&mut self, event: MediaEvent) {
         match event {
+            MediaEvent::CloudMiss(_) => unreachable!("handled by handle_batch"),
             MediaEvent::Loaded(key, thumb) => {
                 // Tell the queue the result was taken (it's redone only if evicted and requested
                 // again).
@@ -1627,8 +1670,11 @@ impl MediaStore {
                     MediaKind::SystemIcon
                     | MediaKind::FolderIcon
                     | MediaKind::WindowsIcon { .. } => self.icons.acknowledge(&key),
+                    MediaKind::CloudThumbnail => {
+                        self.clouds.acknowledge(&key);
+                        self.cloud_wait.remove(&key);
+                    }
                     MediaKind::ShellThumbnail
-                    | MediaKind::CloudThumbnail
                     | MediaKind::RegisteredThumbnail
                     | MediaKind::FolderPreview => self.videos.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
@@ -2042,6 +2088,7 @@ impl MediaStore {
 
     fn apply_wanted(&mut self) {
         let keys = self.pins.wanted();
+        let mut clouds = Vec::new();
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut extensions = Vec::new();
@@ -2070,9 +2117,8 @@ impl MediaStore {
                 MediaKind::SystemIcon | MediaKind::FolderIcon | MediaKind::WindowsIcon { .. } => {
                     icons.push(key.clone());
                 }
-                MediaKind::ShellThumbnail
-                | MediaKind::CloudThumbnail
-                | MediaKind::FolderPreview => {
+                MediaKind::CloudThumbnail => clouds.push(key.clone()),
+                MediaKind::ShellThumbnail | MediaKind::FolderPreview => {
                     videos.push(key.clone());
                 }
                 MediaKind::RegisteredThumbnail => {
@@ -2092,6 +2138,7 @@ impl MediaStore {
         self.thumbs.set_wanted(thumbs);
         self.icons.set_wanted(icons);
         self.videos.set_wanted(videos);
+        self.clouds.set_wanted(clouds);
         self.pdfs.set_wanted(pdfs);
         self.handler_probe.set_wanted(extensions);
         // Wanted ones become the most recently used, the first (on screen) last: once no view

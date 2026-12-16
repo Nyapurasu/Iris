@@ -1437,3 +1437,46 @@ fn batch_move_and_rename_report_original_paths_and_keep_undo() {
         &renamed,
     );
 }
+
+/// Exercise the Windows drag source and an alternate destination using only our own files.
+#[test]
+fn recycle_bin_drag_ids_and_restore_elsewhere() {
+    let sb = Sandbox::new("bin-drag");
+    let file = sb.file(r"origin\example.txt", "example");
+    let destination = sb.0.join("destination");
+    fs::create_dir(&destination).unwrap();
+    let origin = fs::canonicalize(file.parent().unwrap()).unwrap();
+    run(&FileOp::Delete {
+        paths: vec![file.clone()],
+        recycle: true,
+    });
+    let items = crate::windows::recycle::list()
+        .unwrap()
+        .into_iter()
+        .filter(|item| {
+            item.name == "example.txt"
+                && fs::canonicalize(&item.from).as_ref().ok() == Some(&origin)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(items.len(), 1);
+    let ids = super::recycle_ids(&items);
+    let item = &items[0];
+    let back = Undo::PutBack(vec![PutBack {
+        now: item.now.clone(),
+        parent: destination.clone(),
+        name: item.name.clone(),
+    }]);
+    assert_eq!(
+        undo(&back, None, true).map_err(|e| e.to_string()),
+        Ok(OpOutcome::Done)
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("example.txt")).unwrap(),
+        "example"
+    );
+    assert!(!file.exists() && !Path::new(&item.now).exists());
+    let ids = ids.unwrap();
+    assert!(!ids.folder.is_empty());
+    assert_eq!(ids.children.len(), 1);
+    assert!(!ids.children[0].is_empty());
+}

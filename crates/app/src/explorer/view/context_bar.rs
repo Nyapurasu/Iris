@@ -365,7 +365,19 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let current = self.view_mode;
+        Self::layout_switcher(self.view_mode, cx, |this, mode, _, cx| match mode {
+            ViewMode::Icons => this.show_icons(cx),
+            mode => this.pick_view_mode(mode, cx),
+        })
+        .child(self.render_view_options(window, cx))
+    }
+
+    /// Shared by folder panes and the Recycle Bin, which keeps its own layout and options.
+    pub(crate) fn layout_switcher<T: 'static>(
+        current: ViewMode,
+        cx: &Context<T>,
+        pick: impl Fn(&mut T, ViewMode, &mut Window, &mut Context<T>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
         let next = next_layout(current);
         let name = layout_name(current);
         let hint = t!(
@@ -388,16 +400,12 @@ impl Explorer {
                 .key_stop()
                 .toolbar_button(
                     "view-cycle",
-                    cx.listener(
-                        |this, _: &ClickEvent, _, cx| match next_layout(this.view_mode) {
-                            ViewMode::Icons => this.show_icons(cx),
-                            mode => this.pick_view_mode(mode, cx),
-                        },
-                    ),
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        pick(this, next, window, cx);
+                    }),
                 )
                 .tooltip_below(hint),
             )
-            .child(self.render_view_options(window, cx))
     }
 
     /// A click on a Delete button: Shift deletes permanently after asking, as in File Explorer.

@@ -44,6 +44,7 @@ mod drag_threshold;
 mod elevate;
 mod external_programs;
 mod extract_queue;
+mod extract_undo;
 mod favorites;
 mod focus_back_by_size;
 mod folder_merge;
@@ -289,6 +290,7 @@ pub(crate) struct FakeShell {
     seq: AtomicU32,
     /// Simulates an operation's effect on the file system (e.g. a new folder appears in FakeFs).
     on_op: Mutex<Option<OpHook>>,
+    op_gate: Mutex<Option<flume::Receiver<()>>>,
     on_undo: Mutex<Option<UndoHook>>,
     /// Copies and moves count each item they were given as done, as Windows' engine does.
     counts_done: std::sync::atomic::AtomicBool,
@@ -362,6 +364,10 @@ pub(crate) struct FakeShell {
     purge_gate: Mutex<Option<flume::Receiver<()>>>,
     /// Files handed to Windows drag and drop (dragged into other apps).
     dragged_out: Mutex<Vec<Vec<PathBuf>>>,
+    /// Recycle Bin items whose shell IDs were read for a drag out (their `now` places), and how
+    /// many items each drag handed to Windows.
+    recycle_ids_read: Mutex<Vec<Vec<String>>>,
+    dragged_recycled: Mutex<Vec<usize>>,
     /// Programs started with files dropped on them (program, files).
     programs_run: Mutex<Vec<(PathBuf, Vec<PathBuf>)>>,
     /// Drag-and-drop handlers of every folder and their menus (sessions from 200).
@@ -485,6 +491,8 @@ pub(crate) struct FakeShell {
     unsettled: Mutex<Vec<FileOp>>,
     /// Asking for administrator permission can help (`Shell::can_elevate`).
     elevation: std::sync::atomic::AtomicBool,
+    /// When set, putting files on the clipboard waits for a message on it.
+    clipboard_gate: Mutex<Option<flume::Receiver<()>>>,
     /// While set, an operation run as administrator reports its first item done and waits for a
     /// message on it, or for its cancel.
     elevate_gate: Mutex<Option<flume::Receiver<()>>>,
@@ -656,6 +664,10 @@ impl Shell for FakeShell {
             "file_op_settled called on the UI thread"
         );
         self.settled.lock().push(op.clone());
+        let gate = self.op_gate.lock().take();
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
         let denied: Vec<_> = {
             let denying = self.deny_settled.lock();
             op.items
@@ -879,7 +891,7 @@ impl Shell for FakeShell {
         (self.file_op(op, owner), undo)
     }
 
-    fn net_connect(&self, request: &crate::shell::NetConnect) -> Result<(), ShellError> {
+    fn net_connect(&self, request: &crate::shell::NetConnect) -> Result<Option<u32>, ShellError> {
         assert!(
             !iris_core::fs::is_ui_thread(),
             "net_connect called on the UI thread"
@@ -890,7 +902,9 @@ impl Shell for FakeShell {
             Some((_, password)) if password == "wrong" => {
                 Err(crate::shell::NetError::BadLogin.into())
             }
-            _ => Ok(()),
+            // Connects, but Windows refuses to keep the credentials (error 5).
+            Some((_, password)) if password == "unsaved" && request.remember => Ok(Some(5)),
+            _ => Ok(None),
         }
     }
 
@@ -1027,6 +1041,57 @@ impl Shell for FakeShell {
         Ok(OpOutcome::Done)
     }
 
+    fn recycle_restore_to(
+        &self,
+        items: &[crate::shell::RecycledItem],
+        dest: &Path,
+        _owner: Option<WindowRef>,
+    ) -> Result<OpOutcome, ShellError> {
+        assert!(
+            !iris_core::fs::is_ui_thread(),
+            "recycle_restore_to called on the UI thread"
+        );
+        self.recycled.lock().retain(|kept| !items.contains(kept));
+        self.undone.lock().push(crate::shell::Undo::PutBack(
+            items
+                .iter()
+                .map(|item| crate::shell::PutBack {
+                    now: item.now.clone(),
+                    parent: dest.to_path_buf(),
+                    name: item.name.clone(),
+                })
+                .collect(),
+        ));
+        Ok(OpOutcome::Done)
+    }
+
+    fn recycle_drag_ids(
+        &self,
+        items: &[crate::shell::RecycledItem],
+    ) -> Result<crate::shell::RecycleIds, ShellError> {
+        assert!(
+            !iris_core::fs::is_ui_thread(),
+            "recycle_drag_ids called on the UI thread"
+        );
+        self.recycle_ids_read
+            .lock()
+            .push(items.iter().map(|item| item.now.clone()).collect());
+        Ok(crate::shell::RecycleIds {
+            folder: vec![0],
+            children: vec![vec![0]; items.len()],
+        })
+    }
+
+    fn drag_out_recycled(
+        &self,
+        ids: &crate::shell::RecycleIds,
+        _image: Option<&crate::shell::DragImage>,
+        _after_lost_press: bool,
+    ) -> Result<crate::shell::DragOutEnd, ShellError> {
+        self.dragged_recycled.lock().push(ids.children.len());
+        Ok(crate::shell::DragOutEnd::Finished)
+    }
+
     fn recycle_purge(
         &self,
         items: &[crate::shell::RecycledItem],
@@ -1076,6 +1141,10 @@ impl Shell for FakeShell {
             !iris_core::fs::is_ui_thread(),
             "clipboard opened on the UI thread"
         );
+        let gate = self.clipboard_gate.lock().clone();
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         *self.clipboard.lock() = Some((files.clone(), seq));
         *self.remote_clipboard.lock() = None;
@@ -1396,6 +1465,8 @@ impl Shell for FakeShell {
             "clipboard opened on the UI thread"
         );
         *self.clipboard_text.lock() = Some(text.to_owned());
+        // Another clipboard now, as the real one's sequence number says.
+        self.seq.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 

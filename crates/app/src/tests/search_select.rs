@@ -446,3 +446,26 @@ fn double_click_on_location_opens_the_folder(cx: &mut TestAppContext) {
     });
     assert_eq!(shell.opened.lock().len(), 1, "the file didn't open again");
 }
+
+#[gpui::test]
+fn result_checkboxes_follow_the_search_selection(cx: &mut TestAppContext) {
+    let (view, cx) = search(cx, four_hits(), Arc::default(), "_x", 4);
+    cx.update(|window, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|st| st.show_checkboxes = Some(true), cx);
+        });
+        window.refresh();
+    });
+    cx.run_until_parked();
+    click_drawn(cx, "selection-header-checkbox");
+    assert_eq!(view.update(cx, |v, _| v.search_selected_count()), 4);
+    click_drawn(cx, "selection-header-checkbox");
+    assert_eq!(view.update(cx, |v, _| v.search_selected_count()), 0);
+    for id in ["item-check-0", "item-check-2"] {
+        let p = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(p, None, Modifiers::none());
+        cx.simulate_click(p, Modifiers::none());
+        cx.run_until_parked();
+    }
+    assert_eq!(view.update(cx, |v, _| v.search_selected_count()), 2);
+}

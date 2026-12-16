@@ -359,14 +359,42 @@ impl SortSpec {
 
     /// Sorts `entries` in place by [`Self::compare`].
     pub fn sort(&self, entries: &mut [Entry]) {
-        // Unstable sort is faster, and the comparator is a total order, so the result is
-        // deterministic.
-        let types = TypeKeys::for_entries(self, &*entries);
-        // By name every entry needs its key: make them up front, on several threads for big lists.
-        // Other columns only need them to break ties, made as they come.
         if matches_column(self.column, SortColumn::Name) {
             crate::collate::prepare(entries);
         }
+        self.sort_prepared(entries);
+    }
+
+    /// The directory reader prepares keys before sharing partial snapshots.
+    /// Don't spin up another set of workers to visit the same keys.
+    pub(crate) fn sort_prepared(&self, entries: &mut [Entry]) {
+        if self.column == SortColumn::Name && self.then[0].is_none() && crate::collate::available()
+        {
+            let apart = self.folders_apart();
+            let lead = self.folders_lead();
+            entries.sort_unstable_by(|a, b| {
+                if apart && a.is_dir_like() != b.is_dir_like() {
+                    return if a.is_dir_like() == lead {
+                        Ordering::Less
+                    } else {
+                        Ordering::Greater
+                    };
+                }
+                let order = a
+                    .collation()
+                    .cmp(b.collation())
+                    .then_with(|| a.name.cmp(&b.name));
+                if self.ascending {
+                    order
+                } else {
+                    order.reverse()
+                }
+            });
+            return;
+        }
+        // Unstable sort is faster, and the comparator is a total order, so the result is
+        // deterministic.
+        let types = TypeKeys::for_entries(self, &*entries);
         if let Some(days) = self.date_sections() {
             // Sorted as usual, the folder block and the file block are each in date order, so
             // one merge by section puts the folders into their sections: the section of each

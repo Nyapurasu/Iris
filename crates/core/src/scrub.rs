@@ -91,7 +91,7 @@ const PUBLIC_HOSTS: &[&str] = &["github.com", "githubusercontent.com"];
 
 /// URL schemes whose host is a server the user connected to.
 const SERVER_SCHEMES: &[&str] = &[
-    "sftp", "ssh", "ftp", "dav", "davs", "webdav", "webdavs", "http", "https",
+    "sftp", "ssh", "ftp", "ftps", "dav", "davs", "webdav", "webdavs", "http", "https",
 ];
 
 /// Returns `text` without the details of `who`, see the module docs.

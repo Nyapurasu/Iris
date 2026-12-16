@@ -13,7 +13,7 @@ use super::{
     spawn,
 };
 use crate::fs::WatchEvent;
-use crate::index::{Seen, descends_into, is_indexable};
+use crate::index::{RootFailure, Seen, descends_into, is_indexable};
 use crate::journal::Cursor;
 use crate::path::{PathMove, path_move, same};
 
@@ -32,7 +32,13 @@ impl Shared {
             return;
         }
         let mut all = true;
-        for root in which.iter().filter_map(|&i| self.opts.roots.get(i)) {
+        for (i, root) in which
+            .iter()
+            .filter_map(|&i| self.opts.roots.get(i).map(|root| (i, root)))
+        {
+            if self.root_failure(i) == Some(RootFailure::Denied) {
+                continue;
+            }
             if self.stopped.load(Ordering::Acquire) {
                 return;
             }
@@ -55,6 +61,10 @@ impl Shared {
                         watchers.push(w);
                     }
                 }
+                // The watcher's own error doesn't say so (it calls such a drive not found).
+                Err(_) if self.probe_root(i) == Some(RootFailure::Denied) => {
+                    self.note_root(i, Some(RootFailure::Denied));
+                }
                 Err(err) => {
                     all = false;
                     log::warn!("cannot watch {}: {err}", root.display());
@@ -75,8 +85,7 @@ impl Shared {
     pub(super) fn is_current(&self) -> bool {
         let journaled = self.journaled.lock().clone();
         let caught_up = self.caught_up.lock().clone();
-        let watched =
-            (0..self.opts.roots.len()).any(|i| !journaled.get(i).copied().unwrap_or(false));
+        let watched = self.has_unjournaled();
         let journals_ok = (0..self.opts.roots.len()).all(|i| {
             !journaled.get(i).copied().unwrap_or(false)
                 || caught_up.get(i).copied().unwrap_or(false)

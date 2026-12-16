@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iris_core::Entry;
-use iris_core::fs::{ChangeCallback, DirIter, Fs, WatchCallback};
+use iris_core::fs::{ChangeCallback, DirIter, Fs, SizeItem, WatchCallback, scan_sizes_by_listing};
 use iris_core::remote::RemoteUrl;
 
 use crate::hub::Remotes;
@@ -57,6 +57,15 @@ impl Fs for RoutingFs {
             return None;
         }
         self.local.listed_name(path)
+    }
+
+    /// A server only has its listing; a local folder is walked by the local file system's own
+    /// (much cheaper) walk, as it was before the router.
+    fn scan_sizes(&self, dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
+        if RemoteUrl::from_path(dir).is_some() {
+            return scan_sizes_by_listing(self, dir, each);
+        }
+        self.local.scan_sizes(dir, each)
     }
 
     fn watch(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
@@ -137,6 +146,63 @@ mod tests {
         ) -> crate::RemoteResult<u16> {
             Err(crate::RemoteError::Server("no http".into()))
         }
+    }
+
+    fn routing(local: Arc<dyn Fs>) -> RoutingFs {
+        let remotes = Remotes::new(crate::RemotesConfig {
+            known_hosts: None,
+            cache_dir: std::env::temp_dir().join(format!("iris-routing-{}", std::process::id())),
+            secrets: Arc::new(crate::creds::NoSecrets),
+            transport: Arc::new(NoHttp),
+            portable: Arc::new(crate::mtp::NoDevices),
+        });
+        RoutingFs::new(local, remotes)
+    }
+
+    /// A local file system with a size walk of its own: it lists nothing through `read_dir`, so
+    /// only its own `scan_sizes` can say there is a file.
+    struct OwnWalk;
+
+    impl Fs for OwnWalk {
+        fn read_dir(&self, _: &Path) -> io::Result<DirIter> {
+            Ok(Box::new(std::iter::empty()))
+        }
+        fn stat(&self, path: &Path) -> io::Result<Entry> {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                path.display().to_string(),
+            ))
+        }
+        fn watch(&self, _: &Path, _: WatchCallback) -> io::Result<Box<dyn Send>> {
+            Err(unsupported())
+        }
+        fn read(&self, _: &Path, _: u64) -> io::Result<Vec<u8>> {
+            Err(unsupported())
+        }
+        fn read_head(&self, _: &Path, _: u64) -> io::Result<Vec<u8>> {
+            Err(unsupported())
+        }
+        fn scan_sizes(
+            &self,
+            _: &Path,
+            each: &mut dyn FnMut(iris_core::fs::SizeItem),
+        ) -> io::Result<()> {
+            each(iris_core::fs::SizeItem::File(7));
+            Ok(())
+        }
+    }
+
+    /// The folder size walk of a local folder is the local file system's own, not the trait's
+    /// default that builds an `Entry` for every file.
+    #[test]
+    fn size_walks_of_local_folders_use_the_local_walk() {
+        let fs = routing(Arc::new(OwnWalk));
+        let mut seen = Vec::new();
+        fs.scan_sizes(Path::new(r"C:\w"), &mut |item| {
+            seen.push(format!("{item:?}"));
+        })
+        .unwrap();
+        assert_eq!(seen, ["File(7)"]);
     }
 
     /// The name a local item is listed under reaches the folder watch through the router, so a

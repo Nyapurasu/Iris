@@ -15,7 +15,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
@@ -417,7 +417,84 @@ pub fn clipboard_seq() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// Whether the clipboard offers files, on disk or virtual. Doesn't open it.
+/// Whether Windows offers a bitmap or Unicode text, without opening the clipboard.
+pub fn clipboard_has_content() -> bool {
+    [CF_DIB, CF_UNICODETEXT].iter().any(|f| {
+        // SAFETY: format identifiers have no lifetime requirements.
+        unsafe { IsClipboardFormatAvailable(u32::from(f.0)) }.is_ok()
+    })
+}
+
+// Copy while the clipboard is open. Release the lock before decoding or writing anything.
+fn clipboard_bytes(format: u16) -> Option<Vec<u8>> {
+    // SAFETY: the caller holds the clipboard open. Both supported formats return HGLOBAL.
+    let handle = unsafe { GetClipboardData(u32::from(format)) }.ok()?;
+    let mem = HGLOBAL(handle.0);
+    // SAFETY: this is a borrowed, movable memory block owned by the clipboard.
+    let len = unsafe { GlobalSize(mem) };
+    if len == 0 || len > 128 * 1024 * 1024 {
+        return None;
+    }
+    // SAFETY: a lock keeps the block stable until the matching unlock.
+    let ptr = unsafe { GlobalLock(mem) }.cast::<u8>();
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: GlobalSize bounded the readable allocation and we own a lock.
+    let data = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    // SAFETY: release just our successful lock, never free clipboard memory.
+    let _ = unsafe { GlobalUnlock(mem) };
+    Some(data)
+}
+
+fn clipboard_png(bytes: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    use image::{DynamicImage, ImageDecoder as _, ImageFormat, codecs::bmp::BmpDecoder};
+    use std::io::{Cursor, Error};
+    let decoder = BmpDecoder::new_without_file_header(Cursor::new(bytes)).map_err(Error::other)?;
+    if decoder.total_bytes() > 128 * 1024 * 1024 {
+        return Err(Error::other("Clipboard bitmap too large").into());
+    }
+    let image = DynamicImage::from_decoder(decoder).map_err(Error::other)?;
+    let mut png = Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(Error::other)?;
+    Ok(png.into_inner())
+}
+
+/// Text or a bitmap only after both files and virtual attachments were ruled out.
+pub fn clipboard_content(seq: u32) -> Result<(&'static str, Vec<u8>), PlatformError> {
+    let (image, data) = {
+        let _open = OpenedClipboard::open(None)?;
+        if clipboard_seq() != seq {
+            return Err(PlatformError::ClipboardEmpty);
+        }
+        if let Some(bytes) = clipboard_bytes(CF_DIB.0) {
+            (true, bytes)
+        } else {
+            (
+                false,
+                clipboard_bytes(CF_UNICODETEXT.0).ok_or(PlatformError::ClipboardEmpty)?,
+            )
+        }
+    };
+    if image {
+        return Ok(("png", clipboard_png(&data)?));
+    }
+    let text: Vec<u16> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .take_while(|c| *c != 0)
+        .collect();
+    if text.is_empty() {
+        return Err(PlatformError::ClipboardEmpty);
+    }
+    Ok(("txt", String::from_utf16_lossy(&text).into_bytes()))
+}
+
+/// Whether the clipboard offers files, on disk or virtual.
 pub fn clipboard_has_files() -> bool {
     // SAFETY: only checks format availability; non-blocking.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok()
@@ -502,4 +579,16 @@ mod shell_clipboard_tests {
         let read = unsafe { global_u32(full.0.unwrap()) };
         assert_eq!(read, Some(DROPEFFECT_MOVE));
     }
+}
+
+#[test]
+fn clipboard_bitmap_is_encoded_as_png() {
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(3, 2)
+        .write_to(&mut bmp, image::ImageFormat::Bmp)
+        .unwrap();
+    let png = clipboard_png(&bmp.get_ref()[14..]).unwrap();
+    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (3, 2));
+    assert!(clipboard_png(&[0; 4]).is_err());
 }

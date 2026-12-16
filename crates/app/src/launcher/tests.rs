@@ -140,7 +140,7 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(view.update(cx, |v, _| v.rows.iter().all(|r| {
-        std::path::Path::new(&r.label)
+        std::path::Path::new(r.label.as_str())
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
     })));
@@ -292,7 +292,7 @@ fn launcher_searches_apps_and_indexes_without_rewalking_shares(cx: &mut TestAppC
 #[ignore = "uses the current Windows user's AppsFolder"]
 fn live_launcher_app_catalog() {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    let rows = platform::apps().unwrap();
+    let rows = platform::apps(&mut duplicates::Commands::default()).unwrap();
     assert!(!rows.is_empty());
     assert!(
         rows.iter()
@@ -320,7 +320,7 @@ fn live_launcher_app_catalog() {
             )
         })
     {
-        let (catalog, paths) = platform::catalog();
+        let (catalog, paths, _) = platform::catalog();
         let id = paths
             .get(&iris_core::path::key(std::path::Path::new(
                 exe.trim_matches('"'),

@@ -126,12 +126,7 @@ impl Explorer {
     }
 
     /// The dropdown segment and the detailed view settings it opens.
-    pub(super) fn render_view_options(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.view_options.open;
+    pub(crate) fn view_options_button(open: bool) -> gpui::Stateful<gpui::Div> {
         let chevron = svg()
             .path(Icon::ChevronRight.path())
             .size(theme::icon_sm())
@@ -143,14 +138,11 @@ impl Explorer {
             .with_transformation(gpui::Transformation::rotate(gpui::radians(
                 -std::f32::consts::FRAC_PI_2,
             )));
-        let button = div()
+        div()
             .id("view-options")
             .debug_selector(|| "view-options".to_owned())
             .a11y_button(t!("view.options"))
             .key_stop_plain()
-            .a11y_open_close(open, cx.entity().downgrade(), |this, window, cx| {
-                this.toggle_view_options_by_key(window, cx);
-            })
             .flex()
             .flex_none()
             .items_center()
@@ -163,6 +155,19 @@ impl Explorer {
             .when(open, |d| d.bg(theme::wash_strong()))
             .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
             .child(chevron)
+            .when(!open, |d| d.tooltip_below(t!("view.options")))
+    }
+
+    pub(super) fn render_view_options(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.view_options.open;
+        let button = Self::view_options_button(open)
+            .a11y_open_close(open, cx.entity().downgrade(), |this, window, cx| {
+                this.toggle_view_options_by_key(window, cx);
+            })
             // Opens on press, like a menu; the scrim closes it again.
             .on_mouse_down(
                 MouseButton::Left,
@@ -177,8 +182,7 @@ impl Explorer {
                 move |window, cx| {
                     let _ = this.update(cx, |this, cx| this.toggle_view_options_by_key(window, cx));
                 }
-            })
-            .when(!open, |d| d.tooltip_below(t!("view.options")));
+            });
         let mut root = div().relative().flex_none().child(button);
         if open {
             let viewport = window.viewport_size();
@@ -214,7 +218,7 @@ impl Explorer {
         root.into_any_element()
     }
 
-    fn view_options_above(panel: AnyElement) -> impl IntoElement + use<> {
+    pub(crate) fn view_options_above(panel: AnyElement) -> impl IntoElement + use<> {
         div().absolute().top_0().right_0().child(
             deferred(
                 anchored()
@@ -228,7 +232,7 @@ impl Explorer {
 
     /// The flyout's place under its button, right-aligned and kept inside the window (the sort
     /// flyout's too).
-    pub(super) fn view_options_flyout(panel: AnyElement) -> impl IntoElement + use<> {
+    pub(crate) fn view_options_flyout(panel: AnyElement) -> impl IntoElement + use<> {
         div()
             .absolute()
             .top(theme::h_ctl_sm() + theme::s_6())

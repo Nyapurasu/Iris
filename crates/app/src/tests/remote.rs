@@ -25,6 +25,15 @@ fn setup_remote<'a>(
     fs: Arc<FakeFs>,
     start: &str,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    setup_remote_with_shell(cx, fs, start, Arc::new(FakeShell::default()))
+}
+
+fn setup_remote_with_shell<'a>(
+    cx: &'a mut TestAppContext,
+    fs: Arc<FakeFs>,
+    start: &str,
+    shell: Arc<FakeShell>,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     iris_core::fs::mark_ui_thread();
     rust_i18n::set_locale("en");
     cx.executor().allow_parking();
@@ -35,7 +44,7 @@ fn setup_remote<'a>(
     let services = Services {
         fs: Arc::new(iris_remote::RoutingFs::new(fs, Arc::clone(&remotes))),
         shell: Arc::new(crate::remote_shell::RemoteShell::new(
-            Arc::new(FakeShell::default()),
+            shell,
             Arc::clone(&remotes),
         )),
         remotes,
@@ -203,6 +212,88 @@ fn adds_an_sftp_location_and_works_in_it(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn ftp_prompts_inline_and_hands_only_the_location_to_explorer(cx: &mut TestAppContext) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut socket, _) = server.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket.write_all(b"220 Ready\r\n").unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "USER anonymous\r\n");
+        reader
+            .get_mut()
+            .write_all(b"530 Login required\r\n")
+            .unwrap();
+    });
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_remote_with_shell(cx, fs, r"C:\o", Arc::clone(&shell));
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    connect(cx);
+    view.update(cx, |v, cx| {
+        v.navigate(format!("ftp://{addr}/my docs").into(), NavKind::New, cx);
+    });
+    wait(cx, "automatic FTP login", &|cx| {
+        cx.debug_bounds("net-password").is_some()
+    });
+    assert!(view.update(cx, |v, _| v.error.is_none() && v.error_action.is_none()));
+    assert!(
+        cx.debug_bounds("net-explorer").unwrap().right()
+            <= cx.debug_bounds("net-cancel").unwrap().left()
+    );
+    cx.simulate_capslock_change(true);
+    cx.run_until_parked();
+    let caps = cx.debug_bounds("net-caps-lock").unwrap();
+    assert!(cx.debug_bounds("net-password-input").unwrap().right() <= caps.left());
+    assert!(caps.right() <= cx.debug_bounds("net-reveal").unwrap().left());
+    cx.simulate_capslock_change(false);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("net-caps-lock").is_none());
+    type_in(cx, &t!("net.user_dav"), "iris");
+    type_in(cx, &t!("net.password"), "private");
+    press(cx, &t!("bitlocker.show_password"));
+    press(cx, &t!("bitlocker.hide_password"));
+    press(cx, &t!("bitlocker.use_explorer"));
+    wait(cx, "dialog closes", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none()
+    });
+    assert_eq!(
+        *shell.revealed.lock(),
+        [(PathBuf::from(format!("ftp://{addr}/my%20docs")), false)]
+    );
+    assert!(view.update(cx, |v, _| v.error.is_none()
+        && v.current_path() == Some(Path::new(r"C:\o"))));
+}
+
+#[gpui::test]
+fn cancelling_ftp_login_stays_in_the_previous_folder(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_remote(cx, fs, r"C:\o");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    connect(cx);
+    view.update(cx, |v, cx| {
+        v.navigate("ftp://alice@127.0.0.1:1".into(), NavKind::New, cx);
+    });
+    wait(cx, "login", &|cx| cx.debug_bounds("net-password").is_some());
+    cx.simulate_keystrokes("escape");
+    wait(cx, "cancel login", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none()
+    });
+    wait_until(cx, &view, "original directory", loaded(r"C:\o"));
+    assert!(view.update(cx, |v, _| v.error.is_none() && v.error_action.is_none()));
+}
+
 /// An address typed without a user asks to sign in; after signing in with a user the pane
 /// reopens that folder as that user (the password is saved for the user, not for the bare
 /// address), instead of asking again.
@@ -225,15 +316,11 @@ fn signing_in_to_an_address_without_a_user_opens_the_folder(cx: &mut TestAppCont
             cx,
         );
     });
-    wait(cx, "sign-in is offered", &|cx| {
-        view.update(cx, |v, _| {
-            matches!(v.error_action, Some(crate::explorer::ErrorAction::Login(_)))
-        })
+    wait(cx, "sign-in opens without a toast", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_some()
     });
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.run_error_action(window, cx));
-    });
-    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_some());
+    assert!(view.update(cx, |v, _| v.error.is_none() && v.error_action.is_none()));
+    assert!(cx.debug_bounds("net-explorer").is_none());
     // The server and port come from the address; the user and password are typed.
     type_in(cx, &t!("net.user"), USER);
     type_in(cx, &t!("net.password_or_agent"), PASSWORD);
@@ -374,6 +461,15 @@ fn a_url_in_the_server_field_shows_its_port_and_path(cx: &mut TestAppContext) {
     let shown = |cx: &mut VisualTestContext, value: &str| {
         Screen::read(cx).find(&format!("{port}, {value}")).is_some()
     };
+    for (choice, scheme) in [("FTPS", "ftps"), ("FTP", "ftp")] {
+        press(cx, choice);
+        type_in(cx, &t!("net.host"), "nas");
+        let url = dialog
+            .update(cx, |d, cx| d.remote_url_for_test(cx))
+            .unwrap();
+        assert_eq!(url.port, 21);
+        assert_eq!(url.to_string(), format!("{scheme}://nas"));
+    }
     press(cx, &t!("net.proto_dav"));
     type_in(cx, &t!("net.host"), "nas");
     type_in(cx, &port, "8443");
@@ -595,5 +691,48 @@ fn a_folder_changed_outside_arke_is_relisted_where_it_shows(cx: &mut TestAppCont
         .update(|cx| crate::workspace::reload_remote_everywhere(Path::new(r"C:\o"), cx));
     wait_until(cx, &view, "relisted", |v| {
         !names(v).contains(&"moved".to_owned())
+    });
+}
+
+/// Two panes on one server folder: a server sends no change notifications, so the pane that
+/// made a change relists itself and has to tell the other.
+#[gpui::test]
+fn a_change_in_one_pane_reaches_the_other_pane_on_the_same_server_folder(cx: &mut TestAppContext) {
+    const SERVER: &str = "ftp://user@host/docs";
+    let fs = FakeFs::new();
+    fs.insert_dir(SERVER, vec![file("a.txt", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    {
+        // The delete lands on the "server" without any change notification.
+        let fs = Arc::clone(&fs);
+        *shell.on_op.lock() = Some(Box::new(move |op| {
+            if let FileOp::Delete { paths, .. } = op {
+                for path in paths {
+                    let name = path.file_name().unwrap().to_str().unwrap();
+                    fs.remove(path.parent().unwrap(), name);
+                }
+            }
+        }));
+    }
+    let (ws, cx) = setup_workspace_with(cx, fs, shell, SERVER);
+    let left = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &left, "load", loaded(SERVER));
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    cx.run_until_parked();
+    let right = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    wait_until(cx, &right, "the other pane lists it too", loaded(SERVER));
+
+    let delete = FileOp::Delete {
+        paths: vec![Path::new(SERVER).join("a.txt")],
+        recycle: false,
+    };
+    // As the error's Retry runs one: in the folder shown, with no question.
+    left.update(cx, |v, cx| v.retry_op(delete, cx));
+    wait_until(cx, &left, "gone where it was deleted", |v| {
+        names(v) == ["b.txt"]
+    });
+    // Waits for the relist the fix sends; without it the pane keeps both for ever.
+    wait_until(cx, &right, "gone in the other pane", |v| {
+        names(v) == ["b.txt"]
     });
 }

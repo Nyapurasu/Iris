@@ -857,6 +857,58 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
     assert_eq!(favorites(cx).map(|f| f.len()), Some(3), "nothing added");
 }
 
+#[gpui::test]
+fn hovering_the_bin_tab_then_dropping_on_the_page_asks_there(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = open_recycle_page(cx, &shell, &["old.txt"]);
+    with_settings(cx, |s| s.confirm_recycle = true);
+    open_tabs(&ws, cx, &[r"C:\o"]);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    start_row_drag(cx, &view, 0);
+    let tab = cx.debug_bounds("tab-0").expect("Recycle Bin tab").center();
+    move_to(cx, tab);
+    cx.executor().advance_clock(crate::spring::SPRING_DELAY);
+    cx.run_until_parked();
+    let bin = cx.debug_bounds("recycle-drop-surface").expect("bin opened");
+    release_at(cx, bin.center(), Modifiers::none());
+    assert!(shell.ops().is_empty());
+    click_drawn(cx, "confirm-ok");
+    wait_shell_in(cx, "recycle after hover", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths: vec![p(r"C:\o\a.txt")],
+            recycle: true,
+        }]
+    );
+}
+
+#[gpui::test]
+fn dropping_on_an_inactive_recycle_tab_asks_in_the_visible_tab(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = open_recycle_page(cx, &shell, &["old.txt"]);
+    with_settings(cx, |s| s.confirm_recycle = true);
+    open_tabs(&ws, cx, &[r"C:\o"]);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    cx.run_until_parked();
+    start_row_drag(cx, &view, 0);
+    let bin = cx.debug_bounds("tab-0").expect("Recycle Bin tab").center();
+    move_to(cx, bin);
+    release_at(cx, bin, Modifiers::none());
+    cx.run_until_parked();
+    assert!(shell.ops().is_empty());
+    assert!(view.update(cx, |v, _| v.confirm_title().is_some()));
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "recycle", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths: vec![p(r"C:\o\a.txt")],
+            recycle: true,
+        }]
+    );
+}
+
 /// Files let go on the Recycle Bin's row are recycled, with Shift deleted permanently after the
 /// usual confirm; folders at its edges join the favorites above it.
 #[gpui::test]

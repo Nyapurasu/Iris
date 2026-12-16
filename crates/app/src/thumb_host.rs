@@ -271,6 +271,20 @@ struct State {
 
 /// The running video host and its bookkeeping.
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+
+/// OneDrive can take seconds to answer. Keep its shell requests separate from local previews.
+pub(crate) fn onedrive_thumbnail(
+    path: &Path,
+    max_side: u32,
+) -> Result<Option<Thumbnail>, HostError> {
+    static CLOUD: OnceLock<Mutex<State>> = OnceLock::new();
+    ask(
+        &mut CLOUD.get_or_init(Mutex::default).lock(),
+        Kind::Video,
+        path,
+        max_side,
+    )
+}
 /// The PDF hosts, one per PDF loader thread so PDFs render two at a time as they did in-process;
 /// separate from the video host, so a slow video never holds up PDFs and a stuck PDF never holds
 /// up videos.

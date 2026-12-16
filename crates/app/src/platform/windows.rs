@@ -1324,6 +1324,29 @@ impl Shell for WinShell {
             .map_err(ShellError::from)
     }
 
+    fn recycle_drag_ids(
+        &self,
+        items: &[crate::shell::RecycledItem],
+    ) -> Result<crate::shell::RecycleIds, ShellError> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        fileops::recycle_ids(items).map_err(ShellError::from)
+    }
+
+    fn drag_out_recycled(
+        &self,
+        ids: &crate::shell::RecycleIds,
+        image: Option<&crate::shell::DragImage>,
+        after_lost_press: bool,
+    ) -> Result<crate::shell::DragOutEnd, ShellError> {
+        let _modal = gpui_windows::begin_modal_drag();
+        fileops::drag_out_recycled(ids, image, after_lost_press)
+            .map(|outcome| match outcome {
+                Some(fileops::DragOutcome::Returned) => crate::shell::DragOutEnd::Returned,
+                _ => crate::shell::DragOutEnd::Finished,
+            })
+            .map_err(ShellError::from)
+    }
+
     fn covered_at_cursor(&self, owner: Option<WindowRef>) -> bool {
         owner.is_some_and(|h| {
             fileops::other_window_at_cursor(windows::Win32::Foundation::HWND(h.raw() as *mut _))
@@ -1462,6 +1485,12 @@ impl Shell for WinShell {
         fileops::clipboard_seq()
     }
 
+    fn clipboard_has_content(&self) -> bool {
+        fileops::clipboard_has_content()
+    }
+    fn clipboard_content(&self, seq: u32) -> Result<(&'static str, Vec<u8>), ShellError> {
+        fileops::clipboard_content(seq).map_err(Into::into)
+    }
     fn clipboard_has_files(&self) -> bool {
         fileops::clipboard_has_files()
     }
@@ -1605,6 +1634,17 @@ impl Shell for WinShell {
         debug_assert!(!iris_core::fs::is_ui_thread());
         crate::thumb_host::shell_thumbnail(path, max_side)
             .map_err(|e| ShellError::Host(e.to_string()))
+    }
+
+    fn onedrive_thumbnail(
+        &self,
+        path: &Path,
+        px: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        if !in_onedrive(path) {
+            return self.shell_thumbnail_cached(path, px);
+        }
+        crate::thumb_host::onedrive_thumbnail(path, px).map_err(|e| ShellError::Host(e.to_string()))
     }
 
     fn shell_thumbnail_cached(
@@ -2421,7 +2461,7 @@ impl Shell for WinShell {
         update_pinned_shortcuts()
     }
 
-    fn net_connect(&self, request: &crate::shell::NetConnect) -> Result<(), ShellError> {
+    fn net_connect(&self, request: &crate::shell::NetConnect) -> Result<Option<u32>, ShellError> {
         debug_assert!(!iris_core::fs::is_ui_thread());
         Ok(crate::platform::windows::net::connect(request)?)
     }
@@ -3319,6 +3359,29 @@ pub(crate) fn update_jump_list(pinned: &[PathBuf], recent: &[PathBuf]) -> Result
 
 /// Cloud sync roots registered with Windows via the Cloud Files API, as (label, path). Only reads
 /// the registration: no network, doesn't wake the sync client. Call from a background thread.
+fn in_onedrive(path: &Path) -> bool {
+    use iris_core::path::{key, key_within};
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(300);
+    static ROOTS: parking_lot::Mutex<Option<(std::time::Instant, Vec<String>)>> =
+        parking_lot::Mutex::new(None);
+    let mut roots = ROOTS.lock();
+    if roots
+        .as_ref()
+        .is_none_or(|(read, _)| read.elapsed() > FRESH)
+    {
+        let onedrive = cloud_roots()
+            .into_iter()
+            .filter(|r| r.provider.eq_ignore_ascii_case("OneDrive"))
+            .map(|r| key(&r.path))
+            .collect();
+        *roots = Some((std::time::Instant::now(), onedrive));
+    }
+    let file = key(path);
+    roots
+        .as_ref()
+        .is_some_and(|(_, onedrive)| onedrive.iter().any(|root| key_within(&file, root)))
+}
+
 fn cloud_roots() -> Vec<crate::cloud_places::SyncRoot> {
     use windows::Storage::IStorageItem;
     use windows::Storage::Provider::StorageProviderSyncRootManager;
@@ -3541,6 +3604,11 @@ mod wsl_tests {
 
 /// What the shortcut at `path` points to, and whether that is a folder. Reads the `.lnk` only.
 pub(crate) fn read_shortcut(path: &Path) -> Option<(PathBuf, bool)> {
+    read_shortcut_command(path).map(|(target, folder, _)| (target, folder))
+}
+
+/// Read arguments as well as the executable so launcher profiles stay distinct.
+pub(crate) fn read_shortcut_command(path: &Path) -> Option<(PathBuf, bool, Option<String>)> {
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
@@ -3565,9 +3633,15 @@ pub(crate) fn read_shortcut(path: &Path) -> Option<(PathBuf, bool)> {
         return None;
     }
     let target = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    // SAFETY: the link is still live and the buffer is writable for the full call.
+    let arguments = unsafe { link.GetArguments(&mut buf) }.ok().map(|()| {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    });
     Some((
         target,
         data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        arguments,
     ))
 }
 

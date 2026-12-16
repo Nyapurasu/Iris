@@ -1005,6 +1005,14 @@ impl GlobalSearch {
             }
         }
     }
+
+    /// Drives came, went or were unlocked: one the index had to be built without may be readable
+    /// now. Looks in the background.
+    pub(crate) fn drives_changed(&self) {
+        if let Some(service) = &self.service {
+            service.drives_changed();
+        }
+    }
 }
 
 /// The installed service's version if it isn't this Iris's (`installed`: what its program says;

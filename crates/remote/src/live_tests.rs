@@ -44,6 +44,83 @@ fn remotes(cache: &Path) -> Arc<Remotes> {
 }
 
 #[test]
+fn ftp_credentials_require_consent_before_connecting() {
+    let (_cache, guard) = temp_dir("ftp");
+    let hub = remotes(guard.path());
+    let root = RemoteUrl::parse_input("ftp://user@127.0.0.1:1").unwrap();
+    assert!(matches!(
+        hub.sign_in(&root, Some("test".into()), false),
+        Err(RemoteError::Insecure)
+    ));
+    assert!(matches!(
+        hub.delete(&root, &NoProgress),
+        Err(RemoteError::Denied)
+    ));
+}
+
+/// Run against a disposable loopback server with anonymous read and iris/test write access.
+#[test]
+#[ignore = "requires IRIS_TEST_FTP_PORT and a temporary loopback FTP server"]
+fn ftp_loopback() {
+    struct Cancel(std::cell::Cell<u64>);
+    impl crate::TransferSink for Cancel {
+        fn cancelled(&self) -> bool {
+            self.0.get() > 0
+        }
+        fn add_bytes(&self, n: u64) {
+            self.0.set(self.0.get() + n);
+        }
+    }
+    let port: u16 = std::env::var("IRIS_TEST_FTP_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let secure = std::env::var_os("IRIS_TEST_FTPS").is_some();
+    let scheme = if secure { "ftps" } else { "ftp" };
+    let (cache, _guard) = temp_dir("ftp");
+    let hub = remotes(&cache);
+    let mut root = RemoteUrl::parse_input(&format!("{scheme}://127.0.0.1:{port}")).unwrap();
+    if std::env::var_os("IRIS_TEST_REJECT_CERT").is_some() {
+        assert!(matches!(hub.stat(&root), Err(RemoteError::Certificate)));
+        return;
+    }
+    hub.list(&root).unwrap();
+    root.user = Some("iris".into());
+    if !secure {
+        hub.set_insecure_allowed(&root, true);
+    }
+    hub.sign_in(&root, Some("test".into()), false).unwrap();
+    hub.list(&root).unwrap();
+    let dir = root.join("Iris 临时目录");
+    hub.mkdir(&dir).unwrap();
+    let file = dir.join("报告 1.bin");
+    let bytes = vec![42; 512_345];
+    hub.upload_file(
+        Path::new(""),
+        &file,
+        &mut bytes.as_slice(),
+        bytes.len() as u64,
+        &NoProgress,
+    )
+    .unwrap();
+    assert_eq!(hub.stat(&file).unwrap().size, bytes.len() as u64);
+    assert_eq!(hub.read_head(&file, 4).unwrap(), [42; 4]);
+    assert!(matches!(hub.create_empty(&file), Err(RemoteError::Exists)));
+    let moved = dir.join("renamed.bin");
+    hub.rename(&file, &moved).unwrap();
+    let local = cache.join("out");
+    assert!(matches!(
+        hub.download_file(&moved, &local, &Cancel(std::cell::Cell::new(0))),
+        Err(RemoteError::Cancelled)
+    ));
+    assert!(!local.exists());
+    hub.download_file(&moved, &local, &NoProgress).unwrap();
+    assert_eq!(std::fs::read(local).unwrap(), bytes);
+    hub.delete(&dir, &NoProgress).unwrap();
+    assert!(matches!(hub.stat(&dir), Err(RemoteError::NotFound)));
+}
+
+#[test]
 fn browses_and_changes_a_real_sftp_server() {
     let (root, _root) = temp_dir("root");
     let (cache, _cache) = temp_dir("cache");

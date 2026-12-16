@@ -16,6 +16,7 @@ use sha2::Digest as _;
 use crate::creds::SecretStore;
 use crate::dav::{DavClient, Transport};
 use crate::error::{HostKey, RemoteError, RemoteResult};
+use crate::ftp::Client as Ftp;
 use crate::known_hosts::KnownHosts;
 use crate::mtp::{Device, Portable};
 use crate::sftp::{self, SftpConn, SshAuth};
@@ -63,6 +64,12 @@ pub struct RemotesConfig {
 
 type Slot = Arc<tokio::sync::Mutex<Option<Arc<SftpConn>>>>;
 
+#[derive(Default)]
+struct FtpSlot {
+    idle: Option<Ftp>,
+    legacy: bool,
+}
+
 /// All remote servers (see the module docs).
 pub struct Remotes {
     /// Runs SSH; `None` only if the OS refused the worker threads (SFTP then reports an error).
@@ -76,9 +83,10 @@ pub struct Remotes {
     session: Mutex<HashMap<String, String>>,
     /// SFTP key files, by origin.
     key_files: Mutex<HashMap<String, PathBuf>>,
-    /// Origins the user allowed to sign in over plain http (Basic auth, password unencrypted).
+    /// Origins where the user explicitly allowed unencrypted HTTP or FTP sign-in.
     insecure: Mutex<HashSet<String>>,
     conns: Mutex<HashMap<String, Slot>>,
+    ftp: Mutex<HashMap<String, Arc<Mutex<FtpSlot>>>>,
 }
 
 async fn timed<T>(limit: Duration, fut: impl Future<Output = RemoteResult<T>>) -> RemoteResult<T> {
@@ -129,6 +137,7 @@ impl Remotes {
             key_files: Mutex::default(),
             insecure: Mutex::default(),
             conns: Mutex::default(),
+            ftp: Mutex::default(),
         })
     }
 
@@ -153,19 +162,19 @@ impl Remotes {
         };
     }
 
-    /// Allows (or takes back) sending the password over plain http to this location. Keyed by
+    /// Allows (or takes back) sending the password over HTTP or FTP to this location. Keyed by
     /// origin like passwords are; a private address is not trusted by itself, so this is per
     /// location, never per network.
     pub fn set_insecure_allowed(&self, url: &RemoteUrl, allowed: bool) {
-        let mut set = self.insecure.lock();
         if allowed {
-            set.insert(url.origin());
+            self.insecure.lock().insert(url.origin());
         } else {
-            set.remove(&url.origin());
+            self.insecure.lock().remove(&url.origin());
+            self.ftp.lock().remove(&url.origin());
         }
     }
 
-    /// Whether the user allowed plain-http sign-in to this location.
+    /// Whether the user allowed unencrypted sign-in to this location.
     pub fn insecure_allowed(&self, url: &RemoteUrl) -> bool {
         self.insecure.lock().contains(&url.origin())
     }
@@ -224,9 +233,44 @@ impl Remotes {
         self.disconnect(url);
     }
 
-    /// Closes the SFTP connection to the server, if any.
+    /// Closes idle connections and invalidates the slots held by active operations.
     pub fn disconnect(&self, url: &RemoteUrl) {
         self.conns.lock().remove(&url.origin());
+        self.ftp.lock().remove(&url.origin());
+    }
+
+    // Never hold a pool lock over network I/O. Interrupted transfers must not leave a
+    // pending completion response for the next command. Never retry a write.
+    fn with_ftp<T>(
+        &self,
+        url: &RemoteUrl,
+        reuse: bool,
+        op: impl FnOnce(&mut Ftp) -> RemoteResult<T>,
+    ) -> RemoteResult<T> {
+        let slot = Arc::clone(self.ftp.lock().entry(url.origin()).or_default());
+        let (idle, legacy) = {
+            let mut held = slot.lock();
+            (held.idle.take(), held.legacy)
+        };
+        let mut conn = if let Some(mut conn) = idle
+            && conn.alive()
+        {
+            conn
+        } else {
+            Ftp::connect(
+                url,
+                self.auth(url).secret.as_deref(),
+                self.insecure_allowed(url),
+                legacy,
+            )?
+        };
+        let result = op(&mut conn)?;
+        if reuse {
+            let mut held = slot.lock();
+            held.legacy = conn.legacy();
+            held.idle = Some(conn);
+        }
+        Ok(result)
     }
 
     fn slot(&self, url: &RemoteUrl) -> Slot {
@@ -301,6 +345,9 @@ impl Remotes {
 
     /// The folder's items as the server or device gives them.
     fn list_as_given(&self, url: &RemoteUrl) -> RemoteResult<Vec<Entry>> {
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.list(url));
+        }
         if url.scheme.is_mtp() {
             let objects = self.portable.list(&url.host, &url.path)?;
             return Ok(objects.iter().map(crate::mtp::Object::entry).collect());
@@ -317,6 +364,9 @@ impl Remotes {
 
     /// One item.
     pub fn stat(&self, url: &RemoteUrl) -> RemoteResult<Entry> {
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.stat(url));
+        }
         if url.scheme.is_mtp() {
             return Ok(self.portable.stat(&url.host, &url.path)?.entry());
         }
@@ -332,6 +382,13 @@ impl Remotes {
 
     /// Up to `len` bytes from the start of a file (text previews).
     pub fn read_head(&self, url: &RemoteUrl, len: u64) -> RemoteResult<Vec<u8>> {
+        if url.scheme.is_ftp() {
+            let mut out = Vec::new();
+            self.with_ftp(url, false, |c| {
+                c.download(url, &mut out, Some(len), &NoProgress)
+            })?;
+            return Ok(out);
+        }
         if url.scheme.is_mtp() {
             let mut out = Vec::new();
             self.portable
@@ -350,6 +407,9 @@ impl Remotes {
 
     /// Creates a folder.
     pub fn mkdir(&self, url: &RemoteUrl) -> RemoteResult<()> {
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.mkdir(url));
+        }
         if url.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }
@@ -368,7 +428,8 @@ impl Remotes {
         if url.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }
-        if self.stat(url).is_ok() {
+        // FTP's upload already checks a fresh listing before writing.
+        if !url.scheme.is_ftp() && self.stat(url).is_ok() {
             return Err(RemoteError::Exists);
         }
         self.upload_file(Path::new(""), url, &mut std::io::empty(), 0, &NoProgress)
@@ -376,6 +437,9 @@ impl Remotes {
 
     /// Renames or moves on the same server; never replaces an existing item.
     pub fn rename(&self, from: &RemoteUrl, to: &RemoteUrl) -> RemoteResult<()> {
+        if from.scheme.is_ftp() {
+            return self.with_ftp(from, true, |c| c.rename(from, to));
+        }
         if from.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }
@@ -393,19 +457,26 @@ impl Remotes {
     /// Deletes permanently (folders with everything in them). There is no recycle bin on a
     /// server: the caller must have confirmed.
     pub fn delete(&self, url: &RemoteUrl, sink: &dyn TransferSink) -> RemoteResult<()> {
+        if url.scheme.is_ftp() && url.is_root() {
+            return Err(RemoteError::Denied);
+        }
         if url.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }
-        let entry = self.stat(url)?;
+        let entry = if url.scheme.is_ftp() {
+            self.with_ftp(url, true, |c| c.mutation_entry(url))?
+        } else {
+            self.stat(url)?
+        };
         if url.scheme.is_dav() {
             return self
                 .dav(url)
                 .delete(&url.path, entry.kind == EntryKind::Dir);
         }
-        self.delete_sftp(url, &entry, sink)
+        self.delete_tree(url, &entry, sink)
     }
 
-    fn delete_sftp(
+    fn delete_tree(
         &self,
         url: &RemoteUrl,
         entry: &Entry,
@@ -424,12 +495,18 @@ impl Remotes {
                         &*child.name
                     )));
                 };
-                self.delete_sftp(&inside, &child, sink)?;
+                self.delete_tree(&inside, &child, sink)?;
+            }
+            if url.scheme.is_ftp() {
+                return self.with_ftp(url, true, |c| c.remove(url, true));
             }
             return self.with_sftp(url, |c| {
                 let path = path.clone();
                 async move { c.remove_dir(&path).await }
             });
+        }
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.remove(url, false));
         }
         self.with_sftp(url, |c| {
             let path = path.clone();
@@ -462,6 +539,9 @@ impl Remotes {
         out: &mut dyn std::io::Write,
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.download(url, out, None, sink));
+        }
         if url.scheme.is_mtp() {
             return self
                 .portable
@@ -506,6 +586,9 @@ impl Remotes {
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
         let _ = source;
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.upload(url, reader, len, sink));
+        }
         if url.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }

@@ -69,6 +69,39 @@ fn open_list(cx: &mut VisualTestContext, view: &Entity<Explorer>) {
     );
 }
 
+/// A copy that took a while ends with a system notification when Iris isn't the program in front;
+/// not while it is, nor for a short one or one that was cancelled.
+#[gpui::test]
+fn a_long_copy_done_in_the_background_is_notified(cx: &mut TestAppContext) {
+    let (_view, cx) = pane(cx, 1200., 800.);
+    let end = |cx: &mut VisualTestContext, took: u64, result: &Result<OpOutcome, String>| {
+        cx.update(|_, cx| {
+            let (id, _) = OpCenter::begin(cx, "op.copy", Some(("a.txt".to_owned(), 2)));
+            OpCenter::backdate(cx, Duration::from_secs(took));
+            OpCenter::finish(cx, id, "op.copy", result);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| OpCenter::notified_for_test(cx))
+    };
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(end(cx, 30, &Ok(OpOutcome::Done)), [], "Iris is in front");
+
+    cx.deactivate_window();
+    assert_eq!(end(cx, 3, &Ok(OpOutcome::Done)), [], "too short");
+    assert_eq!(end(cx, 30, &Ok(OpOutcome::Cancelled)), [], "cancelled");
+    let told = end(cx, 30, &Ok(OpOutcome::Done));
+    assert_eq!(told.len(), 1, "{told:?}");
+    let job = cx.update(|_, cx| {
+        let job = OpCenter::jobs(cx).last().unwrap();
+        (job.title(), job.detail())
+    });
+    assert_eq!(told[0], job);
+    let told = end(cx, 30, &Err("No room left".to_owned()));
+    assert_eq!(told.len(), 2, "a failure too: {told:?}");
+    assert!(told[1].1.contains("No room left"), "{told:?}");
+}
+
 /// The header spans the rows' width and its buttons end where the rows' buttons do, set apart
 /// from them by a hairline; jobs are separated by hairlines (none after the last); a job's icon
 /// and Cancel sit on the middle of its text; and the title keeps "(4 items)" whole while the

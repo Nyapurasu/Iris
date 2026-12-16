@@ -27,9 +27,9 @@ pub(crate) use crate::platform::types::Holder;
 pub(crate) use crate::platform::types::{
     Access, ClipboardFiles, CloudItem, CloudItems, CloudScan, DragImage, DragImageRequest,
     DragOffers, FileDetails, FileOp, FolderVisit, Found, ItemFailure, Landing, NetConnect,
-    OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack, RecycledItem, Seen,
-    SettledOp, ShellMenu, ShellMenuEntry, ShellNewAction, ShellNewItem, Undo, VolumeInfo,
-    WindowRef, tidy_separators,
+    OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack, RecycleIds,
+    RecycledItem, Seen, SettledOp, ShellMenu, ShellMenuEntry, ShellNewAction, ShellNewItem, Undo,
+    VolumeInfo, WindowRef, tidy_separators,
 };
 
 /// The system window GPUI draws `window` in, where the platform has one.
@@ -178,6 +178,12 @@ pub(crate) enum ShellError {
     #[error("{}", t!("undo.missing", name = .name))]
     Missing {
         /// The item's name (or recorded location).
+        name: String,
+    },
+    /// What an extraction made, to be undone, has changed since: none of it is removed.
+    #[error("{}", t!("undo.extract_changed", name = .name))]
+    ChangedSince {
+        /// The folder it made.
         name: String,
     },
     /// Another program holds the clipboard.
@@ -986,6 +992,42 @@ pub(crate) trait Shell: Send + Sync + 'static {
             .collect();
         self.undo(&Undo::PutBack(back), owner)
     }
+    /// Moves Recycle Bin items out of the bin into the folder `dest`, as File Explorer does when
+    /// they are dragged out or cut and pasted there: each keeps its original name. Windows asks if
+    /// a file with the same name already exists there. Background thread.
+    fn recycle_restore_to(
+        &self,
+        items: &[RecycledItem],
+        dest: &Path,
+        owner: Option<WindowRef>,
+    ) -> Result<OpOutcome, ShellError> {
+        let back = items
+            .iter()
+            .map(|item| PutBack {
+                now: item.now.clone(),
+                parent: dest.to_path_buf(),
+                name: item.name.clone(),
+            })
+            .collect();
+        self.undo(&Undo::PutBack(back), owner)
+    }
+    /// Reads the shell's IDs of Recycle Bin `items`, which a drag of them out of the window needs
+    /// ([`Self::drag_out_recycled`]). Slow for a big bin: background thread, when the drag starts.
+    fn recycle_drag_ids(&self, items: &[RecycledItem]) -> Result<RecycleIds, ShellError> {
+        let _ = items;
+        Ok(RecycleIds::default())
+    }
+    /// Drags Recycle Bin items into another program as the shell's own items, offering a move
+    /// only (the bin has no copy). Like [`Self::drag_out`]: UI thread, while the button is down.
+    fn drag_out_recycled(
+        &self,
+        ids: &RecycleIds,
+        image: Option<&DragImage>,
+        after_lost_press: bool,
+    ) -> Result<DragOutEnd, ShellError> {
+        let _ = (ids, image, after_lost_press);
+        Ok(DragOutEnd::Finished)
+    }
     /// Permanently deletes Recycle Bin items (their data and their bin records). Shows no Windows dialogs: the caller
     /// confirms first, progress goes to `progress` and setting `progress.cancel` stops before the next item. Items that
     /// fail are reported by name in `ShellError::Items` while the rest are still deleted. Background thread.
@@ -1042,6 +1084,12 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// Clipboard sequence number; changes on every content change. Does not open the clipboard or block; UI thread safe.
     fn clipboard_seq(&self) -> u32;
     /// Whether the clipboard has files, virtual ones included (format check only, clipboard not opened). UI thread safe.
+    fn clipboard_has_content(&self) -> bool {
+        false
+    }
+    fn clipboard_content(&self, _seq: u32) -> Result<(&'static str, Vec<u8>), ShellError> {
+        Err(ShellError::ClipboardEmpty)
+    }
     fn clipboard_has_files(&self) -> bool;
 
     /// Whether the path is on a local disk: internal, USB stick, SD card or RAM disk, but not a
@@ -1129,6 +1177,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
 
     /// Windows' thumbnail from the local Windows cache only (`SIIGBF_INCACHEONLY`), never triggering
     /// cloud file hydration (#1317). Background thread.
+    fn onedrive_thumbnail(
+        &self,
+        path: &Path,
+        px: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        self.shell_thumbnail_cached(path, px)
+    }
     fn shell_thumbnail_cached(
         &self,
         path: &Path,
@@ -1478,7 +1533,8 @@ pub(crate) trait Shell: Send + Sync + 'static {
     }
     /// Connects to a share (log in, or map a drive letter). On failure returns a user-facing reason. Background thread.
     /// The password is only used for this call and never persisted to the registry ("Reconnect at sign-in" is not set).
-    fn net_connect(&self, request: &NetConnect) -> Result<(), ShellError> {
+    /// `Ok(Some(code))`: connected, but the credentials could not be remembered (Windows' error).
+    fn net_connect(&self, request: &NetConnect) -> Result<Option<u32>, ShellError> {
         let _ = request;
         Err(ShellError::Unsupported)
     }

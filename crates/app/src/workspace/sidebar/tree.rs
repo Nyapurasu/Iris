@@ -61,6 +61,30 @@ struct TreeCollapsed {
     tail: Vec<PathBuf>,
 }
 
+/// What the file list hides, read from the settings: the hidden attribute and dot names unless
+/// "Show hidden items" is on, and protected system items unless they are shown. The tree lists
+/// by the same function ([`iris_core::Entry::concealed_with`]), so it follows the setting (#1570).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Hiding {
+    show_hidden: bool,
+    dot_hidden: bool,
+    show_protected: bool,
+}
+
+impl Hiding {
+    fn of(settings: &crate::settings::Settings) -> Self {
+        Self {
+            show_hidden: settings.show_hidden,
+            dot_hidden: settings.hide_dotfiles,
+            show_protected: settings.show_protected,
+        }
+    }
+
+    fn conceals(self, entry: &iris_core::Entry) -> bool {
+        entry.concealed_with(self.show_hidden, self.dot_hidden, self.show_protected)
+    }
+}
+
 /// The sidebar's folder trees: which folders are open under the favorites list and under This
 /// PC and Network, the subfolders listed so far, and the node just toggled. Only this module
 /// reads or changes it; tests read it through its methods.
@@ -82,9 +106,57 @@ pub(crate) struct Tree {
     children: std::collections::HashMap<PathBuf, TreeChildren>,
     /// Folders a background check found to have no subfolders (no chevron in the tree).
     leaf: HashSet<PathBuf>,
+    /// The hiding rules the lists above were made under.
+    hiding: Hiding,
 }
 
 impl Tree {
+    fn rehide(&mut self, now: Hiding) -> Option<Vec<PathBuf>> {
+        if self.hiding == now {
+            return None;
+        }
+        self.hiding = now;
+        self.leaf.clear();
+        let open: Vec<PathBuf> = self.open.union(&self.fav_open).cloned().collect();
+        self.children
+            .retain(|path, _| self.open.contains(path) || self.fav_open.contains(path));
+        Some(open)
+    }
+
+    /// `from` is named `to` now: what is open, listed or known to have no subfolders there, it and
+    /// what is under it, is so under the new name.
+    fn renamed(&mut self, from: &Path, to: &Path) {
+        let now = |path: &Path| {
+            let rest = path.strip_prefix(from).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                iris_core::remote::canonical(to.join(rest))
+            })
+        };
+        if from == to {
+            return;
+        }
+        for paths in [&mut self.open, &mut self.fav_open, &mut self.leaf] {
+            let moved: Vec<PathBuf> = paths.iter().filter_map(|p| now(p)).collect();
+            paths.retain(|p| !p.starts_with(from));
+            paths.extend(moved);
+        }
+        let moved: Vec<(PathBuf, TreeChildren)> = self
+            .children
+            .iter()
+            .filter_map(|(dir, listed)| {
+                let dir = now(dir)?;
+                let children = listed
+                    .as_ref()
+                    .map(|dirs| dirs.iter().filter_map(|d| now(d)).collect());
+                Some((dir, children))
+            })
+            .collect();
+        self.children.retain(|p, _| !p.starts_with(from));
+        self.children.extend(moved);
+    }
+
     /// The folders open in the tree under the favorites list (`favorite`) or under This PC and
     /// Network (#424).
     const fn open_in(&self, favorite: bool) -> &HashSet<PathBuf> {
@@ -215,6 +287,22 @@ impl Tree {
 }
 
 impl Sidebar {
+    /// The whole `label` for the tooltip of a row that cuts it off (#1672), `None` for a name
+    /// that fits. `indent`: how far the row is indented. Measured as the tiles' names are, in the
+    /// width the places list had last frame, so it costs one line's measure per row, not a layout.
+    fn cut_off_tip(&self, label: &str, indent: Pixels, cx: &App) -> Option<SharedString> {
+        let width = if self.props.vertical {
+            self.props.fusion_width
+        } else {
+            theme::sidebar_full_width()
+        };
+        let room = width - indent - theme::scaled_px(72.);
+        cx.text_system()
+            .line_wrapper(theme::ui_font_at(gpui::FontWeight::NORMAL), theme::fs_14())
+            .should_truncate_line(label, room, "", gpui::TruncateFrom::End)
+            .map(|_| SharedString::from(label.to_owned()))
+    }
+
     /// Expands or collapses a folder of the tree under the favorites (`favorite`) or under This
     /// PC; either way the folder is the user's now, which following the current folder no longer
     /// closes. Returns whether it opened without its subfolders listed yet.
@@ -342,6 +430,13 @@ impl Sidebar {
         // A drive: what the number on the right is, as File Explorer's navigation pane tells.
         let space_tip = space.as_ref().map(|s| s.bytes);
         let indent = tree_indent() * depth as f32;
+        // A name the row cuts off shows whole on hover (#1672); a drive's row has its space there,
+        // and a name being typed is covered by the box.
+        let cut_tip = if !show_path && space.is_none() && renaming.is_none() {
+            self.cut_off_tip(&label, indent, cx)
+        } else {
+            None
+        };
         let side = if favorite { "f" } else { "" };
         let key = SharedString::from(format!("{side}tree-{depth}-{}", path.display()));
         if !here
@@ -487,7 +582,8 @@ impl Sidebar {
                         );
                         cx.new(|_| Tooltip(text.into_owned().into())).into()
                     })
-                });
+                })
+                .when_some(cut_tip, |d, tip| d.tooltip(crate::workspace::tooltip(tip)));
         // Only made while the keyboard is in the sidebar or a screen reader is attached.
         let at = shared;
         let row_menu = Rc::clone(&at);
@@ -874,11 +970,11 @@ impl Sidebar {
     }
 }
 
-/// Whether `dir` has at least one non-hidden subfolder. Stops at the first one.
-fn has_subfolder(fs: &dyn iris_core::Fs, dir: &Path) -> bool {
+/// Whether `dir` has at least one subfolder the file list would show. Stops at the first one.
+fn has_subfolder(fs: &dyn iris_core::Fs, dir: &Path, hiding: Hiding) -> bool {
     fs.read_dir(dir).is_ok_and(|iter| {
         iter.filter_map(Result::ok)
-            .any(|e| e.is_dir_like() && !e.is_hidden())
+            .any(|e| e.is_dir_like() && !hiding.conceals(&e))
     })
 }
 
@@ -888,11 +984,12 @@ fn list_subfolders(
     fs: &dyn iris_core::Fs,
     dir: &Path,
     local: bool,
+    hiding: Hiding,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut dirs: Vec<PathBuf> = match fs.read_dir(dir) {
         Ok(iter) => iter
             .filter_map(Result::ok)
-            .filter(|e| e.is_dir_like() && !e.is_hidden())
+            .filter(|e| e.is_dir_like() && !hiding.conceals(e))
             .map(|e| iris_core::remote::canonical(dir.join(&*e.name)))
             .take(TREE_MAX_CHILDREN)
             .collect(),
@@ -908,7 +1005,7 @@ fn list_subfolders(
     // Subfolders without nested folders get no chevron.
     let leaves = if local {
         dirs.iter()
-            .filter(|d| !has_subfolder(fs, d))
+            .filter(|d| !has_subfolder(fs, d, hiding))
             .cloned()
             .collect()
     } else {
@@ -1078,25 +1175,69 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.list_tree_folder(path, cx);
+    }
+
+    pub(in crate::workspace) fn tree_folder_renamed(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar.update(cx, |s, _| s.tree.renamed(from, to));
+        if let Some(dir) = from.parent() {
+            self.refresh_tree_folder(dir, cx);
+        }
+        if to.parent() != from.parent()
+            && let Some(dir) = to.parent()
+        {
+            self.refresh_tree_folder(dir, cx);
+        }
+    }
+
+    pub(in crate::workspace) fn refresh_tree_folder(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let known = self.sidebar.update(cx, |s, _| {
+            s.tree.leaf.remove(dir) || s.tree.children.contains_key(dir)
+        });
+        if known {
+            self.list_tree_folder(dir.to_owned(), cx);
+        }
+    }
+
+    fn list_tree_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let fs = Arc::clone(&self.services.fs);
         let shell = Arc::clone(&self.services.shell);
+        let hiding = Hiding::of(&SettingsStore::global(cx).read(cx).settings);
         let (tx, rx) = flume::bounded::<(Vec<PathBuf>, Vec<PathBuf>)>(1);
         let dir = path.clone();
         let spawned = std::thread::Builder::new()
             .name("tree".into())
             .spawn(move || {
                 let local = shell.is_local_disk(&dir);
-                let _ = tx.send(list_subfolders(fs.as_ref(), &dir, local));
+                let _ = tx.send(list_subfolders(fs.as_ref(), &dir, local, hiding));
             });
         if spawned.is_err() {
             return;
         }
         cx.spawn(async move |this, cx| {
             if let Ok((dirs, leaves)) = rx.recv_async().await {
-                let _ = this.update(cx, |this, cx| this.tree_listed(path, dirs, leaves, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.tree_listed(path, dirs, leaves, hiding, cx);
+                });
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn tree_rehide(&mut self, cx: &mut Context<Self>) {
+        let hiding = Hiding::of(&SettingsStore::global(cx).read(cx).settings);
+        let Some(open) = self.sidebar.update(cx, |s, _| s.tree.rehide(hiding)) else {
+            return;
+        };
+        for dir in open {
+            self.list_tree_folder(dir, cx);
+        }
         cx.notify();
     }
 
@@ -1106,8 +1247,12 @@ impl Workspace {
         dir: PathBuf,
         dirs: Vec<PathBuf>,
         leaves: Vec<PathBuf>,
+        hiding: Hiding,
         cx: &mut Context<Self>,
     ) {
+        if Hiding::of(&SettingsStore::global(cx).read(cx).settings) != hiding {
+            return;
+        }
         self.sidebar
             .update(cx, |s, _| s.tree.listed(dir, dirs, leaves));
         cx.notify();
@@ -1143,6 +1288,7 @@ impl Workspace {
             .update(cx, |s, _| s.follow_cancel = Some(Arc::clone(&cancel)));
         let fs = Arc::clone(&self.services.fs);
         let shell = Arc::clone(&self.services.shell);
+        let hiding = Hiding::of(&SettingsStore::global(cx).read(cx).settings);
         let (tx, rx) = flume::unbounded::<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)>();
         let spawned = std::thread::Builder::new()
             .name("tree-follow".into())
@@ -1152,7 +1298,7 @@ impl Workspace {
                         return;
                     }
                     let local = shell.is_local_disk(&dir);
-                    let (dirs, leaves) = list_subfolders(fs.as_ref(), &dir, local);
+                    let (dirs, leaves) = list_subfolders(fs.as_ref(), &dir, local, hiding);
                     if tx.send((dir, dirs, leaves)).is_err() {
                         return;
                     }
@@ -1164,7 +1310,9 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Ok((dir, dirs, leaves)) = rx.recv_async().await {
                 if this
-                    .update(cx, |this, cx| this.tree_listed(dir, dirs, leaves, cx))
+                    .update(cx, |this, cx| {
+                        this.tree_listed(dir, dirs, leaves, hiding, cx);
+                    })
                     .is_err()
                 {
                     return;
@@ -1332,6 +1480,25 @@ mod tests {
                 space: None,
             },
         )
+    }
+
+    #[test]
+    fn renamed_subtree_keeps_expansion_and_children() {
+        let mut tree = Tree::default();
+        let old = PathBuf::from("old");
+        let new = PathBuf::from("new");
+        tree.open.insert(old.clone());
+        tree.fav_open.insert(old.clone());
+        tree.listed(old.clone(), vec![old.join("sub")], vec![old.join("sub")]);
+        tree.renamed(&old, &new);
+        assert!(tree.is_open(&new, false) && tree.is_open(&new, true));
+        assert!(!tree.is_open(&old, false) && !tree.is_open(&old, true));
+        assert!(tree.is_leaf(&new.join("sub")));
+        assert_eq!(
+            tree.children(&new).unwrap().as_deref().unwrap(),
+            [new.join("sub")]
+        );
+        assert!(tree.children(&old).is_none());
     }
 
     #[test]
