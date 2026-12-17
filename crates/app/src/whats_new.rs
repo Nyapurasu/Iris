@@ -1,6 +1,6 @@
 //! What's new: which release notes to show, and when.
 //!
-//! The notes come from the changelogs built into the exe (`CHANGELOG.md`, `.zh-TW.md`,
+//! The notes come from the changelogs built into the exe (`CHANGELOG.md`,
 //! `.zh-CN.md`), in the UI language, so the page works offline and matches this build exactly. An
 //! RC or nightly build also carries its pending changesets (`build.rs`), since its changes aren't in
 //! the changelogs yet.
@@ -16,9 +16,8 @@ pub(crate) use notes::{Block, Release};
 
 use crate::build_info::{self, Channel};
 
-const CHANGELOGS: [(&str, &str); 3] = [
+const CHANGELOGS: [(&str, &str); 2] = [
     ("en", include_str!("../../../CHANGELOG.md")),
-    ("zh-TW", include_str!("../../../CHANGELOG.zh-TW.md")),
     ("zh-CN", include_str!("../../../CHANGELOG.zh-CN.md")),
 ];
 
@@ -27,9 +26,12 @@ const PENDING: &str = include_str!(concat!(env!("OUT_DIR"), "/pending_changesets
 
 /// Language of the notes for the current UI language.
 pub(crate) fn notes_lang() -> &'static str {
-    match rust_i18n::locale().as_ref() {
-        "zh-TW" => "zh-TW",
-        "zh-CN" => "zh-CN",
+    release_language(&rust_i18n::locale())
+}
+
+fn release_language(lang: &str) -> &'static str {
+    match lang {
+        "zh-TW" | "zh-CN" => "zh-CN",
         _ => "en",
     }
 }
@@ -38,7 +40,7 @@ pub(crate) fn notes_lang() -> &'static str {
 pub(crate) fn releases(lang: &str) -> Vec<Release> {
     let text = CHANGELOGS
         .iter()
-        .find(|(l, _)| *l == lang)
+        .find(|(l, _)| *l == release_language(lang))
         .map_or(CHANGELOGS[0].1, |(_, t)| t);
     notes::parse_changelog(text)
 }
@@ -92,6 +94,7 @@ pub(crate) fn available_in(version: &str, localized: Option<&str>) -> Option<Rel
 /// Release asset name of the changelog in `lang` as it was when `version` was released
 /// (`cargo xtask publish` uploads and signs it). `None` for English, whose notes come on their own.
 fn localized_changelog_asset(lang: &str, version: &str) -> Option<String> {
+    let lang = release_language(lang);
     (lang != "en").then(|| format!("iris-{version}-changelog.{lang}.md"))
 }
 
@@ -364,13 +367,15 @@ mod tests {
         let asset = |lang| localized_changelog_asset(lang, "0.9.0");
         assert_eq!(
             asset("zh-TW").as_deref(),
-            Some("iris-0.9.0-changelog.zh-TW.md")
+            Some("iris-0.9.0-changelog.zh-CN.md")
         );
         assert_eq!(
             asset("zh-CN").as_deref(),
             Some("iris-0.9.0-changelog.zh-CN.md")
         );
         assert_eq!(asset("en"), None);
+        assert_eq!(asset("ja"), None);
+        assert_eq!(releases("zh-TW"), releases("zh-CN"));
     }
 
     #[test]

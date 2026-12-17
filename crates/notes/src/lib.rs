@@ -1,4 +1,4 @@
-//! iris-notes: release notes in English, Traditional and Simplified Chinese, the changeset format
+//! iris-notes: release notes in English and Simplified Chinese, the changeset format
 //! and the `CHANGELOG*.md` files. Shared by xtask (which writes them) and Arke's What's new page
 //! (`crates/app/src/whats_new.rs`, which reads them), so both agree on the format.
 //!
@@ -11,9 +11,6 @@
 //!
 //! Tabs can be reordered by dragging
 //!
-//! <!-- zh-TW -->
-//! 分頁可以拖曳排序
-//!
 //! <!-- zh-CN -->
 //! 标签页可以拖动排序
 //! ```
@@ -21,7 +18,7 @@
 use std::fmt::Write as _;
 
 /// Languages of the notes. English is the source and the fallback.
-pub const LANGS: [&str; 3] = ["en", "zh-TW", "zh-CN"];
+pub const LANGS: [&str; 2] = ["en", "zh-CN"];
 
 /// How big a change is, as in semver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,14 +129,15 @@ impl ChangeText {
     }
 }
 
-/// `<!-- zh-TW -->` starts the Traditional Chinese text.
+/// `<!-- zh-TW -->` marks a legacy translation.
 fn marker(line: &str) -> Option<&'static str> {
     let inner = line
         .trim()
         .strip_prefix("<!--")?
         .strip_suffix("-->")?
         .trim();
-    LANGS[1..].iter().copied().find(|l| *l == inner)
+    // Keep parsing older changesets without merging legacy text into English.
+    ["zh-CN", "zh-TW"].into_iter().find(|l| *l == inner)
 }
 
 /// File name of the changelog in `lang`.

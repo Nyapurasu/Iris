@@ -1,12 +1,12 @@
 //! Arke release tool: `cargo xtask <command>`.
 //!
 //! ```text
-//! cargo xtask change <patch|minor|major> <text> --zh-TW <text> --zh-CN <text>
+//! cargo xtask change <patch|minor|major> <text> --zh-CN <text>
 //!                                                 record a change (.changeset/*.md, knope format,
 //!                                                 with the translations; see crates/notes)
 //! cargo xtask status                              next version and pending changes
-//! cargo xtask version                             bump version from changesets, write the three
-//!                                                 changelogs (CHANGELOG.md, .zh-TW.md, .zh-CN.md)
+//! cargo xtask version                             bump version from changesets, write the two
+//!                                                 changelogs (CHANGELOG.md, .zh-CN.md)
 //! cargo xtask release-version <stable|rc|nightly> [--number N]
 //!                                                 print the version a build would get
 //! cargo xtask i18n <status|missing|merge> ...     translation helper for the locale files (i18n.rs)
@@ -285,9 +285,10 @@ fn release_version(channel: &str, args: &[String]) -> Result<String> {
 
 /// Release notes: this version's CHANGELOG section for stable, pending changesets for RC and
 /// nightly.
-fn release_notes(channel: &str, version: &str) -> String {
+fn release_notes(channel: &str, version: &str, lang: &str) -> String {
     if channel == "stable" {
-        let changelog = std::fs::read_to_string(root().join("CHANGELOG.md")).unwrap_or_default();
+        let changelog =
+            std::fs::read_to_string(root().join(notes::changelog_file(lang))).unwrap_or_default();
         let head = format!("## {version}");
         if let Some(at) = changelog.find(&head) {
             let rest = &changelog[at + head.len()..];
@@ -300,7 +301,7 @@ fn release_notes(channel: &str, version: &str) -> String {
     if changes.is_empty() {
         return "(No changes recorded for this build.)".into();
     }
-    section(&changes, "en")
+    section(&changes, lang)
 }
 
 /// Lists changes grouped by major, minor and patch, in `lang`.
@@ -310,8 +311,7 @@ fn section(changes: &[Change], lang: &str) -> String {
 }
 
 fn cmd_change(args: &[String]) -> Result<()> {
-    const USAGE: &str =
-        "usage: cargo xtask change <patch|minor|major> <summary> --zh-TW <text> --zh-CN <text>";
+    const USAGE: &str = "usage: cargo xtask change <patch|minor|major> <summary> --zh-CN <text>";
     let bump = args.first().and_then(|b| Bump::parse(b)).context(USAGE)?;
     // English words until the first --lang option; each option takes the next argument.
     let mut english = Vec::new();
@@ -399,8 +399,7 @@ fn cmd_version() -> Result<()> {
     let missing = untranslated(&changes);
     ensure!(
         missing.is_empty(),
-        "every changeset needs its zh-TW and zh-CN text (Arke shows the notes in the user's \
-         language); missing:\n  {}",
+        "every changeset needs its zh-CN text. Missing:\n  {}",
         missing.join("\n  ")
     );
     let current = fmt_triple(current_version()?);
@@ -829,7 +828,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
         }
     }
     let notes_path = dist.join(format!("iris-{version}.md"));
-    std::fs::write(&notes_path, release_notes(channel, &version))
+    std::fs::write(&notes_path, release_notes(channel, &version, "en"))
         .with_context(|| format!("writing {}", notes_path.display()))?;
     std::fs::copy(root().join(LICENSES), dist.join(LICENSES))
         .with_context(|| format!("copying {LICENSES} to {}", dist.display()))?;
@@ -898,7 +897,7 @@ fn cmd_publish(args: &[String]) -> Result<()> {
     // The notes written with the build, so a prebuilt dist/ publishes what it was built with.
     let notes_path = root().join("dist").join(format!("iris-{version}.md"));
     let notes = std::fs::read_to_string(&notes_path).unwrap_or_else(|_| {
-        let notes = release_notes(&channel, &version);
+        let notes = release_notes(&channel, &version, "en");
         let _ = std::fs::write(&notes_path, &notes);
         notes
     });
@@ -933,10 +932,15 @@ fn cmd_publish(args: &[String]) -> Result<()> {
     uploads.push((descriptor, descriptor_name.to_owned()));
     uploads.push((descriptor_sig, format!("{descriptor_name}.minisig")));
     uploads.push((root().join("dist").join(LICENSES), LICENSES.to_owned()));
+    let chinese = release_notes(&channel, &version, "zh-CN");
+    ensure!(
+        !chinese.is_empty() && !notes.is_empty(),
+        "missing release notes"
+    );
     let body = serde_json::json!({
         "tag_name": format!("v{version}"),
         "name": format!("Iris {version}"),
-        "body": notes,
+        "body": format!("## 简体中文\n\n{chinese}\n\n## English\n\n{notes}"),
         "prerelease": channel != "stable",
         "draft": true,
     });
@@ -1194,10 +1198,11 @@ mod tests {
 
     #[test]
     fn notes_have_an_asset_per_language() {
+        assert_eq!(LANGS, ["en", "zh-CN"]);
         assert_eq!(notes_asset("0.9.0", "en"), "iris-0.9.0-notes.md");
         assert_eq!(
-            notes_asset("0.9.0", "zh-TW"),
-            "iris-0.9.0-changelog.zh-TW.md"
+            notes_asset("0.9.0", "zh-CN"),
+            "iris-0.9.0-changelog.zh-CN.md"
         );
         assert_eq!(
             trusted_comment("iris-0.9.0.exe", "0.9.0"),

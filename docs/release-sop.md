@@ -8,7 +8,7 @@
 
 ## 2. Prepare the stable release commit
 
-Record user-visible changes in `.changeset/` with English, Traditional Chinese, and Simplified Chinese text. Run the repository tools and inspect the generated version, lockfile, licenses, and changelogs before committing.
+Record user-visible changes in `.changeset/` with English and Simplified Chinese text only. Link relevant issues directly after each entry. Keep historical Traditional Chinese notes unchanged. Run the repository tools and inspect the generated version, lockfile, licenses, and changelogs before committing.
 
 ```bash
 cargo xtask status
@@ -55,7 +55,7 @@ The [`release` workflow](../.github/workflows/release.yml) validates the tag, re
 
 1. Verify that the GitHub Release is public with the intended tag and channel, and that the tag points to the verified commit. For stable, confirm that [GitHub latest](https://github.com/Nyapurasu/Iris/releases/latest) resolves to it.
 2. Check the x64 and ARM64 portable EXEs and installers. Each of the four EXEs has a `.sha256` and `.minisig`. Compare the four SHA-256 files with GitHub's asset digests or hashes computed from the downloads.
-3. Check the English notes, both Chinese changelog assets, and their three `.minisig` files, plus `THIRD_PARTY_LICENSES.md`. Check `iris-video-conversion.json` and its `.minisig` against the runtime descriptor in the tagged source. Iris fetches and checks the pinned FFmpeg bundle from its provider when Video Conversion needs it. That makes 21 uploaded assets for a stable release. GitHub's source archives are separate.
+3. Check the bilingual release body (Simplified Chinese and English), English notes, Simplified Chinese changelog, and their two `.minisig` files, plus `THIRD_PARTY_LICENSES.md`. Check `iris-video-conversion.json` and its `.minisig` against the runtime descriptor in the tagged source. Iris fetches and checks the pinned FFmpeg bundle from its provider when Video Conversion needs it. That makes 19 uploaded assets for a stable release. GitHub's source archives are separate.
 4. For a stable release, open the rendered README and verify that the Shields.io download badge shows the public stable version and links to its Release. The text download link also points to `/releases/latest` and works independently of the badge. The CI badge is the official GitHub Actions badge for pushes to `main`.
 5. Report the version, release link, successful Actions run, and completed checks.
 
