@@ -24,6 +24,12 @@ test-group = 'heavy'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 
+# This test measures wakeup latency on the real journal. Avoid competing
+# with filesystem stress tests while preserving the original timing limits.
+[[profile.default.overrides]]
+filter = 'package(iris-indexd) & test(waits_for_records_instead_of_polling)'
+threads-required = 'num-test-threads'
+
 # The decoder hands off rows to worker threads. Measure peak allocation without
 # unrelated test processes starving the workers and inflating their queued buffers.
 [[profile.default.overrides]]

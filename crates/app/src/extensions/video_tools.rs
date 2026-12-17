@@ -112,7 +112,35 @@ pub(crate) struct Runtime {
     _lease: File,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_INSTALL: std::cell::RefCell<Option<tempfile::TempDir>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Exercise the real installation check without relying on a developer's
+/// FFmpeg installation. Only UI discovery sees these inert marker files.
+#[cfg(test)]
+pub(crate) fn install_for_ui_test() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = runtime(root.path());
+    fs::create_dir(&dir).unwrap();
+    for name in ["ffmpeg.exe", "ffprobe.exe"] {
+        fs::write(dir.join(name), []).unwrap();
+    }
+    assert!(matches!(
+        installed_kind_at(root.path()),
+        InstalledKind::Bundled
+    ));
+    TEST_INSTALL.set(Some(root));
+}
+
 pub(crate) fn installed_kind() -> InstalledKind {
+    #[cfg(test)]
+    if let Some(kind) =
+        TEST_INSTALL.with_borrow(|root| root.as_ref().map(|d| installed_kind_at(d.path())))
+    {
+        return kind;
+    }
     root().map_or(InstalledKind::NotInstalled, |root| installed_kind_at(&root))
 }
 

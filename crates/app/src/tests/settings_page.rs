@@ -11,6 +11,7 @@ fn video_conversion_opens_from_selected_video_files(cx: &mut TestAppContext) {
     use crate::video_conversion::{Preset, Resolution};
     use gpui::px;
 
+    crate::extensions::video_tools::install_for_ui_test();
     let fs = FakeFs::new();
     fs.insert_dir(
         r"C:\video",
@@ -155,6 +156,7 @@ fn video_conversion_opens_from_selected_video_files(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn video_conversion_animates_without_resizing(cx: &mut TestAppContext) {
+    crate::extensions::video_tools::install_for_ui_test();
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\video", vec![file("a.mts", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\video");

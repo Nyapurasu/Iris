@@ -977,11 +977,13 @@ fn a_tab_pinned_then_closed_with_the_window_comes_back(cx: &mut TestAppContext) 
         workspaces(cx)[0]
     };
     let window = open(cx, Some(r"C:\a"));
+    loaded_view(cx, window, r"C:\a");
     window
         .update(cx, |ws, window, cx| {
             ws.open_tab(p(r"C:\b"), 1, true, window, cx);
         })
         .unwrap();
+    loaded_view(cx, window, r"C:\b");
     settle(cx);
     window.update(cx, |ws, _, cx| ws.toggle_pin(1, cx)).unwrap();
     settle(cx);
@@ -989,6 +991,7 @@ fn a_tab_pinned_then_closed_with_the_window_comes_back(cx: &mut TestAppContext) 
         let _ = window_close(cx);
         assert!(workspaces(cx).is_empty());
         let reopened = open(cx, None);
+        loaded_view(cx, reopened, r"C:\b");
         let tabs = tabs_of(reopened, cx);
         // The last folder is the pinned tab's: one tab, pinned.
         assert_eq!(tabs, [Some(p(r"C:\b"))], "round {round}");
