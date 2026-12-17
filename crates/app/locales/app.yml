@@ -7699,17 +7699,6 @@ settings.fast_copy_desc:
   fr: "Copie plusieurs fichiers en parallèle sur les lecteurs compatibles. Désactivez cette option pour utiliser la copie standard de Windows."
   ru: "Копирует несколько файлов параллельно на поддерживаемых дисках. Отключите для стандартного копирования Windows."
   ko: "지원되는 드라이브에서 여러 파일을 병렬로 복사합니다. 끄면 Windows 표준 복사를 사용합니다."
-settings.language_zh:
-  en: "繁體中文"
-  zh-TW: "繁體中文"
-  zh-CN: "繁體中文"
-  de: 繁體中文
-  es: 繁體中文
-  pt-BR: 繁體中文
-  ja: 繁體中文
-  fr: "繁體中文"
-  ru: "繁體中文"
-  ko: "繁體中文"
 settings.language_zh_cn:
   en: "简体中文"
   zh-TW: "简体中文"

@@ -70,7 +70,7 @@ Ground rules for the code:
 - Third-party shell extensions are never loaded into the Iris process; the Windows context
   menu is read in a separate `--shell-host` process.
 - UI text lives in `crates/app/locales/app.yml` and `crates/core/locales/core.yml`
-  (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
+  (English, 简体中文, 日本語, 한국어, Deutsch, Español, Português (Brasil), Français, Русский).
 - Anything Iris leaves on the system outside its own folders (a shortcut, a Credential Manager
   entry, the jump list, the search service) must also be undone by "Remove Iris from this PC"
   (`crates/app/src/uninstall.rs`). Try `iris --uninstall` only on a copy of the exe with

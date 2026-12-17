@@ -89,7 +89,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 - Dedicated **Settings → Favorites** manager to search, reorder, rename, assign custom colors per user-created group, and import/export JSON backups.
 
 **Native Windows Integration**
-- Startup-cached Windows Explorer **"New"** context menu entries, extended ISO 8601 and Windows regional short/long date/time formats, optional **always display sizes in KB**, isolated third-party shell extensions, full Narrator/NVDA UI Automation support, and **9 UI languages** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
+- Startup-cached Windows Explorer **"New"** context menu entries, extended ISO 8601 and Windows regional short/long date/time formats, optional **always display sizes in KB**, isolated third-party shell extensions, full Narrator/NVDA UI Automation support, and **9 UI languages** (English, 简体中文, 日本語, 한국어, Deutsch, Español, Português (Brasil), Français, Русский).
 
 ## Install & Portable Mode
 

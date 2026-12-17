@@ -88,16 +88,12 @@ CloseApplications=force
 CloseApplicationsFilter=iris.exe
 RestartApplications=no
 
-; Traditional and Simplified Chinese when this Inno Setup has them (they ship as unofficial
-; translations in some versions).
-#define ZhTw FileExists(CompilerPath + "Languages\ChineseTraditional.isl")
+; Simplified Chinese when this Inno Setup has it (it ships as an unofficial
+; translation in some versions).
 #define ZhCn FileExists(CompilerPath + "Languages\ChineseSimplified.isl")
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
-#if ZhTw
-Name: "zhtw"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
-#endif
 #if ZhCn
 Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 #endif
@@ -108,16 +104,10 @@ en.SelectTasksLabel2=Select the additional tasks you would like Setup to perform
 
 [CustomMessages]
 en.CleanupFailed=Iris cleanup could not finish. The program has been kept so you can retry.
-#if ZhTw
-zhtw.CleanupFailed=Iris 未能完成清理，已保留程式，可重試
-#endif
 #if ZhCn
 zhcn.CleanupFailed=Iris 未能完成清理，已保留程序，可重试
 #endif
 en.KeepSettings=Keep your Iris settings, pinned folders and workspaces for next time?
-#if ZhTw
-zhtw.KeepSettings=要保留 Iris 的設定、釘選的資料夾和工作區，下次安裝時繼續使用嗎？
-#endif
 #if ZhCn
 zhcn.KeepSettings=要保留 Iris 的设置、固定的文件夹和工作区，下次安装时继续使用吗？
 #endif

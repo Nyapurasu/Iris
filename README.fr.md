@@ -87,7 +87,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 - Gestionnaire dédié **Paramètres → Favoris** pour rechercher, réordonner, renommer, attribuer des couleurs personnalisées par groupe créé par l'utilisateur et importer/exporter des sauvegardes JSON.
 
 **Intégration Windows native**
-- Entrées du menu contextuel **« Nouveau »** de l'Explorateur Windows mises en cache au démarrage, formats date/heure ISO 8601 étendus et formats régionaux Windows court/long, option **toujours afficher les tailles en Ko**, extensions shell tierces isolées, prise en charge complète de UI Automation pour Narrateur/NVDA et **9 langues d'interface** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
+- Entrées du menu contextuel **« Nouveau »** de l'Explorateur Windows mises en cache au démarrage, formats date/heure ISO 8601 étendus et formats régionaux Windows court/long, option **toujours afficher les tailles en Ko**, extensions shell tierces isolées, prise en charge complète de UI Automation pour Narrateur/NVDA et **9 langues d'interface** (English, 简体中文, 日本語, 한국어, Deutsch, Español, Português (Brasil), Français, Русский).
 
 ## Installation et mode portable
 

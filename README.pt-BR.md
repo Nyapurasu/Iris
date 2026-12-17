@@ -87,7 +87,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 - Gerenciador dedicado em **Configurações → Favoritos** para pesquisar, reordenar, renomear, atribuir cores personalizadas por grupo criado pelo usuário e importar/exportar backups em JSON.
 
 **Integração nativa com o Windows**
-- Entradas do menu de contexto **"Novo"** do Explorador do Windows em cache na inicialização, formatos estendidos ISO 8601 e formatos regionais curtos/longos de data e hora do Windows, opção para **sempre exibir tamanhos em KB**, extensões de shell de terceiros isoladas, suporte completo a UI Automation para Narrador/NVDA e **9 idiomas de interface** (English, 简体中文, 繁體中文, 日本語, Deutsch, Español, Português (Brasil), Français, Русский).
+- Entradas do menu de contexto **"Novo"** do Explorador do Windows em cache na inicialização, formatos estendidos ISO 8601 e formatos regionais curtos/longos de data e hora do Windows, opção para **sempre exibir tamanhos em KB**, extensões de shell de terceiros isoladas, suporte completo a UI Automation para Narrador/NVDA e **9 idiomas de interface** (English, 简体中文, 日本語, 한국어, Deutsch, Español, Português (Brasil), Français, Русский).
 
 ## Instalação e modo portátil
 

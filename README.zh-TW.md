@@ -87,7 +87,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 - 專屬 **設定 → 我的最愛** 管理介面，可搜尋、重新排序、重新命名、為使用者建立的群組指派自訂顏色，以及匯入／匯出 JSON 備份。
 
 **原生 Windows 整合**
-- 啟動時快取 Windows 檔案總管 **「新增」** 右鍵選單項目、擴充 ISO 8601 與 Windows 地區長／短日期時間格式、可選 **一律以 KB 顯示檔案大小**、隔離式第三方 Shell 擴充功能、完整 Narrator／NVDA UI Automation 支援，以及 **9 種介面語言**（English、简体中文、繁體中文、日本語、Deutsch、Español、Português (Brasil)、Français、Русский）。
+- 啟動時快取 Windows 檔案總管 **「新增」** 右鍵選單項目、擴充 ISO 8601 與 Windows 地區長／短日期時間格式、可選 **一律以 KB 顯示檔案大小**、隔離式第三方 Shell 擴充功能、完整 Narrator／NVDA UI Automation 支援，以及 **9 種介面語言**（English、简体中文、日本語、한국어、Deutsch、Español、Português (Brasil)、Français、Русский）。
 
 ## 安裝與可攜模式
 
