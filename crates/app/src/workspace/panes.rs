@@ -48,20 +48,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Unsplits, keeping `keep` and closing the other side, as closing a tab does: Ctrl+Shift+T
-    /// brings it back as a tab of its own. Splitting and unsplitting over and over doesn't pile
-    /// up tabs (#796).
-    pub(super) fn unsplit(
-        &mut self,
-        tab_ix: usize,
-        keep: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.tabs.get(tab_ix).is_none_or(|t| !t.is_split()) {
-            return;
-        }
-        self.close_pane(tab_ix, 1 - keep.min(1), window, cx);
+    /// Reverse the split by retracting the right pane regardless of focus. Ctrl+Shift+T
+    /// can reopen it as a tab. Explicitly closing the active pane uses `close_side`.
+    pub(super) fn unsplit(&mut self, tab_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_pane(tab_ix, 1, window, cx);
     }
 
     /// Drops tab `from` on the right half of the content area: merges it with tab `into` as a split, `from` on the right.

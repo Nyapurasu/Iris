@@ -223,7 +223,7 @@ impl Sidebar {
             .pr(theme::s_8())
             .rounded(theme::r_8())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash()))
+            .hover(|s| s.bg(theme::sidebar_hover()))
             .child(
                 div()
                     .size(theme::s_20())
@@ -382,7 +382,7 @@ impl Sidebar {
             .pr(theme::s_4())
             .rounded(theme::r_8())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash()))
+            .hover(|s| s.bg(theme::sidebar_hover()))
             .when(missing, |d| d.opacity(0.5))
             .child(kind_icon(item_kind(item), theme::icon()))
             .child(

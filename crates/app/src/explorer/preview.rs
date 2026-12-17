@@ -378,6 +378,8 @@ pub(crate) struct QuickLook {
     empty_after_delete: bool,
     /// Quick Look is open.
     pub(crate) open: bool,
+    /// While Office has focus the owner won't receive a second deactivation on Alt+Tab.
+    office_focus_watch: Option<gpui::Task<()>>,
     /// Quick Look was just dismissed and is fading out (see `motion::Leaving`).
     pub(crate) closing: Option<crate::motion::Leaving<()>>,
 }
@@ -1401,6 +1403,7 @@ impl Explorer {
     /// Space: toggle Quick Look. Closing fades the card out; the item (and zoom) stay until the
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
+        self.quick_look.office_focus_watch = None;
         self.quick_look.open = !self.quick_look.open;
         if self.quick_look.open {
             self.quick_look.closing = None;
@@ -1443,6 +1446,42 @@ impl Explorer {
         self.quick_look.empty_after_delete = false;
         let keep = self.display.preview_pane;
         self.preview.update(cx, |p, cx| p.after_look(keep, cx));
+    }
+
+    pub(super) fn quick_look_activation_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_look.office_focus_watch = None;
+        if window.is_window_active() || !self.quick_look.open {
+            return;
+        }
+        let Some(owner) = crate::shell::window_ref(window)
+            .map(crate::shell::WindowRef::raw)
+            .filter(|owner| office_native::has_host(*owner))
+        else {
+            self.close_quick_look(cx);
+            return;
+        };
+
+        // WM_ACTIVATE can arrive before Windows has assigned the new foreground HWND.
+        // Only watch while an embedded Office window has taken over from this window.
+        self.quick_look.office_focus_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut delay = Duration::from_millis(50);
+            loop {
+                cx.background_executor().timer(delay).await;
+                if !office_native::owns_foreground(owner) {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if !window.is_window_active() {
+                            this.close_quick_look(cx);
+                        }
+                    });
+                    break;
+                }
+                delay = Duration::from_millis(120);
+            }
+        }));
     }
 
     /// Closes Quick Look if it's open (navigation, window deactivation, nothing left to show).

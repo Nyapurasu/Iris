@@ -103,6 +103,7 @@ impl Sidebar {
             .items_center()
             .rounded(theme::r_8())
             .cursor_pointer()
+            .when(!theme::is_dark(), |d| d.hover(|s| s.bg(theme::sidebar_hover())))
             // The chevron follows the title, so the heading's buttons keep the right edge and
             // line up across sections whether or not the chevron shows.
             .child(

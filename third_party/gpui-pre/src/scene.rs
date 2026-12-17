@@ -969,7 +969,7 @@ pub struct Shadow {
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
     pub inset: PaddedBool32,
-    pub pad: u32, // align to 8 bytes
+    pub hollow: PaddedBool32,
 }
 
 impl From<Shadow> for Primitive {

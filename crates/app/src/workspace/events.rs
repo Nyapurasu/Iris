@@ -210,7 +210,7 @@ impl Workspace {
             }
             ExplorerEvent::ToggleSplit => {
                 if self.tabs[tab_ix].is_split() {
-                    self.unsplit(tab_ix, pane_ix, window, cx);
+                    self.unsplit(tab_ix, window, cx);
                 } else {
                     let path = source
                         .read(cx)
@@ -354,7 +354,7 @@ impl Workspace {
                     A::NextTab => self.next_tab(&super::NextTab, window, cx),
                     A::ToggleSplit => {
                         if self.tabs[tab_ix].is_split() {
-                            self.unsplit(tab_ix, pane_ix, window, cx);
+                            self.unsplit(tab_ix, window, cx);
                         } else {
                             let path = source
                                 .read(cx)

@@ -482,7 +482,7 @@ impl Sidebar {
                     d.when(!glide.moving(), |d| d.bg(theme::signal_wash()))
                         .child(glide.mark(row_look()))
                 })
-                .when(!here, |d| d.hover(|s| s.bg(theme::wash())))
+                .when(!here, |d| d.hover(|s| s.bg(theme::sidebar_hover())))
                 .when(favorite, |d| d.child(div().size(theme::s_20()).flex_none()))
                 .when(!favorite, |d| {
                     d.child(Self::tree_chevron(

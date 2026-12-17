@@ -55,7 +55,9 @@ pub(crate) fn system_item_checkboxes() -> bool {
 #[cfg(windows)]
 pub(crate) use super::windows::windows_front_to_back;
 #[cfg(windows)]
-pub(crate) use super::windows::{bring_to_front, move_window, restore_window};
+pub(crate) use super::windows::{
+    bring_to_front, current_desktop_filter, move_window, restore_window,
+};
 #[cfg(windows)]
 pub(crate) use gpui_windows::set_copydata_handler as serve_window_requests;
 // Whether the window in front on the desktop is one of Iris's (elsewhere than on Windows, GPUI's

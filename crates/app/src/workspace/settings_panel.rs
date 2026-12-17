@@ -441,11 +441,11 @@ impl super::sidebar::Sidebar {
             .cursor_pointer()
             .when(open, |d| {
                 d.text_color(theme::text())
-                    .hover(|s| s.bg(theme::wash()))
+                    .hover(|s| s.bg(theme::sidebar_hover()))
             })
             .when(!open, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .hover(|s| s.bg(theme::sidebar_hover()).text_color(theme::text()))
             })
             .child(
                 svg()

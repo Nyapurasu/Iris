@@ -5134,7 +5134,7 @@ impl Window {
                 shape_bounds,
                 shape_corner_radii: corner_radii.scale(scale_factor),
                 inset: false.into(),
-                pad: 0,
+                hollow: shadow.hollow.into(),
             });
         }
     }
@@ -5179,7 +5179,7 @@ impl Window {
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: true.into(),
-                pad: 0,
+                hollow: false.into(),
             });
         }
     }

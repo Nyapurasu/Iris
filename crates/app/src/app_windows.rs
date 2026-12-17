@@ -93,6 +93,13 @@ async fn next_turn() {
 
 /// The Iris window used last, else the newest; `None` when no window is open.
 pub(crate) fn last_window(cx: &App) -> Option<gpui::WindowHandle<Workspace>> {
+    let (windows, last) = workspace_windows(cx);
+    pick_tab_host(&windows, last, |_| true)
+}
+
+type Host = gpui::WindowHandle<Workspace>;
+
+fn workspace_windows(cx: &App) -> (Vec<Host>, Option<Host>) {
     let windows: Vec<_> = cx
         .windows()
         .into_iter()
@@ -102,13 +109,40 @@ pub(crate) fn last_window(cx: &App) -> Option<gpui::WindowHandle<Workspace>> {
         .try_global::<workspace::LastActiveWindow>()
         .and_then(|l| l.0)
         .and_then(|w| w.downcast::<Workspace>());
-    pick_tab_host(&windows, last)
+    (windows, last)
 }
 
-/// `last` if it is still open, otherwise the newest window.
-fn pick_tab_host<H: Copy + PartialEq>(windows: &[H], last: Option<H>) -> Option<H> {
-    last.filter(|l| windows.contains(l))
-        .or_else(|| windows.last().copied())
+/// Win+E must not activate a workspace on another virtual desktop.
+pub(crate) fn desktop_window(cx: &mut App) -> Option<Host> {
+    let (windows, last) = workspace_windows(cx);
+    if windows.is_empty() {
+        return None;
+    }
+    let current = platform::sys::current_desktop_filter();
+    pick_tab_host(&windows, last, |host| {
+        // GPUI's test windows have no native handle and share a single desktop.
+        match host.update(cx, |_, window, _| explorer::Explorer::owner_from(window)) {
+            Ok(Some(hwnd)) => current(hwnd),
+            Ok(None) => cfg!(test),
+            Err(_) => false,
+        }
+    })
+}
+
+/// Prefer the last active window, then try the other candidates newest first.
+fn pick_tab_host<H: Copy + PartialEq>(
+    windows: &[H],
+    last: Option<H>,
+    mut eligible: impl FnMut(H) -> bool,
+) -> Option<H> {
+    last.filter(|l| windows.contains(l) && eligible(*l))
+        .or_else(|| {
+            windows
+                .iter()
+                .rev()
+                .copied()
+                .find(|w| Some(*w) != last && eligible(*w))
+        })
 }
 
 /// Brings Iris's window to the front, even when another program owns the foreground (a window
@@ -429,11 +463,21 @@ mod tests {
 
     #[test]
     fn folders_from_other_apps_go_to_the_window_used_last() {
-        assert_eq!(pick_tab_host(&[1, 2, 3], Some(1)), Some(1));
+        assert_eq!(pick_tab_host(&[1, 2, 3], Some(1), |_| true), Some(1));
         // The window used last was closed, or none was active yet: the newest.
-        assert_eq!(pick_tab_host(&[1, 2, 3], Some(9)), Some(3));
-        assert_eq!(pick_tab_host(&[1, 2], None), Some(2));
+        assert_eq!(pick_tab_host(&[1, 2, 3], Some(9), |_| true), Some(3));
+        assert_eq!(pick_tab_host(&[1, 2], None, |_| true), Some(2));
         // No window (only the notification area icon): open one.
-        assert_eq!(pick_tab_host::<u8>(&[], Some(1)), None);
+        assert_eq!(pick_tab_host::<u8>(&[], Some(1), |_| true), None);
+    }
+
+    #[test]
+    fn win_e_only_reuses_windows_on_the_current_desktop() {
+        let windows = [1, 2, 3, 4];
+        let local = |id| id == 1 || id == 3;
+        assert_eq!(pick_tab_host(&windows, Some(1), local), Some(1));
+        assert_eq!(pick_tab_host(&windows, Some(4), local), Some(3));
+        assert_eq!(pick_tab_host(&windows, None, local), Some(3));
+        assert_eq!(pick_tab_host(&windows, Some(4), |_| false), None);
     }
 }

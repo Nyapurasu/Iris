@@ -92,7 +92,7 @@ impl super::sidebar::Sidebar {
             })
             .when(!open, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .hover(|s| s.bg(theme::sidebar_hover()).text_color(theme::text()))
             })
             .child(
                 self.window_home_icon(theme::icon(), cx)

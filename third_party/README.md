@@ -382,6 +382,8 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   feather, so Quick Look's title can ease its Gaussian blur and tint into the preview.
 - `src/directx_renderer.rs` and `src/shaders.hlsl` composite the tint and backdrop blur with
   one smooth right-edge fade for Iris's hover sidebar, using the existing downsampled blur pass.
+- `src/shaders.hlsl` clips hollow shadows to the outside of their rounded shape, keeping
+  translucent light surfaces free of the shadow's interior.
 - GPU memory after the last window (`src/platform.rs` `schedule_idle_gpu_release`,
   `release_idle_gpu`, `IDLE_GPU_TIMER_ID`, `IDLE_GPU_DELAY_MS`,
   `WindowsPlatformState::idle_gpu_release`, the `WM_TIMER` arm of `handle_msg`,
@@ -538,6 +540,8 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   beside `MicaBackdrop` and `MicaAltBackdrop`, applied by gpui-pre-windows (see there). Other
   platforms compare against `Blurred` only, so they treat it like any other non-blurred
   appearance.
+- `BoxShadow::hollow` in `src/style.rs` opts into an outer-only blur. The shadow primitive
+  in `src/scene.rs` carries the flag in a former padding slot.
 - `src/window.rs` `paint_frosted_backdrop` passes a tint and right-edge fade width through the
   existing backdrop blur primitive in `src/scene.rs`.
 - `Window::paint_frosted_backdrop_edges` in `src/window.rs` and `BackdropBlur` in `src/scene.rs`

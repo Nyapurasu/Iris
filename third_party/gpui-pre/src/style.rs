@@ -360,6 +360,9 @@ pub struct BoxShadow {
     pub spread_radius: Pixels,
     /// Whether this is an inset shadow (drawn inside the element's bounds).
     pub inset: bool,
+    /// Keep only the blur outside the shadow shape, for translucent surfaces.
+    #[serde(default)]
+    pub hollow: bool,
 }
 
 impl BoxShadow {
@@ -373,6 +376,7 @@ impl BoxShadow {
             blur_radius: px(0.),
             spread_radius: px(0.),
             inset: false,
+            hollow: false,
         }
     }
 

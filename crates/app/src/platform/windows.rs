@@ -2603,8 +2603,8 @@ fn utc_offset(now: SystemTime) -> Option<i64> {
 fn format_local_time(time: SystemTime) -> Option<String> {
     let local = local_time(time)?;
     Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
     ))
 }
 
@@ -2630,11 +2630,10 @@ fn format_iso_system_time(
     ))
 }
 
-/// Formats `time` using the user's Windows regional format (`LOCALE_NAME_USER_DEFAULT`) with the
-/// corresponding long time format (including seconds via `GetTimeFormatEx` flags `0`).
+/// Use the Windows regional date and clock conventions, omitting seconds.
 fn format_windows_locale_time(time: SystemTime, long_date: bool) -> Option<String> {
     use windows::Win32::Globalization::{
-        DATE_LONGDATE, DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_FORMAT_FLAGS,
+        DATE_LONGDATE, DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
     };
     let local = local_time(time)?;
     let date_flags = if long_date {
@@ -2658,11 +2657,11 @@ fn format_windows_locale_time(time: SystemTime, long_date: bool) -> Option<Strin
         return None;
     }
     let mut time_buf = [0u16; 128];
-    // SAFETY: flags `0` requests the user's Windows long time format (`LOCALE_STIMEFORMAT`).
+    // SAFETY: same local SYSTEMTIME and default locale, with a writable UTF-16 buffer.
     let tlen = unsafe {
         GetTimeFormatEx(
             None,
-            TIME_FORMAT_FLAGS(0),
+            TIME_NOSECONDS,
             Some(&raw const local),
             None,
             Some(&mut time_buf),
@@ -2734,6 +2733,25 @@ pub(crate) fn open_in_explorer(target: &str) -> bool {
     };
     // SAFETY: the string pointers in info stay valid for the call.
     unsafe { ShellExecuteExW(&raw mut info) }.is_ok()
+}
+
+/// One manager per open request. Do not cache desktop membership across desktop switches.
+pub(crate) fn current_desktop_filter() -> impl Fn(WindowRef) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+
+    // SAFETY: GPUI initializes OLE on this UI thread. The manager stays on this thread.
+    let manager: windows::core::Result<IVirtualDesktopManager> =
+        unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) };
+    move |window| {
+        // A fresh window is safer than activating a different desktop if the query fails.
+        manager.as_ref().is_ok_and(|manager| {
+            // SAFETY: a top-level Iris HWND, queried synchronously while the window is open.
+            unsafe { manager.IsWindowOnCurrentVirtualDesktop(HWND(window.raw() as *mut _)) }
+                .is_ok_and(windows::core::BOOL::as_bool)
+        })
+    }
 }
 
 /// Brings Iris's window to the foreground when another program owns it, without synthesized key
@@ -3064,6 +3082,22 @@ mod tests {
         let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let s = WinShell.format_time(t);
         assert!(s.starts_with("2023-11-1"), "{s}");
+        assert_eq!(s.len(), "2023-11-14 22:13".len());
+    }
+
+    #[test]
+    fn file_times_change_only_at_minute_boundaries() {
+        // Compare within a minute so the assertions work with any regional date and clock.
+        let start = UNIX_EPOCH + Duration::from_mins(28_333_333);
+        let last = start + Duration::from_secs(59);
+        let next = start + Duration::from_secs(60);
+        for long_date in [false, true] {
+            let display = |time| format_windows_locale_time(time, long_date).unwrap();
+            assert_eq!(display(start), display(last));
+            assert_ne!(display(last), display(next));
+        }
+        assert_eq!(WinShell.format_time(start), WinShell.format_time(last));
+        assert_ne!(WinShell.format_time(last), WinShell.format_time(next));
     }
 
     #[test]

@@ -34,10 +34,13 @@ fn search<'a>(
             crate::prefs::set_width(col, None, cx);
         }
     });
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\s");
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::default(), r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\s"));
+    super::search::enable_fake_index(fs, cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input(query);
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "search results", |v| {
         final_hits(v).len() == count
     });

@@ -34,8 +34,7 @@ pub fn field(input: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
 
 /// A search box's fill and line (drawn with `border_1`): the surface inside the accent's line
 /// while it has the focus; at rest a light wash whose line shows only once something is `typed`,
-/// so an empty box sits quietly in its bar. The path bar wears the same, so the two read as the
-/// same kind of field.
+/// so an empty box sits quietly in its bar. The path bar shares the focused appearance.
 pub fn search_field(focused: bool, typed: bool) -> (Rgba, Rgba) {
     if focused {
         (theme::surface(), theme::signal_line())

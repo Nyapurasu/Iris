@@ -82,30 +82,30 @@ pub fn format_size_with(bytes: u64, format: SizeFormat) -> String {
 }
 
 /// Date and time display format across file lists, preview pane, and Recycle Bin.
-/// Non-short formats display the corresponding long time format (including seconds).
+/// File times are displayed to the minute without rounding the underlying timestamp.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum DateTimeFormat {
-    /// Follows the user's Windows regional date and long time settings.
+    /// Follows the user's Windows regional date and time settings.
     #[default]
     Auto,
     /// Relative short form ("Today 07:49", "Yesterday 07:49", "12/6").
     Short,
-    /// Windows regional long date and long time.
+    /// Windows regional long date and time.
     WindowsLong,
-    /// ISO 8601 local date and long time: `YYYY-MM-DD HH:MM:SS`.
+    /// ISO 8601 local date and time: `YYYY-MM-DD HH:MM`.
     IsoLocal,
-    /// ISO 8601 extended date-time with `T`: `YYYY-MM-DDTHH:MM:SS`.
+    /// ISO 8601 extended date-time with `T`: `YYYY-MM-DDTHH:MM`.
     IsoExtended,
-    /// ISO 8601 extended date-time with UTC offset: `YYYY-MM-DDTHH:MM:SS+HH:MM`.
+    /// ISO 8601 extended date-time with UTC offset: `YYYY-MM-DDTHH:MM+HH:MM`.
     IsoOffset,
-    /// ISO 8601 UTC date-time: `YYYY-MM-DDTHH:MM:SSZ`.
+    /// ISO 8601 UTC date-time: `YYYY-MM-DDTHH:MMZ`.
     IsoUtc,
-    /// ISO 8601 week date and long time: `YYYY-Www-D HH:MM:SS`.
+    /// ISO 8601 week date and time: `YYYY-Www-D HH:MM`.
     IsoWeek,
-    /// ISO 8601 ordinal date and long time: `YYYY-DDD HH:MM:SS`.
+    /// ISO 8601 ordinal date and time: `YYYY-DDD HH:MM`.
     IsoOrdinal,
 }
 
@@ -140,7 +140,7 @@ impl DateTimeFormat {
         }
     }
 
-    /// Whether this format is the compact relative/short style (as opposed to a full long-time format).
+    /// Whether this format uses compact relative dates.
     pub const fn is_short(self) -> bool {
         matches!(self, Self::Short)
     }
@@ -185,7 +185,7 @@ pub const fn iso_week_date(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
     (iso_year as i32, week, weekday)
 }
 
-/// Formats `local` / `utc` using any ISO 8601 [`DateTimeFormat`] (with long time `HH:MM:SS`).
+/// Formats `local` / `utc` using any ISO 8601 [`DateTimeFormat`] to the minute.
 #[must_use]
 pub fn format_iso_time(
     local: DateTimeParts,
@@ -199,36 +199,34 @@ pub fn format_iso_time(
         day,
         hour,
         minute,
-        second,
+        ..
     } = local;
     match format {
         DateTimeFormat::IsoExtended => {
-            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
+            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}")
         }
         DateTimeFormat::IsoOffset => {
             let sign = if offset_secs < 0 { '-' } else { '+' };
             let abs_mins = offset_secs.unsigned_abs() / 60;
             let oh = abs_mins / 60;
             let om = abs_mins % 60;
-            format!(
-                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{sign}{oh:02}:{om:02}"
-            )
+            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}{sign}{oh:02}:{om:02}")
         }
         DateTimeFormat::IsoUtc => {
             format!(
-                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-                utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
+                "{:04}-{:02}-{:02}T{:02}:{:02}Z",
+                utc.year, utc.month, utc.day, utc.hour, utc.minute
             )
         }
         DateTimeFormat::IsoWeek => {
             let (wy, week, wd) = iso_week_date(year, month, day);
-            format!("{wy:04}-W{week:02}-{wd} {hour:02}:{minute:02}:{second:02}")
+            format!("{wy:04}-W{week:02}-{wd} {hour:02}:{minute:02}")
         }
         DateTimeFormat::IsoOrdinal => {
             let doy = ordinal_day(year, month, day);
-            format!("{year:04}-{doy:03} {hour:02}:{minute:02}:{second:02}")
+            format!("{year:04}-{doy:03} {hour:02}:{minute:02}")
         }
-        _ => format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"),
+        _ => format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}"),
     }
 }
 
@@ -739,27 +737,27 @@ mod tests {
         };
         assert_eq!(
             format_iso_time(local, utc, 9 * 3600, DateTimeFormat::IsoLocal),
-            "2026-12-06 19:48:30"
+            "2026-12-06 19:48"
         );
         assert_eq!(
             format_iso_time(local, utc, 9 * 3600, DateTimeFormat::IsoExtended),
-            "2026-12-06T19:48:30"
+            "2026-12-06T19:48"
         );
         assert_eq!(
             format_iso_time(local, utc, 9 * 3600, DateTimeFormat::IsoOffset),
-            "2026-12-06T19:48:30+09:00"
+            "2026-12-06T19:48+09:00"
         );
         assert_eq!(
             format_iso_time(local, utc, 9 * 3600, DateTimeFormat::IsoUtc),
-            "2026-12-06T10:48:30Z"
+            "2026-12-06T10:48Z"
         );
         assert_eq!(
             format_iso_time(local, utc, 9 * 3600, DateTimeFormat::IsoWeek),
-            "2026-W49-7 19:48:30"
+            "2026-W49-7 19:48"
         );
         assert_eq!(
             format_iso_time(local, utc, 9 * 3600, DateTimeFormat::IsoOrdinal),
-            "2026-340 19:48:30"
+            "2026-340 19:48"
         );
         // ISO week year edge case: 2021-01-01 belongs to 2020-W53-5.
         assert_eq!(iso_week_date(2021, 1, 1), (2020, 53, 5));

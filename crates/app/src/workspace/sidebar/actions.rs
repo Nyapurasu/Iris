@@ -266,10 +266,7 @@ impl Workspace {
             SidebarAction::ReopenClosedTab => {
                 self.reopen_closed_tab(&super::super::ReopenClosedTab, window, cx);
             }
-            SidebarAction::Unsplit(ix) => {
-                let keep = self.tabs.get(ix).map_or(0, |t| t.active_pane);
-                self.unsplit(ix, keep, window, cx);
-            }
+            SidebarAction::Unsplit(ix) => self.unsplit(ix, window, cx),
             SidebarAction::CloseSide(ix) => self.close_side(ix, window, cx),
             SidebarAction::MapDrive => {
                 // Free drive letters (D to Z), derived from the drives already listed instead of asking the system.

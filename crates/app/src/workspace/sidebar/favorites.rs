@@ -691,7 +691,7 @@ impl Sidebar {
             // Shown in the active tab: marked like the current folder in the tree above.
             .relative()
             .when(open, |d| d.bg(theme::selection()))
-            .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
+            .when(!open, |d| d.hover(|s| s.bg(theme::sidebar_hover())))
             // Same width as a tree chevron, so the icon lines up with the folders above.
             .child(div().size(theme::s_20()).flex_none())
             .child(
@@ -1189,7 +1189,7 @@ impl Sidebar {
             .text_size(theme::fs_13())
             .text_color(theme::text())
             .when(active, |d| d.bg(theme::wash_strong()))
-            .when(!active, |d| d.hover(|s| s.bg(theme::wash())))
+            .when(!active, |d| d.hover(|s| s.bg(theme::sidebar_hover())))
             .child(group_icon)
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(crate::assets::tinted(
@@ -1300,7 +1300,7 @@ impl Sidebar {
         face.id(id)
             .debug_selector(move || format!("{}-{}", id.0, id.1))
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash()))
+            .hover(|s| s.bg(theme::sidebar_hover()))
             .on_hover(cx.listener(move |this, &hovered, _, cx| {
                 if hovered && id.0 == "fav-more-item" && this.more_favorites.group.is_some() {
                     this.more_favorites.group = None;

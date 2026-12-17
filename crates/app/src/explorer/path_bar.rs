@@ -98,12 +98,22 @@ pub(crate) fn omnibox_accessory_appear(
 fn path_blank_min() -> gpui::Pixels {
     crate::theme::scaled_px(40.)
 }
-/// The path bar's fill and line (#646): the search box's (`components::search_field`), so both
-/// read as the same kind of field. At rest the light wash with a clear line, set apart from the
-/// buttons around it; while `editing`, the surface inside the accent's line, as the search box
-/// being typed in.
+/// A light wash follows the toolbar material without adding an opaque white panel.
+/// Editing uses the same focus treatment as search.
 fn path_field(editing: bool) -> (gpui::Rgba, gpui::Rgba) {
-    crate::components::search_field(editing, false)
+    if !editing && !theme::is_dark() {
+        (theme::light_address_fill(false), theme::clear())
+    } else {
+        crate::components::search_field(editing, false)
+    }
+}
+
+fn path_separator_ink() -> gpui::Rgba {
+    if theme::is_dark() {
+        theme::text_subtle()
+    } else {
+        theme::text_muted()
+    }
 }
 /// How much more readily the levels above the current folder shrink than the current folder
 /// itself, once collapsing levels into "…" isn't enough (a single very long name).
@@ -973,9 +983,7 @@ impl Explorer {
         .top_0()
         .left_0()
         .size_full();
-        // Always a field, as the search box is (#646): one box with the same fill, set apart from
-        // the buttons around it. Its line is there in every state, clear at rest, so nothing
-        // moves when it shows.
+        // Reserve the same border width in both states so editing never moves the bar.
         let bar = address_field("path-bar", self.path_bar.editing)
             .debug_selector(|| "path-bar".to_owned())
             .child(capture);
@@ -1039,10 +1047,8 @@ impl Explorer {
         let tail = current_dir
             .filter(|_| !compact && search_tag.is_none())
             .map(|dir| Self::tail_chevron(dir, tail_open, cx));
-        // The bar fills its slot. Pointed at, its hairline shows, as a text box's at rest; the
-        // crumbs light up inside it.
         bar.cursor_text()
-            .hover(|s| s.border_color(theme::line()))
+            .when(theme::is_dark(), |d| d.hover(|s| s.border_color(theme::line())))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.start_edit_path(window, cx);
             }))
@@ -2316,11 +2322,11 @@ fn more_piece(i: usize, hidden: Vec<(String, PathBuf)>, cx: &mut Context<Explore
         .justify_center()
         .rounded(theme::R_FULL)
         .cursor_pointer()
-        .text_color(theme::text_subtle())
+        .text_color(path_separator_ink())
         .interaction_ink(crate::components::button_ink(
             theme::wash_strong(),
             theme::icon_button_pressed(),
-            Some((theme::text_subtle(), theme::text())),
+            Some((path_separator_ink(), theme::text())),
         ))
         .child("…")
         .drop_target(place)
@@ -2478,6 +2484,9 @@ pub(crate) fn address_field(id: &'static str, editing: bool) -> gpui::Stateful<g
         .border_1()
         .bg(fill)
         .border_color(line)
+        .when(!editing && !theme::is_dark(), |d| {
+            d.hover(|s| s.bg(theme::light_address_fill(true)))
+        })
 }
 
 pub(crate) fn breadcrumb_chip(
@@ -2502,7 +2511,10 @@ pub(crate) fn breadcrumb_chip(
                 .font_weight(theme::FW_STRONG)
                 .text_color(theme::text())
         })
-        .when(!is_last, |d| d.text_color(theme::text_muted()))
+        .when(!is_last, |d| {
+            let ink = theme::text_muted();
+            d.text_color(if theme::is_dark() { ink } else { theme::blend(ink, theme::text(), 0.5) })
+        })
         .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
 }
 
@@ -2646,7 +2658,7 @@ fn chevron(
     // A small icon button that stays pressed while its menu is open, its › turned down.
     crate::components::IconButton::new(id, Icon::ChevronRight, label)
         .size(crate::components::IconButtonSize::Small)
-        .icon_color(theme::text_subtle())
+        .icon_color(path_separator_ink())
         .selected(open)
         .expanded(open)
         .turn(if open {

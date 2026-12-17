@@ -1216,13 +1216,7 @@ impl Explorer {
                     cx.notify();
                 }
             }),
-            // Quick Look is a transient overlay: switching to another window closes it, so it's
-            // never found still open (and taking over clicks) on return.
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
-                    this.close_quick_look(cx);
-                }
-            }),
+            cx.observe_window_activation(window, Self::quick_look_activation_changed),
         ];
         // The rest of the shared state the list draws from: the progress center (start, finish,
         // the periodic poll: the top bar's ring and overlay), Undo and Redo, the items cut to the

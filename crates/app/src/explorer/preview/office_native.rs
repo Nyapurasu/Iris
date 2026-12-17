@@ -31,11 +31,12 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, EnumChildWindows, EnumWindows,
-            GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MSG, PM_REMOVE,
-            PeekMessageW, PostMessageW, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SetWindowPos, ShowWindow, TranslateMessage, WM_CLOSE, WM_QUIT, WS_CLIPCHILDREN,
-            WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
+            GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+            IsIconic, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+            SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+            TranslateMessage, WM_CLOSE, WM_QUIT, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
 };
@@ -518,9 +519,45 @@ fn may_use_word(path: &Path, id: GUID) -> bool {
 }
 
 type Warm = Vec<(GUID, IPreviewHandler, Option<Arc<word::Owner>>, Instant)>;
+
+// Office controls live in another process, under a popup on our preview STA.
+// Track the exact (Iris owner, popup) pairs, not every window belonging to Office.
+static HOSTS: parking_lot::Mutex<Vec<(isize, isize)>> = parking_lot::Mutex::new(Vec::new());
+
+pub(super) fn has_host(owner: isize) -> bool {
+    HOSTS.lock().iter().any(|&(parent, _)| parent == owner)
+}
+
+pub(super) fn owns_foreground(owner: isize) -> bool {
+    // SAFETY: read-only query. The returned handle is never dereferenced.
+    let foreground = unsafe { GetForegroundWindow() };
+    owns_window(owner, foreground)
+}
+
+fn owns_window(owner: isize, foreground: HWND) -> bool {
+    // SAFETY: a stale or null handle just yields a null root.
+    let mut root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    // Include popups opened by the previewer, but not sibling windows of the same app.
+    for _ in 0..16 {
+        if root.0.is_null() || root.0 as isize == owner {
+            break;
+        }
+        if HOSTS.lock().contains(&(owner, root.0 as isize)) {
+            return true;
+        }
+        // SAFETY: GW_OWNER is a read-only HWND query, including across processes.
+        let Ok(parent) = (unsafe { GetWindow(root, GW_OWNER) }) else {
+            break;
+        };
+        root = parent;
+    }
+    false
+}
+
 struct Host(HWND, IPreviewHandler, GUID, Option<Arc<word::Owner>>);
 impl Drop for Host {
     fn drop(&mut self) {
+        HOSTS.lock().retain(|&(_, host)| host != self.0.0 as isize);
         // SAFETY: STA thread hides the owned host child window before COM unload.
         let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
         // SAFETY: COM preview handler is called from its creating STA apartment.
@@ -639,6 +676,7 @@ impl Host {
             )?
         };
         let host = Self(child, handler, id, owner);
+        HOSTS.lock().push((req.parent, child.0 as isize));
         if let Ok(init) = host.1.cast::<IInitializeWithStream>() {
             // SAFETY: opens read-only shared stream on valid `HSTRING` path.
             let stream = unsafe {
@@ -885,6 +923,50 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn office_focus_is_scoped_to_the_host_and_its_iris_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{WINDOW_STYLE, WS_CHILD};
+        fn hidden(style: WINDOW_STYLE, parent: Option<HWND>) -> HWND {
+            // SAFETY: the test thread creates and destroys the hidden window hierarchy.
+            unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    None,
+                    style,
+                    0,
+                    0,
+                    100,
+                    100,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            }
+        }
+        let iris = hidden(WS_POPUP, None);
+        let host = hidden(WS_POPUP, Some(iris));
+        let document = hidden(WS_CHILD, Some(host));
+        let scrollbar = hidden(WS_CHILD, Some(document));
+        let popup = hidden(WS_POPUP, Some(host));
+        let sibling = hidden(WS_POPUP, Some(iris));
+        let owner = iris.0 as isize;
+        HOSTS.lock().push((owner, host.0 as isize));
+        assert!(has_host(owner));
+        for target in [host, document, scrollbar, popup] {
+            assert!(owns_window(owner, target));
+            assert!(!owns_window(sibling.0 as isize, target));
+        }
+        assert!(!owns_window(owner, sibling));
+        assert!(!owns_window(owner, HWND::default()));
+        HOSTS.lock().retain(|&(_, hwnd)| hwnd != host.0 as isize);
+        assert!(!owns_window(owner, document));
+        // SAFETY: destroying the test owner also destroys its popups and children.
+        unsafe { DestroyWindow(iris).unwrap() };
+    }
 
     #[test]
     fn closing_one_window_only_retires_its_own_workers() {

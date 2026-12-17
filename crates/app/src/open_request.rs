@@ -210,7 +210,7 @@ fn open_target_in(
     received: Option<Instant>,
 ) -> Option<gpui::WindowHandle<Workspace>> {
     let select: Vec<Arc<str>> = select.iter().map(|n| Arc::from(n.as_str())).collect();
-    if let Some(host) = tab_host(cx)
+    if let Some(host) = tab_host(cx, target == Target::Home)
         && show_in_tab(cx, host, target.clone(), select.clone(), explorer_thread)
     {
         return Some(host);
@@ -229,10 +229,9 @@ fn open_target_in(
     shown.is_ok().then_some(window)
 }
 
-/// The window a folder from another program, Win+E or Iris started again open in as a tab: the
-/// one used last, else the newest. `None` (open a window) when no window is open or single window
-/// mode is off.
-fn tab_host(cx: &mut App) -> Option<gpui::WindowHandle<Workspace>> {
+/// Win+E and fresh launches only reuse a window on the active virtual desktop.
+/// Folder requests keep the global last window. No match opens a new window.
+fn tab_host(cx: &mut App, current_desktop_only: bool) -> Option<gpui::WindowHandle<Workspace>> {
     if !settings::SettingsStore::global(cx)
         .read(cx)
         .settings
@@ -240,7 +239,11 @@ fn tab_host(cx: &mut App) -> Option<gpui::WindowHandle<Workspace>> {
     {
         return None;
     }
-    last_window(cx)
+    if current_desktop_only {
+        crate::app_windows::desktop_window(cx)
+    } else {
+        last_window(cx)
+    }
 }
 
 /// Shows `target` as a tab in `host` and brings it to the front; `false` if the window is gone.
@@ -265,7 +268,7 @@ fn show_in_tab(
 /// the window used last, on what "New windows open to" says ([`fresh_tab`]); otherwise a window
 /// started like Iris itself.
 pub(crate) fn open_fresh(cx: &mut App, services: &Services, received: Instant) -> bool {
-    if let Some(host) = tab_host(cx) {
+    if let Some(host) = tab_host(cx, true) {
         let target = {
             let s = &settings::SettingsStore::global(cx).read(cx).settings;
             fresh_tab(s.start_location, s.recent.first().cloned(), home_folder())

@@ -623,7 +623,7 @@ const fn hex(v: u32) -> Rgba {
 /// Light. Contrast on surface/ground: muted 8.4/7.8, subtle 5.0/4.8, signal 5.0/4.7.
 pub(crate) const LIGHT: Palette = Palette {
     ground: hex(0xf3f3f3),
-    surface: hex(0xfbfbfb),
+    surface: hex(0xfcfcfc),
     overlay: hex(0xffffff),
     ink: hex(0x1b1b1b),
     signal: hex(IRIS_ACCENT),
@@ -1008,7 +1008,7 @@ pub fn acrylic() -> bool {
 /// more of what is behind; the paper under the list keeps more of its color, since most of the
 /// text is there. Each is the lowest that keeps muted text at 4.5:1 over a mid-gray backdrop.
 const ACRYLIC_FRAME_COVER: f32 = 0.2;
-const ACRYLIC_PAPER_COVER: f32 = 0.42;
+const ACRYLIC_PAPER_COVER: [f32; 2] = [0.20, 0.42];
 /// Opacity of all Acrylic floating menus, dropdowns, and popovers (`[light, dark]`), keeping
 /// muted text well above 4.5:1 while letting the Gaussian-blurred backdrop shine through.
 const ACRYLIC_MENU_ALPHA: [f32; 2] = [0.80, 0.84];
@@ -1048,7 +1048,7 @@ const PAPER_TINT_CHROMA: f32 = 0.016;
 /// Base color of the translucent paper under Mica in the light theme (dark: [`DarkShade`]).
 const MICA_PAPER_LIGHT: u32 = 0x00ff_ffff;
 /// Opacity of the paper over Mica: light, dark.
-const PAPER_OVER_MICA: [f32; 2] = [0.7, 0.45];
+const PAPER_OVER_MICA: [f32; 2] = [0.90, 0.45];
 /// Opacity of the frame over Mica in the light theme (dark: [`DarkShade`]).
 const FRAME_OVER_MICA_LIGHT: f32 = 0.35;
 /// Opacity of a tinted frame over Mica, in either theme: lighter, the material washes out the
@@ -1350,10 +1350,33 @@ pub fn paper() -> Rgba {
             MICA_PAPER_LIGHT
         })
     });
+    let index = usize::from(is_dark());
     alpha(
         base,
-        over_material(PAPER_OVER_MICA[usize::from(is_dark())], ACRYLIC_PAPER_COVER),
+        over_material(PAPER_OVER_MICA[index], ACRYLIC_PAPER_COVER[index]),
     )
+}
+
+/// A hovered sidebar row needs more contrast against the changing desktop behind Acrylic.
+pub fn sidebar_hover() -> Rgba {
+    if is_dark() {
+        wash()
+    } else if acrylic() {
+        alpha(p().ink, 0.11)
+    } else {
+        wash_strong()
+    }
+}
+
+/// Borderless light address field, with a stronger wash over desktop Acrylic.
+pub fn light_address_fill(hovered: bool) -> Rgba {
+    if acrylic() {
+        alpha(p().ink, if hovered { 0.15 } else { 0.11 })
+    } else if hovered {
+        wash_strong()
+    } else {
+        blend(wash(), wash_strong(), 0.5)
+    }
 }
 
 /// Selected items in navigation-style lists (sidebar, recycle bin rows, settings pages): a
@@ -1842,6 +1865,7 @@ pub fn focus_ring() -> Vec<BoxShadow> {
         blur_radius: px(0.),
         spread_radius: px(2.),
         inset: true,
+        hollow: false,
     }]
 }
 
@@ -1854,6 +1878,7 @@ fn hairline(color: Rgba) -> BoxShadow {
         blur_radius: px(0.),
         spread_radius: px(1.),
         inset: false,
+        hollow: false,
     }
 }
 
@@ -1882,6 +1907,7 @@ fn drop_shadow(color: Rgba, y: f32, blur: f32) -> BoxShadow {
         blur_radius: px(blur),
         spread_radius: px(0.),
         inset: false,
+        hollow: false,
     }
 }
 
@@ -1901,20 +1927,19 @@ pub fn elev_1() -> Vec<BoxShadow> {
 }
 /// Raised paper (the list sheet, Home, Settings).
 ///
-/// The first shadow is always the outer edge. In the
-/// dark theme the paper gets a near-black outline plus a faint inner line, except under Mica:
-/// drop shadows are painted as full rectangles under the element, and Mica paper is
-/// translucent, so a dark outline there would darken the whole sheet.
+/// Keep the light shadow centered so its cutout matches the paper exactly.
+/// Dark paper keeps its original shadow and omits the dark outline under Mica.
 pub fn elev_2() -> Vec<BoxShadow> {
-    let drop = drop_shadow(
-        alpha(p().veil, if is_dark() { 0.35 } else { 0.10 }),
-        8.,
-        24.,
-    );
-    if is_dark() && !mica() {
-        vec![dark_outline(), drop, inner_hairline(line())]
-    } else {
+    if !is_dark() {
+        let mut edge = light_edge(0.10, 8.);
+        edge.hollow = true;
+        return vec![inner_hairline(line()), edge];
+    }
+    let drop = drop_shadow(alpha(p().veil, 0.35), 8., 24.);
+    if mica() {
         vec![hairline(line()), drop]
+    } else {
+        vec![dark_outline(), drop, inner_hairline(line())]
     }
 }
 /// Tooltips: lighter than menus. No dark outline (on a small label it reads as a black ring), a
@@ -2185,6 +2210,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paper_shadows_and_opacity_follow_the_theme() {
+        assert_eq!(pack(LIGHT.surface), 0xfcfcfc);
+        assert_eq!(pack(LIGHT.ground), 0xf3f3f3);
+        for (dark, mica_alpha, acrylic_opacity) in [(true, 0.45, 0.681), (false, 0.90, 0.92)] {
+            set_dark(dark);
+            let index = usize::from(dark);
+            let opacity = PAPER_OVER_MICA[index];
+            assert_eq!(opacity, mica_alpha);
+            let acrylic = acrylic_alpha(opacity, ACRYLIC_PAPER_COVER[index]);
+            assert!((acrylic - acrylic_opacity).abs() < 1e-6);
+            let shadows = elev_2();
+            if dark {
+                assert!(shadows.iter().all(|s| !s.hollow));
+                assert_eq!(shadows[1].blur_radius, px(24.));
+                assert_eq!(shadows[1].offset.y, px(8.));
+            } else {
+                assert!(shadows[0].inset);
+                let edge = &shadows[1];
+                assert!(edge.hollow && !edge.inset);
+                assert_eq!(edge.offset, point(px(0.), px(0.)));
+                assert_eq!(edge.spread_radius, px(0.));
+            }
+        }
+    }
+
+    #[test]
     fn notification_surface_sets_its_own_foreground() {
         use gpui::Styled as _;
 
@@ -2403,27 +2454,31 @@ mod tests {
     fn acrylic_layers_keep_text_legible() {
         let backdrop = hex(0x0080_8080);
         let [paper_light, paper_dark] = PAPER_OVER_MICA;
+        let [light_cover, dark_cover] = ACRYLIC_PAPER_COVER;
         let themes = [
             (
                 &LIGHT,
                 FRAME_OVER_MICA_LIGHT,
                 hex(MICA_PAPER_LIGHT),
                 paper_light,
+                light_cover,
             ),
             (
                 &DARK,
                 BLACK_SHADE.frame_over_mica,
                 hex(BLACK_SHADE.mica_paper),
                 paper_dark,
+                dark_cover,
             ),
             (
                 &GRAY,
                 GRAY_SHADE.frame_over_mica,
                 hex(GRAY_SHADE.mica_paper),
                 paper_dark,
+                dark_cover,
             ),
         ];
-        for (palette, frame_over, paper, paper_over) in themes {
+        for (palette, frame_over, paper, paper_over, paper_cover) in themes {
             let layers = [
                 ("frame", palette.ground, frame_over, ACRYLIC_FRAME_COVER),
                 (
@@ -2432,7 +2487,7 @@ mod tests {
                     TINTED_FRAME_OVER_MICA,
                     ACRYLIC_FRAME_COVER,
                 ),
-                ("paper", paper, paper_over, ACRYLIC_PAPER_COVER),
+                ("paper", paper, paper_over, paper_cover),
             ];
             for (name, base, over, cover) in layers {
                 let heavier = acrylic_alpha(over, cover);

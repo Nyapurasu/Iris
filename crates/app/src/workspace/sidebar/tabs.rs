@@ -466,8 +466,9 @@ impl Sidebar {
                 )
             })
             .when(!active, |d| {
+                let hover = if horizontal { theme::wash() } else { theme::sidebar_hover() };
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .hover(move |s| s.bg(hover).text_color(theme::text()))
             })
             // Dragging another tab over this one reorders live (workspace/tabdrag.rs); dropping on the right half
             // of the content area opens it side by side. Files dropped on a tab go into its current folder (#32).

@@ -215,7 +215,7 @@ fn rail_button_body(
         .cursor_pointer()
         .when(selected, |d| d.bg(theme::selection()))
         .interaction_ink(crate::components::button_ink(
-            theme::wash(),
+            theme::sidebar_hover(),
             theme::icon_button_pressed(),
             None,
         ))

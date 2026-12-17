@@ -886,7 +886,7 @@ struct Shadow {
     Bounds shape_bounds;
     Corners shape_corner_radii;
     uint inset;
-    uint pad; // align to 8 bytes
+    uint hollow;
 };
 
 struct PreparedBlurredRoundedRect {
@@ -993,7 +993,11 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         alpha = blurred_rounded_rect(input.position.xy - center, input.blur);
     }
 
-    if (shadow.inset != 0u) {
+    if (shadow.hollow != 0u) {
+        // Match the rounded fill, including its one-pixel antialiased boundary.
+        float edge = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii);
+        alpha *= saturate(0.5 + edge);
+    } else if (shadow.inset != 0u) {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;

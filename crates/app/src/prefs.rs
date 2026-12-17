@@ -202,7 +202,7 @@ impl Col {
     fn default_width(self) -> Pixels {
         match self {
             Self::Name => theme::col_name_max(),
-            // Non-short date-times include long time (and optional offset / long date).
+            // Allow room for a full date and time, including the optional UTC offset.
             Self::Modified | Self::Created => match date_format() {
                 DateTimeFormat::Short => theme::col_modified(),
                 DateTimeFormat::WindowsLong | DateTimeFormat::IsoOffset => px(216.),

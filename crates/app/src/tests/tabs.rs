@@ -1009,11 +1009,10 @@ fn item_menu_copies_to_the_other_pane_only_when_split(cx: &mut TestAppContext) {
     );
 }
 
-/// Unsplitting from the right side keeps the right side and closes the left one; splitting and
-/// unsplitting again and again leaves one tab (#796). Ctrl+Shift+T brings the closed side back
-/// as the tab before, in its on-screen order.
+/// Unsplit always keeps the original left pane. Ctrl+Shift+T restores the right folder
+/// in the next tab. Repeated toggles don't pile up extra tabs (#796).
 #[gpui::test]
-fn unsplitting_from_the_right_keeps_the_left_side_first(cx: &mut TestAppContext) {
+fn unsplitting_from_the_right_keeps_the_left_pane(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\l", 1);
     fs.insert_many(r"C:\r", 1);
@@ -1024,12 +1023,8 @@ fn unsplitting_from_the_right_keeps_the_left_side_first(cx: &mut TestAppContext)
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
     cx.run_until_parked();
     ws.update(cx, |ws, cx| {
-        assert_eq!(ws.pane_views().len(), 1);
-        assert_eq!(
-            tab_paths(ws, cx),
-            [Some(p(r"C:\r"))],
-            "the clicked side stays"
-        );
+        assert_eq!(ws.pane_views(), std::slice::from_ref(&first));
+        assert_eq!(tab_paths(ws, cx), [Some(p(r"C:\l"))]);
     });
     cx.simulate_keystrokes("ctrl-shift-t");
     cx.run_until_parked();
@@ -1037,7 +1032,7 @@ fn unsplitting_from_the_right_keeps_the_left_side_first(cx: &mut TestAppContext)
         assert_eq!(
             tab_paths(ws, cx),
             [Some(p(r"C:\l")), Some(p(r"C:\r"))],
-            "the left side comes back before"
+            "the right side reopens after the original tab"
         );
     });
     // Split and unsplit over and over, from either side: the tabs stay as they are.
@@ -1133,20 +1128,18 @@ fn split_tab_shares_one_preview_that_follows_the_active_side(cx: &mut TestAppCon
     });
     assert_eq!(left.update(cx, |v, cx| previewing(v, cx)), None);
 
-    // Unsplit: the kept pane draws its own preview again.
+    // Unsplit from the right: the left pane resumes its own preview.
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
-    cx.run_until_parked();
+    wait_until_app(cx, &left, "left preview restored", |v, cx| {
+        previewing(v, cx).as_deref() == Some("left.txt")
+    });
     assert!(
         ws.update(cx, |ws, _| ws.shared_preview_for_test())
             .is_none()
     );
     assert!(
-        right.update(cx, |v, _| v.fit_for_test().0),
+        left.update(cx, |v, _| v.fit_for_test().0),
         "own preview again"
-    );
-    assert_eq!(
-        right.update(cx, |v, cx| previewing(v, cx)).as_deref(),
-        Some("right.txt")
     );
 }
 
@@ -3296,17 +3289,31 @@ fn a_history_jump_on_the_other_side_of_a_split(cx: &mut TestAppContext) {
     left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
     cx.run_until_parked();
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 0);
-    let menu = open_history_menu(&ws, &left, cx, true).expect("a menu");
+    // Both toolbars use the same "back" selector. Target the left pane explicitly
+    // and compare the full menu, including its checked current folder.
+    left.update(cx, |_, cx| {
+        cx.emit(ExplorerEvent::NavigationHistory(gpui::point(
+            gpui::px(240.),
+            gpui::px(100.),
+        )));
+    });
+    cx.run_until_parked();
+    let menu = ws.update(cx, |ws, _| ws.menu_labels()).expect("a menu");
+    // Cross-pane history can prepend a step from the right pane.
+    let jump = menu
+        .iter()
+        .position(|label| label == "a")
+        .expect("left history");
+    assert_eq!(menu[jump + 1], "b");
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
     cx.run_until_parked();
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 1);
     assert_eq!(
         ws.update(cx, |ws, _| ws.menu_labels()),
-        Some(menu.clone()),
+        Some(menu),
         "the left side's menu is still open"
     );
-    assert_eq!(menu.last().map(String::as_str), Some("a"));
-    pick_menu_row(cx, menu.len() - 1);
+    pick_menu_row(cx, jump);
     wait_until(cx, &left, "left back to a", loaded(r"C:\a"));
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 0);
     assert_eq!(at(&right, cx), Some(p(r"C:\c")));
@@ -4708,8 +4715,10 @@ fn a_pinned_tab_dragged_into_a_split_stays_pinned(cx: &mut TestAppContext) {
         );
     });
     // Close the other side (c, the left one): the pinned folder is the pinned tab.
-    let pinned_side = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
-    pinned_side.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    let left = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-w");
     cx.run_until_parked();
     ws.update(cx, |ws, cx| {
         assert_eq!(pinned_tabs(ws, cx), [true, false]);

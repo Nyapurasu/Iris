@@ -436,8 +436,9 @@ fn vertical_split_title_width_changes_in_both_directions(cx: &mut TestAppContext
     let right = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
     settle(cx);
-    // Closing the left side contracts its ghost and expands the surviving right title.
-    assert!(step(cx, 65) < half);
+    // Even from the right toolbar the left title grows back toward full width.
+    let returning = step(cx, 65);
+    assert!(half < returning && returning < single);
     assert_eq!(step(cx, 150), single);
     assert!(cx.debug_bounds("vertical-tab-0-pane-1").is_none());
     crate::motion::force_for_test(false);
@@ -751,15 +752,11 @@ fn the_active_pane_has_a_thin_outline_not_a_tint(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("active-pane-outline").is_none());
 }
 
-/// #646: the path bar is a field at rest in each pane of a split tab, with the search box's
-/// resting fill and no line. Editing it gives the search box's focused fill and line at the same
-/// place and height, and leaves the other pane's at rest.
+/// Both panes have a visible address field. Focusing one leaves the other at rest.
 #[gpui::test]
 fn the_path_bar_is_a_field_in_each_pane(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1600.);
     let right = split(&ws, &left, cx);
-    let resting = crate::components::search_field(false, false);
-    assert!(resting.0.a > 0., "the resting field has a fill");
     let field = |cx: &mut VisualTestContext, view: &Entity<Explorer>| {
         view.update(cx, |v, _| {
             (v.path_bar_bounds_for_test(), v.path_field_for_test())
@@ -775,7 +772,13 @@ fn the_path_bar_is_a_field_in_each_pane(cx: &mut TestAppContext) {
         left_bar.right() <= right_bar.left(),
         "two bars, side by side: {left_bar:?}, {right_bar:?}"
     );
-    assert_eq!(left_field, resting, "left pane at rest");
+    let resting = left_field;
+    if theme::is_dark() {
+        assert_eq!(resting, crate::components::search_field(false, false));
+    } else {
+        assert!(resting.0.a > theme::wash().a && resting.0.a < theme::wash_strong().a);
+        assert_eq!(resting.1, theme::clear());
+    }
     assert_eq!(right_field, resting, "right pane at rest");
 
     right.update_in(cx, |v, window, cx| {
@@ -2247,6 +2250,38 @@ fn opening_settings_from_the_sidebar_peek_closes_the_peek(cx: &mut TestAppContex
     assert!(cx.debug_bounds("sidebar-peek").is_none());
     close_settings(cx);
     assert!(cx.debug_bounds("settings-dialog").is_none());
+}
+
+#[gpui::test]
+fn acrylic_address_and_sidebar_use_distinct_washes(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1000.);
+    theme::set_mica_available(true);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.theme = crate::settings::ThemeMode::Light;
+                    st.material = crate::settings::Material::Acrylic;
+                },
+                cx,
+            );
+        });
+    });
+    settle(cx);
+    assert!(theme::acrylic() && !theme::is_dark());
+    let (fill, border) = view.update(cx, |v, _| v.path_field_for_test());
+    assert_eq!(border, theme::clear());
+    assert!(fill.a > theme::wash_strong().a && fill.a < theme::light_address_fill(true).a);
+    assert!(theme::sidebar_hover().a > theme::wash_strong().a);
+    theme::set_dark(true);
+    assert_eq!(theme::sidebar_hover(), theme::wash());
+    assert_eq!(
+        view.update(cx, |v, _| v.path_field_for_test()),
+        crate::components::search_field(false, false)
+    );
+    theme::set_dark(false);
+    theme::set_mica_available(false);
+    theme::set_acrylic(false);
 }
 
 #[gpui::test]
@@ -3979,7 +4014,7 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
 
     let (ws, left, cx) = open_deep(cx, 1600.);
 
-    // 1. Horizontal tab bar layout: closing right pane via left toolbar slides/shrinks closing pane and animates tab halves.
+    // Horizontal tabs: the left toolbar retracts the right pane.
     set_tabs(cx, crate::settings::TabLayout::Horizontal);
     let _right = split(&ws, &left, cx);
     crate::motion::force_for_test(true);
@@ -3990,7 +4025,9 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     settle(cx);
     let exit_pane = bounds(cx, "split-pane-exit");
     assert!(
-        exit_pane.size.width > px(0.) && exit_pane.size.width < px(700.),
+        exit_pane.left() > px(800.)
+            && exit_pane.size.width > px(0.)
+            && exit_pane.size.width < px(700.),
         "horizontal split-pane-exit should animate mid-flight: {exit_pane:?}"
     );
     let tab_w = bounds(cx, "tab-0").size.width;
@@ -4005,10 +4042,10 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     assert!(cx.debug_bounds("split-pane-exit").is_none());
     crate::motion::force_for_test(false);
 
-    // 2. Vertical tab bar layout: closing left pane via right toolbar animates both the closing pane and top caption toolbar.
+    // Vertical tabs: the right toolbar also retracts the right pane and its caption.
     set_tabs(cx, crate::settings::TabLayout::Vertical);
     let right = split(&ws, &left, cx);
-    let split_path_w = right.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
+    let split_path_w = left.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
     crate::motion::force_for_test(true);
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
     settle(cx);
@@ -4018,11 +4055,11 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     let exit_pane = bounds(cx, "split-pane-exit");
     let exit_caption = bounds(cx, "split-caption-exit");
     assert!(
-        exit_pane.size.width > px(0.),
+        exit_pane.left() > px(800.) && exit_pane.size.width > px(0.),
         "vertical split-pane-exit should animate mid-flight: {exit_pane:?}"
     );
     assert!(
-        exit_caption.size.width > px(0.),
+        exit_caption.left() > px(800.) && exit_caption.size.width > px(0.),
         "vertical split-caption-exit should animate mid-flight: {exit_caption:?}"
     );
 
@@ -4030,7 +4067,8 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     settle(cx);
     assert!(cx.debug_bounds("split-pane-exit").is_none());
     assert!(cx.debug_bounds("split-caption-exit").is_none());
-    let final_path_w = right.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), left);
+    let final_path_w = left.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
     assert!(
         final_path_w > split_path_w,
         "surviving address bar should expand after split exit: {split_path_w:?} -> {final_path_w:?}"

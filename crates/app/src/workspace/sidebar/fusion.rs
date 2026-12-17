@@ -850,7 +850,13 @@ impl Sidebar {
             .h(theme::h_ctl_sm())
             .bg(theme::wash())
             .rounded(theme::R_FULL)
-            .hover(|d| d.bg(theme::wash_strong()))
+            .hover(|d| {
+                d.bg(if theme::is_dark() {
+                    theme::wash_strong()
+                } else {
+                    theme::sidebar_hover()
+                })
+            })
             .cursor_pointer()
             .child(visual)
             .child(
