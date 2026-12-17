@@ -556,6 +556,7 @@ fn folders_from_explorer_dropped_on_the_favorites_are_added(cx: &mut TestAppCont
     let (ws, cx) = setup_workspace(cx, fs, r"C:\f");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "f", loaded(r"C:\f"));
+    wait_until(cx, &view, "sidebar places", |v| !v.places.is_empty());
     with_settings(cx, |s| {
         s.tab_layout = TabLayout::Horizontal;
         s.favorites = Some(vec![p(r"C:\a")]);
@@ -575,17 +576,7 @@ fn folders_from_explorer_dropped_on_the_favorites_are_added(cx: &mut TestAppCont
     cx.simulate_event(FileDropEvent::Exited);
     cx.run_until_parked();
 
-    // The folder alone: once checked, the slot shows, and it is added there.
-    explorer_drag(cx, &[r"C:\f\two"], edge);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let slot = loop {
-        explorer_move(cx, edge);
-        if cx.debug_bounds("pin-insertion-mark").is_some() {
-            break edge;
-        }
-        assert!(Instant::now() < deadline, "the slot shows once checked");
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let slot = drag_folder_to_edge(cx, r"C:\f\two", "pin-row-0", Duration::from_secs(20));
     cx.simulate_event(FileDropEvent::Pending { position: slot });
     cx.run_until_parked();
     cx.simulate_event(FileDropEvent::Pending {
@@ -662,6 +653,32 @@ fn explorer_drag(cx: &mut VisualTestContext, paths: &[&str], at: Point<gpui::Pix
     cx.run_until_parked();
     explorer_move(cx, at);
     explorer_move(cx, at + point(px(1.), px(0.)));
+}
+
+fn drag_folder_to_edge(
+    cx: &mut VisualTestContext,
+    folder: &str,
+    row: &'static str,
+    timeout: Duration,
+) -> Point<gpui::Pixels> {
+    // The first layout can still refer to the previous favorites.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let mut edge = top_edge(cx, row);
+    explorer_drag(cx, &[folder], edge);
+    let deadline = Instant::now() + timeout;
+    while cx.debug_bounds("pin-insertion-mark").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "valid drop failed to show an insertion mark"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        // Keep hovering the row edge if the sidebar reflows during the check.
+        edge = top_edge(cx, row);
+        explorer_move(cx, edge);
+        explorer_move(cx, edge + point(px(1.), px(0.)));
+    }
+    edge
 }
 
 fn explorer_move(cx: &mut VisualTestContext, at: Point<gpui::Pixels>) {
@@ -814,23 +831,7 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
     };
 
     // A folder: given time to be checked, the mark still shows.
-    // The first layout can still refer to the previous favorites.
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let mut edge = top_edge(cx, "pin-row-1");
-    explorer_drag(cx, &[r"C:\f\one"], edge);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while cx.debug_bounds("pin-insertion-mark").is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "valid drop failed to show an insertion mark"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        // Keep hovering the row edge if the sidebar reflows during the check.
-        edge = top_edge(cx, "pin-row-1");
-        explorer_move(cx, edge);
-        explorer_move(cx, edge + point(px(1.), px(0.)));
-    }
+    let edge = drag_folder_to_edge(cx, r"C:\f\one", "pin-row-1", Duration::from_secs(10));
     cx.simulate_event(FileDropEvent::Submit {
         position: edge + point(px(1.), px(0.)),
     });
@@ -1014,6 +1015,7 @@ fn folders_from_the_temp_folder_are_not_added(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace(cx, fs, r"C:\f");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "f", loaded(r"C:\f"));
+    wait_until(cx, &view, "sidebar places", |v| !v.places.is_empty());
     with_settings(cx, |s| {
         s.favorites = Some(vec![p(r"C:\a")]);
         s.pinned = vec![p(r"C:\p")];
@@ -1046,16 +1048,7 @@ fn folders_from_the_temp_folder_are_not_added(cx: &mut TestAppContext) {
     assert_eq!(pinned(cx), [p(r"C:\p")]);
     assert_eq!(favorites(cx), Some(vec![p(r"C:\a")]));
 
-    // The sidebar may have settled at a new position after the first drag.
-    // Target the leading edge of the first favorite for the positive case.
-    let head = top_edge(cx, "pin-row-0");
-    explorer_drag(cx, &[r"C:\f\two"], head);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while cx.debug_bounds("pin-insertion-mark").is_none() {
-        assert!(Instant::now() < deadline, "normal folder never accepted");
-        std::thread::sleep(Duration::from_millis(10));
-        explorer_move(cx, head);
-    }
+    let head = drag_folder_to_edge(cx, r"C:\f\two", "pin-row-0", Duration::from_secs(10));
     cx.simulate_event(FileDropEvent::Submit {
         position: head + point(px(1.), px(0.)),
     });
