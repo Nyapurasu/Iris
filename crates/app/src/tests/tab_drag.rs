@@ -798,6 +798,7 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\f");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "f", loaded(r"C:\f"));
+    wait_until(cx, &view, "sidebar places", |v| !v.places.is_empty());
     with_settings(cx, |s| {
         s.tab_layout = TabLayout::Horizontal;
         s.favorites = Some(vec![p(r"C:\a"), p(r"C:\b")]);
@@ -813,7 +814,10 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
     };
 
     // A folder: given time to be checked, the mark still shows.
-    let edge = top_edge(cx, "pin-row-1");
+    // The first layout can still refer to the previous favorites.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let mut edge = top_edge(cx, "pin-row-1");
     explorer_drag(cx, &[r"C:\f\one"], edge);
     let deadline = Instant::now() + Duration::from_secs(10);
     while cx.debug_bounds("pin-insertion-mark").is_none() {
@@ -822,7 +826,10 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
             "valid drop failed to show an insertion mark"
         );
         std::thread::sleep(Duration::from_millis(10));
+        // Keep hovering the row edge if the sidebar reflows during the check.
+        edge = top_edge(cx, "pin-row-1");
         explorer_move(cx, edge);
+        explorer_move(cx, edge + point(px(1.), px(0.)));
     }
     cx.simulate_event(FileDropEvent::Submit {
         position: edge + point(px(1.), px(0.)),

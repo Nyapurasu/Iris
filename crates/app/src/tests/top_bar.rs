@@ -1762,12 +1762,7 @@ fn quick_look_continues_through_recent_and_recycled_items(cx: &mut TestAppContex
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         if target == Target::Home {
-            while cx.debug_bounds("home-files-recent-tab").is_none() {
-                settle(cx);
-                assert!(Instant::now() < deadline, "Recent tab never arrived");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            click_drawn(cx, "home-files-recent-tab");
+            super::sidebar_home::click_recent_in_wide_home(cx, deadline);
         }
         while !screen::Screen::read(cx)
             .nodes()

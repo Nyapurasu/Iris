@@ -82,25 +82,7 @@ fn pinned_folders_open_directly_from_favorites(cx: &mut TestAppContext) {
     assert_eq!(settings(cx).recent.first(), Some(&PathBuf::from(r"C:\p\a")));
 }
 
-/// Home lists only the ten most recent files, newest first, even if the shell returns more.
-#[gpui::test]
-fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
-    let fs = FakeFs::new();
-    fs.insert_dir(r"C:\t", vec![file("a.txt", 1)]);
-    let shell = Arc::new(FakeShell::default());
-    let now = SystemTime::now();
-    *shell.recent.lock() = (0..15)
-        .map(|i| crate::home::RecentFile {
-            path: PathBuf::from(format!(r"C:\docs\file{i}.txt")),
-            used: now - Duration::from_secs(60 * i),
-        })
-        .collect();
-    let (_ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
-    // Tall enough that every row is on the page.
-    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1600.)));
-    screen::connect(cx);
-    open_home(cx, false);
-    let deadline = Instant::now() + Duration::from_secs(20);
+pub(super) fn click_recent_in_wide_home(cx: &mut VisualTestContext, deadline: Instant) {
     // Home measures its width on the first frame. Wait for the two columns to
     // move side by side before clicking the tab at its final position.
     loop {
@@ -120,6 +102,28 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
     click_drawn(cx, "home-files-recent-tab");
+}
+
+/// Home lists only the ten most recent files, newest first, even if the shell returns more.
+#[gpui::test]
+fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let now = SystemTime::now();
+    *shell.recent.lock() = (0..15)
+        .map(|i| crate::home::RecentFile {
+            path: PathBuf::from(format!(r"C:\docs\file{i}.txt")),
+            used: now - Duration::from_secs(60 * i),
+        })
+        .collect();
+    let (_ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
+    // Tall enough that every row is on the page.
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1600.)));
+    screen::connect(cx);
+    open_home(cx, false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    click_recent_in_wide_home(cx, deadline);
     // The recent files as Home lists them, by name ("file0.txt, docs": name, folder).
     let rows = |cx: &mut VisualTestContext| -> Vec<String> {
         screen::Screen::read(cx)
