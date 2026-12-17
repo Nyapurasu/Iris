@@ -762,7 +762,7 @@ pub(crate) enum FolderOrder {
 pub(crate) enum Language {
     #[default]
     System,
-    #[serde(alias = "zh_tw", alias = "zh-TW")]
+    ZhTw,
     ZhCn,
     En,
     Ja,
@@ -782,6 +782,7 @@ impl Language {
         }
         match self {
             Self::System => crate::platform::sys::ui_locale(),
+            Self::ZhTw => "zh-TW".into(),
             Self::ZhCn => "zh-CN".into(),
             Self::En => "en".into(),
             Self::Ja => "ja".into(),
@@ -3154,14 +3155,6 @@ mod tests {
                 .get("icon_style")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn legacy_chinese_language_migrates_without_resetting_preferences() {
-        let settings = decode(br#"{"language":"zh_tw","fast_create":false}"#).unwrap();
-        assert_eq!(settings.language, Language::ZhCn);
-        assert!(!settings.fast_create);
-        assert_eq!(serde_json::to_value(settings).unwrap()["language"], "zh_cn");
     }
 
     #[test]

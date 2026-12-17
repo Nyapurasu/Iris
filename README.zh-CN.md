@@ -86,7 +86,7 @@ https://github.com/user-attachments/assets/ef24acb2-3e97-4a6d-99d9-11655f9df045
 
 **高效文件引擎、属性与 Windows 集成**
 - 异步磁盘操作队列支持进度卡片、暂停/继续、撤销/重做、复制后校验与「移至新文件夹」；自带属性窗口（`Alt+Enter`）支持目录空间分布统计与 SHA-256 校验。
-- 启动时缓存 Windows 资源管理器右键「新建」子菜单项；根据系统区域设置自动适配短/长日期与扩展 ISO 8601 格式；支持可选始终以 KB 显示文件大小；第三方右键菜单扩展隔离于独立进程运行，完整支持 Narrator / NVDA 读屏，提供 **9 种界面语言**（简体中文、English、日本語、한국어、Deutsch、Español、Português (Brasil)、Français、Русский）。
+- 启动时缓存 Windows 资源管理器右键「新建」子菜单项；根据系统区域设置自动适配短/长日期与扩展 ISO 8601 格式；支持可选始终以 KB 显示文件大小；第三方右键菜单扩展隔离于独立进程运行，完整支持 Narrator / NVDA 读屏，提供 **9 种界面语言**（简体中文、繁體中文、English、日本語、Deutsch、Español、Português (Brasil)、Français、Русский）。
 
 ## 安装与便携模式
 

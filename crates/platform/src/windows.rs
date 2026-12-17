@@ -432,30 +432,21 @@ pub fn supports_mica() -> bool {
     status.is_ok() && info.dwMajorVersion >= 10 && info.dwBuildNumber >= 22000
 }
 
-/// Keep the Windows locale for regional formatting and font selection.
-/// All Chinese variants share the Simplified Chinese interface.
+/// UI language: `ARKE_LANG` wins, otherwise the user locale. Traditional Chinese locales
+/// (TW, HK, MO, Hant) map to zh-TW, other Chinese ones (CN, SG, Hans, plain zh) to zh-CN,
+/// Japanese, German, Spanish, French, Portuguese and Russian ones to ja, de, es, fr, pt-BR and ru,
+/// everything else to English.
 pub fn ui_locale() -> String {
-    std::env::var("ARKE_LANG").map_or_else(
-        |_| system_locale().to_owned(),
-        |lang| {
-            if is_language(&lang.to_ascii_lowercase(), "zh") {
-                "zh-CN".to_owned()
-            } else {
-                lang
-            }
-        },
-    )
-}
-
-pub(crate) fn system_locale() -> &'static str {
-    ui_language_for(&user_locale_name())
-}
-
-fn ui_language_for(system: &str) -> &'static str {
-    match locale_for(system) {
-        "zh-TW" => "zh-CN",
-        language => language,
+    if let Ok(lang) = std::env::var("ARKE_LANG") {
+        return lang;
     }
+    system_locale().to_owned()
+}
+
+/// UI language Windows itself is set to (`zh-TW`, `zh-CN`, `ja`, `de`, `es`, `fr`, `pt-BR`, `ru` or `en`), ignoring `ARKE_LANG` and the
+/// Language setting.
+pub(crate) fn system_locale() -> &'static str {
+    locale_for(&user_locale_name())
 }
 
 /// The user's locale name as Windows reports it (`zh-HK`, `en-US`), empty if it can't be read.
@@ -807,7 +798,7 @@ pub(super) fn reg_value_names(
 
 #[cfg(test)]
 mod locale_tests {
-    use super::{display_locale_for, locale_for, text_locale, ui_language_for};
+    use super::{display_locale_for, locale_for, text_locale};
 
     #[test]
     fn display_language_without_a_translation_is_none() {
@@ -867,7 +858,6 @@ mod locale_tests {
             "zh-Hant-CN",
         ] {
             assert_eq!(locale_for(tw), "zh-TW", "{tw}");
-            assert_eq!(ui_language_for(tw), "zh-CN", "{tw}");
         }
         for cn in [
             "zh-CN",
