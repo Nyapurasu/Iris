@@ -231,17 +231,21 @@ fn recent_files_switch_updates_home_and_follows_file_explorer(cx: &mut TestAppCo
 #[gpui::test]
 fn ctrl_f_opens_the_search_box_in_the_default_scope(cx: &mut TestAppContext) {
     use crate::explorer::scope::Scope;
-    assert_eq!(Settings::default().search_default, Scope::Here);
+    assert_eq!(Settings::default().search_default, Scope::All);
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\t", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\t"));
-    let scope = |cx: &mut VisualTestContext| view.update(cx, |v, _| v.scope());
+    let scope = |cx: &mut VisualTestContext| view.update(cx, |v, _| (v.scope(), v.active_scope()));
 
     cx.dispatch_action(FocusFilter);
     cx.run_until_parked();
-    assert_eq!(scope(cx), Scope::Here, "the default is this folder");
+    assert_eq!(
+        scope(cx),
+        (Scope::All, Scope::Here),
+        "draft leaves the current folder in place"
+    );
 
     for wanted in [Scope::Subfolders, Scope::Computer] {
         cx.update(|_, cx| {
@@ -255,10 +259,10 @@ fn ctrl_f_opens_the_search_box_in_the_default_scope(cx: &mut TestAppContext) {
         cx.simulate_click(list.center(), Modifiers::none());
         cx.dispatch_action(FocusFilter);
         cx.run_until_parked();
-        assert_eq!(scope(cx), wanted);
-        // In the box already: back to this folder.
+        assert_eq!(scope(cx), (Scope::All, Scope::Here));
+        // Focusing again preserves the draft and the folder.
         cx.dispatch_action(FocusFilter);
         cx.run_until_parked();
-        assert_eq!(scope(cx), Scope::Here);
+        assert_eq!(scope(cx), (Scope::All, Scope::Here));
     }
 }

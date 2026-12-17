@@ -32,6 +32,7 @@ fn whole_pc<'a>(
     });
     cx.dispatch_action(FocusFilter);
     cx.simulate_input(query);
+    cx.simulate_keystrokes("enter");
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.set_scope(Scope::Computer, cx);
@@ -148,8 +149,11 @@ fn whole_pc_shows_similar_names_when_none_match_as_typed(cx: &mut TestAppContext
     assert_eq!(shown_count(&view, cx), tn!("info.matched", 1));
 
     // Exact only.
-    cx.simulate_keystrokes("home");
-    cx.simulate_input("'");
+    view.update(cx, |v, cx| {
+        v.submit_file_query("'validrive".to_owned(), false, cx);
+        v.set_scope(Scope::Computer, cx);
+        v.run_global(cx);
+    });
     view.update(cx, |v, _| assert_eq!(v.query, "'validrive"));
     wait_until(cx, &view, "no similar names", |v| {
         v.search
@@ -169,17 +173,24 @@ fn whole_pc_shows_similar_names_when_none_match_as_typed(cx: &mut TestAppContext
 #[gpui::test]
 fn subfolder_search_lists_similar_names_after_exact_ones(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\s", vec![dir("sub"), file("notes.txt", 1)]);
+    fs.insert_dir(r"C:\s", vec![dir("sub")]);
     fs.insert_dir(
         r"C:\s\sub",
-        vec![file("n_o_t_e_s.md", 1), file("vacation_list_drive.txt", 1)],
+        vec![
+            file("notes.txt", 1),
+            file("n_o_t_e_s.md", 1),
+            file("vacation_list_drive.txt", 1),
+        ],
     );
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\s");
     wait_until(cx, &view, "load", loaded(r"C:\s"));
+    super::search::enable_fake_index(Arc::clone(&fs), cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("notes");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     wait_until(cx, &view, "the exact hit", |v| {
-        final_hits(v) == ["notes.txt"]
+        final_hits(v) == [r"sub\notes.txt"]
     });
     view.update(cx, |v, _| {
         assert_eq!(v.similar_row(), Some((1, SimilarRow::Closed)));
@@ -187,7 +198,7 @@ fn subfolder_search_lists_similar_names_after_exact_ones(cx: &mut TestAppContext
     let listed = fs.read_dir_calls();
     view.update(cx, Explorer::toggle_similar);
     wait_until(cx, &view, "similar results", |v| {
-        final_hits(v) == ["notes.txt", r"sub\n_o_t_e_s.md"]
+        final_hits(v) == [r"sub\notes.txt", r"sub\n_o_t_e_s.md"]
     });
     view.update(cx, |v, _| {
         assert_eq!(v.similar_row(), Some((1, SimilarRow::Open)));
@@ -196,15 +207,22 @@ fn subfolder_search_lists_similar_names_after_exact_ones(cx: &mut TestAppContext
     assert_eq!(fs.read_dir_calls(), listed, "opening didn't walk again");
 
     // Typing on closes them: the new text matches as typed again.
+    cx.simulate_keystrokes("ctrl-f end");
     cx.simulate_input(".");
-    wait_until(cx, &view, "exact again", |v| final_hits(v) == ["notes.txt"]);
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
+    wait_until(cx, &view, "exact again", |v| {
+        final_hits(v) == [r"sub\notes.txt"]
+    });
     view.update(cx, |v, _| {
         assert_eq!(v.similar_row(), Some((1, SimilarRow::Closed)));
     });
 
     // Nothing as typed: similar names right away, under the note.
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes("ctrl-f ctrl-a");
     cx.simulate_input("validrive");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     view.update(cx, |v, _| assert_eq!(v.query, "validrive"));
     wait_until(cx, &view, "similar results", |v| {
         final_hits(v) == [r"sub\vacation_list_drive.txt"]
@@ -234,16 +252,23 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 #[gpui::test]
 fn the_similar_results_row_is_a_keyboard_stop(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![dir("sub")]);
     fs.insert_dir(
-        r"C:\k",
-        vec![dir("sub"), file("notes.txt", 1), file("notes-old.txt", 1)],
+        r"C:\k\sub",
+        vec![
+            file("notes.txt", 1),
+            file("notes-old.txt", 1),
+            file("n_o_t_e_s.md", 1),
+        ],
     );
-    fs.insert_dir(r"C:\k\sub", vec![file("n_o_t_e_s.md", 1)]);
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\k");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\k");
     wait_until(cx, &view, "load", loaded(r"C:\k"));
+    super::search::enable_fake_index(Arc::clone(&fs), cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("notes");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     wait_until(cx, &view, "the exact hits", |v| {
         final_hits(v).len() == 2 && v.similar_row() == Some((2, SimilarRow::Closed))
     });
@@ -251,8 +276,7 @@ fn the_similar_results_row_is_a_keyboard_stop(cx: &mut TestAppContext) {
         view.update(cx, |v, _| (v.search.cursor, v.similar_focused()))
     };
 
-    // From the box into the list, onto the first hit; then the second, then the row.
-    press(cx, "down");
+    // Committing the query already focuses the first hit.
     assert_eq!(at(&view, cx), (Some(0), false));
     press(cx, "down");
     assert_eq!(at(&view, cx), (Some(1), false));

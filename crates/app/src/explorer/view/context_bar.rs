@@ -53,11 +53,9 @@ impl Explorer {
             && !self.show_loading
             && !self.search.mode
             && !lists_shares(self.current_path());
-        let selected = if settings {
-            0
-        } else if self.search.mode {
+        let selected = if self.search.mode {
             usize::from(self.search_pick.picked) * self.search_selected_count()
-        } else if self.show_loading {
+        } else if settings || self.show_loading {
             0
         } else {
             self.selection.len()
@@ -73,14 +71,14 @@ impl Explorer {
             ),
             (C::Open, "sel-open", Icon::ArrowRight, selected > 0),
             (
-                if selected > 1 {
+                if selected > 1 && !self.search.mode {
                     C::BatchRename
                 } else {
                     C::Rename
                 },
                 "sel-rename",
                 Icon::Rename,
-                !self.search.mode && selected > 0,
+                selected > 0 && (!self.search.mode || selected == 1),
             ),
             (C::Delete, "sel-delete", Icon::Trash, selected > 0),
             (
@@ -791,6 +789,9 @@ fn split_button(
     )
     .into_div()
     // One id in both states, so the keyboard stays on it.
+    // This shared button lives on the right. Do not activate that pane on
+    // mouse-down before the click chooses which side to retain.
+    .when(split, |d| d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
     .toolbar_button("toggle-split", on_click)
     .tooltip_below(label)
 }

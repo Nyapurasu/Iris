@@ -1019,7 +1019,7 @@ impl Explorer {
         .map(sideways_is_not_down)
         .pt(theme::s_4())
         .flex_1();
-        self.with_scrollbar(list, &self.scroll)
+        self.with_scrollbar(list, &self.scroll, None)
     }
 
     /// Details list (also the last column of the column view); when grouped, headers and items are
@@ -1044,9 +1044,9 @@ impl Explorer {
         // Rows start a little in from the sidebar, so a marquee started beside it starts in
         // empty space (#448).
         .pl(theme::list_inset())
-        .pr(theme::s_8() + layout::list_gutter())
+        .pr(layout::list_right_inset())
         .flex_1();
-        self.with_scrollbars(list, &self.scroll)
+        self.with_scrollbars(list, &self.scroll, None)
     }
 
     /// [`Self::with_scrollbar`] for Details rows and search results: columns wider than the pane
@@ -1056,9 +1056,10 @@ impl Explorer {
         &self,
         list: gpui::UniformList,
         handle: &gpui::UniformListScrollHandle,
+        heading: Option<AnyElement>,
     ) -> AnyElement {
         if self.measured.cols.is_none() {
-            return self.with_scrollbar(list, handle);
+            return self.with_scrollbar(list, handle, heading);
         }
         let list =
             list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained);
@@ -1070,7 +1071,7 @@ impl Explorer {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(self.with_scrollbar(list, handle))
+            .child(self.with_scrollbar(list, handle, heading))
             .when(!self.preview_motion.is_animating(), |d| {
                 d.child(crate::scrollbar::hscrollbar(
                     base,
@@ -1085,6 +1086,7 @@ impl Explorer {
         &self,
         list: impl IntoElement,
         handle: &gpui::UniformListScrollHandle,
+        heading: Option<AnyElement>,
     ) -> AnyElement {
         div()
             .relative()
@@ -1094,6 +1096,8 @@ impl Explorer {
             .min_h_0()
             .min_w_0()
             .child(list)
+            // Full-width sticky headings sit below the scrollbar and its hit area.
+            .children(heading)
             .child(crate::scrollbar::scrollbar(
                 handle.0.borrow().base_handle.clone(),
                 Rc::clone(&self.scrollbar_drag),
@@ -1286,6 +1290,7 @@ impl Explorer {
     fn render_search_rows(
         &mut self,
         range: Range<usize>,
+        pinned: Option<super::super::search_parts::Partition>,
         focused: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1324,19 +1329,35 @@ impl Explorer {
             .zip(icons)
             .collect::<std::collections::HashMap<_, _>>();
         let mut rows = Vec::with_capacity(range.len());
+        // Group headings fill the viewport. Only the file and action rows
+        // inherit the column insets that normally belong to the whole list.
+        let inset = |item: AnyElement| {
+            div()
+                .pl(theme::list_inset())
+                .pr(layout::list_right_inset())
+                .child(item)
+                .into_any_element()
+        };
         for row in range {
             if self.search.parts.active {
                 use super::super::search_parts::PartRow;
                 match self.search.parts.part_row(row) {
+                    // A partially scrolled header is already painted by the
+                    // overlay. Reserve its row without drawing a second copy.
+                    Some(PartRow::Header(part)) if pinned == Some(part) => {
+                        rows.push(div().w_full().h(self.row_height()).into_any_element());
+                    }
                     Some(PartRow::Header(part)) => rows.push(self.part_control(part, false, cx)),
-                    Some(PartRow::More(part)) => rows.push(self.part_control(part, true, cx)),
+                    Some(PartRow::More(part)) => {
+                        rows.push(inset(self.part_control(part, true, cx)));
+                    }
                     Some(PartRow::RecycleHeader) => rows.push(self.recycle_search_row(None, cx)),
                     Some(PartRow::RecycleItem(ix)) => {
-                        rows.push(self.recycle_search_row(Some(ix), cx));
+                        rows.push(inset(self.recycle_search_row(Some(ix), cx)));
                     }
                     Some(PartRow::Hit(ix)) => {
                         if let Some(hit) = results.hits.get(ix) {
-                            rows.push(self.search_row(
+                            rows.push(inset(self.search_row(
                                 ix,
                                 hit,
                                 cursor,
@@ -1344,7 +1365,7 @@ impl Explorer {
                                 &shell,
                                 focused,
                                 cx,
-                            ));
+                            )));
                         }
                     }
                     None => {}
@@ -1411,12 +1432,19 @@ impl Explorer {
         } else {
             entry.cloud_status(false, None)
         };
+        let rename = self
+            .renaming
+            .as_ref()
+            .filter(|edit| edit.search_path.is_some() && edit.name == hit.rel)
+            .map(|edit| (edit.input.clone(), edit.problem));
         let name = name_cell(
             entry,
-            None,
+            rename,
             self.shown_name_of(entry),
             true,
-            None,
+            Some(Box::new(cx.listener(
+                move |this, _: &gpui::MouseDownEvent, _, _| this.on_name_pressed(ix),
+            ))),
             rename_box_h(self.row_height()),
         );
         let is_selected = self.hit_selected(ix, hit);
@@ -1585,32 +1613,27 @@ impl Explorer {
                     self.no_match_state(t!("list.no_match").into_owned(), None, cx)
                 }
                 Some(_) => {
+                    let sticky = self.sticky_part(cx);
+                    let pinned = sticky.as_ref().map(|(part, _)| *part);
                     let list = uniform_list(
                         "search-results",
                         self.search_row_count(),
                         cx.processor(move |this, range: Range<usize>, _window, cx| {
-                            this.render_search_rows(range, focused, cx)
+                            this.render_search_rows(range, pinned, focused, cx)
                         }),
                     )
                     .track_scroll(&self.search.scroll)
                     // A sideways swipe is back or forward (#70), not a scroll down the list.
                     .map(sideways_is_not_down)
-                    .pl(theme::list_inset())
-                    .pr(theme::s_8() + layout::list_gutter())
+                    .when(!self.search.parts.active, |list| {
+                        list.pl(theme::list_inset()).pr(layout::list_right_inset())
+                    })
                     .flex_1();
-                    let pane = self.with_scrollbars(list, &self.search.scroll);
-                    if self.search.parts.active {
-                        return div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(pane)
-                            .children(self.sticky_part(cx))
-                            .into_any_element();
-                    }
-                    pane
+                    self.with_scrollbars(
+                        list,
+                        &self.search.scroll,
+                        sticky.map(|(_, heading)| heading),
+                    )
                 }
                 None => message(t!("list.searching").to_string().into()),
             }

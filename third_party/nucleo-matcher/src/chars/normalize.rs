@@ -1,5 +1,3 @@
-use std::mem::transmute;
-
 const DATA1: [(char, char); 277] = [
     ('\u{00C0}', 'A'), //  WITH GRAVE, LATIN CAPITAL LETTER
     ('\u{00C1}', 'A'), //  WITH ACUTE, LATIN CAPITAL LETTER
@@ -280,7 +278,7 @@ const DATA1: [(char, char); 277] = [
     ('\u{036F}', 'x'), // , COMBINING LATIN SMALL LETTER
 ];
 
-const DATA2: [(char, char); 167] = [
+const DATA2: [(char, char); 174] = [
     ('\u{1D00}', 'A'), // , LATIN LETTER SMALL CAPITAL
     ('\u{1D03}', 'B'), // , LATIN LETTER SMALL CAPITAL BARRED
     ('\u{1D04}', 'C'), // , LATIN LETTER SMALL CAPITAL
@@ -337,7 +335,8 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E31}', 'k'), //  WITH ACUTE, LATIN SMALL LETTER
     ('\u{1E33}', 'k'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E35}', 'k'), //  WITH LINE BELOW, LATIN SMALL LETTER
-    ('\u{1E37}', 'l'), //  WITH DOT BELOW, LATIN SMALL LETTER    ('\u{1E3B}', 'l'), //  WITH LINE BELOW, LATIN SMALL LETTER
+    ('\u{1E37}', 'l'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1E3B}', 'l'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E3D}', 'l'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E3F}', 'm'), //  WITH ACUTE, LATIN SMALL LETTER
     ('\u{1E41}', 'm'), //  WITH DOT ABOVE, LATIN SMALL LETTER
@@ -347,7 +346,8 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E49}', 'n'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E4B}', 'n'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E55}', 'p'), //  WITH ACUTE, LATIN SMALL LETTER
-    ('\u{1E57}', 'p'), //  WITH DOT ABOVE, LATIN SMALL LETTER    ('\u{1E59}', 'r'), //  WITH DOT ABOVE, LATIN SMALL LETTER
+    ('\u{1E57}', 'p'), //  WITH DOT ABOVE, LATIN SMALL LETTER
+    ('\u{1E59}', 'r'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{1E5B}', 'r'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E5F}', 'r'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E61}', 's'), //  WITH DOT ABOVE, LATIN SMALL LETTER
@@ -357,17 +357,20 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E6F}', 't'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E71}', 't'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E73}', 'u'), //  WITH DIAERESIS BELOW, LATIN SMALL LETTER
-    ('\u{1E75}', 'u'), //  WITH TILDE BELOW, LATIN SMALL LETTER    ('\u{1E77}', 'u'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
+    ('\u{1E75}', 'u'), //  WITH TILDE BELOW, LATIN SMALL LETTER
+    ('\u{1E77}', 'u'), //  WITH CIRCUMFLEX BELOW, LATIN SMALL LETTER
     ('\u{1E7D}', 'v'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{1E7F}', 'v'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E81}', 'w'), //  WITH GRAVE, LATIN SMALL LETTER
     ('\u{1E83}', 'w'), //  WITH ACUTE, LATIN SMALL LETTER
-    ('\u{1E85}', 'w'), //  WITH DIAERESIS, LATIN SMALL LETTER    ('\u{1E87}', 'w'), //  WITH DOT ABOVE, LATIN SMALL LETTER
+    ('\u{1E85}', 'w'), //  WITH DIAERESIS, LATIN SMALL LETTER
+    ('\u{1E87}', 'w'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{1E89}', 'w'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E8B}', 'x'), //  WITH DOT ABOVE, LATIN SMALL LETTER
     ('\u{1E8D}', 'x'), //  WITH DIAERESIS, LATIN SMALL LETTER
     ('\u{1E8F}', 'y'), //  WITH DOT ABOVE, LATIN SMALL LETTER
-    ('\u{1E91}', 'z'), //  WITH CIRCUMFLEX, LATIN SMALL LETTER    ('\u{1E93}', 'z'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1E91}', 'z'), //  WITH CIRCUMFLEX, LATIN SMALL LETTER
+    ('\u{1E93}', 'z'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1E95}', 'z'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E96}', 'h'), //  WITH LINE BELOW, LATIN SMALL LETTER
     ('\u{1E97}', 't'), //  WITH DIAERESIS, LATIN SMALL LETTER
@@ -377,7 +380,8 @@ const DATA2: [(char, char); 167] = [
     ('\u{1E9B}', 's'), //  WITH DOT ABOVE, LATIN SMALL LETTER LONG
     ('\u{1EA1}', 'a'), //  WITH DOT BELOW, LATIN SMALL LETTER
     ('\u{1EA3}', 'a'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
-    ('\u{1EB9}', 'e'), //  WITH DOT BELOW, LATIN SMALL LETTER    ('\u{1EBB}', 'e'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
+    ('\u{1EB9}', 'e'), //  WITH DOT BELOW, LATIN SMALL LETTER
+    ('\u{1EBB}', 'e'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
     ('\u{1EBD}', 'e'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{1EC9}', 'i'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
     ('\u{1ECB}', 'i'), //  WITH DOT BELOW, LATIN SMALL LETTER
@@ -387,7 +391,8 @@ const DATA2: [(char, char); 167] = [
     ('\u{1EE7}', 'u'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
     ('\u{1EF3}', 'y'), //  WITH GRAVE, LATIN SMALL LETTER
     ('\u{1EF5}', 'y'), //  WITH DOT BELOW, LATIN SMALL LETTER
-    ('\u{1EF7}', 'y'), //  WITH HOOK ABOVE, LATIN SMALL LETTER    ('\u{1EF9}', 'y'), //  WITH TILDE, LATIN SMALL LETTER
+    ('\u{1EF7}', 'y'), //  WITH HOOK ABOVE, LATIN SMALL LETTER
+    ('\u{1EF9}', 'y'), //  WITH TILDE, LATIN SMALL LETTER
     ('\u{1ea4}', 'A'),
     ('\u{1ea5}', 'a'),
     ('\u{1ea6}', 'A'),
@@ -450,12 +455,13 @@ const DATA2: [(char, char); 167] = [
     ('\u{1ef1}', 'u'),
 ];
 
-const DATA3: [(char, char); 9] = [
+const DATA3: [(char, char); 10] = [
     ('\u{2071}', 'i'), // , SUPERSCRIPT LATIN SMALL LETTER
     ('\u{2095}', 'h'), // , LATIN SUBSCRIPT SMALL LETTER
     ('\u{2096}', 'k'), // , LATIN SUBSCRIPT SMALL LETTER
     ('\u{2097}', 'l'), // , LATIN SUBSCRIPT SMALL LETTER
-    ('\u{2098}', 'm'), // , LATIN SUBSCRIPT SMALL LETTER0x2099: 'n', // , LATIN SUBSCRIPT SMALL LETTER
+    ('\u{2098}', 'm'), // , LATIN SUBSCRIPT SMALL LETTER
+    ('\u{2099}', 'n'), // , LATIN SUBSCRIPT SMALL LETTER
     ('\u{209A}', 'p'), // , LATIN SUBSCRIPT SMALL LETTER
     ('\u{209B}', 's'), // , LATIN SUBSCRIPT SMALL LETTER
     ('\u{209C}', 't'), // , LATIN SUBSCRIPT SMALL LETTER
@@ -463,35 +469,50 @@ const DATA3: [(char, char); 9] = [
 ];
 
 const DATA1_START: u32 = DATA1[0].0 as u32;
-const DATA1_END: u32 = DATA1[DATA1.len() - 1].0 as u32 + 1;
+const DATA1_END: u32 = table_end(&DATA1);
 const LEN1: usize = (DATA1_END - DATA1_START) as usize;
 static TABLE1: [char; LEN1] = generate_table(&DATA1);
 
 const fn generate_table<const LEN: usize>(sparse_data: &[(char, char)]) -> [char; LEN] {
     let mut table: [char; LEN] = ['\0'; LEN];
     let start = sparse_data[0].0 as u32;
-    let mut i = 0u32;
-    let mut j = 0;
-    while i < table.len() as u32 {
-        let key = unsafe { transmute(start + i) };
-        if sparse_data[j].0 == key {
-            table[i as usize] = DATA1[j].1;
-            j += 1;
-        } else {
-            //identity
-            table[i as usize] = key;
-        }
+    let mut i = 0;
+    while i < LEN {
+        table[i] = char::from_u32(start + i as u32).expect("invalid normalization table range");
         i += 1;
+    }
+
+    // Sparse entries can arrive out of order, especially the Vietnamese
+    // extensions in DATA2. Apply each mapping at its own code point.
+    let mut j = 0;
+    while j < sparse_data.len() {
+        let (key, value) = sparse_data[j];
+        table[(key as u32 - start) as usize] = value;
+        j += 1;
     }
     table
 }
+
+const fn table_end(data: &[(char, char)]) -> u32 {
+    let mut end = 0;
+    let mut i = 0;
+    while i < data.len() {
+        let next = data[i].0 as u32 + 1;
+        if next > end {
+            end = next;
+        }
+        i += 1;
+    }
+    end
+}
+
 const DATA2_START: u32 = DATA2[0].0 as u32;
-const DATA2_END: u32 = DATA2[DATA2.len() - 1].0 as u32 + 1;
+const DATA2_END: u32 = table_end(&DATA2);
 const LEN2: usize = (DATA2_END - DATA2_START) as usize;
 static TABLE2: [char; LEN2] = generate_table(&DATA2);
 
 const DATA3_START: u32 = DATA3[0].0 as u32;
-const DATA3_END: u32 = DATA3[DATA3.len() - 1].0 as u32 + 1;
+const DATA3_END: u32 = table_end(&DATA3);
 const LEN3: usize = (DATA3_END - DATA3_START) as usize;
 static TABLE3: [char; LEN3] = generate_table(&DATA3);
 

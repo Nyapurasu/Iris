@@ -1470,6 +1470,41 @@ pub fn notification_surface<E: gpui::Styled>(el: E, fill: Rgba) -> E {
         .border_1()
         .border_color(acrylic_border())
 }
+/// Fade each edge into the surface over a fixed distance, independent of its
+/// aspect ratio. The canvas paints no hit targets and leaves the center clear.
+pub fn inner_glow(
+    color: Rgba,
+    radius: Pixels,
+    depth: Pixels,
+    strength: f32,
+) -> impl gpui::IntoElement {
+    use gpui::{Hsla, Styled, canvas, linear_color_stop, linear_gradient};
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let ink: Hsla = color.into();
+            for (angle, span) in [
+                (0., bounds.size.height),
+                (180., bounds.size.height),
+                (90., bounds.size.width),
+                (270., bounds.size.width),
+            ] {
+                if span <= px(0.) {
+                    continue;
+                }
+                let gradient = linear_gradient(
+                    angle,
+                    linear_color_stop(Hsla { a: strength, ..ink }, 0.),
+                    linear_color_stop(Hsla { a: 0., ..ink }, (depth / span).min(0.5)),
+                );
+                window.paint_quad(gpui::fill(bounds, gradient).corner_radii(radius));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Frosted Acrylic modal shell with Gaussian backdrop blur, hairline edge, and floating elevation.
 pub fn acrylic_modal_surface<E: gpui::Styled>(el: E) -> E {
     el.rounded(r_12())

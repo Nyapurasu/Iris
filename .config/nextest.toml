@@ -1,6 +1,6 @@
 [profile.ci]
 fail-fast = false
-retries = 1
+retries = 0
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -24,11 +24,11 @@ test-group = 'heavy'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 
-# The UI tests (`tests::`) run real threads beside GPUI's test clock; on a slow, busy CI runner one
-# now and then misses a step. Retry them more before calling the run red.
-[[profile.ci.overrides]]
-filter = 'test(/^tests::/)'
-retries = 3
+# The decoder hands off rows to worker threads. Measure peak allocation without
+# unrelated test processes starving the workers and inflating their queued buffers.
+[[profile.default.overrides]]
+filter = 'package(iris-core) & test(a_large_portrait_photo_is_shrunk_before_it_is_turned)'
+threads-required = 'num-test-threads'
 
 # Builds and deletes a folder hundreds of levels deep with `\?\` paths; each level costs more than
 # the last, so it is slow when the whole suite runs at once.

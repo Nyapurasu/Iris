@@ -135,6 +135,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<FakeShell>, &mut V
     settle(cx, "the Recent tab", |cx| {
         cx.debug_bounds("home-files-recent-tab").is_some()
     });
+    refresh(cx);
     click_drawn(cx, "home-files-recent-tab");
     settle(cx, "the recent files", |cx| recent_rows(cx).len() == 2);
     (ws, shell, cx)
@@ -212,6 +213,69 @@ fn arrows_move_between_the_home_cards(cx: &mut TestAppContext) {
     key(cx, "left");
     assert_eq!(cursor(&ws, cx).as_deref(), Some(DRIVE_D));
     assert!(ring_on(cx, "home-card Local Disk (D:)"));
+}
+
+#[gpui::test]
+fn home_file_filter_dropdown_fits_labels_and_aligns_below_button(cx: &mut TestAppContext) {
+    let (ws, _, cx) = window(cx);
+    // The mock screen is 1920 physical pixels at 2x. Leave room for a dropdown.
+    cx.simulate_resize(gpui::size(gpui::px(880.), gpui::px(720.)));
+    refresh(cx);
+    let button = bounds(cx, "quick-filter");
+    let control = cx.update(|w, _| crate::popup::rect_to_screen(w, button));
+    click_drawn(cx, "quick-filter");
+    cx.run_until_parked();
+    let menu = ws.update(cx, |ws, _| ws.menu_rect()).unwrap();
+    assert!(
+        (menu.right - control.right).abs() <= 1,
+        "{menu:?} vs {control:?}"
+    );
+    assert!(
+        (0..=8).contains(&(menu.top - control.bottom)),
+        "{menu:?} vs {control:?}"
+    );
+    assert!((90..180).contains(&menu.width()), "{menu:?}");
+}
+
+#[gpui::test]
+fn home_file_filter_is_compact_and_shared_by_both_tabs(cx: &mut TestAppContext) {
+    let (ws, _, cx) = window(cx);
+    let button = bounds(cx, "quick-filter");
+    let tab = bounds(cx, "home-files-recent-tab");
+    assert!(button.left() > tab.right());
+    assert!((button.center().y - tab.center().y).abs() <= gpui::px(1.));
+    assert!(button.size.width < gpui::px(90.));
+    assert_eq!(button.right(), bounds(cx, "home-files-column").right());
+    let samples = ["a.DOCX", "b.xlsx", "c.pptx", "d.jpg", "e.mp4", "f.pdf"];
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.home_pinned_files = samples
+                        .iter()
+                        .map(|name| PathBuf::from(r"C:\work").join(name))
+                        .collect();
+                },
+                cx,
+            );
+        });
+    });
+    click_drawn(cx, "home-files-favorites-tab");
+    for (i, name) in samples.iter().enumerate() {
+        click_drawn(cx, "quick-filter");
+        let checks = ws.update(cx, |ws, _| ws.menu_checks().unwrap());
+        assert_eq!(checks.len(), 7);
+        assert!(checks[i]);
+        key(cx, &format!("home {}enter", "down ".repeat(i + 1)));
+        assert_eq!(recent_rows(cx), [*name]);
+    }
+    click_drawn(cx, "home-files-recent-tab");
+    assert!(recent_rows(cx).is_empty());
+    click_drawn(cx, "quick-filter");
+    key(cx, "home enter");
+    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
+    click_drawn(cx, "home-files-favorites-tab");
+    assert_eq!(recent_rows(cx).len(), samples.len());
 }
 
 #[gpui::test]
@@ -407,6 +471,52 @@ fn home_file_tabs_slide_toward_the_selected_list(cx: &mut TestAppContext) {
     settle(cx, "the file list reaches its resting position", |cx| {
         bounds(cx, "home-file-list").left() == rest
     });
+}
+
+#[gpui::test]
+fn home_background_toggles_sections_without_changing_sidebar(cx: &mut TestAppContext) {
+    let (ws, _shell, cx) = window(cx);
+    let toggle = |cx: &mut VisualTestContext, checks: [bool; 3], ix: usize| {
+        let at = bounds(cx, "home-paper").origin + gpui::point(gpui::px(12.), gpui::px(20.));
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        refresh(cx);
+        assert_eq!(
+            ws.update(cx, |ws, _| ws.menu_checks()),
+            Some(checks.to_vec())
+        );
+        side_menus::pick_row(cx, ix);
+        refresh(cx);
+    };
+    toggle(cx, [true, true, true], 0);
+    assert!(cx.debug_bounds("home-favorite music").is_none());
+    assert!(!settings(cx).is_hidden(crate::settings::SidebarSection::Favorites));
+    toggle(cx, [false, true, true], 1);
+    assert!(cx.debug_bounds("home-files-recent-tab").is_none());
+    assert!(cx.debug_bounds("home-files-favorites-tab").is_some());
+    toggle(cx, [false, false, true], 2);
+    assert!(cx.debug_bounds("home-files-column").is_none());
+    assert!(cx.debug_bounds("home-recent-divider").is_none());
+    let saved = serde_json::to_vec(&settings(cx)).unwrap();
+    let restored: crate::settings::Settings = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.home_show_folders, Some(false));
+    assert!(!restored.home_show_recent && !restored.home_show_files);
+    toggle(cx, [false, false, false], 1);
+    assert_eq!(recent_rows(cx), [RECENT_A, RECENT_B]);
+    assert!(cx.debug_bounds("home-files-favorites-tab").is_none());
+    toggle(cx, [false, true, false], 2);
+    toggle(cx, [false, true, true], 0);
+    assert!(cx.debug_bounds("home-favorite music").is_some());
+    assert!(cx.debug_bounds("home-files-favorites-tab").is_some());
+    let at = bounds(cx, "home-favorite music").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    refresh(cx);
+    assert!(
+        ws.update(cx, |ws, _| ws.menu_labels())
+            .unwrap()
+            .contains(&t!("sidebar.remove_favorite").into_owned())
+    );
 }
 
 #[gpui::test]

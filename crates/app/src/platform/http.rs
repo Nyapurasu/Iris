@@ -37,3 +37,6 @@ pub(crate) fn get_resumed_via(
 ) -> Result<(), HttpError> {
     super::windows::http::get_resumed_via(&user_agent(), url, file, progress, proxy)
 }
+
+#[cfg(windows)]
+pub(crate) use super::windows::http::get_small_text;

@@ -168,16 +168,18 @@ pub fn rename(from: &Path, to: &Path) -> windows::core::Result<()> {
 
 /// Makes the folder (or with `folder` false, the empty file) `path`, as a `\\?\` path. Fails if
 /// the name is taken.
-pub fn create(path: &Path, folder: bool) -> std::io::Result<()> {
+pub fn create(path: &Path, folder: bool) -> std::io::Result<Option<crate::types::CreationStamp>> {
     let at = verbatim(path);
-    if folder {
+    let stamp = if folder {
         std::fs::create_dir(&at)?;
+        super::creation::snapshot(path).filter(|s| s.folder)
     } else {
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&at)?;
-    }
+        super::creation::stamp(&file).filter(|s| !s.folder && s.length == 0)
+    };
     tell_shell(
         if folder {
             windows::Win32::UI::Shell::SHCNE_MKDIR
@@ -187,7 +189,7 @@ pub fn create(path: &Path, folder: bool) -> std::io::Result<()> {
         path,
         None,
     );
-    Ok(())
+    Ok(stamp)
 }
 
 /// Tells Explorer windows and the desktop about a change made without the shell, by the paths'

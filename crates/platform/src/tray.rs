@@ -4,6 +4,9 @@
 /// What the icon or its menu asks for; queued for the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
+    /// Open the themed menu at the physical screen coordinates.
+    #[cfg(windows)]
+    Menu(i32, i32),
     /// Open a new window
     Open,
     /// Switch "Open folders in Iris" (the setting) on or off

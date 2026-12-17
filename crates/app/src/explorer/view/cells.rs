@@ -123,48 +123,65 @@ pub(super) fn name_cell(
     box_h: Pixels,
 ) -> AnyElement {
     match rename {
-        Some((input, problem)) => div()
-            .debug_selector(|| "rename-box".to_owned())
-            // Tab and Shift+Tab here go to the next and previous item (`explorer/ops.rs`).
-            .key_context("RenameBox")
-            // Presses stay in the box: the row under it would take focus back to the list, which
-            // commits the rename, and a double-click would open the file (#69).
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .relative()
-            .map(|d| {
-                if in_row {
-                    d.flex_1().ml(-rename_inset())
+        Some((input, problem)) => {
+            // Keep a normal label's footprint. The editor can grow over adjacent cells or
+            // rows without resizing the virtual list or getting clipped at its bottom.
+            let editor = div()
+                .occlude()
+                .debug_selector(|| "rename-box".to_owned())
+                // Tab and Shift+Tab here go to the next and previous item (`explorer/ops.rs`).
+                .key_context("RenameBox")
+                // Presses stay in the box: the row under it would take focus back to the list, which
+                // commits the rename, and a double-click would open the file (#69).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .relative()
+                .flex_none()
+                .min_h(box_h)
+                .when(!in_row, |d| d.text_size(theme::fs_12()))
+                // Shorter than its usual 24 (a compact row): a tighter line keeps the text whole.
+                .when(box_h < theme::s_24(), |d| d.line_height(gpui::relative(theme::LH_TIGHT)))
+                .px(rename_inset() - px(1.))
+                .flex()
+                .items_center()
+                .rounded(theme::r_4())
+                .bg(theme::surface())
+                .border_1()
+                .border_color(if problem.is_some() {
+                    theme::danger()
                 } else {
-                    d.w_full().flex_none()
-                }
-            })
-            .min_w_0()
-            .h(box_h)
-            // Shorter than its usual 24 (a compact row): a tighter line keeps the text whole.
-            .when(box_h < theme::s_24(), |d| d.line_height(gpui::relative(theme::LH_TIGHT)))
-            .px(rename_inset() - px(1.))
-            .flex()
-            .items_center()
-            .rounded(theme::r_4())
-            .bg(theme::surface())
-            .border_1()
-            .border_color(if problem.is_some() {
-                theme::danger()
-            } else {
-                theme::signal_line()
-            })
-            // Screen readers name the box "Rename".
-            .when(crate::a11y::active(), |d| {
-                d.child(crate::a11y::label_scope(t!("menu.rename").into_owned().into()))
-            })
-            .child(input)
-            .when(crate::a11y::active(), |d| {
-                d.child(crate::a11y::end_label_scope())
-            })
-            .children(problem.map(rename_balloon))
-            .into_any_element(),
+                    theme::signal_line()
+                })
+                // Screen readers name the box "Rename".
+                .when(crate::a11y::active(), |d| {
+                    d.child(crate::a11y::label_scope(t!("menu.rename").into_owned().into()))
+                })
+                .child(input)
+                .when(crate::a11y::active(), |d| {
+                    d.child(crate::a11y::end_label_scope())
+                })
+                .children(problem.map(rename_balloon));
+            div()
+                .relative()
+                .h(box_h)
+                .min_w_0()
+                .map(|d| {
+                    if in_row {
+                        d.flex_1().ml(-rename_inset())
+                    } else {
+                        d.w_full().flex_none()
+                    }
+                })
+                .child(
+                    div().absolute().left_0().top_0().child(deferred(
+                        anchored()
+                            .snap_to_window_with_margin(theme::s_8())
+                            .child(editor),
+                    )),
+                )
+                .into_any_element()
+        }
         None => div()
             .flex_1()
             .min_w_0()

@@ -1706,7 +1706,7 @@ impl Shell for WinShell {
         dir: &Path,
         index: usize,
         new_prefix: &str,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Option<crate::platform::types::CreatedFile>, ShellError> {
         debug_assert!(!iris_core::fs::is_ui_thread());
         let item = iris_platform::windows::shell_new::cached_items()
             .get(index)

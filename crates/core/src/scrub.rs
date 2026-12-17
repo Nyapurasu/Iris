@@ -97,7 +97,11 @@ const SERVER_SCHEMES: &[&str] = &[
 /// Returns `text` without the details of `who`, see the module docs.
 #[must_use]
 pub fn scrub(text: &str, who: &Identity, mask_names: bool) -> String {
-    let mut out = text.to_owned();
+    let mut out = if text.contains("://") || text.contains(r":\\") {
+        strip_url_details(text)
+    } else {
+        text.to_owned()
+    };
     if let Some(profile) = who
         .profile
         .as_deref()
@@ -312,6 +316,34 @@ fn public_host(host: &str) -> bool {
     PUBLIC_HOSTS
         .iter()
         .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+}
+
+/// Remove user info and query/fragment values before masking paths. Public update
+/// hosts are kept for diagnostics, but their URLs may also contain private values.
+fn strip_url_details(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some((scheme, sep)) = url_start(rest, &out) {
+            out.push_str(&rest[..scheme + sep]);
+            rest = &rest[scheme + sep..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | ')'))
+                .unwrap_or(rest.len());
+            let url = &rest[..end];
+            let clean_end = url.find(['?', '#']).unwrap_or(url.len());
+            let clean = &url[..clean_end];
+            let host_end = clean.find(['/', '\\']).unwrap_or(clean.len());
+            let start = clean[..host_end].rfind('@').map_or(0, |at| at + 1);
+            out.push_str(&clean[start..]);
+            rest = &rest[end..];
+        } else {
+            let c = rest.chars().next().unwrap_or_default();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
 }
 
 /// Server names in UNC paths and URLs -> `<server>`; with `mask_names`, the names on them too.
@@ -537,6 +569,26 @@ mod tests {
             r"\\.\pipe\arke.1.x"
         );
         assert_eq!(scrub(r"\\?\C:\x", &who, false), r"\\?\C:\x");
+    }
+
+    #[test]
+    fn reports_never_include_url_credentials_or_signed_query_values() {
+        for mask in [true, false] {
+            let text =
+                "GET https://user:private@api.github.com/repos/test?token=secret#details\nnext";
+            assert_eq!(
+                scrub(text, &Identity::default(), mask),
+                "GET https://api.github.com/repos/test\nnext"
+            );
+            assert_eq!(
+                scrub(
+                    "(sftp://user@host:22#private) https://github.com?key=secret",
+                    &Identity::default(),
+                    mask
+                ),
+                "(sftp://<server>) https://github.com"
+            );
+        }
     }
 
     #[test]

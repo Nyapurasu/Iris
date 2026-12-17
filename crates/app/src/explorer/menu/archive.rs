@@ -280,8 +280,12 @@ impl Explorer {
                         local_time: &local_time,
                     },
                 );
+                let proof = result.as_ref().ok().and_then(|_| {
+                    crate::platform::sys::capture_removals(std::slice::from_ref(&dest))
+                });
                 AppEvent::CompressDone {
                     job,
+                    proof,
                     result,
                     name,
                     dest,
@@ -389,6 +393,7 @@ impl Explorer {
         result: Result<archive::CompressSummary, archive::ArchiveError>,
         name: String,
         dest: PathBuf,
+        proof: Option<std::sync::Arc<crate::platform::types::RemovalSnapshot>>,
         cx: &mut Context<Self>,
     ) {
         if let Some(job) = self.take_extract_job(id) {
@@ -425,6 +430,7 @@ impl Explorer {
                     crate::shell::Undo::Remove(vec![dest.clone()]),
                     None,
                     true,
+                    proof,
                 );
                 crate::op_center::OpCenter::set_undo(cx, id, undo);
                 if dest.parent() == self.current_path() {
@@ -543,7 +549,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         // Not a job of this tab's line: only the end is delivered.
-        self.handle_compress_done(0, result, name.to_owned(), dest, cx);
+        self.handle_compress_done(0, result, name.to_owned(), dest, None, cx);
     }
 
     /// Cancels the job the banner shows: the first in line, the one running.

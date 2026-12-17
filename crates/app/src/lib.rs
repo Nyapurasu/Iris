@@ -126,6 +126,7 @@ mod tray;
 #[cfg(windows)]
 mod uninstall;
 mod update;
+mod update_guard;
 mod update_quiet;
 mod update_route;
 mod update_sig;
@@ -182,9 +183,27 @@ const INDEXD_ARG: &str = "--indexd";
 pub fn run() -> std::process::ExitCode {
     text_input::set_edit_labels(edit_label);
     let args = text_args();
+    if args.get(1).map(String::as_str) == Some(update_guard::ARG) {
+        return update_guard::watch();
+    }
+    // Old releases recognize --quit and ignore the extra argument. The
+    // installer invokes this in the original user's session before replacement.
+    if args.len() == 3 && args[1] == "--quit" && args[2] == "--prepare-update" {
+        let Ok(exe) = std::env::current_exe() else {
+            return std::process::ExitCode::FAILURE;
+        };
+        let stopped = instance::quit_resident_of(&exe, Duration::from_secs(10));
+        return if !matches!(stopped, instance::Quit::StillRunning)
+            && platform::takeover::pause_for_installer()
+        {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     #[cfg(windows)]
-    if args.get(1).map(String::as_str) == Some(iris_platform::windows::bitlocker::HELPER_ARG) {
-        std::process::exit(iris_platform::windows::bitlocker::run_helper(&args[2..]));
+    if args.get(1).map(String::as_str) == Some(crate::platform::sys::bitlocker::HELPER_ARG) {
+        std::process::exit(crate::platform::sys::bitlocker::run_helper(&args[2..]));
     }
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
@@ -417,6 +436,10 @@ fn app_main(mut args: Args) {
     }
 
     let background = args.background || args.embedding;
+    #[cfg(all(windows, debug_assertions))]
+    if !background && args.window_bench().is_none() {
+        crate::platform::sys::ensure_debug_console();
+    }
     let bench = args
         .window_bench()
         .map(|mode| Bench::new(mode, args.bench_out));
@@ -437,6 +460,7 @@ fn app_main(mut args: Args) {
         }
     );
 
+    let guard = bench.is_none().then(update_guard::start).flatten();
     let app = application().with_assets(Assets);
     // gpui on Windows quits when the last window closes; resident mode decides when to quit itself.
     let app = if resident {
@@ -451,7 +475,7 @@ fn app_main(mut args: Args) {
         #[cfg(windows)]
         let _ = std::thread::Builder::new()
             .name("shell-new-cache".into())
-            .spawn(iris_platform::windows::shell_new::prefetch);
+            .spawn(crate::platform::sys::prefetch_new_items);
         platform::sys::sync_ui_settings(cx);
         frame_probe::init();
         // Settings load in the background; benchmarks neither read nor write, so test folders don't
@@ -548,9 +572,10 @@ fn app_main(mut args: Args) {
         }
         // The shell registration follows the setting in every process that is running, resident
         // or not; only the resident Iris decides whether the folder verbs call it.
-        if bench.is_none() {
-            platform::takeover::follow_registration(&store, resident, cx);
-        }
+        let registration = bench
+            .is_none()
+            .then(|| platform::takeover::follow_registration(&store, resident, cx))
+            .flatten();
         if bench.is_none() {
             follow_jump_list(&store, cx);
             follow_start_menu_setting(&store, &services, cx);
@@ -621,6 +646,14 @@ fn app_main(mut args: Args) {
         } else {
             open_explorer(cx, &services, start_path, bench, started_at)
         };
+        if let Some(guard) = guard {
+            if first_window_opened {
+                update_guard::confirm(guard, registration, cx);
+            } else {
+                cx.quit();
+                return;
+            }
+        }
         if !first_window_opened && !resident {
             cx.quit();
             return;
@@ -658,3 +691,6 @@ fn app_main(mut args: Args) {
     });
     explorer::preview::finish_office_previews();
 }
+
+#[cfg(all(windows, debug_assertions))]
+pub use iris_platform::attach_parent_console;

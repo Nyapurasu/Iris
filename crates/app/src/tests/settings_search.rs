@@ -521,6 +521,22 @@ fn launcher_page_records_and_resets_its_key(cx: &mut TestAppContext) {
     assert_eq!(chord(cx), "alt-space");
 }
 
+#[gpui::test]
+fn fast_create_switch_is_independent_of_copy_and_recycle(cx: &mut TestAppContext) {
+    let (_ws, cx) = settings_window(cx);
+    settings_category(cx, &t!("settings.files"));
+    settle(cx);
+    let before = settings(cx);
+    assert!(before.fast_create);
+    click_settings_control(cx, "fast-create");
+    let after = settings(cx);
+    assert!(!after.fast_create);
+    assert_eq!(before.fast_copy, after.fast_copy);
+    assert_eq!(before.fast_recycle, after.fast_recycle);
+    click_settings_control(cx, "fast-create");
+    assert!(settings(cx).fast_create);
+}
+
 /// Every page's rows are found on that page (each page notes its rows under its own index).
 #[gpui::test]
 fn every_page_is_searched(cx: &mut TestAppContext) {
@@ -529,6 +545,7 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
         (1, t!("settings.theme")),
         (2, t!("settings.show_hidden")),
         (2, t!("settings.fast_copy")),
+        (2, t!("settings.fast_create")),
         (3, t!("settings.sort_by")),
         (0, t!("settings.autostart")),
         (4, t!("settings.index_at_startup")),

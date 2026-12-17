@@ -468,3 +468,38 @@ fn zip_folder_items_are_taken_like_a_drop() {
     // SAFETY: pairs with CoInitializeEx above.
     unsafe { CoUninitialize() };
 }
+
+#[gpui::test]
+fn undo_virtual_batch_checks_every_file_before_recycling(cx: &mut TestAppContext) {
+    let _com = crate::platform::windows::virtual_drop::ComThread::init();
+    let dir = tempfile::tempdir().unwrap();
+    let shown = dir.path().to_string_lossy();
+    let fs = FakeFs::new();
+    fs.insert_dir(dir.path(), vec![]);
+    let shell = Arc::new(FakeShell::default());
+    *shell.on_op.lock() = Some(Box::new(|op| {
+        if let FileOp::Move { sources, dest } = op {
+            for source in sources {
+                std::fs::copy(source, dest.join(source.file_name().unwrap())).unwrap();
+            }
+        }
+    }));
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), &shown);
+    wait_until(cx, &view, "load", loaded(&shown));
+    let source = FakeSource::new(vec![
+        FakeItem::memory("first.txt", b"one"),
+        FakeItem::memory("next.txt", b"two"),
+    ]);
+    drop_virtual(cx, &view, source.data());
+    wait_until(cx, &view, "virtual copy", |v| {
+        v.running.count() == 0 && !shell.ops().is_empty()
+    });
+    let second = dir.path().join("next.txt");
+    assert_eq!(std::fs::read(&second).unwrap(), b"two");
+    std::fs::write(&second, b"modified").unwrap();
+    cx.simulate_keystrokes("ctrl-z");
+    wait_until(cx, &view, "check undo", |v| v.running.count() == 0);
+    assert!(shell.undone.lock().is_empty());
+    assert_eq!(std::fs::read(dir.path().join("first.txt")).unwrap(), b"one");
+    assert_eq!(std::fs::read(second).unwrap(), b"modified");
+}

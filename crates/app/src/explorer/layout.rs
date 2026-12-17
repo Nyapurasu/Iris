@@ -59,6 +59,10 @@ pub(crate) fn col_gap() -> Pixels {
 pub(super) fn list_gutter() -> Pixels {
     theme::s_24()
 }
+/// Shared by the scrolling rows and the floating search heading.
+pub(super) fn list_right_inset() -> Pixels {
+    theme::s_8() + list_gutter()
+}
 /// Horizontal space a Details row can't use for columns: [`paper_margin()`], the list's left
 /// inset ([`theme::list_inset()`]) and right padding (8), [`list_gutter()`], the row's padding
 /// ([`row_pad_l()`] + [`row_pad_r()`]), and the icon with its gap. At standard spacing this is

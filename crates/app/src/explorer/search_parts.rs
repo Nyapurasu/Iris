@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{AnyElement, ClickEvent, Context, ScrollStrategy, div, prelude::*, px, svg};
+use gpui::{AnyElement, ClickEvent, Context, Pixels, ScrollStrategy, div, prelude::*, px, svg};
 use iris_core::search::{IndexScope, SearchDepth};
 use iris_core::{SearchResults, SearchService};
 use rust_i18n::t;
@@ -69,11 +69,13 @@ pub(super) enum PartRow {
     RecycleItem(usize),
 }
 
+type ListingVersion = (iris_core::Gen, u64);
+
 pub(super) struct SearchParts {
     pub(super) active: bool,
     pub(super) virtual_page: bool,
     root: Option<PathBuf>,
-    walk_key: Option<(PathBuf, bool)>,
+    walk_key: Option<(PathBuf, bool, Option<ListingVersion>)>,
     below_key: Option<(PathBuf, bool)>,
     query: String,
 
@@ -115,7 +117,7 @@ impl SearchParts {
                 Arc::clone(&services.fs),
                 sink(Partition::Below),
                 Arc::new(crate::global_search::indexed_tree),
-                Arc::new(crate::global_search::indexed_local_filenames),
+                Arc::new(crate::global_search::indexed_filenames),
                 SearchDepth::Below,
             ),
             sections: std::array::from_fn(|_| Section::default()),
@@ -168,6 +170,19 @@ impl SearchParts {
     pub(super) const fn has_section_headers(&self) -> bool {
         self.active
     }
+    pub(super) fn rename_hits(&mut self, from: &Path, to: &Path) -> bool {
+        let mut changed = false;
+        for section in &mut self.sections {
+            if let Some(result) = &mut section.result {
+                changed |= super::search::rename_hits(&mut result.hits, &result.root, from, to);
+                if let Some(ordered) = &mut section.ordered {
+                    super::search::rename_hits(ordered, &result.root, from, to);
+                }
+            }
+        }
+        changed
+    }
+
     pub(super) fn invalidate_walk(&mut self) {
         self.walk_key = None;
         self.below_key = None;
@@ -223,14 +238,28 @@ impl SearchParts {
             .unwrap_or(hit)
     }
 
-    pub(super) fn sticky_at(&self, offset: usize) -> Option<Partition> {
-        if self.recycle_header.is_some_and(|header| offset > header) {
+    /// The last heading above the viewport stays at its top until the next
+    /// heading pushes it away. At exact row boundaries the list draws its own.
+    fn sticky_at(&self, offset: Pixels, height: Pixels) -> Option<(Partition, Pixels)> {
+        let mut next = self.recycle_header.map(|row| height * row as f32);
+        if next.is_some_and(|top| top <= offset) {
             return None;
         }
-        Partition::ALL
-            .into_iter()
-            .rev()
-            .find(|part| self.section(*part).header.is_some_and(|row| row < offset))
+        for part in Partition::ALL.into_iter().rev() {
+            let Some(row) = self.section(part).header else {
+                continue;
+            };
+            let top = height * row as f32;
+            if top == offset {
+                return None;
+            }
+            if top < offset {
+                let shift = next.map_or(px(0.), |y| (y - offset - height).min(px(0.)));
+                return Some((part, shift));
+            }
+            next = Some(top);
+        }
+        None
     }
 }
 
@@ -255,7 +284,17 @@ impl Explorer {
             .flatten();
         let show_hidden = self.display.show_hidden;
         let parts = &mut self.search.parts;
-        let key = root.as_ref().map(|root| (root.clone(), show_hidden));
+        // Reuse the complete folder snapshot, just as the live suggestions do.
+        let listing = self.model.as_ref().filter(|model| {
+            model.complete
+                && root
+                    .as_ref()
+                    .is_some_and(|path| iris_core::path::same(path, &model.path))
+        });
+        let version = listing.map(|model| (model.generation, model.version));
+        let key = root
+            .as_ref()
+            .map(|root| (root.clone(), show_hidden, version));
         let new_query = parts.query != self.query;
         parts.query.clone_from(&self.query);
         for section in &mut parts.sections {
@@ -271,6 +310,13 @@ impl Explorer {
         if let Some(root) = &parts.root {
             if parts.walk_key == key {
                 parts.here.set_parsed(query);
+            } else if let Some(model) = listing {
+                parts.here.start_listed(
+                    root.clone(),
+                    show_hidden,
+                    query,
+                    Arc::clone(&model.entries),
+                );
             } else {
                 parts.here.start_parsed(root.clone(), show_hidden, query);
             }
@@ -357,9 +403,15 @@ impl Explorer {
         self.publish_parts(cx);
     }
 
-    pub(super) fn combined_computer_pending(&mut self, pending: bool) {
+    pub(super) fn combined_computer_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
         let section = self.search.parts.section_mut(Partition::Computer);
+        let finished = section.pending && !pending;
         section.pending = pending;
+        // When the index was disabled or has no task to return, the last
+        // snapshot still says "searching" until it is explicitly republished.
+        if finished {
+            self.publish_parts(cx);
+        }
     }
 
     pub(super) fn search_part_result(
@@ -490,6 +542,10 @@ impl Explorer {
             .px(theme::s_8());
         let Some(index) = index else {
             return row
+                .pl(theme::list_inset() + theme::s_8())
+                .pr(super::layout::list_right_inset() + theme::s_8())
+                .bg(theme::menu_bg())
+                .when(theme::acrylic(), |d| d.backdrop_blur(theme::acrylic_blur()))
                 .text_color(theme::text_muted())
                 .child(
                     t!(
@@ -542,6 +598,39 @@ impl Explorer {
             .into_any_element()
     }
 
+    fn activate_part(&mut self, part: Partition, more: bool, cx: &mut Context<Self>) {
+        let target = self.search.parts.section_mut(part);
+        let header = target.header;
+        if more {
+            let count = target
+                .result
+                .as_ref()
+                .map_or(0, |result| result.matched as usize);
+            target.limit = (target.limit.saturating_add(PAGE)).min(count);
+            let limit = target.limit;
+            if target
+                .result
+                .as_ref()
+                .is_some_and(|result| result.hits.len() < limit)
+            {
+                target.pending = true;
+                match part {
+                    Partition::Here => self.search.parts.here.set_result_limit(limit),
+                    Partition::Below => self.search.parts.below.set_result_limit(limit),
+                    Partition::Computer => self.run_global(cx),
+                }
+            }
+        } else {
+            target.collapsed = !target.collapsed;
+        }
+        self.publish_parts(cx);
+        if let Some(row) = header {
+            self.search
+                .scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     pub(in crate::explorer) fn part_control(
         &self,
         part: Partition,
@@ -559,7 +648,7 @@ impl Explorer {
         };
         let icon = if more { Icon::Plus } else { Icon::ChevronRight };
         let expanded = !more && !section.collapsed;
-        div()
+        let button = div()
             .id((
                 (if more {
                     "section-more"
@@ -583,8 +672,11 @@ impl Explorer {
             .flex()
             .items_center()
             .gap(theme::s_6())
-            .px(theme::s_8())
-            .bg(theme::paper())
+            .when(more, |d| d.px(theme::s_8()).bg(theme::paper()))
+            .when(!more, |d| {
+                d.pl(theme::list_inset() + theme::s_8())
+                    .pr(super::layout::list_right_inset() + theme::s_8())
+            })
             .hover(|d| d.bg(theme::wash()))
             .cursor_pointer()
             .child(
@@ -607,59 +699,52 @@ impl Explorer {
                 )
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let target = this.search.parts.section_mut(part);
-                let header = target.header;
-                if more {
-                    let count = target
-                        .result
-                        .as_ref()
-                        .map_or(0, |result| result.matched as usize);
-                    target.limit = (target.limit + PAGE).min(count);
-                    let limit = target.limit;
-                    if target
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| result.hits.len() < limit)
-                    {
-                        target.pending = true;
-                        match part {
-                            Partition::Here => this.search.parts.here.set_result_limit(limit),
-                            Partition::Below => this.search.parts.below.set_result_limit(limit),
-                            Partition::Computer => this.run_global(cx),
-                        }
-                    }
-                } else {
-                    target.collapsed = !target.collapsed;
-                }
-                this.publish_parts(cx);
-                if let Some(row) = header {
-                    this.search
-                        .scroll
-                        .scroll_to_item(row, ScrollStrategy::Nearest);
-                }
+                this.activate_part(part, more, cx);
+            }));
+        if more {
+            return button.into_any_element();
+        }
+        // Hover replaces the button's background with a translucent wash.
+        // Keep a separate surface between it and the scrolling file rows.
+        div()
+            .w_full()
+            .h(self.row_height())
+            .bg(theme::menu_bg())
+            .when(theme::acrylic(), |d| d.backdrop_blur(theme::acrylic_blur()))
+            .occlude()
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                this.press.hover_pick = None;
+                cx.stop_propagation();
             }))
+            .child(button)
             .into_any_element()
     }
 
-    pub(in crate::explorer) fn sticky_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn sticky_part(&self, cx: &mut Context<Self>) -> Option<(Partition, AnyElement)> {
         if !self.search.parts.active {
             return None;
         }
-        let scroll = self.search.scroll.0.borrow();
-        let offset = (-crate::media::clamped_scroll_offset(&scroll.base_handle).y
-            / self.row_height())
-        .max(0.) as usize;
-        let part = self.search.parts.sticky_at(offset)?;
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right(theme::s_8())
-                .h(self.row_height() + px(1.))
-                .occlude()
-                .child(self.part_control(part, false, cx))
-                .into_any_element(),
-        )
+        let height = self.row_height();
+        let offset =
+            -crate::media::clamped_scroll_offset(&self.search.scroll.0.borrow().base_handle).y;
+        let (part, shift) = self.search.parts.sticky_at(offset, height)?;
+        let heading = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(height + shift)
+            .overflow_hidden()
+            .debug_selector(|| "sticky-search-heading".to_owned())
+            .child(
+                div()
+                    .absolute()
+                    .top(shift)
+                    .left_0()
+                    .right_0()
+                    .child(self.part_control(part, false, cx)),
+            )
+            .into_any_element();
+        Some((part, heading))
     }
 }

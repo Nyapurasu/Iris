@@ -45,10 +45,7 @@ enum Tone {
     Danger,
 }
 
-/// Outlines the pane the search box is searching, while it's typed in. Drawn over the paper; it
-/// takes no clicks.
-/// Split view: the active pane's thin accent edge, drawn over the paper's border (a shadow would
-/// show through the translucent paper and tint the whole pane).
+/// Accent the active pane without intercepting the file list.
 fn active_outline() -> impl IntoElement {
     div()
         .debug_selector(|| "active-pane-outline".to_owned())
@@ -57,6 +54,12 @@ fn active_outline() -> impl IntoElement {
         .rounded(theme::r_paper())
         .border_1()
         .border_color(theme::signal_line())
+        .child(theme::inner_glow(
+            theme::signal(),
+            theme::r_paper(),
+            theme::scaled_px(18.),
+            0.14,
+        ))
 }
 
 fn search_outline() -> impl IntoElement {

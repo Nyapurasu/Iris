@@ -1,6 +1,14 @@
 //! System queries the rest of Iris makes, one implementation per operating system with the same
 //! signatures (no trait object: tests don't replace these). Grouped as in the port plan.
 
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::creation::{
+    capture as capture_removals, single as single_removal, unchanged as creation_unchanged,
+    write_new,
+};
+#[cfg(all(windows, test))]
+pub(crate) use iris_platform::windows::long_path::create as create_for_test;
+
 // The current user's SID as text (`None` when it can't be read)
 #[cfg(windows)]
 pub(crate) use iris_indexd::sec::current_user_sid;
@@ -100,6 +108,8 @@ pub(crate) use super::windows::fast_copy::set_enabled as set_fast_copy;
 pub(crate) use super::windows::fast_recycle::set_enabled as set_fast_recycle;
 #[cfg(windows)]
 pub(crate) use super::windows::is_virtual_drop;
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::shell_new::reserve_target as reserve_shell_new;
 // Drops for the shell's drop target (a source naming no files, #553): which they are, and handing
 // the one being handled on
 #[cfg(windows)]
@@ -232,3 +242,61 @@ pub(crate) use super::windows::update_jump_list;
 // What the system calls a file type, and the icon it registered for it
 #[cfg(windows)]
 pub(crate) use super::windows::dragimage::{registered_default_icon, registered_type_name};
+
+// OS services shared by file tools, previews, the launcher and helper processes.
+#[cfg(windows)]
+pub(crate) use super::windows::{
+    copy_zone, drag_archive, menu_parts::blocked_extensions, packaged::commands_kept, popup_input,
+    read_shortcut, read_zone, uninstall_cleanup::archive_cache, write_zone,
+};
+#[cfg(all(windows, debug_assertions))]
+pub(crate) use iris_platform::windows::process::ensure_debug_console;
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::{
+    bitlocker, foreground_file_process, process::local_log_time,
+    shell_new::prefetch as prefetch_new_items, virtual_drop::ask_for_files,
+};
+
+#[cfg(windows)]
+pub(crate) fn ansi_code_page() -> u32 {
+    // SAFETY: GetACP has no preconditions.
+    unsafe { windows::Win32::Globalization::GetACP() }
+}
+
+#[cfg(windows)]
+pub(crate) fn handle_is_running(handle: &std::os::windows::io::OwnedHandle) -> Option<bool> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: the process handle remains owned by the edit session during the query.
+    match unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) } {
+        WAIT_TIMEOUT => Some(true),
+        WAIT_OBJECT_0 => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use windows::Win32::Foundation::SYSTEMTIME as LocalTime;
+#[cfg(windows)]
+pub(crate) fn local_now() -> LocalTime {
+    // SAFETY: GetLocalTime has no preconditions.
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
+}
+#[cfg(windows)]
+pub(crate) fn local_time(time: std::time::SystemTime) -> Option<LocalTime> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = iris_core::time::filetime_from_system_time(time)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: pure conversion on valid stack structs.
+    unsafe { FileTimeToSystemTime(&raw const ft, &raw mut utc) }.ok()?;
+    // SAFETY: pure timezone conversion using OS timezone data.
+    unsafe { SystemTimeToTzSpecificLocalTime(None, &raw const utc, &raw mut local) }.ok()?;
+    Some(local)
+}

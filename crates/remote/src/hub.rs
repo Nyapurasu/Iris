@@ -265,7 +265,7 @@ impl Remotes {
             )?
         };
         let result = op(&mut conn)?;
-        if reuse {
+        if reuse && !conn.discard {
             let mut held = slot.lock();
             held.legacy = conn.legacy();
             held.idle = Some(conn);
@@ -294,25 +294,39 @@ impl Remotes {
         Ok(conn)
     }
 
-    /// Runs one SFTP request, reconnecting once if the connection had dropped.
+    /// A lost reply may follow a committed mutation. Never replay that request.
+    fn with_sftp_once<T, F, Fut>(&self, url: &RemoteUrl, op: F) -> RemoteResult<T>
+    where
+        F: FnOnce(Arc<SftpConn>) -> Fut,
+        Fut: Future<Output = RemoteResult<T>>,
+    {
+        self.block_on(async {
+            let conn = self.conn(url).await?;
+            let result = timed(OP_TIMEOUT, op(Arc::clone(&conn))).await;
+            if result.as_ref().is_err_and(RemoteError::is_connection) {
+                let slot = self.slot(url);
+                let mut held = slot.lock().await;
+                if held
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &conn))
+                {
+                    held.take();
+                }
+            }
+            result
+        })
+    }
+
+    /// Only read-only requests may reconnect and repeat.
     fn with_sftp<T, F, Fut>(&self, url: &RemoteUrl, op: F) -> RemoteResult<T>
     where
         F: Fn(Arc<SftpConn>) -> Fut,
         Fut: Future<Output = RemoteResult<T>>,
     {
-        self.block_on(async {
-            for attempt in 0..2 {
-                let conn = self.conn(url).await?;
-                match timed(OP_TIMEOUT, op(conn)).await {
-                    Err(e) if e.is_connection() && attempt == 0 => {
-                        log::info!("{}: {e}, reconnecting", url.origin());
-                        self.slot(url).lock().await.take();
-                    }
-                    other => return other,
-                }
-            }
-            Err(RemoteError::Lost)
-        })
+        match self.with_sftp_once(url, &op) {
+            Err(e) if e.is_connection() => self.with_sftp_once(url, op),
+            other => other,
+        }
     }
 
     fn dav(&self, url: &RemoteUrl) -> DavClient {
@@ -417,22 +431,45 @@ impl Remotes {
             return self.dav(url).mkdir(&url.path);
         }
         let path = url.path.clone();
-        self.with_sftp(url, |c| {
+        self.with_sftp_once(url, |c| {
             let path = path.clone();
             async move { c.mkdir(&path).await }
         })
     }
 
     /// Creates an empty file; fails if the name is taken.
-    pub fn create_empty(&self, url: &RemoteUrl) -> RemoteResult<()> {
+    /// Returns the confirmed leaf, or None for a successful FTP store
+    /// whose exact leaf cannot be safely identified.
+    pub fn create_empty(&self, url: &RemoteUrl) -> RemoteResult<Option<String>> {
+        let name = url.name().ok_or(RemoteError::Denied)?.to_owned();
         if url.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }
-        // FTP's upload already checks a fresh listing before writing.
-        if !url.scheme.is_ftp() && self.stat(url).is_ok() {
-            return Err(RemoteError::Exists);
+        if url.scheme.is_ftp() {
+            return self.with_ftp(url, true, |c| c.create_empty(url));
         }
-        self.upload_file(Path::new(""), url, &mut std::io::empty(), 0, &NoProgress)
+        if url.scheme.is_dav() {
+            let dav = self.dav(url);
+            // Also guard against servers that ignore conditional requests.
+            return match dav.stat(&url.path) {
+                Ok(_) => Err(RemoteError::Exists),
+                Err(RemoteError::NotFound) => dav.create_empty(&url.path).map(|()| Some(name)),
+                Err(e) => Err(e),
+            };
+        }
+        let path = url.path.clone();
+        self.with_sftp_once(url, |c| {
+            let path = path.clone();
+            async move {
+                // SFTP v3 can return a generic failure for a name collision.
+                match c.stat(&path).await {
+                    Ok(_) => Err(RemoteError::Exists),
+                    Err(RemoteError::NotFound) => c.create_empty(&path).await,
+                    Err(error) => Err(error),
+                }
+            }
+        })
+        .map(|()| Some(name))
     }
 
     /// Renames or moves on the same server; never replaces an existing item.
@@ -448,7 +485,7 @@ impl Remotes {
             return self.dav(from).rename(&from.path, &to.path, is_dir);
         }
         let (a, b) = (from.path.clone(), to.path.clone());
-        self.with_sftp(from, |c| {
+        self.with_sftp_once(from, |c| {
             let (a, b) = (a.clone(), b.clone());
             async move { c.rename(&a, &b).await }
         })
@@ -500,7 +537,7 @@ impl Remotes {
             if url.scheme.is_ftp() {
                 return self.with_ftp(url, true, |c| c.remove(url, true));
             }
-            return self.with_sftp(url, |c| {
+            return self.with_sftp_once(url, |c| {
                 let path = path.clone();
                 async move { c.remove_dir(&path).await }
             });
@@ -508,7 +545,7 @@ impl Remotes {
         if url.scheme.is_ftp() {
             return self.with_ftp(url, true, |c| c.remove(url, false));
         }
-        self.with_sftp(url, |c| {
+        self.with_sftp_once(url, |c| {
             let path = path.clone();
             async move { c.remove_file(&path).await }
         })
@@ -601,7 +638,7 @@ impl Remotes {
             });
         }
         let path = url.path.clone();
-        let mut file = self.with_sftp(url, |c| {
+        let mut file = self.with_sftp_once(url, |c| {
             let path = path.clone();
             async move { c.create(&path).await }
         })?;
@@ -645,7 +682,7 @@ impl Remotes {
         let result = result.and(closed);
         if result.is_err() {
             // Don't leave half a file behind.
-            let _ = self.with_sftp(url, |c| {
+            let _ = self.with_sftp_once(url, |c| {
                 let path = path.clone();
                 async move { c.remove_file(&path).await }
             });

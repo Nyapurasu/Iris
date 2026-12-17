@@ -158,7 +158,7 @@ impl Explorer {
                     _ => self.current_path().map(std::path::Path::to_path_buf),
                 };
                 if let Some(dir) = dir {
-                    self.run_shell_new(dir, index);
+                    self.run_shell_new(dir, index, cx);
                 }
             }
             C::SearchInFolder => {
@@ -623,8 +623,16 @@ impl Explorer {
     /// Runs one of Windows Explorer's startup-cached "New" (`ShellNew`) entries inside `dir`.
     /// When a file is created directly on disk, refreshes `dir`, selects it, starts inline rename,
     /// and pushes an undo entry.
-    fn run_shell_new(&self, dir: PathBuf, index: usize) {
+    fn run_shell_new(&mut self, dir: PathBuf, index: usize, cx: &mut Context<Self>) {
         let shell = Arc::clone(&self.services.shell);
+        // Only empty documents can be created by NewItem without losing template data.
+        if !SettingsStore::global(cx).read(cx).settings.fast_create
+            && let Some(item) = shell.shell_new_items().get(index)
+            && matches!(item.action, crate::shell::ShellNewAction::NullFile)
+        {
+            self.new_shell_document(dir, item, cx);
+            return;
+        }
         let tx = self.events_tx.clone();
         let new_prefix = t!("menu.new").into_owned();
         spawn_thread("shell-new", move || {
@@ -632,7 +640,7 @@ impl Explorer {
                 Ok(Some(created)) => {
                     let follow = crate::explorer::ops::OpFollowUp::for_shell_new(dir, created);
                     let _ = tx.send(AppEvent::OpFinished {
-                        verb: "new file",
+                        verb: "op.new_file",
                         result: Ok(crate::shell::OpOutcome::Done),
                         follow: Box::new(follow),
                     });

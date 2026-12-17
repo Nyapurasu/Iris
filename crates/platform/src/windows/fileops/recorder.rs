@@ -20,7 +20,7 @@ pub(super) struct Recorder {
     /// Failed items (path when known, display name, reason), reported together when Windows
     /// shows no error UI.
     pub(super) failed: std::cell::RefCell<Vec<(Option<PathBuf>, String, HRESULT)>>,
-    /// For a delete: only these items count as done (see [`super::TopItems`]).
+    /// For deletion and duplication: identify selected roots (see [`super::TopItems`]).
     pub(super) top: Option<super::TopItems>,
     /// For a copy or move, an undo that puts items back, or an operation run as
     /// administrator, where the engine asks nothing and would replace whatever has the name
@@ -212,7 +212,11 @@ impl Recorder {
     fn record_item(&self, hr: HRESULT, item: Option<&IShellItem>, now: Option<&IShellItem>) {
         use crate::types::{FileItemOutcome, FileItemResult};
         use windows::Win32::UI::Shell::COPYENGINE_S_USER_IGNORED;
-        let Some(results) = self.progress.as_ref().and_then(|p| p.item_results.get()) else {
+        let Some(results) = self
+            .progress
+            .as_ref()
+            .and_then(|p| p.item_results.get().or_else(|| p.duplicate_results.get()))
+        else {
             return;
         };
         let outcome = if hr.is_ok() && super::finished(hr) {
@@ -227,6 +231,15 @@ impl Recorder {
             return;
         };
         if let Some(source) = item.and_then(item_path) {
+            // The shell reports every child of a folder copy too. Only retain
+            // selected roots, so copying a large tree does not grow this list.
+            if self
+                .top
+                .as_ref()
+                .is_some_and(|top| top.matching_key(&source).is_none())
+            {
+                return;
+            }
             let mut results = results.lock();
             if let Some(existing) = results
                 .iter_mut()
@@ -330,9 +343,24 @@ impl IFileOperationProgressSink_Impl for Recorder_Impl {
     fn PreDeleteItem(
         &self,
         _: u32,
-        _: windows::core::Ref<IShellItem>,
+        item: windows::core::Ref<IShellItem>,
     ) -> windows::core::Result<()> {
-        self.gate()
+        self.gate()?;
+        if let Some(progress) = &self.progress
+            && let Some(expected) = progress.undo_creation.get()
+            && !item
+                .as_ref()
+                .and_then(item_path)
+                .is_some_and(|path| super::super::creation::unchanged(&path, expected))
+        {
+            progress
+                .undo_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Err(windows::Win32::Foundation::ERROR_CANCELLED
+                .to_hresult()
+                .into());
+        }
+        Ok(())
     }
     fn PostDeleteItem(
         &self,
@@ -388,6 +416,14 @@ impl IFileOperationProgressSink_Impl for Recorder_Impl {
         now: windows::core::Ref<IShellItem>,
     ) -> windows::core::Result<()> {
         self.tick_for(hr);
+        if hr.is_ok()
+            && let Some(p) = &self.progress
+            && let Some(path) = now.as_ref().and_then(item_path)
+            && let Some(stamp) = super::super::creation::snapshot(&path)
+            && (stamp.folder || stamp.length == 0)
+        {
+            let _ = p.created.set(stamp);
+        }
         self.created(hr, now.as_ref());
         if hr.is_err() && !super::is_cancel(hr) {
             // A folder or file that couldn't be made (no permission there, #586) is reported

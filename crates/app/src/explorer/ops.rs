@@ -17,10 +17,12 @@ use gpui::{
     Window, actions,
 };
 use iris_core::Selection;
+use iris_core::new_name::Reservation;
 use iris_core::path::NameError;
 
 use super::extract_undo::Made;
 use super::{AppEvent, Explorer, spawn_thread};
+use crate::platform::types::RemovalSnapshot;
 #[cfg(feature = "plugins")]
 use crate::plugins::file_operations::Completion;
 use crate::shell::WindowRef;
@@ -104,6 +106,7 @@ pub(crate) struct UndoEntry {
     redo: Option<FileOp>,
     /// An extraction: undone only while what it made is as it left it.
     made: Option<Arc<Made>>,
+    created: Option<Arc<RemovalSnapshot>>,
     /// It can't be undone. It stays in the history so that Ctrl+Z says so, instead of undoing
     /// the operation before it.
     blocked: bool,
@@ -117,6 +120,7 @@ impl UndoEntry {
             undo: Undo::Remove(Vec::new()),
             redo: None,
             made: None,
+            created: None,
             blocked: true,
         }
     }
@@ -135,6 +139,7 @@ impl UndoHistory {
         undo: Undo,
         redo: Option<FileOp>,
         fresh: bool,
+        created: Option<Arc<RemovalSnapshot>>,
     ) -> u64 {
         if fresh {
             RedoStack::clear(cx);
@@ -147,6 +152,7 @@ impl UndoHistory {
                 undo,
                 redo,
                 made: None,
+                created,
                 blocked: false,
             },
         )
@@ -159,7 +165,7 @@ impl UndoHistory {
         undo: Undo,
         made: Arc<Made>,
     ) -> u64 {
-        let id = Self::push(cx, verb, undo, None, true);
+        let id = Self::push(cx, verb, undo, None, true, None);
         if let Some(entry) = cx.global_mut::<Self>().entries.last_mut() {
             entry.made = Some(made);
         }
@@ -201,9 +207,12 @@ impl UndoHistory {
     }
 
     /// Whether this operation is there only to say that it can't be undone.
-    fn is_blocked(cx: &App, id: u64) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|h| h.entries.iter().any(|e| e.id == id && e.blocked))
+    fn blocked_verb(cx: &App, id: u64) -> Option<&'static str> {
+        cx.try_global::<Self>()?
+            .entries
+            .iter()
+            .find(|e| e.id == id && e.blocked)
+            .map(|e| e.verb)
     }
 
     /// Removes and returns this operation's entry, wherever it is in the history.
@@ -301,6 +310,9 @@ pub(crate) struct RenameInFlight {
 
 /// Item being renamed in place in the list.
 pub(crate) struct Renaming {
+    /// The actual hit at edit start. A new snapshot can move the row.
+    pub(super) search_path: Option<PathBuf>,
+    is_file: bool,
     pub(crate) name: Arc<str>,
     pub(crate) input: Entity<TextInput>,
     /// Multi-item rename: all selected items in display order, including the one being edited.
@@ -348,6 +360,10 @@ impl OpFollowUp {
 /// What to do after an operation finishes.
 #[derive(Default)]
 pub(crate) struct OpFollowUp {
+    /// Held through publication so another pane cannot pick this name meanwhile.
+    reservation: Option<Reservation>,
+    create_focus: Option<Arc<()>>,
+    created: Option<Arc<RemovalSnapshot>>,
     /// This undoes a rename: what it renames back ([`renames_undone`]).
     renamed_back: Vec<(PathBuf, PathBuf)>,
     /// This undoes the operation with this id in [`UndoHistory`], and its verb.
@@ -433,12 +449,16 @@ impl OpFollowUp {
 
     /// Follow-up after creating a file from Windows' `ShellNew` menu: refresh `dest`, select and
     /// rename the new file, and register Ctrl+Z undo.
-    pub(crate) fn for_shell_new(dest: PathBuf, created: PathBuf) -> Self {
+    pub(crate) fn for_shell_new(dest: PathBuf, file: crate::platform::types::CreatedFile) -> Self {
+        let created = file.path;
         let name = created
             .file_name()
             .map(|n| Arc::<str>::from(n.to_string_lossy().as_ref()));
         let mut follow = Self {
             dest: Some(dest),
+            created: file
+                .stamp
+                .map(|stamp| crate::platform::sys::single_removal(&created, stamp)),
             undo: Some(Undo::Remove(vec![created])),
             ..Self::default()
         };
@@ -545,6 +565,7 @@ pub(super) struct Awaited {
     /// After creating an item, start renaming it once it shows up in the list (`true`: whole name
     /// selected, see [`NewItem::File`]).
     rename_when_appears: Option<(Arc<str>, bool)>,
+    latest_create: Option<Arc<()>>,
     /// A finished compression's archive: renamed once it is listed, unless the user is typing
     /// somewhere else by then (#409).
     rename_after_compress: Option<Arc<str>>,
@@ -558,10 +579,18 @@ impl Awaited {
     pub(super) const fn new() -> Self {
         Self {
             rename_when_appears: None,
+            latest_create: None,
             rename_after_compress: None,
             create: None,
             reselect: None,
         }
+    }
+
+    fn request_create_focus(&mut self) -> Arc<()> {
+        self.rename_when_appears = None;
+        let request = Arc::new(());
+        self.latest_create = Some(Arc::clone(&request));
+        request
     }
 
     /// Forgets everything: the listing it waited for belongs to a folder no longer shown.
@@ -575,18 +604,18 @@ impl Awaited {
     }
 }
 
-/// Short "done" notice with Undo for the one operation whose slip needs an immediate way back:
-/// deleting by mistake. Every other finished operation stays quiet and is listed in the
-/// operation center.
+/// Immediate feedback for a recycle or a confirmed store with no safe rename target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Announce {
     /// Moved to the Recycle Bin, with the item count.
     Recycled(usize),
+    FtpStored,
 }
 
 impl Announce {
     pub(crate) fn text(self) -> String {
         match self {
+            Self::FtpStored => t!("ops.ftp_stored").into_owned(),
             Self::Recycled(count) => tn!("notice.recycled", count).into_owned(),
         }
     }
@@ -683,7 +712,11 @@ fn landed(settled: &SettledOp, progress: &OpProgress, undo: Option<&Undo>) -> Ve
                     .filter_map(|(source, path)| Some((path_key(&source), path?))),
             );
         }
-        if let Some(results) = progress.item_results.get() {
+        if let Some(results) = progress
+            .item_results
+            .get()
+            .or_else(|| progress.duplicate_results.get())
+        {
             for item in results.lock().iter() {
                 if let FileItemOutcome::Done(Some(path)) = &item.outcome
                     && path.parent().is_some_and(|parent| path_key(parent) == home)
@@ -805,6 +838,57 @@ impl JobEnv {
         })
     }
 
+    /// Retry only a single, confirmed name collision with no completed work.
+    fn run_reserved(
+        &self,
+        op: &mut FileOp,
+        progress: &Arc<OpProgress>,
+        reservation: Option<&mut Reservation>,
+    ) -> JobOutcome {
+        let Some(slot) = reservation else {
+            return self.run(op, progress);
+        };
+        if !slot.prepare() {
+            return (
+                Err(ShellError::Io(std::io::ErrorKind::AlreadyExists.into())),
+                None,
+                false,
+                None,
+                None,
+            );
+        }
+        if let FileOp::NewFile { name, .. } | FileOp::NewFolder { name, .. } = op {
+            slot.name().clone_into(name);
+        }
+        // Bound round trips on stale listings or servers that report every failure as Exists.
+        let mut attempts_left = 256;
+        loop {
+            attempts_left -= 1;
+            if progress.cancel.load(Ordering::Relaxed) {
+                return (Ok(OpOutcome::Cancelled), None, false, None, None);
+            }
+            let out = self.run(op, progress);
+            if let (Ok(OpOutcome::Done), Some(Some(leaf)), FileOp::NewFile { name, .. }) =
+                (&out.0, progress.remote_leaf.get(), &mut *op)
+            {
+                name.clone_from(leaf);
+            }
+            if out.1.is_some()
+                || !matches!(&out.0, Err(error) if name_taken(error))
+                || attempts_left == 0
+                || !slot.advance()
+            {
+                return out;
+            }
+            match op {
+                FileOp::NewFile { name, .. } | FileOp::NewFolder { name, .. } => {
+                    slot.name().clone_into(name);
+                }
+                _ => return out,
+            }
+        }
+    }
+
     fn run_using(
         &self,
         op: &FileOp,
@@ -916,7 +1000,7 @@ impl JobEnv {
                 .store(sources.len() as u64, Ordering::Relaxed);
         }
         if settled.has_duplicates() {
-            progress.item_results.get_or_init(Default::default);
+            progress.duplicate_results.get_or_init(Default::default);
         }
         let (result, undo) = transfer(&settled);
         let result = self.verified(&settled, remote, result, undo.as_ref(), progress);
@@ -1059,7 +1143,7 @@ impl JobEnv {
             };
             turn.makes(&settled);
             if settled.has_duplicates() {
-                progress.item_results.get_or_init(Default::default);
+                progress.duplicate_results.get_or_init(Default::default);
             }
             let result = self.shell.file_op_elevated(&settled, self.owner, progress);
             (result, Some(landed(&settled, progress, None)))
@@ -1068,31 +1152,80 @@ impl JobEnv {
     }
 
     /// Runs an undo after waiting for its turn on the drives it touches. Background thread.
-    fn undo(
-        &self,
-        undo: &Undo,
-        made: Option<&Made>,
-        progress: &Arc<OpProgress>,
-    ) -> Result<OpOutcome, ShellError> {
+    fn undo(&self, entry: &UndoEntry, progress: &Arc<OpProgress>) -> Result<OpOutcome, ShellError> {
+        let undo = &entry.undo;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _turn = match self.turn(&crate::op_queue::undo_paths(undo), progress) {
                 Ok(turn) => turn,
                 Err(outcome) => return Ok(outcome),
             };
             // A queued undo must recheck the folder after the preceding transfers finish.
-            if let Some(made) = made
+            if let Undo::Remove(paths) = undo
+                && entry.made.is_none()
+            {
+                let proof = entry.created.as_ref().ok_or(ShellError::CreationChanged)?;
+                // Validate the entire batch before handing even the first item to Windows.
+                if paths.is_empty()
+                    || !paths.iter().all(|path| {
+                        self.shell.has_recycle_bin(path)
+                            && crate::platform::sys::creation_unchanged(path, proof)
+                    })
+                    || progress.undo_creation.set(Arc::clone(proof)).is_err()
+                {
+                    return Err(ShellError::CreationChanged);
+                }
+            }
+            if let Some(made) = entry.made.as_deref()
                 && !made.untouched()
             {
                 return Err(ShellError::ChangedSince { name: made.name() });
             }
-            self.shell.undo_tracked(undo, self.owner, progress)
+            let outcome = self.shell.undo_tracked(undo, self.owner, progress);
+            if progress.undo_changed.load(Ordering::Acquire) {
+                return Err(ShellError::CreationChanged);
+            }
+            outcome
         }))
         .unwrap_or_else(|_| Err(job_crashed()))
     }
 }
 
+/// A missing original creation stamp is never replaced with a later
+/// observation of whatever now occupies the name.
+fn removal_proof(
+    op: &FileOp,
+    undo: Option<&Undo>,
+    progress: &OpProgress,
+) -> Option<Arc<RemovalSnapshot>> {
+    if !matches!(op, FileOp::NewFile { .. } | FileOp::NewFolder { .. }) {
+        return copied_items(undo);
+    }
+    let Undo::Remove(paths) = undo? else {
+        return None;
+    };
+    let [path] = paths.as_slice() else {
+        return None;
+    };
+    let stamp = *progress.created.get()?;
+    (stamp.folder == matches!(op, FileOp::NewFolder { .. }))
+        .then(|| crate::platform::sys::single_removal(path, stamp))
+}
+
+/// Capture actual destinations on the worker, including numbered duplicates,
+/// partial copies, and virtual files moved out of the staging folder.
+fn copied_items(undo: Option<&Undo>) -> Option<Arc<RemovalSnapshot>> {
+    let Undo::Remove(paths) = undo? else {
+        return None;
+    };
+    crate::platform::sys::capture_removals(paths)
+}
+
 /// Reserve the filename atomically, including when two windows paste at once.
-fn write_pasted_content(dest: &Path, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+fn write_pasted_content(
+    dest: &Path,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<crate::platform::types::CreatedFile> {
     use std::io::{ErrorKind, Write};
     for n in 1..=10000 {
         let name = if n == 1 {
@@ -1101,17 +1234,10 @@ fn write_pasted_content(dest: &Path, ext: &str, bytes: &[u8]) -> std::io::Result
             format!("Clipboard ({n}).{ext}")
         };
         let path = dest.join(name);
-        let mut file = match std::fs::File::create_new(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        };
-        if let Err(error) = file.write_all(bytes).and_then(|()| file.flush()) {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
+        match crate::platform::sys::write_new(&path, |file| file.write_all(bytes)) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            result => return result,
         }
-        return Ok(path);
     }
     Err(ErrorKind::AlreadyExists.into())
 }
@@ -1123,8 +1249,9 @@ fn pasted_content_uses_the_chosen_folder_and_preserves_existing_files() {
     std::fs::create_dir(&dest).unwrap();
     let first = write_pasted_content(&dest, "txt", b"one").unwrap();
     let next = write_pasted_content(&dest, "txt", b"two").unwrap();
-    assert_eq!(std::fs::read(first).unwrap(), b"one");
-    assert_eq!(next, dest.join("Clipboard (2).txt"));
+    assert!(first.stamp.is_some());
+    assert_eq!(std::fs::read(first.path).unwrap(), b"one");
+    assert_eq!(next.path, dest.join("Clipboard (2).txt"));
     assert!(!root.path().join("Clipboard.txt").exists());
 }
 
@@ -1219,6 +1346,7 @@ fn move_virtual_drop(
         ),
         removed @ Undo::Remove(_) => removed,
     });
+    follow.created = copied_items(follow.undo.as_ref());
     match (result, extracted.failed) {
         (Ok(OpOutcome::Done), Some(failed)) => Err(failed.into()),
         (result, _) => result,
@@ -1440,6 +1568,55 @@ impl Explorer {
             });
         })
         .detach();
+    }
+}
+
+fn reserve_new_name(
+    parent: &Path,
+    kind: NewItem,
+    entries: &Arc<Vec<iris_core::Entry>>,
+) -> Option<Reservation> {
+    match kind {
+        NewItem::Folder => {
+            Reservation::from_listing(parent, &t!("ops.new_folder_name"), "", entries)
+        }
+        NewItem::TextFile | NewItem::File => {
+            Reservation::from_listing(parent, &t!("ops.new_text_file_name"), ".txt", entries)
+        }
+    }
+}
+
+fn name_taken(error: &ShellError) -> bool {
+    match error {
+        ShellError::Io(e) => e.kind() == std::io::ErrorKind::AlreadyExists,
+        ShellError::Remote(iris_remote::RemoteError::Exists) => true,
+        ShellError::Items { failed } => {
+            matches!(failed.as_slice(), [one] if one.reason == iris_core::failure::FailReason::NameTaken)
+        }
+        _ => false,
+    }
+}
+
+/// Windows may pick a different name on collision, e.g. with a hidden folder.
+/// The undo record is the shell's actual result. Remote mkdir uses the exact
+/// requested name and does not produce an undo record.
+fn created_item_leaf<'a>(
+    parent: &Path,
+    requested: &'a str,
+    undo: Option<&'a Undo>,
+) -> Option<&'a str> {
+    match undo {
+        Some(Undo::Remove(paths)) => {
+            let [path] = paths.as_slice() else {
+                return None;
+            };
+            if !iris_core::path::same(path.parent()?, parent) {
+                return None;
+            }
+            path.file_name()?.to_str()
+        }
+        None if iris_core::remote::is_remote(parent) => Some(requested),
+        _ => None,
     }
 }
 
@@ -1869,6 +2046,10 @@ impl Explorer {
                             {
                                 shell.clipboard_content(paste_seq).and_then(|(ext, data)| {
                                     let created = write_pasted_content(&dest, ext, &data)?;
+                                    follow.created = created.stamp.map(|stamp| {
+                                        crate::platform::sys::single_removal(&created.path, stamp)
+                                    });
+                                    let created = created.path;
                                     let name = created
                                         .file_name()
                                         .unwrap_or_default()
@@ -1932,6 +2113,7 @@ impl Explorer {
                         if let Some(names) = landed {
                             follow.select = names;
                         }
+                        follow.created = copied_items(undo.as_ref());
                         follow.undo = undo;
                         follow.lossy = lossy;
                         follow.op = Some(Box::new(op));
@@ -2067,6 +2249,7 @@ impl Explorer {
                 verb,
                 result,
                 follow: Box::new(OpFollowUp {
+                    created: copied_items(undo.as_ref()),
                     undo,
                     job,
                     op: Some(Box::new(op)),
@@ -2244,6 +2427,17 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         if self.search.mode {
+            if self.search_selected_count() == 1
+                && !self.similar_focused()
+                && let Some(ix) = self.search.results.as_ref().and_then(|r| {
+                    r.hits
+                        .iter()
+                        .enumerate()
+                        .position(|(i, h)| self.hit_selected(i, h))
+                })
+            {
+                self.start_hit_rename(ix, window, cx);
+            }
             return;
         }
         let name = self
@@ -2276,6 +2470,32 @@ impl Explorer {
         }
     }
 
+    pub(super) fn start_hit_rename(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search.mode || self.archive_location.is_some() || self.search_selected_count() != 1
+        {
+            return;
+        }
+        let Some(hit) = self.search_hit(Some(ix)) else {
+            return;
+        };
+        let Some((path, _)) = self.path_at(ix) else {
+            return;
+        };
+        if path.file_name().is_none() || iris_core::net::is_share_root(&path) {
+            return;
+        }
+        self.search_select_only(ix);
+        self.reveal_search_hit(ix);
+        let mut entry = super::search_select::rel_entry(&hit);
+        entry.shown = None;
+        self.edit_entry_name(entry, Some(path), false, window, cx);
+    }
+
     pub(super) fn start_rename(
         &mut self,
         name: Arc<str>,
@@ -2299,6 +2519,20 @@ impl Explorer {
         else {
             return;
         };
+        if !self.search.mode {
+            self.edit_entry_name(entry, None, fresh, window, cx);
+        }
+    }
+
+    fn edit_entry_name(
+        &mut self,
+        entry: iris_core::Entry,
+        search_path: Option<PathBuf>,
+        fresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = Arc::clone(&entry.name);
         // Nested tree rows are named by their relative path; only the file name is edited. A
         // folder named by its desktop.ini is renamed by that name, as in File Explorer (#370).
         let leaf = entry
@@ -2311,10 +2545,15 @@ impl Explorer {
             iris_core::path::rename_selection(leaf, entry.is_dir_like())
         };
         let text = leaf.to_string();
+        let tile_width = (search_path.is_none()
+            && self.view_mode == super::ViewMode::Icons
+            && !self.columns_active())
+        .then(|| self.tile().w - crate::theme::scaled_px(18.));
         let input = cx.new(|cx| {
             let mut input = TextInput::new("", cx);
             // No name can be longer, so typing or pasting stops there, as in File Explorer's
             // rename box (#645).
+            input.edit_filename(tile_width);
             input.set_max_len(iris_core::path::NAME_MAX);
             input.set_text(text, cx);
             input.select_range(range, cx);
@@ -2335,8 +2574,9 @@ impl Explorer {
                     this.commit_rename(window, cx);
                 }),
             ];
-        // Make this row the only selection and scroll it into view.
-        if let Some(view) = self.view()
+        // Search has its own selection, independent of the underlying folder.
+        if search_path.is_none()
+            && let Some(view) = self.view()
             && let Some(ix) = view.iter().position(|e| e.name == name)
         {
             self.selection.select_only(&view, ix);
@@ -2344,6 +2584,8 @@ impl Explorer {
             self.scroll_to_index(ix, ScrollStrategy::Nearest);
         }
         self.renaming = Some(Renaming {
+            search_path,
+            is_file: !entry.is_dir_like(),
             name,
             input,
             batch: Vec::new(),
@@ -2401,6 +2643,27 @@ impl Explorer {
         let Some(renaming) = self.renaming.as_ref() else {
             return;
         };
+        if renaming.search_path.is_some() {
+            let next = self
+                .search
+                .results
+                .as_ref()
+                .and_then(|r| {
+                    let ix = r.hits.iter().position(|hit| hit.rel == renaming.name)?;
+                    if forward {
+                        ix.checked_add(1)
+                    } else {
+                        ix.checked_sub(1)
+                    }
+                })
+                .filter(|&ix| self.search_hit(Some(ix)).is_some());
+            if self.commit_rename_inner(next.is_some(), window, cx)
+                && let Some(ix) = next
+            {
+                self.start_hit_rename(ix, window, cx);
+            }
+            return;
+        }
         let next = if renaming.batch.len() > 1 {
             None
         } else {
@@ -2428,10 +2691,6 @@ impl Explorer {
     /// one isn't selected afterwards, which would take the selection from it. Returns whether the
     /// name was taken (sent, or left as it was); `false` when the box stays open or waits for
     /// the extension question.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps rename validation and focus restoration together"
-    )]
     fn commit_rename_inner(
         &mut self,
         moving_on: bool,
@@ -2457,16 +2716,14 @@ impl Explorer {
             && Path::new(iris_core::tree::leaf(&renaming.name))
                 .extension()
                 .is_some_and(|old| old.eq_ignore_ascii_case(ext))
-            && self.view().is_some_and(|v| {
-                v.iter()
-                    .any(|entry| entry.name == renaming.name && !entry.is_dir_like())
-            })
+            && renaming.is_file
         {
             let end = stem.len();
             typed.replace_range(stem.trim_end_matches(' ').len()..end, "");
         }
         let new_name = typed.trim().to_owned();
-        if renaming.batch.len() <= 1
+        if renaming.search_path.is_none()
+            && renaming.batch.len() <= 1
             && let Some(shown) = self.view().and_then(|v| {
                 v.iter()
                     .find(|e| e.name == renaming.name)
@@ -2497,7 +2754,12 @@ impl Explorer {
             return false;
         }
         focus_list(window, cx);
-        let Some(dir) = self.current_path().map(PathBuf::from) else {
+        let Some(dir) = renaming
+            .search_path
+            .as_deref()
+            .map_or_else(|| self.current_path(), Path::parent)
+            .map(PathBuf::from)
+        else {
             return false;
         };
         if renaming.batch.len() > 1 {
@@ -2509,7 +2771,7 @@ impl Explorer {
             iris_core::tree::join(iris_core::tree::parent(&renaming.name), &new_name);
         // Point the selection at the new name first so it gets selected when the watcher reports
         // it.
-        let select = if moving_on {
+        let select = if moving_on || renaming.search_path.is_some() {
             Vec::new()
         } else {
             self.selection.select_name(Arc::clone(&new_name_arc));
@@ -2521,17 +2783,10 @@ impl Explorer {
             select,
             ..OpFollowUp::default()
         };
-        let path = dir.join(&*renaming.name);
-        // Confirm extension changes on files (can be disabled in settings). Folders have no
-        // extension.
-        let is_file = self
-            .view()
-            .and_then(|v| {
-                v.iter()
-                    .find(|e| e.name == renaming.name)
-                    .map(|e| !e.is_dir_like())
-            })
-            .unwrap_or(false);
+        let path = renaming
+            .search_path
+            .unwrap_or_else(|| dir.join(&*renaming.name));
+        let is_file = renaming.is_file;
         let warn = crate::settings::SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -2662,29 +2917,32 @@ impl Explorer {
             Some(row) => self.tree_folder(row),
         };
         let Some(listing) = listing else { return };
-        // Only checks listed items (the UI thread doesn't touch the file system). If it collides
-        // with a hidden item, Windows renames it automatically.
-        let existing: HashSet<String> = listing
-            .entries
-            .iter()
-            .map(|e| e.name.to_lowercase())
-            .collect();
-        let name = match kind {
-            NewItem::Folder => {
-                iris_core::path::unique_name(&t!("ops.new_folder_name"), |n| existing.contains(n))
-            }
-            NewItem::TextFile | NewItem::File => {
-                iris_core::path::unique_file_name(&t!("ops.new_text_file_name"), "txt", |n| {
-                    existing.contains(n)
-                })
-            }
-        };
         let parent = listing.path.clone();
+        let Some(reservation) = reserve_new_name(&parent, kind, &listing.entries) else {
+            self.error = Some(t!("fail.why_name_taken").into_owned());
+            cx.notify();
+            return;
+        };
+        self.start_create(kind, parent, shown, row, reservation, cx);
+    }
+
+    fn start_create(
+        &mut self,
+        kind: NewItem,
+        parent: PathBuf,
+        shown: PathBuf,
+        row: Option<&Arc<str>>,
+        reservation: Reservation,
+        cx: &mut Context<Self>,
+    ) {
+        let name = reservation.name().to_owned();
         // Nested tree rows are named by their path relative to the folder shown.
         let name_arc = iris_core::tree::join(row.map(|r| &**r), &name);
         let follow = OpFollowUp {
             dest: Some(shown),
             select: vec![Arc::clone(&name_arc)],
+            reservation: Some(reservation),
+            create_focus: Some(self.awaited.request_create_focus()),
             rename: Some((name_arc, kind == NewItem::File)),
             ..OpFollowUp::default()
         };
@@ -2693,6 +2951,22 @@ impl Explorer {
             NewItem::TextFile | NewItem::File => FileOp::NewFile { parent, name },
         };
         self.run_op(op, follow, cx);
+    }
+
+    /// Empty ShellNew documents use the same Windows job as the keyboard command,
+    /// keeping the registered stem and extension instead of the generic text name.
+    pub(super) fn new_shell_document(
+        &mut self,
+        dir: PathBuf,
+        item: &crate::shell::ShellNewItem,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(slot) = crate::platform::sys::reserve_shell_new(&dir, item, &t!("menu.new")) else {
+            self.error = Some(t!("fail.why_name_taken").into_owned());
+            cx.notify();
+            return;
+        };
+        self.start_create(NewItem::TextFile, dir.clone(), dir, None, slot, cx);
     }
 
     /// "New folder…" / "New file…" on a folder item: creates it inside that folder. In the tree
@@ -2807,54 +3081,63 @@ impl Explorer {
         if sources.is_empty() {
             return;
         }
-        let existing: HashSet<String> = model
-            .entries
-            .iter()
-            .map(|e| e.name.to_lowercase())
-            .collect();
-        let name =
-            iris_core::path::unique_name(&t!("ops.new_folder_name"), |n| existing.contains(n));
         let parent = model.path.clone();
-        let name_arc: Arc<str> = Arc::from(name.as_str());
-        let follow = OpFollowUp {
-            dest: Some(parent.clone()),
-            select: vec![Arc::clone(&name_arc)],
-            rename: Some((name_arc, false)),
-            ..OpFollowUp::default()
+        let Some(mut reservation) = reserve_new_name(&parent, NewItem::Folder, &model.entries)
+        else {
+            self.error = Some(t!("fail.why_name_taken").into_owned());
+            cx.notify();
+            return;
         };
-        let create = FileOp::NewFolder {
+        let mut create = FileOp::NewFolder {
             parent: parent.clone(),
-            name: name.clone(),
+            name: reservation.name().to_owned(),
         };
-        let mv = FileOp::Move {
+        let mut mv = FileOp::Move {
             sources,
-            dest: parent.join(&name),
+            dest: parent.join(reservation.name()),
         };
-        let shell = Arc::clone(&self.services.shell);
         let env = self.job_env(false, cx);
         let tx = self.events_tx.clone();
-        let owner = self.owner;
         self.running.start();
         self.notice.text = None;
         let (job, progress) = self.track_op(mv.verb(), mv.subject(), mv.listed(), cx);
+        let focus = self.awaited.request_create_focus();
         spawn_thread("move-to-new-folder", move || {
-            let (created, _) = shell.file_op_tracked(&create, owner, &progress);
-            if let Err(error) = created {
+            let (created, record, ..) =
+                env.run_reserved(&mut create, &progress, Some(&mut reservation));
+            let leaf = created_item_leaf(&parent, reservation.name(), record.as_ref());
+            let Some(leaf) = leaf.filter(|_| matches!(created, Ok(OpOutcome::Done))) else {
                 let _ = tx.send(AppEvent::OpFinished {
                     verb: create.verb(),
-                    result: Err(error),
+                    result: match created {
+                        Ok(OpOutcome::Done) => Err(ShellError::Unsupported),
+                        other => other,
+                    },
                     follow: Box::new(OpFollowUp {
                         job,
                         ..OpFollowUp::default()
                     }),
                 });
                 return;
+            };
+            if let FileOp::Move { dest, .. } = &mut mv {
+                *dest = parent.join(leaf);
             }
+            let actual: Arc<str> = Arc::from(leaf);
+            let follow = OpFollowUp {
+                dest: Some(parent),
+                select: vec![Arc::clone(&actual)],
+                rename: Some((actual, false)),
+                create_focus: Some(focus),
+                reservation: Some(reservation),
+                ..OpFollowUp::default()
+            };
             let (result, undo, _, _, lossy) = env.run(&mv, &progress);
             let _ = tx.send(AppEvent::OpFinished {
                 verb: mv.verb(),
                 result,
                 follow: Box::new(OpFollowUp {
+                    created: copied_items(undo.as_ref()),
                     undo,
                     job,
                     op: Some(Box::new(mv)),
@@ -2870,6 +3153,63 @@ impl Explorer {
     /// selected.
     pub(super) fn new_text_file(&mut self, cx: &mut Context<Self>) {
         self.create_new(NewItem::TextFile, None, cx);
+    }
+
+    /// Publish the confirmed item before waiting for the watcher's batch.
+    /// The watcher supplies timestamps and attributes by replacing this same
+    /// row. Never replace a real entry if its notification arrived first.
+    fn show_created_item(&mut self, follow: &mut OpFollowUp, cx: &mut Context<Self>) {
+        use iris_core::EntryKind;
+        let Some((target, fresh)) = follow.rename.as_ref() else {
+            return;
+        };
+        let (parent, name, kind) = match follow.op.as_deref() {
+            Some(FileOp::NewFolder { parent, name }) => (parent, name.as_str(), EntryKind::Dir),
+            Some(FileOp::NewFile { parent, name }) => (parent, name.as_str(), EntryKind::File),
+            // ShellNew reports the file through for_shell_new, without a FileOp.
+            None => {
+                let Some(parent) = &follow.dest else { return };
+                (parent, target.as_ref(), EntryKind::File)
+            }
+            _ => return,
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|nav| nav.kind != iris_core::NavKind::Refresh)
+        {
+            follow.rename = None;
+            follow.select.clear();
+            return;
+        }
+        let row = iris_core::tree::parent(target);
+        let listing = match row {
+            Some(row) => self.tree_folder(row),
+            None => self.model.as_ref(),
+        };
+        let Some(listing) = listing.filter(|m| m.path == *parent) else {
+            // The tree row may have been collapsed while Windows was working.
+            follow.rename = None;
+            follow.select.clear();
+            return;
+        };
+        let Some(leaf) = created_item_leaf(parent, name, follow.undo.as_ref()) else {
+            return;
+        };
+        let actual = iris_core::tree::join(row, leaf);
+        if listing.index_of(leaf).is_none() {
+            let delta = iris_core::Delta {
+                upserts: vec![iris_core::Entry::new(leaf, kind, 0, None, 0)],
+                removed: Vec::new(),
+            };
+            if let Some(row) = row {
+                self.apply_created_tree_item(row, delta, cx);
+            } else {
+                self.apply_folder_delta(listing.generation, delta, cx);
+            }
+        }
+        follow.select = vec![Arc::clone(&actual)];
+        follow.rename = Some((actual, *fresh));
     }
 
     /// Starts renaming the new folder once it appears. Checked during render because moving focus
@@ -2963,8 +3303,12 @@ impl Explorer {
     }
 
     fn undo_by_id(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
-        if id.is_some_and(|id| UndoHistory::is_blocked(cx, id)) {
-            self.notice.text = Some(t!("undo.extract_blocked").into_owned());
+        if let Some(verb) = id.and_then(|id| UndoHistory::blocked_verb(cx, id)) {
+            self.notice.text = Some(if verb == "op.extract" {
+                t!("undo.extract_blocked").into_owned()
+            } else {
+                t!("undo.create_blocked").into_owned()
+            });
             cx.notify();
             return;
         }
@@ -3002,7 +3346,7 @@ impl Explorer {
         let (job, progress) = self.track_op("op.undo", undo_subject(&entry.undo), true, cx);
         let follow = OpFollowUp { job, ..follow };
         spawn_thread("undo", move || {
-            let result = env.undo(&entry.undo, entry.made.as_deref(), &progress);
+            let result = env.undo(&entry, &progress);
             if matches!(entry.undo, Undo::PutBack(_)) {
                 let _ = tx.send(AppEvent::RecycleListChanged);
             }
@@ -3036,6 +3380,15 @@ impl Explorer {
         } else {
             (None, Arc::new(crate::shell::OpProgress::default()))
         };
+        // Snapshot the choice before the worker starts, including the mkdir
+        // phase of "Move to new folder" and any name-collision retries.
+        if !crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .fast_create
+        {
+            let _ = progress.windows_create.set(());
+        }
         self.running.track(job, &progress, verb);
         (job, progress)
     }
@@ -3235,6 +3588,7 @@ impl Explorer {
                 verb,
                 result,
                 follow: Box::new(OpFollowUp {
+                    created: copied_items(undo.as_ref()),
                     undo,
                     job,
                     op: plain.then(|| Box::new(rerun.op)),
@@ -3352,7 +3706,12 @@ impl Explorer {
         Ok(())
     }
 
-    pub(crate) fn run_op(&mut self, op: FileOp, follow: OpFollowUp, cx: &mut Context<Self>) {
+    pub(crate) fn run_op(
+        &mut self,
+        mut op: FileOp,
+        mut follow: OpFollowUp,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "plugins")]
         if let Some(plugin) = &follow.plugin {
             if !plugin.allowed(cx) {
@@ -3413,14 +3772,21 @@ impl Explorer {
                     })
                 })
             } else {
-                env.run(&op, &progress)
+                env.run_reserved(&mut op, &progress, follow.reservation.as_mut())
             };
             #[cfg(not(feature = "plugins"))]
-            let (result, undo, _, _, lossy) = env.run(&op, &progress);
+            let (result, undo, _, _, lossy) =
+                env.run_reserved(&mut op, &progress, follow.reservation.as_mut());
+            if matches!(progress.remote_leaf.get(), Some(None)) {
+                follow.select.clear();
+                follow.rename = None;
+                follow.announce = Some(Announce::FtpStored);
+            }
             let _ = tx.send(AppEvent::OpFinished {
                 verb: op.verb(),
                 result,
                 follow: Box::new(OpFollowUp {
+                    created: removal_proof(&op, undo.as_ref(), &progress),
                     undo,
                     job,
                     op: Some(Box::new(op)),
@@ -3455,7 +3821,7 @@ impl Explorer {
         &mut self,
         verb: &'static str,
         result: Result<OpOutcome, crate::shell::ShellError>,
-        follow: OpFollowUp,
+        mut follow: OpFollowUp,
         cx: &mut Context<Self>,
     ) {
         self.running.finish(follow.job);
@@ -3511,16 +3877,41 @@ impl Explorer {
             }
             crate::op_center::OpCenter::finish(cx, id, verb, &result);
         }
+        let here = follow.dest.is_none() || follow.dest.as_deref() == self.current_path();
+        if here && matches!(result, Ok(OpOutcome::Done)) {
+            self.show_created_item(&mut follow, cx);
+            // Publish every result, but never replace an active edit or let
+            // an older request steal the most recent creation's focus.
+            if follow.rename.is_some()
+                && (self.renaming.is_some()
+                    || follow.create_focus.as_ref().is_some_and(|request| {
+                        !self
+                            .awaited
+                            .latest_create
+                            .as_ref()
+                            .is_some_and(|last| Arc::ptr_eq(last, request))
+                    }))
+            {
+                follow.rename = None;
+                follow.select.clear();
+            }
+        }
         // Record whatever completed, even on cancel, so Ctrl+Z can undo it.
         let redo = follow
             .op
             .as_ref()
             .zip(follow.undo.as_ref())
             .and_then(|(op, undo)| crate::shell::redo_of(op, undo));
-        let undo_id = follow
-            .undo
-            .clone()
-            .map(|undo| UndoHistory::push(cx, verb, undo, redo, follow.redone.is_none()));
+        let undo_id = follow.undo.clone().map(|undo| {
+            UndoHistory::push(
+                cx,
+                verb,
+                undo,
+                redo,
+                follow.redone.is_none(),
+                follow.created.take(),
+            )
+        });
         if let (Some(job), Some(undo)) = (follow.job, undo_id) {
             crate::op_center::OpCenter::set_undo(cx, job, undo);
         }
@@ -3528,7 +3919,10 @@ impl Explorer {
         if let Some(plugin) = &follow.plugin {
             plugin.finish(undo_id.is_some(), cx);
         }
-        if let (Some((id, verb)), Err(ShellError::ChangedSince { .. })) = (follow.undoing, &result)
+        if let (
+            Some((id, verb)),
+            Err(ShellError::ChangedSince { .. } | ShellError::CreationChanged),
+        ) = (follow.undoing, &result)
         {
             UndoHistory::block(cx, id, verb);
         }
@@ -3555,11 +3949,14 @@ impl Explorer {
             Some(op) => renamed_paths(op, follow.undo.as_ref(), &result),
             None => renamed_back(follow.renamed_back, &result),
         };
+        if let [(from, to)] = renamed.as_slice() {
+            self.rename_search_hit(from, to, cx);
+            crate::global_search::GlobalSearch::note_rename(from, to, cx);
+        }
         if !renamed.is_empty() {
             // Later: this pane is one of those that may follow.
             cx.defer(move |cx| crate::workspace::follow_own_renames(&renamed, cx));
         }
-        let here = follow.dest.is_none() || follow.dest.as_deref() == self.current_path();
         let missing_restored =
             if matches!(result, Ok(OpOutcome::Done)) && !follow.restored.is_empty() {
                 self.look_paths_restored(&follow.restored);
@@ -3806,6 +4203,40 @@ fn batch_names(stem: &str, exts: &[&str]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn new_folder_uses_the_reported_leaf_only_in_the_expected_parent() {
+        let parent = Path::new(r"C:\work");
+        let made = Undo::Remove(vec![parent.join("New folder (2)")]);
+        assert_eq!(
+            created_item_leaf(parent, "New folder", Some(&made)),
+            Some("New folder (2)")
+        );
+        assert_eq!(
+            created_item_leaf(Path::new(r"C:\other"), "New folder", Some(&made)),
+            None
+        );
+    }
+
+    #[test]
+    fn new_folder_skips_numbered_files_and_folders_ignoring_case() {
+        let base = t!("ops.new_folder_name");
+        let entries = [
+            iris_core::Entry::new(base.to_uppercase(), iris_core::EntryKind::File, 0, None, 0),
+            iris_core::Entry::new(format!("{base} (2)"), iris_core::EntryKind::Dir, 0, None, 0),
+            iris_core::Entry::new(format!("{base} (4)"), iris_core::EntryKind::Dir, 0, None, 0),
+        ];
+        assert_eq!(
+            reserve_new_name(
+                Path::new("numbered"),
+                NewItem::Folder,
+                &Arc::new(entries.into())
+            )
+            .unwrap()
+            .name(),
+            format!("{base} (3)")
+        );
+    }
+
     /// Checked against File Explorer on Windows 11 (#1173): a.txt, b.docx and c.png renamed to
     /// "x" become x.txt, x.docx and x.png; a.txt, b.docx, c.txt and d.png become x (1).txt,
     /// x (1).docx, x (2).txt and x (1).png.
@@ -3839,7 +4270,7 @@ mod tests {
         });
         let progress = OpProgress::default();
         progress
-            .item_results
+            .duplicate_results
             .get_or_init(Default::default)
             .lock()
             .push(FileItemResult {

@@ -103,10 +103,16 @@ impl Explorer {
     /// doesn't change height as a folder loads. With the setting off, only a status line for
     /// screen readers.
     pub(super) fn render_status_row(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let held = self.display.status_chip && self.failed.is_none() && self.toolbar_held(window);
+        self.toolbar
+            .begin(held, held && window.last_input_was_keyboard());
+        let switcher = (self.display.status_chip && self.failed.is_none())
+            .then(|| self.render_view_switcher(window, cx).into_any_element());
+        self.toolbar.end_status();
         let texts = self.status_texts(cx);
         let spoken = crate::a11y::active()
             .then(|| {
@@ -168,7 +174,7 @@ impl Explorer {
             .child(div().flex_1())
                 .child(div().relative().flex().flex_none().items_center().gap(theme::s_4())
                     .child(self.render_file_actions(ActionZone::Status, self.measured.pane_width, window, cx))
-                    .child(div().relative().flex_none().child(self.render_view_switcher(window, cx))
+                    .child(div().relative().flex_none().children(switcher)
                         .children(self.pane.layout_edit.as_ref().and_then(|edit| edit.action_target(ActionZone::Status)))))
                 .into_any_element(),
         )

@@ -314,13 +314,48 @@ fn add_icon(hwnd: HWND) -> bool {
     added
 }
 
-fn send(command: TrayCommand) {
+/// Dispatch a choice from the application's themed tray menu.
+pub fn send(command: TrayCommand) {
     if let Some(tx) = COMMANDS.get() {
         let _ = tx.send(command);
     }
 }
 
-/// Context menu: the system popup menu (the convention for tray icons); returns what was chosen.
+/// Take a snapshot without holding the menu locks across UI callbacks.
+pub fn menu_items() -> Vec<(TrayCommand, String, bool)> {
+    let Some(labels) = LABELS.get() else {
+        return Vec::new();
+    };
+    let labels = labels(UPDATE.lock().as_deref());
+    let mut items = Vec::new();
+    if let Some(update) = labels.update {
+        items.push((TrayCommand::Update, update, false));
+    }
+    items.push((TrayCommand::Open, labels.open, false));
+    items.push((
+        TrayCommand::ToggleTakeover,
+        labels.takeover,
+        TAKEOVER.load(Ordering::Relaxed),
+    ));
+    #[cfg(feature = "plugin-tray")]
+    items.extend(
+        PLUGINS
+            .lock()
+            .iter()
+            .map(|(id, label)| (TrayCommand::Plugin(*id), label.clone(), false)),
+    );
+    items.push((TrayCommand::Quit, labels.quit, false));
+    items
+}
+
+/// Keep Quit reachable even if the renderer cannot create a popup.
+pub fn fallback_menu() {
+    let raw = WINDOW.load(Ordering::Relaxed);
+    if raw != 0 {
+        show_menu(HWND(raw as _));
+    }
+}
+
 fn show_menu(hwnd: HWND) {
     let Some(labels) = LABELS.get() else {
         return;
@@ -435,7 +470,15 @@ unsafe extern "system" fn window_proc(
         // Low 16 bits are the mouse message, or what became of a notification.
         match (lparam.0 as u32) & 0xFFFF {
             WM_LBUTTONUP => send(TrayCommand::Open),
-            WM_RBUTTONUP => show_menu(hwnd),
+            WM_RBUTTONUP => {
+                let mut at = POINT::default();
+                // SAFETY: at is a writable point on this thread.
+                if unsafe { GetCursorPos(&raw mut at) }.is_ok() {
+                    // SAFETY: hwnd is our tray window.
+                    let _ = unsafe { SetForegroundWindow(hwnd) };
+                    send(TrayCommand::Menu(at.x, at.y));
+                }
+            }
             NIN_BALLOONUSERCLICK => {
                 send(TrayCommand::Open);
                 notice_gone();

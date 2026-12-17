@@ -180,6 +180,9 @@ pub(crate) enum ShellError {
         /// The item's name (or recorded location).
         name: String,
     },
+    /// Undo of a creation requires a matching object and unchanged contents.
+    #[error("{}", t!("undo.create_blocked"))]
+    CreationChanged,
     /// What an extraction made, to be undone, has changed since: none of it is removed.
     #[error("{}", t!("undo.extract_changed", name = .name))]
     ChangedSince {
@@ -1263,7 +1266,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         _dir: &Path,
         _index: usize,
         _new_prefix: &str,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Option<crate::platform::types::CreatedFile>, ShellError> {
         Err(ShellError::Unsupported)
     }
     /// Invokes entry `id` from [`Shell::shell_menu`]; the menu is released afterwards. `client_point` is where the

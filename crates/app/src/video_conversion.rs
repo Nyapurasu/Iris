@@ -643,7 +643,7 @@ fn publish(
 fn tool(path: &Path) -> Command {
     let mut command = Command::new(path);
     #[cfg(windows)]
-    iris_platform::windows::process::as_background_helper(&mut command);
+    crate::platform::sys::as_background_helper(&mut command);
     if let Some(folder) = path.parent() {
         command.current_dir(folder);
     }
@@ -684,7 +684,7 @@ fn run_tool<T: Send>(
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     #[cfg(windows)]
-    iris_platform::windows::process::end_with_arke(&child);
+    crate::platform::sys::end_with_arke(&child);
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
         let _ = child.wait();

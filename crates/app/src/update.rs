@@ -628,7 +628,15 @@ pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
     }
     let me = std::env::current_exe()?;
     let checked = check_download(new_exe)?;
-    swap_in(new_exe, &me)?;
+    let marker = crate::update_guard::prepare(&me, new_exe)?;
+    if let Err(error) = swap_in(new_exe, &me) {
+        if me.is_file() {
+            let _ = std::fs::remove_file(marker);
+        } else {
+            let _ = crate::platform::takeover::recover_failed_update(&me);
+        }
+        return Err(error);
+    }
     drop(checked);
     remove_download(new_exe);
     Ok(me)
@@ -638,38 +646,35 @@ pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
 /// to it first, so what's left between the two renames is a moment, not the copy: this also runs
 /// while Windows shuts down, which may end Iris at any point.
 fn swap_in(new_exe: &Path, exe: &Path) -> Result<(), UpdateError> {
-    let mut staged = exe.as_os_str().to_owned();
-    staged.push(".new");
-    let staged = PathBuf::from(staged);
-    std::fs::copy(new_exe, &staged).map_err(UpdateError::Replace)?;
+    let parent = exe
+        .parent()
+        .ok_or_else(|| UpdateError::Replace(std::io::Error::other("no executable directory")))?;
+    // Never open a pre-existing .new for writing: it may belong to someone else.
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(UpdateError::Replace)?;
+    std::io::copy(&mut std::fs::File::open(new_exe)?, &mut staged).map_err(UpdateError::Replace)?;
+    staged.as_file().sync_all().map_err(UpdateError::Replace)?;
+    let staged = staged.into_temp_path();
     let old = old_path(exe);
-    let _ = std::fs::remove_file(&old);
-    if let Err(e) = std::fs::rename(exe, &old) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(UpdateError::Replace(e));
-    }
+    std::fs::rename(exe, &old).map_err(UpdateError::Replace)?;
     if let Err(e) = std::fs::rename(&staged, exe) {
-        // Couldn't place it: rename back and leave things as they were.
-        let _ = std::fs::rename(&old, exe);
-        let _ = std::fs::remove_file(&staged);
+        if let Err(undo) = std::fs::rename(&old, exe) {
+            log::error!("update: could not put the previous version back: {undo}");
+        }
         return Err(UpdateError::Replace(e));
     }
     Ok(())
 }
 
-fn old_path(exe: &Path) -> PathBuf {
+pub(crate) fn old_path(exe: &Path) -> PathBuf {
     let mut name = exe.as_os_str().to_owned();
     name.push(".old");
     PathBuf::from(name)
 }
 
-/// At startup (background thread): delete `iris.exe.old` and what the updates folder holds for
+/// At startup (background thread): delete what the updates folder holds for
 /// this version or older (the update that ran, or one overtaken). Returns a download for a newer
 /// version, waiting to be installed (downloaded in the background before a restart).
 pub(crate) fn clean_up_old() -> Option<PathBuf> {
-    if let Ok(me) = std::env::current_exe() {
-        let _ = std::fs::remove_file(old_path(&me));
-    }
     let current = Version::parse(build_info::VERSION)?;
     let pending = keep_pending(&updates_dir()?, &current, &asset_suffix())?;
     // Waits for a restart only if it is still what was downloaded.
@@ -1018,7 +1023,7 @@ pub(crate) fn restart(exe: &Path, cx: &mut App) {
         // The exe was already swapped: put the old one back, or Iris's next start (or the next
         // folder opened) would run what can't start.
         Err(e) => {
-            let message = match roll_back(exe) {
+            let message = match recover_start(exe) {
                 Ok(()) => t!("update.rolled_back", error = e.to_string()).into_owned(),
                 Err(undo) => format!("{e} ({undo})"),
             };
@@ -1172,8 +1177,42 @@ pub(crate) fn roll_back(exe: &Path) -> std::io::Result<()> {
             "the previous version is gone",
         ));
     }
-    std::fs::remove_file(exe)?;
-    std::fs::rename(&old, exe)
+    // A direct replacement has no gap. Windows can deny it when the
+    // watchdog itself is mapped from the new image. A mapped image can
+    // still be renamed; keep it recoverable until the old one is in place.
+    match std::fs::rename(&old, exe) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && exe.is_file() => {
+            let Some(dir) = exe.parent() else {
+                return Err(e);
+            };
+            let failed = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+            std::fs::rename(exe, &failed)?;
+            if let Err(error) = std::fs::rename(&old, exe) {
+                if let Err(undo) = std::fs::rename(&failed, exe) {
+                    log::error!("update: could not restore either executable: {undo}");
+                    let _ = failed.keep();
+                }
+                return Err(error);
+            }
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+pub(crate) fn recover_start(exe: &Path) -> std::io::Result<()> {
+    match roll_back(exe) {
+        Ok(()) => {
+            crate::update_guard::forget(exe);
+            Ok(())
+        }
+        Err(error) => {
+            if !crate::platform::takeover::recover_failed_update(exe) {
+                log::error!("update: failed to restore the folder handler");
+            }
+            Err(error)
+        }
+    }
 }
 
 /// What to do with the shown result once the update channel changes.
@@ -1663,10 +1702,14 @@ mod tests {
         let new = dir.join("iris-0.5.0.exe");
         std::fs::write(&exe, b"old").unwrap();
         std::fs::write(&new, b"new").unwrap();
+        std::fs::write(dir.join("iris.exe.new"), b"unrelated").unwrap();
         swap_in(&new, &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"old");
-        assert!(!dir.join("iris.exe.new").exists());
+        assert_eq!(
+            std::fs::read(dir.join("iris.exe.new")).unwrap(),
+            b"unrelated"
+        );
     }
 
     /// A download kept for later goes in or runs only while it is still what was downloaded:

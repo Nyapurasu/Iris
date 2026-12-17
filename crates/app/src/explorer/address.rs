@@ -645,7 +645,14 @@ impl Explorer {
             .pr(theme::s_6())
             .gap(theme::s_6())
             .child(glyph(Icon::Search))
-            .child(div().flex_1().min_w_0().truncate().child(query))
+            .child(
+                div()
+                    .debug_selector(|| "address-query-text".to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(query),
+            )
             .when(self.search.mode, |d| {
                 d.child(
                     self.result_format_row(cx)

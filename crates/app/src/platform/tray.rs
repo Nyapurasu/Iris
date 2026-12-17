@@ -34,3 +34,6 @@ fn labels(update: Option<&str>) -> super::windows::tray::Labels {
         update: update.map(|version| t!("tray.update", version = version).into_owned()),
     }
 }
+
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::tray::{fallback_menu, menu_items, send};

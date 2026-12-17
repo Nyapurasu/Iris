@@ -435,6 +435,15 @@ pub fn attach_parent_console() -> bool {
     true
 }
 
+/// Give an interactive Debug instance a log window after shell hand-off.
+#[cfg(debug_assertions)]
+pub fn ensure_debug_console() {
+    // SAFETY: no pointers. Windows refuses allocation if already attached.
+    if !has_stdout() && unsafe { windows::Win32::System::Console::AllocConsole() }.is_ok() {
+        open_conout();
+    }
+}
+
 fn has_stdout() -> bool {
     use windows::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
     // SAFETY: reads this process's standard handle; nothing is passed.

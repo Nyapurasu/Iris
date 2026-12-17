@@ -26,7 +26,7 @@ pub(super) const TAB_MAX_W: f32 = 200.;
 /// and only overflow into horizontal scrolling once they can no longer fit at this minimum.
 pub(super) const TAB_MIN_W: f32 = TAB_MAX_W / 3.;
 
-/// Width of a pinned horizontal tab (logical pixels at 100%).
+/// Base width of a pinned horizontal tab (logical pixels at 100%).
 pub(super) const TAB_PINNED_W: f32 = 132.;
 
 /// Target width for each live unpinned horizontal tab given the strip's available `budget`, the
@@ -59,6 +59,7 @@ pub(super) fn close_room() -> Pixels {
 /// The strip's own state, apart from the sidebar's: tabs on top don't draw the sidebar's tab list.
 #[derive(Default)]
 pub(super) struct Strip {
+    titles: std::collections::HashMap<u64, TitleFit>,
     /// The strip, which scrolls sideways when the tabs don't fit.
     pub(super) scroll: ScrollHandle,
     /// The tab last scrolled into view there (the active one, once each time it changes), and
@@ -72,6 +73,141 @@ pub(super) struct Strip {
     pub(super) outer_width: Rc<std::cell::Cell<Pixels>>,
     /// Measured width of the optional saved-workspace label next to the workspaces button.
     pub(super) workspace_label_width: Rc<std::cell::Cell<Pixels>>,
+}
+
+/// Natural size stays independent of available space and hover. A navigation
+/// can interrupt another one, so retarget from the currently displayed size.
+struct TitleFit {
+    titles: Vec<gpui::SharedString>,
+    font: gpui::Font,
+    size: Pixels,
+    pinned: bool,
+    from: (Pixels, f32),
+    target: (Pixels, f32),
+    started: std::time::Instant,
+}
+
+impl TitleFit {
+    fn sample(&self, now: std::time::Instant) -> (Pixels, f32) {
+        if !crate::motion::enabled() || self.from == self.target {
+            return self.target;
+        }
+        let t = crate::motion::ease_out_soft(crate::motion::progress(
+            now.saturating_duration_since(self.started),
+            std::time::Duration::from_millis(190),
+        ));
+        if t >= 1. {
+            return self.target;
+        }
+        (
+            self.from.0 + (self.target.0 - self.from.0) * t,
+            self.from.1 + (self.target.1 - self.from.1) * t,
+        )
+    }
+}
+
+fn natural_size(
+    window: &Window,
+    row: &super::sidebar::TabRow,
+    font: &gpui::Font,
+    size: Pixels,
+) -> (Pixels, f32) {
+    let measure = |title: &gpui::SharedString| {
+        let run = gpui::TextRun {
+            len: title.len(),
+            font: font.clone(),
+            color: gpui::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(title.clone(), size, &[run], None)
+            .width
+            .ceil()
+            + theme::icon()
+            + theme::s_8()
+    };
+    let base = theme::scaled_px(if row.pinned { TAB_PINNED_W } else { TAB_MAX_W });
+    let left = measure(&row.titles[0]);
+    let (content, share) = if let Some(second) = row.titles.get(1) {
+        let left = left + theme::s_8();
+        let right = measure(second) + theme::s_8();
+        let sum = left + right;
+        (sum - theme::s_4(), (left / sum).clamp(0.16, 0.84))
+    } else {
+        (left, 0.5)
+    };
+    let width = content + theme::s_8() + theme::s_6() + close_room();
+    (width.clamp(base, base * 2.), share)
+}
+
+impl Strip {
+    pub(super) fn clear_titles(&mut self) {
+        self.titles.clear();
+    }
+
+    pub(super) fn fit_titles(
+        &mut self,
+        rows: &mut [super::sidebar::TabRow],
+        window: &Window,
+        cx: &App,
+    ) {
+        let now = cx.background_executor().now();
+        let font = theme::ui_font_at(gpui::FontWeight::NORMAL);
+        for row in rows.iter_mut() {
+            let size = if row.pinned {
+                theme::fs_13()
+            } else {
+                theme::fs_14()
+            };
+            let previous = self.titles.get(&row.id);
+            if previous.is_none_or(|old| {
+                old.titles != row.titles
+                    || old.size != size
+                    || old.font != font
+                    || old.pinned != row.pinned
+            }) {
+                let mut target = natural_size(window, row, &font, size);
+                let mut from = previous.map_or(target, |old| old.sample(now));
+                // The split transition already interpolates from a single title.
+                // Preserve the actual divider position when either side closes.
+                if row.split_exit.is_some() {
+                    target.1 = from.1;
+                } else if !row.is_split() || previous.is_none_or(|old| old.titles.len() == 1) {
+                    from.1 = target.1;
+                }
+                // Pin changes already interpolate from the tab's measured width.
+                if previous.is_some_and(|old| old.pinned != row.pinned) {
+                    from.0 = target.0;
+                }
+                self.titles.insert(
+                    row.id,
+                    TitleFit {
+                        titles: row.titles.clone(),
+                        font: font.clone(),
+                        size,
+                        pinned: row.pinned,
+                        from,
+                        target,
+                        started: now,
+                    },
+                );
+            }
+            let fit = &self.titles[&row.id];
+            let current = fit.sample(now);
+            if current != fit.target {
+                window.request_animation_frame();
+            }
+            row.preferred_width = current.0;
+            row.left_share = current.1;
+        }
+        if self.titles.len() > rows.len() {
+            let live: std::collections::HashSet<_> = rows.iter().map(|row| row.id).collect();
+            self.titles.retain(|id, _| live.contains(id));
+        }
+    }
 }
 
 /// Whether the tabs overflow the strip and which ways it can scroll, as last laid out.

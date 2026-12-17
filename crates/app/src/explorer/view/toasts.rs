@@ -191,6 +191,9 @@ impl Explorer {
         }
         let text = if cancelling {
             t!("toast.op_cancelling", op = op).into_owned()
+        } else if matches!(verb, "op.new_file" | "op.new_folder") {
+            // One create has no enumeration phase or meaningful item count.
+            format!("{op}…")
         } else if done == 0 {
             // Windows is still enumerating the items.
             t!("toast.op_preparing", op = op).into_owned()
@@ -971,7 +974,14 @@ fn toast_body(
             } else {
                 theme::overlay()
             };
-            theme::notification_surface(el, fill)
+            theme::notification_surface(el, fill).when(danger, |el| {
+                el.border_color(theme::danger()).child(theme::inner_glow(
+                    theme::danger(),
+                    theme::r_12(),
+                    theme::s_16(),
+                    0.19,
+                ))
+            })
         })
         .child(toast_row(
             id,

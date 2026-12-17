@@ -454,7 +454,7 @@ impl Explorer {
             (undo, redo),
             &apps,
             net_search,
-            self.search.mode || direct_targets,
+            direct_targets,
         );
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
@@ -855,9 +855,10 @@ impl Explorer {
         (undo, redo): (Option<String>, Option<String>),
         apps: &[OpenWithApp],
         net_search: Option<bool>,
-        in_search: bool,
+        direct_targets: bool,
     ) -> Vec<MenuEntry> {
         use MenuCommand as C;
+        let in_search = self.search.mode || direct_targets;
         if targets.is_empty() {
             let new_children = self.new_menu_items(false);
             let mut entries = vec![
@@ -1166,18 +1167,18 @@ impl Explorer {
                         action(
                             lab(
                                 "rename",
-                                if targets.len() > 1 {
+                                if !in_search && targets.len() > 1 {
                                     t!("menu.batch_rename")
                                 } else {
                                     t!("menu.rename")
                                 },
                             ),
-                            if targets.len() > 1 {
+                            if !in_search && targets.len() > 1 {
                                 C::BatchRename
                             } else {
                                 C::Rename
                             },
-                            !in_search,
+                            !direct_targets && (!self.search.mode || single),
                         ),
                         action(lab("delete", t!("menu.delete")), C::Delete, true),
                     ])

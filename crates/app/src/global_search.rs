@@ -119,12 +119,17 @@ pub(crate) fn indexed_tree(
     None
 }
 
-pub(crate) fn indexed_local_filenames(
+pub(crate) fn indexed_filenames(
     dir: &Path,
     show_hidden: bool,
     cancel: &AtomicBool,
     found: &mut ItemSink<'_>,
 ) -> Option<iris_core::index::IndexedTree> {
+    // Draft and combined searches also ask for names below a share. Use the
+    // current network tree before falling back to a recursive directory walk.
+    if iris_core::fs::is_network_path(dir) {
+        return indexed_tree(dir, show_hidden, cancel, found);
+    }
     let service = LOCAL_SERVICE.read().upgrade()?;
     service.indexed_items_under(dir, show_hidden, cancel, found)
 }
@@ -729,6 +734,32 @@ impl GlobalSearch {
 
     pub(crate) fn frequent_folders(&self) -> Vec<(PathBuf, u64)> {
         self.activity.frequent()
+    }
+
+    /// Hint the same change queue as the watcher, including for undo. The queue
+    /// deduplicates journal/watch events and ignores paths outside its own roots.
+    pub(crate) fn note_rename(from: &std::path::Path, to: &std::path::Path, cx: &mut App) {
+        let Some(global) = Self::global(cx) else {
+            return;
+        };
+        let global = global.read(cx);
+        let services: Vec<_> = global
+            .service
+            .iter()
+            .chain(global.net.iter().filter_map(|n| n.service.as_ref()))
+            .cloned()
+            .collect();
+        if services.is_empty() {
+            return;
+        }
+        let paths = [from.to_owned(), to.to_owned()];
+        cx.background_executor()
+            .spawn(async move {
+                for service in services {
+                    service.note_rename(paths.clone());
+                }
+            })
+            .detach();
     }
 
     /// The local drives' index service, for folder sizes (it answers only for volumes it follows

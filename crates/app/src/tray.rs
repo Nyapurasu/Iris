@@ -4,6 +4,9 @@ use std::time::Instant;
 
 use gpui::App;
 
+#[cfg(windows)]
+mod menu;
+
 use crate::app_windows::{bring_to_front, last_window, open_explorer};
 use crate::explorer::Services;
 use crate::{platform, settings, update, update_quiet, workspace};
@@ -45,6 +48,8 @@ pub(crate) fn install_tray(
     cx.spawn(async move |cx| {
         while let Ok(command) = commands.recv_async().await {
             cx.update(|cx| match command {
+                #[cfg(windows)]
+                platform::tray::TrayCommand::Menu(x, y) => menu::show((x, y), cx),
                 platform::tray::TrayCommand::Open => {
                     // Brings back the window used last (restored if minimized); a new window only
                     // when none is open, so repeated or double clicks don't pile up windows.

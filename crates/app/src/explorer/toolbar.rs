@@ -51,6 +51,8 @@ pub(super) struct ToolbarKeys {
     at: Option<&'static str>,
     /// The buttons drawn last frame, in order, while the row had the focus.
     buttons: Vec<(&'static str, Press)>,
+    // The view switcher lives in the status row, but is still reached by F6 and arrows.
+    status: Vec<(&'static str, Press)>,
 }
 
 impl ToolbarKeys {
@@ -59,6 +61,7 @@ impl ToolbarKeys {
             focus,
             at: None,
             buttons: Vec::new(),
+            status: Vec::new(),
         }
     }
 
@@ -79,11 +82,19 @@ impl ToolbarKeys {
     pub(super) fn end(&mut self) -> bool {
         let Some(row) = ROW.with_borrow_mut(Option::take) else {
             self.buttons.clear();
+            self.status.clear();
             return false;
         };
         self.buttons = row.buttons;
         match self.at {
-            Some(at) if !self.buttons.iter().any(|(id, _)| *id == at) => {
+            Some(at)
+                if at != "view-options"
+                    && !self
+                        .buttons
+                        .iter()
+                        .chain(&self.status)
+                        .any(|(id, _)| *id == at) =>
+            {
                 self.at = None;
                 true
             }
@@ -98,12 +109,17 @@ impl ToolbarKeys {
     /// Moves along the row for `key` (Left, Right, Home, End); `false` for any other key. The
     /// ends don't wrap round.
     fn step(&mut self, key: &str) -> bool {
-        let Some(last) = self.buttons.len().checked_sub(1) else {
+        let Some(last) = (self.buttons.len() + self.status.len()).checked_sub(1) else {
             return false;
         };
         let at = self
             .at
-            .and_then(|at| self.buttons.iter().position(|(id, _)| *id == at))
+            .and_then(|at| {
+                self.buttons
+                    .iter()
+                    .chain(&self.status)
+                    .position(|(id, _)| *id == at)
+            })
             .unwrap_or(0);
         let to = match key {
             "left" => at.saturating_sub(1),
@@ -112,8 +128,14 @@ impl ToolbarKeys {
             "end" => last,
             _ => return false,
         };
-        self.at = Some(self.buttons[to].0);
+        self.at = self.buttons.iter().chain(&self.status).nth(to).map(|b| b.0);
         true
+    }
+
+    pub(super) fn end_status(&mut self) {
+        self.status = ROW
+            .with_borrow_mut(Option::take)
+            .map_or_else(Vec::new, |row| row.buttons);
     }
 
     /// The click of the button the keyboard is on.
@@ -121,6 +143,7 @@ impl ToolbarKeys {
         let at = self.at?;
         self.buttons
             .iter()
+            .chain(&self.status)
             .find(|(id, _)| *id == at)
             .map(|(_, press)| Rc::clone(press))
     }
@@ -146,7 +169,10 @@ fn stop(el: Stateful<Div>, id: &'static str, press: Press) -> Stateful<Div> {
     let Some((current, ring)) = mark else {
         return el;
     };
-    let el = if current {
+    let el = if current && id == "view-options" {
+        // The status row is outside the focused toolbar subtree.
+        el.a11y_focus_override()
+    } else if current {
         el.aria_active_descendant()
     } else {
         el

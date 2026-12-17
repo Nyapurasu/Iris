@@ -147,7 +147,7 @@ impl Handler {
 
     /// Makes the registry match `wanted`: on registers (or repairs) the handler, Win+E included
     /// only with `win_e`; off restores the previous values when Iris registered anything.
-    pub(crate) fn sync(&self, wanted: bool, win_e: bool) {
+    pub(crate) fn sync(&self, wanted: bool, win_e: bool) -> bool {
         if wanted {
             match self.register(win_e) {
                 Ok(done) if done.dropped > 0 => log::info!(
@@ -166,11 +166,31 @@ impl Handler {
                     done.repaired,
                     self.exe.display()
                 ),
-                Err(err) => log::warn!("folder handler: cannot register: {err}"),
+                Err(err) => {
+                    log::warn!("folder handler: cannot register: {err}");
+                    // A partial write can leave DelegateExecute pointing at a broken class.
+                    // Reuse normal settings restoration only for our own registrations.
+                    if folder_handler::handled_by(&*self.registry, &self.exe) {
+                        self.restore();
+                    }
+                    return false;
+                }
             }
-        } else if matches!(self.backup.load(), Ok(Some(_))) {
-            self.restore();
+        } else {
+            return match self.backup.load() {
+                Ok(Some(_)) => self.restore(),
+                Ok(None) => true,
+                Err(_) => false,
+            };
         }
+        true
+    }
+
+    /// Give folders back to the previous handler while Setup replaces this
+    /// installation. Keep the user's preference so a working startup re-applies it.
+    fn pause_for_replacement(&self) -> bool {
+        let owns = || folder_handler::handled_by(&*self.registry, &self.exe);
+        !owns() || (self.restore() && !owns())
     }
 
     /// Puts the registry back and removes the backup.
@@ -226,7 +246,12 @@ fn allowed_here(is_set: impl Fn(&str) -> bool) -> bool {
 /// the latest wish counts. At startup with the setting on, the registration is verified and
 /// repaired (an exe that moved, a COM class that starts no Iris), with it off a leftover
 /// registration is undone.
-pub(crate) fn follow_setting(store: &Entity<SettingsStore>, handler: Handler, cx: &mut App) {
+pub(crate) fn follow_setting(
+    store: &Entity<SettingsStore>,
+    handler: Handler,
+    cx: &mut App,
+) -> flume::Receiver<bool> {
+    let (ready, checked) = flume::bounded(1);
     let (tx, rx) = flume::unbounded::<(bool, bool)>();
     let handler = Arc::new(handler);
     crate::platform::spawn_thread("folder-handler", move || {
@@ -239,7 +264,10 @@ pub(crate) fn follow_setting(store: &Entity<SettingsStore>, handler: Handler, cx
             if last.is_none() && wanted.0 {
                 handler.repair_com_server();
             }
-            handler.sync(wanted.0, wanted.1);
+            let synced = handler.sync(wanted.0, wanted.1);
+            if last.is_none() {
+                let _ = ready.send(synced);
+            }
             // The per-user registration first; then, on a thread of its own as it may wait for
             // an approval prompt, the machine-wide class.
             if let Some(job) = machine_class::job_after(last, wanted.0)
@@ -267,19 +295,18 @@ pub(crate) fn follow_setting(store: &Entity<SettingsStore>, handler: Handler, cx
     follow(store.read(cx));
     cx.observe(store, move |store, cx| follow(store.read(cx)))
         .detach();
+    checked
 }
 
 /// Keeps the registration in step with the setting ([`follow_setting`]) in every Iris that runs,
 /// resident or not (a standalone Iris started through the folder verb keeps it repaired too). Only
 /// the resident Iris answers COM, so only it decides whether the verbs use it.
-pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool, cx: &mut App) {
-    if crate::paths::is_portable() {
-        log::info!("portable: no folder handler registration");
-        return;
-    }
-    let Some(handler) = Handler::real() else {
-        return;
-    };
+pub(crate) fn follow_registration(
+    store: &Entity<SettingsStore>,
+    resident: bool,
+    cx: &mut App,
+) -> Option<flume::Receiver<bool>> {
+    let handler = Handler::real()?;
     // Only the resident Iris asks for approval to register the class machine-wide: one prompt
     // for one change, whichever window it was made in.
     let handler = if resident {
@@ -291,7 +318,7 @@ pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool,
     } else {
         handler
     };
-    follow_setting(store, handler, cx);
+    Some(follow_setting(store, handler, cx))
 }
 
 /// Who the registry says handles folders and Win+E now, and whether Windows sends Win+E straight
@@ -349,6 +376,17 @@ pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
     } else {
         Err(RestoreError::Failed)
     }
+}
+
+pub(crate) fn pause_for_installer() -> bool {
+    !shell_allowed() || Handler::real().is_some_and(|handler| handler.pause_for_replacement())
+}
+
+/// An updater must never unregister a different Iris installation.
+pub(crate) fn recover_failed_update(exe: &Path) -> bool {
+    !shell_allowed()
+        || !folder_handler::handled_by(&super::registry::UserRegistry, exe)
+        || (restore_cli() && !folder_handler::handled_by(&super::registry::UserRegistry, exe))
 }
 
 /// Whether folders or Win+E are registered to this exe (and not to another copy of Iris).
@@ -434,6 +472,30 @@ mod tests {
             before,
             "the other program's command is back"
         );
+    }
+
+    #[test]
+    fn installer_only_pauses_its_own_overrides_and_startup_can_reapply_them() {
+        let reg = Arc::new(MemoryRegistry::default());
+        let backup = Arc::new(MemoryBackup::default());
+        let handler = |path: &str| {
+            Handler::new(
+                Arc::clone(&reg) as Arc<dyn Registry>,
+                Arc::clone(&backup) as Arc<dyn BackupStore>,
+                PathBuf::from(path),
+            )
+        };
+        let mine = handler(r"C:\Apps\Iris\iris.exe");
+        let other = handler(r"D:\Test\iris.exe");
+        assert!(mine.sync(true, true));
+        let applied = reg.snapshot();
+        assert!(!applied.is_empty());
+        assert!(other.pause_for_replacement());
+        assert_eq!(reg.snapshot(), applied);
+        assert!(mine.pause_for_replacement());
+        assert!(reg.snapshot().is_empty());
+        assert!(mine.sync(true, true));
+        assert_eq!(reg.snapshot(), applied);
     }
 
     /// The resident Iris's check decides whether the folder verbs call it over COM, both ways;

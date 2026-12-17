@@ -672,6 +672,13 @@ impl IndexService {
         Self { shared }
     }
 
+    /// Recheck both names after an application rename without counting duplicate
+    /// folder activity when the watcher or journal catches up.
+    pub fn note_rename(&self, paths: [PathBuf; 2]) {
+        self.shared
+            .enqueue(paths.into_iter().map(|path| (path, false)), false);
+    }
+
     /// Current status for display; cheap, fine on the UI thread.
     pub fn status(&self) -> IndexStatus {
         let (count, updated) = self

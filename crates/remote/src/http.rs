@@ -461,7 +461,9 @@ impl Transport for WinHttp {
         let mut redirects = 0;
         loop {
             let (status, location) = self.once(method, &url, &headers, &mut body, out, progress)?;
-            let again = !matches!(body, Body::Stream { .. }) && redirects < MAX_REDIRECTS;
+            let again = matches!(method, "GET" | "HEAD" | "PROPFIND")
+                && !matches!(body, Body::Stream { .. })
+                && redirects < MAX_REDIRECTS;
             let next = location
                 .filter(|_| again && (300..400).contains(&status))
                 .and_then(|location| redirect_target(&url, &location));

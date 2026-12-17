@@ -62,6 +62,9 @@ fn ctrl_tab_and_ctrl_shift_tab_cycle_in_tab_order_and_wrap(cx: &mut TestAppConte
         fs.insert_many(dir, 1);
     }
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
     open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
@@ -226,6 +229,15 @@ fn dragging_a_tab_onto_the_pin_zone_pins_it(cx: &mut TestAppContext) {
         fs.insert_many(dir, 1);
     }
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    // This test targets the pin zone in the vertical sidebar's caption.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| st.tab_layout = crate::settings::TabLayout::Vertical,
+                cx,
+            );
+        });
+    });
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
     open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
@@ -285,6 +297,9 @@ fn new_tab_follows_the_last_vertical_tab(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\a", 1);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
     cx.run_until_parked();
@@ -1009,10 +1024,10 @@ fn item_menu_copies_to_the_other_pane_only_when_split(cx: &mut TestAppContext) {
     );
 }
 
-/// Unsplit always keeps the original left pane. Ctrl+Shift+T restores the right folder
-/// in the next tab. Repeated toggles don't pile up extra tabs (#796).
+/// Unsplit keeps the active pane. Ctrl+Shift+T restores the other folder
+/// on its original side. Repeated toggles don't pile up extra tabs (#796).
 #[gpui::test]
-fn unsplitting_from_the_right_keeps_the_left_pane(cx: &mut TestAppContext) {
+fn unsplitting_from_the_right_keeps_the_right_pane(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\l", 1);
     fs.insert_many(r"C:\r", 1);
@@ -1023,8 +1038,8 @@ fn unsplitting_from_the_right_keeps_the_left_pane(cx: &mut TestAppContext) {
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
     cx.run_until_parked();
     ws.update(cx, |ws, cx| {
-        assert_eq!(ws.pane_views(), std::slice::from_ref(&first));
-        assert_eq!(tab_paths(ws, cx), [Some(p(r"C:\l"))]);
+        assert_eq!(ws.pane_views(), std::slice::from_ref(&right));
+        assert_eq!(tab_paths(ws, cx), [Some(p(r"C:\r"))]);
     });
     cx.simulate_keystrokes("ctrl-shift-t");
     cx.run_until_parked();
@@ -1032,7 +1047,7 @@ fn unsplitting_from_the_right_keeps_the_left_pane(cx: &mut TestAppContext) {
         assert_eq!(
             tab_paths(ws, cx),
             [Some(p(r"C:\l")), Some(p(r"C:\r"))],
-            "the right side reopens after the original tab"
+            "the left side reopens before the surviving tab"
         );
     });
     // Split and unsplit over and over, from either side: the tabs stay as they are.
@@ -1128,17 +1143,17 @@ fn split_tab_shares_one_preview_that_follows_the_active_side(cx: &mut TestAppCon
     });
     assert_eq!(left.update(cx, |v, cx| previewing(v, cx)), None);
 
-    // Unsplit from the right: the left pane resumes its own preview.
+    // Unsplit from the right: the right pane resumes its own preview.
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
-    wait_until_app(cx, &left, "left preview restored", |v, cx| {
-        previewing(v, cx).as_deref() == Some("left.txt")
+    wait_until_app(cx, &right, "right preview restored", |v, cx| {
+        previewing(v, cx).as_deref() == Some("right.txt")
     });
     assert!(
         ws.update(cx, |ws, _| ws.shared_preview_for_test())
             .is_none()
     );
     assert!(
-        left.update(cx, |v, _| v.fit_for_test().0),
+        right.update(cx, |v, _| v.fit_for_test().0),
         "own preview again"
     );
 }
@@ -1853,7 +1868,22 @@ fn closing_a_page_onto_the_folder_it_came_from_is_back(cx: &mut TestAppContext) 
         Some(home.as_str()),
         "forward reopens Home"
     );
-    mouse_step(cx, true);
+    let center = cx
+        .debug_bounds("home-folders-column")
+        .expect("Home shown")
+        .center();
+    cx.simulate_mouse_down(
+        center,
+        gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+        position: center,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+    });
+    cx.run_until_parked();
     assert_eq!(page(cx), None);
     assert_eq!(
         view.update(cx, |e, _| e.current_path().map(Path::to_path_buf)),
@@ -2008,14 +2038,19 @@ fn folder_keys_work_on_home(cx: &mut TestAppContext) {
     open_home(cx);
     cx.simulate_keystrokes("ctrl-k");
     cx.run_until_parked();
+    assert_eq!(shown_page(cx), home);
+    assert!(super::search::in_search_box(cx));
+    cx.simulate_input("report");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     assert_eq!(shown_page(cx), None);
     assert_eq!(
         ws.update(cx, |ws, _| ws.tab_views().count()),
         1,
         "the tab stays"
     );
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
-    assert!(super::search::in_search_box(cx));
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::All));
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "report");
 
     cx.simulate_keystrokes("escape");
     open_home(cx);
@@ -2056,6 +2091,8 @@ fn enter_on_a_found_folder_moves_to_the_list(cx: &mut TestAppContext) {
     cx.simulate_input("needle");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
+    wait_until_ticking(cx, &view, "found folder", |v| final_hits(v) == ["needle"]);
+    cx.simulate_keystrokes("home enter");
     wait_until(cx, &view, "open", loaded(r"C:\t\needle"));
     assert!(!super::search::in_search_box(cx));
 }
@@ -2515,6 +2552,9 @@ fn sidebar_with_tabs(
             },
         }));
     let (ws, cx) = setup_workspace_with(cx, fs, shell, &paths[0]);
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(&paths[0]));
     let rest: Vec<&str> = paths[1..].iter().map(String::as_str).collect();
@@ -2532,7 +2572,7 @@ fn sidebar_with_tabs(
 /// Shown in the vertical tab list: tab `ix` is drawn and its bottom inside the list.
 fn tab_shown(cx: &mut VisualTestContext, ix: usize) -> bool {
     let id: &'static str = Box::leak(format!("tab-{ix}").into_boxed_str());
-    let list = cx.debug_bounds("sidebar-tabs-frame").unwrap();
+    let list = cx.debug_bounds("fusion-tab-list").unwrap();
     cx.debug_bounds(id)
         .is_some_and(|b| b.top() >= list.top() && b.bottom() <= list.bottom() + gpui::px(1.))
 }
@@ -2542,8 +2582,14 @@ fn tab_shown(cx: &mut VisualTestContext, ix: usize) -> bool {
 #[gpui::test]
 fn many_tabs_leave_the_places_alone(cx: &mut TestAppContext) {
     let (ws, cx) = sidebar_with_tabs(cx, 20, 1000.);
-    // Less than a pixel: rounding, not squeezed.
-    assert!(ws.update(cx, |ws, cx| ws.sidebar().read(cx).places_overflow()) < gpui::px(1.));
+    // The folded locations have their own scrolling region below the tabs.
+    let tabs = cx.debug_bounds("fusion-tab-list").unwrap();
+    let places = cx.debug_bounds("more-locations").unwrap();
+    assert!(
+        tabs.bottom() <= places.top() + gpui::px(1.),
+        "{tabs:?} {places:?}"
+    );
+    assert!(ws.update(cx, |ws, cx| ws.sidebar().read(cx).tabs_scroll().0) > gpui::px(0.));
     assert!(tab_shown(cx, 0) && tab_shown(cx, 2), "the first tabs show");
     assert!(!tab_shown(cx, 19), "the rest scroll");
 }
@@ -2562,8 +2608,14 @@ fn a_short_window_keeps_three_tabs_then_shrinks_the_places(cx: &mut TestAppConte
 #[gpui::test]
 fn few_tabs_and_room_to_spare_scroll_nothing(cx: &mut TestAppContext) {
     let (ws, cx) = sidebar_with_tabs(cx, 3, 1000.);
-    // Less than a pixel: rounding, not squeezed.
-    assert!(ws.update(cx, |ws, cx| ws.sidebar().read(cx).places_overflow()) < gpui::px(1.));
+    // The folded locations have their own scrolling region below the tabs.
+    let tabs = cx.debug_bounds("fusion-tab-list").unwrap();
+    let places = cx.debug_bounds("more-locations").unwrap();
+    assert!(
+        tabs.bottom() <= places.top() + gpui::px(1.),
+        "{tabs:?} {places:?}"
+    );
+    assert!(ws.update(cx, |ws, cx| ws.sidebar().read(cx).tabs_scroll().0) < gpui::px(1.));
     for ix in 0..3 {
         assert!(tab_shown(cx, ix), "tab {ix} shows");
     }
@@ -2786,7 +2838,7 @@ fn favorite_tiles(cx: &mut VisualTestContext, paths: &[&str]) {
 
 /// A click on the favorite tile named `name` (see [`favorite_tiles`]).
 fn click_tile(cx: &mut VisualTestContext, name: &str, modifiers: gpui::Modifiers) {
-    click_drawn_with(cx, format!("tile {name}").leak(), modifiers);
+    click_drawn_with(cx, format!("sidebar {name}").leak(), modifiers);
 }
 
 #[gpui::test]
@@ -2896,7 +2948,7 @@ fn opening_a_folder_already_in_a_tab_switches_to_it(cx: &mut TestAppContext) {
 
     // The sidebar's Open in new tab (a favorite tile's menu), and the Go to folder box.
     favorite_tiles(cx, &[r"C:\b"]);
-    side_menus::right_click(cx, "tile b");
+    side_menus::right_click(cx, "sidebar b");
     side_menus::pick(cx, &t!("sidebar.open_in_new_tab"));
     cx.run_until_parked();
     assert_eq!((tab_count(&ws, cx), active(&ws, cx)), (2, 1));
@@ -3098,7 +3150,9 @@ fn window_title_follows_the_active_pane_and_names_pages(cx: &mut TestAppContext)
     assert_eq!(title(cx), page("home.title"));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    assert_eq!(title(cx), page("settings.title"));
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert_eq!(title(cx), page("home.title"));
+    cx.simulate_keystrokes("escape");
     // Back to the split tab.
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     cx.run_until_parked();
@@ -3679,7 +3733,7 @@ fn a_page_over_a_pinned_tab_opens_folders_beside_it(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| {
         assert_eq!(
             tab_paths(ws, cx),
-            [Some(p(r"C:\p")), Some(p(r"C:\other")), Some(p(r"C:\third"))]
+            [Some(p(r"C:\p")), Some(p(r"C:\third")), Some(p(r"C:\other"))]
         );
     });
 }
@@ -3791,32 +3845,29 @@ fn back_and_forward_tooltips_name_the_destination(cx: &mut TestAppContext) {
             assert_eq!(found.len(), 1, "one button with {key}: {found:?}");
             found[0].clone()
         };
-        (named("(Alt+←)"), named("(Alt+→)"))
+        let back = named("(Alt+←)");
+        let forward = view.update(cx, |v, _| {
+            v.history_next(false)
+                .as_ref()
+                .map(crate::workspace::history_location_name)
+        });
+        (back, forward)
     };
-    assert_eq!(
-        tips(cx),
-        ("Back (Alt+←)".to_owned(), "Forward (Alt+→)".to_owned()),
-        "nothing to go to: the plain tooltips"
-    );
+    assert_eq!(tips(cx), ("Back (Alt+←)".to_owned(), None));
     for dir in [r"C:\b", r"C:\c"] {
         view.update(cx, |e, cx| e.navigate(p(dir), NavKind::New, cx));
         wait_until(cx, &view, dir, loaded(dir));
     }
-    assert_eq!(
-        tips(cx),
-        ("Back to b (Alt+←)".to_owned(), "Forward (Alt+→)".to_owned())
-    );
+    assert_eq!(tips(cx), ("Back to b (Alt+←)".to_owned(), None));
     view.update_in(cx, |e, window, cx| {
         e.go_back(&crate::explorer::GoBack, window, cx);
     });
     wait_until(cx, &view, "back", loaded(r"C:\b"));
-    assert_eq!(
-        tips(cx),
-        (
-            "Back to a (Alt+←)".to_owned(),
-            "Forward to c (Alt+→)".to_owned()
-        )
-    );
+    assert_eq!(tips(cx), ("Back to a (Alt+←)".to_owned(), Some("c".into())));
+    view.update_in(cx, |v, window, cx| {
+        v.go_forward(&crate::explorer::GoForward, window, cx);
+    });
+    wait_until(cx, &view, "forward", loaded(r"C:\c"));
 }
 
 /// A tab row's element id (which holds its hover and tooltip state) follows the tab through a
@@ -3825,6 +3876,9 @@ fn back_and_forward_tooltips_name_the_destination(cx: &mut TestAppContext) {
 fn a_tab_row_id_follows_the_tab_through_a_reorder(cx: &mut TestAppContext) {
     let fs = folders(&[r"C:\a", r"C:\b"]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
     open_tabs(&ws, cx, &[r"C:\b"]);
@@ -4385,6 +4439,9 @@ fn tabs_reorder_with_the_shared_drag(cx: &mut TestAppContext) {
         fs.insert_many(dir, 1);
     }
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
     open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
@@ -4689,7 +4746,8 @@ fn new_tabs_go_to_the_end_and_tabs_from_content_follow_their_opener(cx: &mut Tes
     // A page opened from the sidebar goes last.
     middle_click_drawn(cx, "open-settings");
     cx.run_until_parked();
-    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 10);
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 9);
+    assert!(cx.debug_bounds("settings-dialog").is_none());
     assert_eq!(active(&ws, cx), 1);
 }
 

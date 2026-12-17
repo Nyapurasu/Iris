@@ -89,11 +89,15 @@ fn dialog_root(screen: &Screen) -> Option<Node<'_>> {
         .nodes()
         .filter(|n| matches!(n.role(), "Dialog" | "AlertDialog"))
         .collect();
+    if let Some(alert) = dialogs.iter().find(|n| n.role() == "AlertDialog") {
+        return Some(*alert);
+    }
     let focus = screen.focused().map(|f| f.id());
     dialogs
         .iter()
         .copied()
-        .find(|d| focus.is_some_and(|f| d.descendants().iter().any(|n| n.id() == f)))
+        .filter(|d| focus.is_some_and(|f| d.descendants().iter().any(|n| n.id() == f)))
+        .min_by_key(|d| d.descendants().len())
         .or_else(|| dialogs.last().copied())
 }
 
@@ -341,6 +345,7 @@ const SURFACES: &[Surface] = &[
             cx.dispatch_action(crate::workspace::OpenSettings);
             screen::click(cx, "About");
             screen::click(cx, "Remove…");
+            wait_for_uninstall_controls(cx);
         },
         sources: &["dialog:uninstall-dialog"],
     },
@@ -422,23 +427,26 @@ const SURFACES: &[Surface] = &[
     Surface {
         name: "path bar menu",
         kind: Kind::Menu,
-        // The keyboard's way to the path bar's folder menus: the folders under what is typed.
+        // The folder chevron opens the menu. Typing in the unified bar
+        // opens the suggestions list, which has a separate keyboard model.
         open: |ws, cx| {
             on_a_file(ws, cx);
-            cx.simulate_keystrokes("ctrl-l");
-            cx.simulate_input(r"C:\w\");
-            // The folders under what is typed are listed in the background: Down opens their
-            // menu once they are in, so it is pressed until it does (a slow machine took a while).
-            let deadline = Instant::now() + Duration::from_secs(20);
-            loop {
-                cx.run_until_parked();
-                cx.simulate_keystrokes("down");
-                cx.run_until_parked();
-                if menu_root(&Screen::read(cx)).is_some() || Instant::now() > deadline {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            let view = view_of(ws, cx);
+            view.update_in(cx, |v, window, cx| {
+                v.show_folders(
+                    std::path::PathBuf::from(r"C:\w"),
+                    None,
+                    gpui::px(200.),
+                    true,
+                    window,
+                    cx,
+                );
+            });
+            wait_until(cx, &view, "listed folders", |v| {
+                v.path_popup_rows_for_test()
+                    .is_some_and(|rows| rows.iter().any(|row| row.0 == "sub"))
+            });
+            cx.simulate_keystrokes("down");
         },
         sources: &["menu:explorer/path_bar.rs"],
     },
@@ -465,6 +473,7 @@ const SURFACES: &[Surface] = &[
             let view = view_of(ws, cx);
             cx.dispatch_action(FocusSearch);
             cx.simulate_input("a.txt");
+            cx.simulate_keystrokes("enter");
             wait_until(cx, &view, "the hit", |v| !final_hits(v).is_empty());
             cx.simulate_keystrokes("down");
         },
@@ -506,7 +515,7 @@ const SURFACES: &[Surface] = &[
         name: "Settings page",
         kind: Kind::Page,
         open: |_, cx| cx.dispatch_action(crate::workspace::OpenSettings),
-        sources: &[],
+        sources: &["dialog-role:workspace/settings_panel.rs"],
     },
     Surface {
         name: "Recycle Bin page",
@@ -516,16 +525,117 @@ const SURFACES: &[Surface] = &[
     },
 ];
 
+/// Surfaces needing their own window, device, plugin or file fixture. Keep
+/// their keyboard wiring under test alongside the scenario-specific tests.
+const SPECIALIZED: &[(&str, &str, &str)] = &[
+    (
+        "dialog-role:explorer/batch_rename.rs",
+        "explorer/batch_rename.rs",
+        ".track_focus(&dialog.focus)",
+    ),
+    (
+        "dialog-role:launcher/confirm.rs",
+        "launcher/confirm.rs",
+        "Self::confirmation_key",
+    ),
+    (
+        "dialog-role:launcher/view.rs",
+        "launcher/view.rs",
+        "Self::quick_key",
+    ),
+    (
+        "dialog-role:plugins/index_picker.rs",
+        "plugins/index_picker.rs",
+        ".key_context(CONTEXT)",
+    ),
+    (
+        "list:plugins/index_picker.rs",
+        "plugins/index_picker.rs",
+        "this.select(-1, cx)",
+    ),
+    (
+        "dialog-role:plugins/popup/view.rs",
+        "plugins/popup/view.rs",
+        "Self::quick_key",
+    ),
+    (
+        "dialog-role:workspace/edit_layout.rs",
+        "workspace/edit_layout.rs",
+        ".on_key_down(",
+    ),
+    (
+        "dialog:accent-picker",
+        "workspace/settings_panel/appearance.rs",
+        "window.focus(&this.accent_input",
+    ),
+    (
+        "dialog:archive-add",
+        "workspace/archive_page/transfer.rs",
+        ".focus_scope(&self.add_focus)",
+    ),
+    (
+        "dialog:archive-delete-confirm",
+        "workspace/archive_page/mutation.rs",
+        ".focus_scope(&self.mutation_focus)",
+    ),
+    (
+        "dialog:archive-destination",
+        "workspace/archive_page/destination.rs",
+        ".on_cancel(",
+    ),
+    (
+        "dialog:archive-update-error",
+        "workspace/archive_page/mutation.rs",
+        ".on_cancel(dismiss)",
+    ),
+    (
+        "dialog:archive-update-member",
+        "workspace/archive_page/edits.rs",
+        ".focus_scope(&self.edit_focus)",
+    ),
+    (
+        "dialog:bitlocker-dialog",
+        "explorer/bitlocker.rs",
+        ".focus_scope(&form.focus)",
+    ),
+    (
+        "dialog:plugin-power-dialog",
+        "plugins/popup/confirm.rs",
+        "Self::confirmation_key",
+    ),
+    (
+        "dialog:props-rename-ask",
+        "properties/rename.rs",
+        ".focus_scope(&ask.keys.scope)",
+    ),
+    (
+        "dialog:video-conversion",
+        "workspace/video_conversion.rs",
+        ".focus_scope(&self.focus)",
+    ),
+    (
+        "list:workspace/video_conversion.rs",
+        "workspace/video_conversion.rs",
+        ".on_cancel(",
+    ),
+    (
+        "dialog:video-install-dialog",
+        "workspace/settings_panel/extensions.rs",
+        ".focus_scope(&ask.focus)",
+    ),
+    (
+        "menu:tray/menu.rs",
+        "tray/menu.rs",
+        ".on_key_down(cx.listener(Self::key))",
+    ),
+];
+
 /// What makes a surface without being one the window opens by itself.
 const NOT_SURFACES: &[(&str, &str)] = &[
     (
         "dialog-role:workspace/update_page.rs",
         "the update notice in the window's corner: it never takes the keyboard, and Settings › \
          Updates does what it offers",
-    ),
-    (
-        "dialog-role:workspace/welcome.rs",
-        "the setup guide: a11y_tree::the_setup_guide_takes_the_focus_and_gives_it_back",
     ),
     (
         "dialog-role:properties/view.rs",
@@ -1080,9 +1190,18 @@ fn sites_in_code() -> BTreeSet<String> {
 #[test]
 fn every_surface_is_listed() {
     let in_code = sites_in_code();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for &(site, file, binding) in SPECIALIZED {
+        let source = std::fs::read_to_string(src.join(file)).unwrap();
+        assert!(
+            source.contains(binding),
+            "{site} missing keyboard binding {binding}"
+        );
+    }
     let listed: BTreeSet<String> = SURFACES
         .iter()
         .flat_map(|s| s.sources.iter())
+        .chain(SPECIALIZED.iter().map(|(site, _, _)| site))
         .chain(NOT_SURFACES.iter().map(|(site, _)| site))
         .map(|s| (*s).to_owned())
         .collect();
@@ -1183,4 +1302,25 @@ fn a_failed_operation_toast_takes_the_keyboard(cx: &mut TestAppContext) {
         "ListBoxOption",
         "Close: back to the list"
     );
+}
+
+pub(super) fn wait_for_uninstall_controls(cx: &mut VisualTestContext) {
+    // The pending-edit scan can add a checkbox. Wait until the dialog
+    // has its final controls before recording the IDs and the Tab order.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        let screen = Screen::read(cx);
+        if screen
+            .with_role("Button")
+            .any(|b| b.made_as("uninstall-confirm") && !disabled(&b))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "uninstall preflight did not complete"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

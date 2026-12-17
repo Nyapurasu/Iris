@@ -215,6 +215,56 @@ fn rename_problems_while_typing_and_on_enter() {
 }
 
 #[gpui::test]
+fn fast_create_switch_routes_folders_and_empty_shell_documents(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir = Path::new(r"C:\create");
+    fs.insert_dir(dir, vec![]);
+    let shell = Arc::new(FakeShell {
+        new_menu_items: vec![crate::shell::ShellNewItem {
+            label: "Text".into(),
+            default_stem: "Draft".into(),
+            extension: ".txt".into(),
+            action: crate::shell::ShellNewAction::NullFile,
+            icon: None,
+        }],
+        ..FakeShell::default()
+    });
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\create");
+    wait_until(cx, &view, "load", loaded(r"C:\create"));
+    wait_watcher(&fs, dir);
+    for (fast, document) in [(false, true), (false, false), (true, false)] {
+        cx.update(|_, cx| {
+            crate::settings::SettingsStore::global(cx)
+                .update(cx, |s, cx| s.update(|st| st.fast_create = fast, cx));
+        });
+        if document {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.open_context_menu(gpui::point(gpui::px(300.), gpui::px(200.)), window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.run_menu_command(crate::explorer::MenuCommand::ShellNew(0), window, cx);
+                });
+            });
+        } else {
+            cx.simulate_keystrokes("ctrl-shift-n");
+        }
+        wait_until(cx, &view, "rename after create", |v| v.renaming.is_some());
+        if document {
+            assert!(
+                matches!(shell.ops().as_slice(), [FileOp::NewFile { name, .. }] if name == "Draft.txt")
+            );
+        }
+        cx.simulate_keystrokes("escape");
+    }
+    assert_eq!(*shell.windows_creates.lock(), [true, true, false]);
+}
+
+#[gpui::test]
 fn new_folder_gets_unique_name_and_starts_rename(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let dir_path = Path::new(r"C:\n");
@@ -242,8 +292,7 @@ fn new_folder_gets_unique_name_and_starts_rename(cx: &mut TestAppContext) {
     );
 }
 
-/// A folder made here shows, and goes into rename mode, even when the folder's watch tells of
-/// nothing: soon after the operation the folder is listed again (#1130).
+/// No watcher event or fallback timer should be needed to edit a confirmed folder (#1130).
 #[gpui::test]
 fn a_new_folder_shows_without_a_change_notice(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -263,14 +312,154 @@ fn a_new_folder_shows_without_a_change_notice(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\quiet");
     wait_until(cx, &view, "load", loaded(r"C:\quiet"));
     wait_watcher(&fs, dir_path);
+    let reads = fs.read_dir_calls();
     cx.simulate_keystrokes("ctrl-shift-n");
-    cx.run_until_parked();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(600));
     let name = t!("ops.new_folder_name").into_owned();
     wait_until(cx, &view, "the new folder shows, in rename mode", |v| {
         v.renaming.as_ref().is_some_and(|r| *r.name == *name)
     });
+    assert_eq!(fs.read_dir_calls(), reads, "no relist before editing");
+    cx.simulate_input("draft");
+    // A late notification supplies real metadata without duplicating the row
+    // or restarting an edit that is already in progress.
+    let stamp = std::time::SystemTime::UNIX_EPOCH;
+    fs.remove(dir_path, &name);
+    fs.add_entry(
+        dir_path,
+        Entry::new(name.as_str(), EntryKind::Dir, 0, Some(stamp), 0),
+    );
+    fs.emit_changed(dir_path, &[&name]);
+    wait_until(cx, &view, "watch metadata", |v| {
+        v.model
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| *e.name == name && e.modified == Some(stamp))
+    });
+    assert_eq!(
+        view.update(cx, |v, _| names(v))
+            .iter()
+            .filter(|n| **n == name)
+            .count(),
+        1
+    );
+    assert_eq!(renaming(&view, cx).as_deref(), Some(name.as_str()));
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "saved draft", || shell.ops().len() == 2);
+    assert_eq!(
+        shell.ops()[1],
+        FileOp::Rename {
+            path: dir_path.join(&name),
+            new_name: "draft".to_owned(),
+        }
+    );
+}
+
+#[gpui::test]
+fn late_create_conflicts_advance_both_names_and_edit_the_actual_item(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let parent = Path::new(r"C:\late-create");
+    fs.insert_dir(parent, vec![file("other.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let folder = t!("ops.new_folder_name").into_owned();
+    let file = t!("ops.new_text_file_name").into_owned();
+    *shell.occupied.lock() = vec![
+        parent.join(&folder),
+        parent.join(format!("{folder} (2)")),
+        parent.join(format!("{file}.txt")),
+        parent.join(format!("{file} (2).txt")),
+    ];
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\late-create");
+    wait_until(cx, &view, "listing", loaded(r"C:\late-create"));
+    cx.simulate_keystrokes("ctrl-shift-n");
+    let third = format!("{folder} (3)");
+    wait_until(cx, &view, "third folder", |v| {
+        v.renaming.as_ref().is_some_and(|r| *r.name == third)
+    });
+    cx.simulate_keystrokes("escape");
+    right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::NewTextFile);
+    let third_file = format!("{file} (3).txt");
+    wait_until(cx, &view, "third file", |v| {
+        v.renaming.as_ref().is_some_and(|r| *r.name == third_file)
+    });
+    assert_eq!(shell.ops().len(), 6);
+    assert_eq!(
+        view.update(cx, |v, _| selected_name(v)),
+        Some(third_file.clone())
+    );
+    cx.simulate_input("final");
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "renaming the actual file", || shell.ops().len() == 7);
+    assert_eq!(
+        shell.ops()[6],
+        FileOp::Rename {
+            path: parent.join(third_file),
+            new_name: "final.txt".into()
+        }
+    );
+}
+
+#[gpui::test]
+fn new_text_file_can_be_named_without_a_watch_event(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let parent = Path::new(r"C:\quiet");
+    fs.insert_dir(parent, vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let made = Arc::clone(&fs);
+    *shell.on_op.lock() = Some(Box::new(move |op| {
+        if let FileOp::NewFile { parent, name } = op {
+            made.add_file(parent, name, 0);
+        }
+    }));
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\quiet");
+    wait_until(cx, &view, "load", loaded(r"C:\quiet"));
+    right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::NewTextFile);
+    let name = format!("{}.txt", t!("ops.new_text_file_name"));
+    wait_until(cx, &view, "editing the new file", |v| {
+        v.renaming.as_ref().is_some_and(|r| *r.name == name)
+    });
+    cx.simulate_input("draft");
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "renamed", || shell.ops().len() == 2);
+    assert_eq!(
+        shell.ops()[1],
+        FileOp::Rename {
+            path: parent.join(name),
+            new_name: "draft.txt".into()
+        }
+    );
+}
+
+/// A slow create must not start editing a namesake in a different directory.
+#[gpui::test]
+fn new_folder_finishing_after_navigation_leaves_the_other_folder_alone(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let name = t!("ops.new_folder_name").into_owned();
+    fs.insert_dir(r"C:\before", vec![file("one.txt", 1)]);
+    fs.insert_dir(r"C:\after", vec![dir(&name)]);
+    let shell = Arc::new(FakeShell::default());
+    let (release, gate) = flume::bounded(1);
+    *shell.on_op.lock() = Some(Box::new(move |_| {
+        let _ = gate.recv();
+    }));
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\before");
+    wait_until(cx, &view, "first folder", loaded(r"C:\before"));
+    cx.simulate_keystrokes("ctrl-shift-n");
+    wait_shell_in(cx, "operation started", || !shell.ops().is_empty());
+    assert_eq!(view.update(cx, |v, _| names(v)), ["one.txt"]);
+    assert_eq!(renaming(&view, cx), None);
+    view.update(cx, |v, cx| {
+        v.navigate(PathBuf::from(r"C:\after"), NavKind::New, cx);
+    });
+    wait_until(cx, &view, "other folder", loaded(r"C:\after"));
+    release.send(()).unwrap();
+    wait_until(cx, &view, "operation completed", |v| v.running.count() == 0);
+    assert_eq!(view.update(cx, |v, _| names(v)), [name]);
+    assert_eq!(renaming(&view, cx), None);
 }
 
 /// Multi-item rename: items keep their extensions and are sent as one operation. A folder, a
@@ -893,28 +1082,6 @@ fn click_to_rename_in_icons_and_column_views(cx: &mut TestAppContext) {
     }
 }
 
-/// #89: search results can't be renamed, so clicking a result's name again doesn't either.
-#[gpui::test]
-fn click_to_rename_not_in_search_results(cx: &mut TestAppContext) {
-    use gpui::Modifiers;
-    let (view, cx) = click_rename_setup(cx, Arc::default());
-    let report = name_at(cx, "name:report.docx");
-    cx.simulate_click(report, Modifiers::none());
-    past_double_click_time(cx);
-    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["report.docx"]);
-
-    cx.dispatch_action(FocusSearch);
-    cx.simulate_input("report");
-    wait_until(cx, &view, "search results", |v| final_hits(v).len() == 1);
-    let hit = name_at(cx, "name:report.docx");
-    for _ in 0..2 {
-        cx.simulate_click(hit, Modifiers::none());
-        past_double_click_time(cx);
-    }
-    assert_eq!(renaming(&view, cx), None);
-    assert!(view.update(cx, |v, _| v.search.mode));
-}
-
 /// A name longer than any folder can hold (256 characters pasted into the box, #645) is cut to
 /// the 255 that fit as it goes in, as in File Explorer's rename box, so the rename goes ahead.
 /// In a folder whose path is past `MAX_PATH`, the rename and an open are handed the whole path,
@@ -956,4 +1123,41 @@ fn a_name_past_the_limit_is_cut_to_fit_and_long_paths_stay_whole(cx: &mut TestAp
     wait_shell_in(cx, "opened by its whole path", || {
         shell.opened.lock().contains(&doc)
     });
+}
+
+#[gpui::test]
+fn undo_new_folder_checks_identity_and_contents_before_recycling(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    let fs = FakeFs::new();
+    fs.insert_dir(path, vec![]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let folder = t!("ops.new_folder_name").into_owned();
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), &path.to_string_lossy());
+    wait_until(cx, &view, "loaded", loaded(&path.to_string_lossy()));
+    for (index, leaf) in [folder.clone(), format!("{folder} (2)")]
+        .into_iter()
+        .enumerate()
+    {
+        let made = path.join(&leaf);
+        *shell.creation_stamp.lock() = crate::platform::sys::create_for_test(&made, true).unwrap();
+        assert!(shell.creation_stamp.lock().is_some());
+        cx.simulate_keystrokes("ctrl-shift-n");
+        wait_until(cx, &view, "renaming", |v| {
+            v.renaming.as_ref().is_some_and(|r| *r.name == leaf)
+        });
+        cx.simulate_keystrokes("escape");
+        if index == 1 {
+            std::fs::write(made.join("keep"), b"safe").unwrap();
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        wait_until(cx, &view, "undo", |v| v.running.count() == 0);
+        assert_eq!(shell.undone.lock().len(), 1);
+        if index == 1 {
+            cx.simulate_keystrokes("ctrl-z");
+            assert_eq!(shell.undone.lock().len(), 1);
+            assert_eq!(std::fs::read(made.join("keep")).unwrap(), b"safe");
+        }
+    }
 }

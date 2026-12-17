@@ -116,7 +116,7 @@ pub(crate) fn init() {
         writeln!(
             out,
             "[{} {:5} {}] {}",
-            iris_platform::windows::process::local_log_time(),
+            crate::platform::sys::local_log_time(),
             record.level(),
             record.target(),
             record.args(),

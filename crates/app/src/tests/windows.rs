@@ -295,10 +295,28 @@ fn taken_over(path: &str, select: &[&str], early: bool) -> crate::platform::take
         target: iris_core::takeover::Target::Folder(p(path)),
         select: select.iter().map(|name| (*name).to_owned()).collect(),
         explorer_thread: 0,
+        explorer_kept: Arc::default(),
         early,
         unchecked: false,
         reply,
     }
+}
+
+#[gpui::test]
+fn restored_explorer_skips_late_takeover(cx: &mut TestAppContext) {
+    let fs = fake_fs();
+    let services = services(&fs);
+    let before = window_ids(cx);
+    let mut request = taken_over(r"C:\b", &[], false);
+    let (reply, answer) = flume::bounded(1);
+    request.reply = reply;
+    request
+        .explorer_kept
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    cx.update(|cx| crate::open_request::answer_taken_over(cx, &services, request));
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert_eq!(window_ids(cx), before);
 }
 
 fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
@@ -466,6 +484,7 @@ fn unchecked(
         target: iris_core::takeover::Target::Folder(p(path)),
         select: Vec::new(),
         explorer_thread: 0,
+        explorer_kept: Arc::default(),
         early: true,
         unchecked: true,
         reply,

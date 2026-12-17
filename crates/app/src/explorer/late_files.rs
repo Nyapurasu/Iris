@@ -31,7 +31,7 @@ pub(super) fn fetch(paths: &[PathBuf], cancel: &AtomicBool) -> Option<impl Sized
     are_late(paths).then(|| {
         // Dropped after what was asked through it.
         let ole = crate::platform::sys::clipboard_thread();
-        let asked = iris_platform::windows::virtual_drop::ask_for_files();
+        let asked = crate::platform::sys::ask_for_files();
         wait(paths, cancel);
         (asked, ole)
     })

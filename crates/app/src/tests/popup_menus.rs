@@ -451,6 +451,8 @@ fn the_font_list_has_a_scrollbar(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
     let scale = cx.update(|window, _| window.scale_factor());
     crate::popup::set_test_monitors(vec![Monitor {
         bounds: ScreenRect::new(0, 0, 8000, 6000),
@@ -471,8 +473,7 @@ fn the_font_list_has_a_scrollbar(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    let button = cx.debug_bounds("font").expect("the font dropdown is drawn");
-    cx.simulate_click(button.center(), Modifiers::none());
+    click_settings_control(cx, "font");
     cx.run_until_parked();
     let scrolled = |cx: &mut VisualTestContext| {
         read_settings(&ws, cx, |p, _| p.list_scroll_for_test()).expect("Settings is open")
@@ -1891,7 +1892,11 @@ fn the_arrow_keys_reach_the_icon_row_from_below_the_last_row(cx: &mut TestAppCon
     assert_eq!(after(cx, "up down right"), copy);
     assert!(shell.clipboard().is_none());
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(shell.clipboard().is_some(), "Enter pressed Copy");
+    // Copy publishes the file list on the clipboard worker, outside GPUI.
+    wait_shell_in(cx, "Enter pressed Copy", || shell.clipboard().is_some());
+    assert_eq!(
+        shell.clipboard().unwrap().paths,
+        [PathBuf::from(r"C:\m\a.txt")]
+    );
     assert!(view.read_with(cx, |v, _| v.context_menu.open.is_none()));
 }

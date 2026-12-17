@@ -123,7 +123,8 @@ impl FileFormat {
         }
     }
 
-    fn accepts(&self, name: &str) -> bool {
+    /// Whether a file name belongs to this format, without accessing the file.
+    pub fn accepts(&self, name: &str) -> bool {
         match self {
             Self::Category(kind) => kind.accepts(name, false),
             Self::Software(kind) => kind.accepts(name),

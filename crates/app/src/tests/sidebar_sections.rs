@@ -259,10 +259,10 @@ fn sections_collapse_independently(cx: &mut TestAppContext) {
         current(cx).collapsed_sections,
         vec![SidebarSection::Network]
     );
-    // The tabs don't collapse.
-    let at = bounds(cx, "tabs-header").center();
+    // The horizontal tab strip is independent of the sidebar sections.
+    let at = bounds(cx, "tab-0").center();
     click(cx, at);
-    assert!(drawn(cx, "sidebar-tabs-frame"));
+    assert!(drawn(cx, "tab-strip-tabs"));
     assert_eq!(
         current(cx).collapsed_sections,
         vec![SidebarSection::Network]
@@ -337,7 +337,10 @@ fn a_click_during_the_drop_in_still_lands(cx: &mut TestAppContext) {
 fn the_home_row_casts_a_shadow_only_when_scrolled(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx);
     change(cx, |st| {
-        st.pinned = (0..30).map(|i| p(&format!("p{i:02}"))).collect();
+        // Favorites overflow into More. Use unfurled rows to make the places list scroll.
+        st.net_places = (0..40)
+            .map(|i| PathBuf::from(format!(r"\\nas\share{i:02}")))
+            .collect();
     });
     refresh(cx);
     assert!(
@@ -382,9 +385,8 @@ fn open_tabs(ws: &Entity<Workspace>, cx: &mut VisualTestContext, count: usize) {
 }
 
 /// Tab `ix` is drawn with its whole height inside the vertical tab list.
-fn tab_shown(cx: &mut VisualTestContext, ix: usize) -> bool {
-    let list = bounds(cx, "sidebar-tabs-frame");
-    let id: &'static str = Box::leak(format!("tab-{ix}").into_boxed_str());
+fn tab_shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    let list = bounds(cx, "fusion-tab-list");
     cx.debug_bounds(id)
         .is_some_and(|b| b.top() >= list.top() - px(1.) && b.bottom() <= list.bottom() + px(1.))
 }
@@ -392,8 +394,8 @@ fn tab_shown(cx: &mut VisualTestContext, ix: usize) -> bool {
 /// A spot on the tab list's scrollbar, near the bottom: right of the tabs, short of the sidebar's
 /// edge.
 fn tab_track(cx: &mut VisualTestContext) -> gpui::Point<Pixels> {
-    let list = bounds(cx, "sidebar-tabs-frame");
-    point(list.right() + px(2.), list.bottom() - px(8.))
+    let list = bounds(cx, "fusion-tab-list");
+    point(list.right() - px(4.), list.bottom() - px(8.))
 }
 
 fn tabs_scroll(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Pixels, Pixels) {
@@ -406,6 +408,10 @@ fn tabs_scroll(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Pixels, P
 #[gpui::test]
 fn the_tab_list_has_a_scrollbar_once_full(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx);
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
+    refresh(cx);
     // One tab: nothing to scroll, and nothing there takes the press.
     let at = tab_track(cx);
     click(cx, at);
@@ -415,20 +421,23 @@ fn the_tab_list_has_a_scrollbar_once_full(cx: &mut TestAppContext) {
     let (overflow, offset) = tabs_scroll(&ws, cx);
     assert!(overflow > px(0.), "the tabs don't fit");
     assert!(offset < px(0.), "scrolled down");
-    assert!(tab_shown(cx, 30), "to the active tab, the last one");
+    assert!(tab_shown(cx, "tab-30"), "to the active tab, the last one");
 
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     refresh(cx);
-    assert!(tab_shown(cx, 0), "back up to the first once it is active");
+    assert!(
+        tab_shown(cx, "tab-0"),
+        "back up to the first once it is active"
+    );
     assert!(tabs_scroll(&ws, cx).1 > px(-0.5));
 
     let at = tab_track(cx);
     click(cx, at);
     assert!(tabs_scroll(&ws, cx).1 < px(-40.), "paged down");
-    assert!(!tab_shown(cx, 0));
+    assert!(!tab_shown(cx, "tab-0"));
     // The active tab didn't change, so it isn't scrolled back to.
     refresh(cx);
-    assert!(!tab_shown(cx, 0), "stays where it was paged to");
+    assert!(!tab_shown(cx, "tab-0"), "stays where it was paged to");
 }
 
 fn right_click(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
@@ -507,7 +516,7 @@ fn sections_hide_from_their_heading_and_come_back(cx: &mut TestAppContext) {
         vec![SidebarSection::ThisPc, SidebarSection::Favorites]
     );
 
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "sidebar-places-frame").bottom_left() + point(px(8.), px(-8.));
     right_click(cx, at);
     assert_eq!(
         menu(&ws, cx),
@@ -529,7 +538,7 @@ fn sections_hide_from_their_heading_and_come_back(cx: &mut TestAppContext) {
     assert_eq!(current(cx).hidden_sections, vec![SidebarSection::Favorites]);
     assert!(drawn(cx, "this-pc-header"), "back");
 
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "sidebar-places-frame").bottom_left() + point(px(8.), px(-8.));
     right_click(cx, at);
     assert_eq!(
         checks(&ws, cx),
@@ -565,7 +574,7 @@ fn home_hides_only_its_row(cx: &mut TestAppContext) {
     assert!(drawn(cx, "pin-row-0"), "the tiles stay");
     assert!(drawn(cx, "pin-row-0"), "the list stays");
 
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "sidebar-places-frame").bottom_left() + point(px(8.), px(-8.));
     right_click(cx, at);
     assert_eq!(
         checks(&ws, cx),
@@ -657,7 +666,7 @@ fn network_hides_and_comes_back(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "network-header"), "gone, heading and all");
     assert!(drawn(cx, "this-pc-header"), "This PC stays");
 
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "sidebar-places-frame").bottom_left() + point(px(8.), px(-8.));
     right_click(cx, at);
     assert_eq!(
         checks(&ws, cx),
@@ -759,7 +768,10 @@ fn the_places_list_has_a_scrollbar_once_it_overflows(cx: &mut TestAppContext) {
     assert_eq!(offset(&ws, cx), px(0.));
 
     change(cx, |st| {
-        st.pinned = (0..30).map(|i| p(&format!("p{i:02}"))).collect();
+        // Favorites overflow into More. Use unfurled rows to make the places list scroll.
+        st.net_places = (0..40)
+            .map(|i| PathBuf::from(format!(r"\\nas\share{i:02}")))
+            .collect();
     });
     refresh(cx);
     let max = overflow(&ws, cx);
@@ -799,12 +811,7 @@ fn section_headings_have_an_icon_and_follow_the_density(cx: &mut TestAppContext)
     let (_ws, cx) = window(cx);
     change(cx, |st| st.pinned = vec![p("c")]);
     refresh(cx);
-    let headings = [
-        "pin-list-label",
-        "this-pc-header",
-        "network-header",
-        "tabs-header",
-    ];
+    let headings = ["pin-list-label", "this-pc-header", "network-header"];
     for density in [Density::Compact, Density::Standard, Density::Comfortable] {
         change(cx, move |st| st.density = density);
         refresh(cx);
@@ -823,7 +830,7 @@ fn section_headings_have_an_icon_and_follow_the_density(cx: &mut TestAppContext)
                 "{density:?}: {id}'s icon comes first"
             );
         }
-        for id in &headings[..3] {
+        for id in &headings {
             let rule = bounds(cx, &format!("{id}-rule"));
             let heading = bounds(cx, id);
             assert_eq!(rule.size.height, crate::theme::side_rule_h(), "{density:?}");
@@ -834,7 +841,7 @@ fn section_headings_have_an_icon_and_follow_the_density(cx: &mut TestAppContext)
         }
         assert!(
             !drawn(cx, "tabs-header-rule"),
-            "the split line sets the tabs apart"
+            "the horizontal strip needs no sidebar rule"
         );
     }
 
@@ -875,7 +882,7 @@ fn the_shelf_hides_and_comes_back(cx: &mut TestAppContext) {
     assert!(drawn(cx, "this-pc-header"), "the other sections stay");
     assert_eq!(held_count(cx), 2, "what it holds stays");
 
-    let at = bounds(cx, "tab-list-end").center();
+    let at = bounds(cx, "sidebar-places-frame").bottom_left() + point(px(8.), px(-8.));
     right_click(cx, at);
     assert_eq!(
         checks(&ws, cx),
@@ -906,7 +913,7 @@ fn the_shelf_and_favorites_hide_apart(cx: &mut TestAppContext) {
 /// #686: Home at the top and Settings at the bottom start where the headings and the tabs do, so
 /// their icons and text sit on the same line down the whole sidebar.
 #[gpui::test]
-fn home_and_settings_line_up_with_the_headings_and_tabs(cx: &mut TestAppContext) {
+fn home_and_settings_line_up_with_the_sidebar_headings(cx: &mut TestAppContext) {
     let (_ws, cx) = window(cx);
     change(cx, |st| st.pinned = vec![p("c")]);
     refresh(cx);
@@ -915,8 +922,7 @@ fn home_and_settings_line_up_with_the_headings_and_tabs(cx: &mut TestAppContext)
         "open-home",
         "open-settings",
         "this-pc-header",
-        "tabs-header",
-        "tab-0",
+        "network-header",
     ] {
         assert_eq!(
             bounds(cx, id).left(),

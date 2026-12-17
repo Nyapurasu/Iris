@@ -199,7 +199,15 @@ begin
   if FileExists(ExpandConstant('{app}\iris.exe')) then
   begin
     { Returns once Iris is gone (up to 10 s); whatever is left is closed by Windows. }
-    Exec(ExpandConstant('{app}\iris.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    { Release only the original user's overrides for this exact installation.
+      Keep the saved preference. If Setup fails, Explorer remains available. }
+    if ExecAsOriginalUser(ExpandConstant('{app}\iris.exe'), '--quit --prepare-update', '',
+      SW_HIDE, ewWaitUntilTerminated, Code) then
+    begin
+      if Code <> 0 then Result := CustomMessage('CleanupFailed');
+    end
+    else
+      Log('Could not start the existing Iris. Continuing repair installation.');
   end;
 end;
 

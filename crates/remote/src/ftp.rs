@@ -152,6 +152,36 @@ fn reply(reader: &mut impl BufRead) -> Result<Reply> {
     }
 }
 
+// Only accept an unambiguous server-assigned name within the requested
+// directory. Do not rename anything if a server omits the STOU name.
+fn unique_leaf<'a>(url: &RemoteUrl, response: &'a str) -> Option<&'a str> {
+    let field = response.get(4..)?.trim_end_matches(['\r', '\n']);
+    let field = field
+        .strip_suffix(')')
+        .and_then(|f| f.rsplit_once('('))
+        .map_or(field, |(_, inside)| inside);
+    let (label, value) = field.split_once(':')?;
+    if !label.trim().eq_ignore_ascii_case("file")
+        && !label.trim().eq_ignore_ascii_case("unique file name")
+    {
+        return None;
+    }
+    let value = value.trim_start();
+    let path = value
+        .strip_prefix('"')
+        .and_then(|quoted| quoted.strip_suffix('"'))
+        .unwrap_or(value);
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let leaf = path.rsplit('/').next()?;
+    if !crate::hub::plain_name(leaf) || !leaf.starts_with(url.name()?) || leaf.contains('\u{fffd}')
+    {
+        return None;
+    }
+    (path == leaf || url.parent()?.join(leaf).path == path).then_some(leaf)
+}
+
 fn passive_port(response: &Reply) -> Result<u16> {
     let body = response
         .1
@@ -189,6 +219,7 @@ pub(crate) struct Client {
     tls: Option<Tls>,
     legacy: bool,
     mlst_disabled: bool,
+    pub(crate) discard: bool,
     directory: Option<Directory>,
 }
 
@@ -238,6 +269,7 @@ impl Client {
             tls: None,
             legacy,
             mlst_disabled: false,
+            discard: false,
             directory: None,
         };
         let greeting = reply(&mut client.control)?;
@@ -300,6 +332,10 @@ impl Client {
     }
 
     fn start(&mut self, cmd: &str) -> Result<Option<Stream>> {
+        Ok(self.start_with_reply(cmd)?.map(|(stream, _)| stream))
+    }
+
+    fn start_with_reply(&mut self, cmd: &str) -> Result<Option<(Stream, Reply)>> {
         let mut r = self.command("EPSV")?;
         if r.0 != 229 && self.peer.is_ipv4() {
             r = self.command("PASV")?;
@@ -315,12 +351,16 @@ impl Client {
         }
         status.expect(&[125, 150])?;
         match &self.tls {
-            None => Ok(Some(Stream::Plain(tcp))),
-            Some(tls) => tls.wrap(tcp).map(Some),
+            None => Ok(Some((Stream::Plain(tcp), status))),
+            Some(tls) => Ok(Some((tls.wrap(tcp)?, status))),
         }
     }
 
-    fn finish(&mut self, mut stream: Stream) -> Result<()> {
+    fn finish(&mut self, stream: Stream) -> Result<()> {
+        self.finish_reply(stream).map(|_| ())
+    }
+
+    fn finish_reply(&mut self, mut stream: Stream) -> Result<Reply> {
         if let Stream::Secure(s) = &mut stream {
             s.conn.send_close_notify();
             s.flush().map_err(network)?;
@@ -331,7 +371,9 @@ impl Client {
             }
         }
         drop(stream);
-        reply(&mut self.control)?.expect(&[226, 250])
+        let response = reply(&mut self.control)?;
+        response.expect(&[226, 250])?;
+        Ok(response)
     }
 
     // A preview may need just a few bytes. Ask the server to release its file handle
@@ -516,6 +558,49 @@ impl Client {
         self.finish(data)
     }
 
+    /// STOU is the only FTP store that guarantees a fresh object. Never fall
+    /// back to STOR or APPE, even when a listing just said the name was free.
+    pub(crate) fn create_empty(&mut self, url: &RemoteUrl) -> Result<Option<String>> {
+        let parent = url.parent().ok_or(Error::Denied)?;
+        self.directory = None;
+        let before = self.read_directory(&parent)?;
+        if before
+            .iter()
+            .any(|entry| Some(entry.name.as_ref()) == url.name())
+        {
+            return Err(Error::Exists);
+        }
+        let (stream, response) = self
+            .start_with_reply(&format!("STOU {}", url.path))?
+            .ok_or_else(invalid)?;
+        let completed = self.finish_reply(stream)?;
+        // A positive completion means the server has stored the file. An
+        // unverified name must neither cause a replay nor start a rename.
+        let name = match (
+            unique_leaf(url, &response.1),
+            unique_leaf(url, &completed.1),
+        ) {
+            (Some(first), Some(last)) if first != last => return Ok(None),
+            (Some(name), _) | (_, Some(name)) => name,
+            (None, None) => return Ok(None),
+        };
+        if before.iter().any(|entry| entry.name.as_ref() == name) {
+            return Ok(None);
+        }
+        let actual = parent.join(name);
+        match self.mutation_entry(&actual) {
+            Ok(created) if created.size == 0 && created.kind == EntryKind::File => {
+                Ok(Some(name.to_owned()))
+            }
+            Ok(_) | Err(Error::NotFound) => Ok(None),
+            Err(_) => {
+                // The follow-up listing may have interrupted the control channel.
+                self.discard = true;
+                Ok(None)
+            }
+        }
+    }
+
     pub(crate) fn upload(
         &mut self,
         url: &RemoteUrl,
@@ -560,6 +645,116 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unique_store_reply(start: &'static str, end: &'static str, expected: Option<&str>) {
+        use std::net::TcpListener;
+        let expect_listing = expected.is_some();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut control = BufReader::new(listener.accept().unwrap().0);
+            for (command, response, contents) in [
+                ("MLSD /docs", "150 Listing", ""),
+                ("STOU /docs/draft.txt", start, ""),
+                (
+                    "MLSD /docs",
+                    "150 Listing",
+                    "type=file;size=42; draft.txt\r\ntype=file;size=0; draft.txt.1\r\n",
+                ),
+            ] {
+                let mut line = String::new();
+                control.read_line(&mut line).unwrap();
+                assert_eq!(line, "EPSV\r\n");
+                let data = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = data.local_addr().unwrap().port();
+                write!(control.get_mut(), "229 (|||{port}|)\r\n").unwrap();
+                let mut socket = data.accept().unwrap().0;
+                line.clear();
+                control.read_line(&mut line).unwrap();
+                assert_eq!(line.trim_end(), command);
+                write!(control.get_mut(), "{response}\r\n").unwrap();
+                socket.write_all(contents.as_bytes()).unwrap();
+                drop(socket);
+                if command.starts_with("STOU") {
+                    write!(control.get_mut(), "{end}\r\n").unwrap();
+                    if !expect_listing {
+                        break;
+                    }
+                } else {
+                    control.get_mut().write_all(b"226 OK\r\n").unwrap();
+                }
+            }
+        });
+        let mut client = Client {
+            control: BufReader::new(Stream::Plain(socket(peer).unwrap())),
+            peer,
+            tls: None,
+            legacy: false,
+            mlst_disabled: false,
+            discard: false,
+            directory: None,
+        };
+        let url =
+            RemoteUrl::from_path(std::path::Path::new("ftp://example.org/docs/draft.txt")).unwrap();
+        let actual = client.create_empty(&url).unwrap();
+        server.join().unwrap();
+        assert_eq!(actual.as_deref(), expected);
+    }
+
+    #[test]
+    fn unique_store_does_not_adopt_a_concurrent_writers_file() {
+        unique_store_reply("150 FILE: draft.txt.1", "226 OK", Some("draft.txt.1"));
+        unique_store_reply(
+            "150 Opening",
+            "226 Transfer complete (unique file name: draft.txt.1)",
+            Some("draft.txt.1"),
+        );
+    }
+
+    #[test]
+    fn successful_store_without_a_reliable_name_never_replays_or_guesses() {
+        for (start, end) in [
+            ("150 Opening", "226 OK"),
+            ("150 FILE: draft.txt.1", "226 FILE: draft.txt.2"),
+            ("150 FILE: ../draft.txt", "226 OK"),
+        ] {
+            unique_store_reply(start, end, None);
+        }
+    }
+
+    #[test]
+    fn stou_only_accepts_a_confirmed_name_in_the_expected_directory() {
+        let url =
+            RemoteUrl::from_path(std::path::Path::new("ftp://example.org/docs/draft.txt")).unwrap();
+        assert_eq!(
+            unique_leaf(&url, "150 FILE: /docs/draft.txt.1\r\n"),
+            Some("draft.txt.1")
+        );
+        assert_eq!(
+            unique_leaf(&url, "125 FILE: draft.txt.2"),
+            Some("draft.txt.2")
+        );
+        assert_eq!(
+            unique_leaf(
+                &url,
+                "226 Transfer complete (unique file name: draft.txt.3)"
+            ),
+            Some("draft.txt.3")
+        );
+        assert_eq!(
+            unique_leaf(&url, "250 File: \"/docs/draft.txt.4\""),
+            Some("draft.txt.4")
+        );
+        for reply in [
+            "150 FILE: /else/draft.txt",
+            "150 FILE: ../draft.txt",
+            "150 FILE: other",
+            "150 OK",
+            "150 FILE: draft.txt\\bad",
+        ] {
+            assert_eq!(unique_leaf(&url, reply), None);
+        }
+    }
 
     #[test]
     fn parses_single_item_facts_and_consumes_the_entire_reply() {

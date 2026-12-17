@@ -94,7 +94,6 @@ pub(crate) mod alloc_peak {
 // File formats live in iris-formats; they keep their paths here (`iris_core::office`, ...).
 pub use iris_formats::{design, epub, exif, highlight, markdown, office, text, text_lines};
 
-#[path = "archive.rs"]
 pub mod archive;
 pub mod collate;
 pub mod compare;
@@ -123,6 +122,7 @@ pub mod loader;
 pub mod media_info;
 pub mod model;
 pub mod net;
+pub mod new_name;
 pub mod path;
 pub mod pdf_text;
 mod pinyin;

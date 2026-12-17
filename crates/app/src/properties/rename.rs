@@ -150,7 +150,7 @@ impl Properties {
                 self.renamed(to, new_name);
                 if let Some(undo) = end.undo {
                     let redo = crate::shell::redo_of(&op, &undo);
-                    crate::explorer::UndoHistory::push(cx, op.verb(), undo, redo, true);
+                    crate::explorer::UndoHistory::push(cx, op.verb(), undo, redo, true, None);
                 }
             }
             // Cancelled in Windows' own dialog (a name that is taken, say): nothing changed.

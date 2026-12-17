@@ -154,11 +154,12 @@ impl Explorer {
             }
             AppEvent::CompressDone {
                 job,
+                proof,
                 result,
                 name,
                 dest,
             } => {
-                self.handle_compress_done(job, result, name, dest, cx);
+                self.handle_compress_done(job, result, name, dest, proof, cx);
             }
             AppEvent::ExtractDone {
                 job,

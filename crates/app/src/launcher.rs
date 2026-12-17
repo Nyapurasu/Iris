@@ -17,7 +17,7 @@ use crate::{
     a11y::A11yExt as _,
     assets::Icon,
     global_search::GlobalSearch,
-    platform::windows::popup_input as input_mode,
+    platform::sys::popup_input as input_mode,
     settings::SettingsStore,
     shell::Shell,
     text_input::{InputEvent, TextInput},
@@ -144,7 +144,7 @@ impl Catalog {
                     if path
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-                        && let Some((target, false)) = crate::platform::windows::read_shortcut(path)
+                        && let Some((target, false)) = crate::platform::sys::read_shortcut(path)
                     {
                         locations.insert(id.clone(), target);
                     } else {

@@ -224,11 +224,7 @@ fn hand_drag_to_windows(
     cx.spawn(async move |cx| {
         let mut archive_error = None;
         let end = if let Some((export, _)) = &pending.archive {
-            crate::platform::windows::drag_archive(
-                export.clone(),
-                after_lost_press,
-                &mut archive_error,
-            )
+            crate::platform::sys::drag_archive(export.clone(), after_lost_press, &mut archive_error)
         } else if let Some(recycled) = &pending.recycled {
             match &recycled.ids {
                 Some(ids)

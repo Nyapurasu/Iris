@@ -280,7 +280,7 @@ fn the_address_bar_is_the_only_input_in_the_toolbar(cx: &mut TestAppContext) {
     assert!(row.top() >= title.bottom());
     assert!(path.top() >= row.top() && path.bottom() <= row.bottom());
     assert!(row.bottom() <= paper.top());
-    assert_eq!(bounds(cx, "tab-strip-tabs").left(), paper.left());
+    assert_eq!(bounds(cx, "tab-strip-tabs").left(), theme::rail_w());
     assert_eq!(
         bounds(cx, "sidebar-toggle").center().x,
         theme::rail_w() / 2.
@@ -436,9 +436,12 @@ fn vertical_split_title_width_changes_in_both_directions(cx: &mut TestAppContext
     let right = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
     settle(cx);
-    // Even from the right toolbar the left title grows back toward full width.
-    let returning = step(cx, 65);
+    // Closing from the right keeps that pane. It expands before taking the sole title slot.
+    step(cx, 65);
+    let returning = bounds(cx, "vertical-tab-0-pane-1").size.width;
     assert!(half < returning && returning < single);
+    assert!(bounds(cx, title).size.width < half);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), right);
     assert_eq!(step(cx, 150), single);
     assert!(cx.debug_bounds("vertical-tab-0-pane-1").is_none());
     crate::motion::force_for_test(false);
@@ -496,7 +499,10 @@ fn each_pane_keeps_its_own_filter(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1600.);
     super::search::use_current_folder_by_default(cx);
     let right = split(&ws, &left, cx);
-    left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    left.update_in(cx, |v, window, cx| {
+        window.focus(&v.focus_handle(cx), cx);
+        cx.emit(ExplorerEvent::Activated);
+    });
     settle(cx);
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("qu");
@@ -507,7 +513,10 @@ fn each_pane_keeps_its_own_filter(cx: &mut TestAppContext) {
     assert!(left.update(cx, |v, _| v.query.is_empty()));
     cx.simulate_keystrokes("enter");
     settle(cx);
-    right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    right.update_in(cx, |v, window, cx| {
+        window.focus(&v.focus_handle(cx), cx);
+        cx.emit(ExplorerEvent::Activated);
+    });
     settle(cx);
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 1);
     assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
@@ -531,8 +540,8 @@ fn each_pane_keeps_its_own_filter(cx: &mut TestAppContext) {
     assert!(right.update(cx, |v, _| v.query.is_empty()));
     assert_eq!(left.update(cx, |v, _| v.query.clone()), "qu");
     // Reopen the left query from its address bar while the right pane is active.
-    let clear = bounds(cx, "address-clear");
-    press(cx, point(clear.left() - px(10.), clear.center().y));
+    let query = bounds(cx, "address-query-text");
+    press(cx, query.center());
     settle(cx);
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 0);
     assert!(searching(cx, &left));
@@ -737,7 +746,7 @@ fn omnibox_file_formats_follow_the_query_to_results_and_can_be_edited(cx: &mut T
 /// Split view: only the active pane has the accent edge, as a thin outline over the paper (never
 /// a shadow, which tints the translucent paper through).
 #[gpui::test]
-fn the_active_pane_has_a_thin_outline_not_a_tint(cx: &mut TestAppContext) {
+fn the_active_pane_has_an_accent_edge(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1600.);
     assert!(cx.debug_bounds("active-pane-outline").is_none(), "unsplit");
     split(&ws, &left, cx);
@@ -1573,6 +1582,22 @@ fn live_search_preserves_the_folder_until_enter(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_search_restarts_after_clearing_the_query(cx: &mut TestAppContext) {
+    let (_ws, view, cx) = open_deep(cx, 1200.);
+    let first = view.update(cx, |view, _| {
+        Arc::clone(&view.model.as_ref().unwrap().entries[0].name)
+    });
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input(&first);
+    wait_for_search_matches(cx);
+    cx.simulate_keystrokes("ctrl-a backspace");
+    settle(cx);
+    assert!(cx.debug_bounds("search-match-0").is_none());
+    cx.simulate_input(&first);
+    wait_for_search_matches(cx);
+}
+
+#[gpui::test]
 fn search_dropdown_uses_quick_look_only_for_a_selected_file(cx: &mut TestAppContext) {
     let (_ws, view, cx) = open_deep(cx, 1200.);
     let file = view.update(cx, |view, _| {
@@ -1628,10 +1653,13 @@ fn settings_and_folders_share_the_path_and_refresh_geometry(cx: &mut TestAppCont
         ];
         cx.dispatch_action(crate::workspace::OpenSettings);
         settle(cx);
+        let dialog = bounds(cx, "settings-dialog");
+        let search = bounds(cx, "settings-search");
+        assert!(dialog.contains(&search.center()));
         assert_eq!(
             before,
             [
-                bounds(cx, "settings-search"),
+                bounds(cx, "path-bar"),
                 bounds(cx, "refresh"),
                 bounds(cx, "back")
             ]
@@ -2193,7 +2221,7 @@ fn caption_controls_fill_the_caption_edge_to_edge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn horizontal_sidebar_peek_fills_the_space_below_the_title_row(cx: &mut TestAppContext) {
+fn horizontal_sidebar_peek_covers_the_whole_column(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1000.);
     let pinned = bounds(cx, "sidebar-column");
     cx.simulate_keystrokes("ctrl-b");
@@ -2213,7 +2241,7 @@ fn horizontal_sidebar_peek_fills_the_space_below_the_title_row(cx: &mut TestAppC
     cx.executor().advance_clock(Duration::from_millis(150));
     settle(cx);
     let peek = bounds(cx, "sidebar-peek");
-    assert_eq!(peek.top(), bounds(cx, "title-row").bottom());
+    assert_eq!(peek.top(), pinned.top());
     assert_eq!(peek.bottom(), pinned.bottom());
     assert_eq!(peek.size.width, pinned.size.width);
     assert!(cx.debug_bounds("sidebar-rail").is_none());
@@ -2313,6 +2341,8 @@ fn acrylic_sidebar_peek_preserves_the_pane_and_retracts_from_its_current_width(
     frame(cx, 45);
     frame(cx, 25);
     let opening = bounds(cx, "sidebar-peek");
+    assert_eq!(opening.top(), rail.top());
+    assert_eq!(opening.bottom(), rail.bottom());
     assert!(opening.size.width > rail.size.width);
     assert!(opening.size.width < theme::sidebar_full_width());
     assert_eq!(bounds(cx, "paper"), pane);
@@ -2324,6 +2354,8 @@ fn acrylic_sidebar_peek_preserves_the_pane_and_retracts_from_its_current_width(
     );
     frame(cx, 65);
     let closing = bounds(cx, "sidebar-leaving");
+    assert_eq!(closing.top(), rail.top());
+    assert_eq!(closing.bottom(), rail.bottom());
     assert!(closing.size.width < theme::sidebar_full_width());
     assert_eq!(bounds(cx, "paper"), pane);
     frame(cx, 25);
@@ -2377,7 +2409,7 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
     };
     let width = |cx: &mut VisualTestContext| {
         let sidebar = bounds(cx, "sidebar-column");
-        assert_eq!(bounds(cx, "tab-strip").left(), bounds(cx, "paper").left());
+        assert_eq!(bounds(cx, "tab-strip").left(), theme::rail_w());
         assert_eq!(sidebar.right(), bounds(cx, "paper").left());
         sidebar.size.width
     };
@@ -2387,8 +2419,10 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
         settle(cx);
     };
     let full = width(cx);
+    let toggle = bounds(cx, "sidebar-toggle");
     click_toggle(cx);
     frame(cx, 40);
+    assert_eq!(bounds(cx, "sidebar-toggle"), toggle);
     assert!(width(cx) < full && width(cx) > theme::rail_w());
     let transitioning_icon = bounds(cx, "rail Home").center().x;
     frame(cx, 160);
@@ -2400,6 +2434,7 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
     assert!(cx.debug_bounds("sidebar-peek").is_none());
     click_toggle(cx);
     frame(cx, 40);
+    assert_eq!(bounds(cx, "sidebar-toggle"), toggle);
     assert!(width(cx) > rail && width(cx) < full);
     frame(cx, 160);
     assert_eq!(width(cx), full);
@@ -2411,7 +2446,11 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
         cx.simulate_mouse_move(middle, None, Modifiers::none());
         frame(cx, 45);
         frame(cx, ms);
-        let visible = bounds(cx, "sidebar-peek").size.width;
+        let peek = bounds(cx, "sidebar-peek");
+        assert_eq!(peek.top(), bounds(cx, "title-row").top());
+        assert_eq!(peek.bottom(), bounds(cx, "sidebar-column").bottom());
+        assert_eq!(bounds(cx, "sidebar-toggle"), toggle);
+        let visible = peek.size.width;
         if completed {
             assert_eq!(visible, full);
         } else {
@@ -2521,7 +2560,8 @@ fn horizontal_tabs_share_the_window_caption(cx: &mut TestAppContext) {
     assert_eq!(title.left(), strip.left());
     let sidebar = bounds(cx, "sidebar-column");
     assert_eq!(sidebar.top(), title.top());
-    assert_eq!(sidebar.right(), title.left());
+    assert_eq!(title.left(), theme::rail_w());
+    assert!(title.left() < sidebar.right());
     assert_eq!(sidebar.bottom(), px(650.));
     let header = bounds(cx, "sidebar-header");
     assert_eq!(title.size.height, theme::h_tab_bar());
@@ -2703,7 +2743,8 @@ fn home_and_settings_keep_the_omnibox_aligned(cx: &mut TestAppContext) {
         let refresh = bounds(cx, "refresh");
         cx.dispatch_action(crate::workspace::OpenSettings);
         settle(cx);
-        assert_eq!(bounds(cx, "settings-search"), home_address);
+        assert!(bounds(cx, "settings-dialog").contains(&bounds(cx, "settings-search").center()));
+        assert_eq!(bounds(cx, "path-bar"), home_address);
         assert_eq!(bounds(cx, "refresh"), refresh);
         assert!(cx.debug_bounds("filter-box").is_none());
         cx.simulate_keystrokes("escape");
@@ -2738,8 +2779,13 @@ fn omnibox_favorite_tracks_the_shared_settings_and_hides_on_virtual_pages(cx: &m
     cx.simulate_keystrokes("escape");
     cx.dispatch_action(crate::workspace::OpenSettings);
     settle(cx);
-    assert!(cx.debug_bounds("address-favorite").is_none());
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert!(cx.debug_bounds("address-favorite").is_some());
     assert!(cx.debug_bounds("address-favorite-pinned").is_none());
+    cx.simulate_keystrokes("escape");
+    open_home(cx, false);
+    settle(cx);
+    assert!(cx.debug_bounds("address-favorite").is_none());
 }
 
 #[gpui::test]
@@ -2808,7 +2854,8 @@ fn disabled_caption_buttons_inherit_the_vertical_drag_area(cx: &mut TestAppConte
     assert_eq!(control(cx, "refresh"), Some(Client));
     cx.dispatch_action(crate::workspace::OpenSettings);
     settle(cx);
-    assert_eq!(control(cx, "refresh"), Some(Drag));
+    assert!(cx.debug_bounds("settings-dialog").is_some());
+    assert_eq!(control(cx, "refresh"), Some(Client));
     set_tabs(cx, crate::settings::TabLayout::Horizontal);
     settle(cx);
     assert_ne!(control(cx, "refresh"), Some(Drag));
@@ -3262,6 +3309,63 @@ fn collapsed_vertical_tabs_animate_their_icon_slots(cx: &mut TestAppContext) {
     settle(cx);
     assert!(cx.debug_bounds("rail-tab-exit").is_none());
     assert_eq!(bounds(cx, "rail-new-tab").top(), initial);
+}
+
+fn open_vertical_locations(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (ws, _, cx) = open_deep(cx, 1000.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    settle(cx);
+    let fold = bounds(cx, "more-locations-fold");
+    cx.simulate_mouse_move(fold.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(150));
+    settle(cx);
+    assert!(cx.debug_bounds("more-locations-fold").is_none());
+    (ws, cx)
+}
+
+#[gpui::test]
+fn vertical_more_locations_rechecks_the_menu_before_closing(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (ws, cx) = open_vertical_locations(cx);
+    let outside = bounds(cx, "paper").center();
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    settle(cx);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_window_menu(outside, window, cx);
+    });
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert!(ws.update(cx, |ws, _| ws.menu_checks().is_some()));
+    assert!(cx.debug_bounds("more-locations-fold").is_none());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.simulate_mouse_move(outside + point(px(2.), px(2.)), None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert!(cx.debug_bounds("more-locations-fold").is_some());
+}
+
+#[gpui::test]
+fn vertical_more_locations_can_exit_while_the_workspace_handles_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    use std::time::Duration;
+
+    let (_ws, cx) = open_vertical_locations(cx);
+    // The window exit listener runs inside Workspace::update, including just after a drop.
+    cx.simulate_event(gpui::MouseExitEvent {
+        position: point(px(-1.), px(-1.)),
+        ..Default::default()
+    });
+    let outside = bounds(cx, "paper").center();
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert!(cx.debug_bounds("more-locations-fold").is_some());
 }
 
 #[gpui::test]
@@ -4009,16 +4113,80 @@ fn vertical_split_caption_keeps_equal_address_widths_and_hides_left_op_center(
 }
 
 #[gpui::test]
+fn long_split_titles_resize_and_retain_the_text_inset(cx: &mut TestAppContext) {
+    let long = format!(r"C:\{}", "LongDirectory".repeat(9));
+    let fs = FakeFs::new();
+    fs.insert_many(DEEP, 1);
+    fs.insert_many(&long, 1);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), DEEP);
+    let left = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &left, "load", loaded(DEEP));
+    set_tabs(cx, crate::settings::TabLayout::Horizontal);
+    cx.simulate_resize(size(px(1400.), px(650.)));
+    settle(cx);
+    let width = |cx: &mut VisualTestContext| bounds(cx, "tab-0").size.width;
+    let initial = width(cx);
+    assert_eq!(initial, theme::scaled_px(200.));
+    let x = bounds(cx, "tab-title-0").left();
+    crate::motion::force_for_test(true);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.split(0, PathBuf::from(&long), window, cx);
+    });
+    let right = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &right, "load long name", loaded(&long));
+    settle(cx);
+    let frame = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        settle(cx);
+    };
+    frame(cx, 65);
+    let mid = width(cx);
+    assert!(
+        mid > initial && mid < initial * 2.,
+        "intermediate width {mid:?}"
+    );
+    frame(cx, 160);
+    assert_eq!(width(cx), initial * 2.);
+    assert!(
+        bounds(cx, "horizontal-tab-0-pane-1").size.width
+            > bounds(cx, "horizontal-tab-0-pane-0").size.width
+    );
+    assert!((bounds(cx, "tab-title-0-0").left() - x).abs() <= px(1.));
+    ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
+    settle(cx);
+    frame(cx, 225);
+    assert_eq!(width(cx), theme::scaled_px(264.));
+    ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
+    settle(cx);
+    frame(cx, 225);
+    assert_eq!(width(cx), initial * 2.);
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    settle(cx);
+    let at = bounds(cx, "toggle-split-off").center();
+    press(cx, at);
+    frame(cx, 65);
+    assert!(width(cx) > initial && width(cx) < initial * 2.);
+    assert!((bounds(cx, "tab-title-0-0").left() - x).abs() <= px(1.));
+    frame(cx, 160);
+    assert_eq!(width(cx), initial);
+    assert_eq!(bounds(cx, "tab-title-0").left(), x);
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
 fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppContext) {
     use std::time::Duration;
 
     let (ws, left, cx) = open_deep(cx, 1600.);
 
-    // Horizontal tabs: the left toolbar retracts the right pane.
+    // Horizontal tabs: the shared toggle must preserve the selected left pane.
     set_tabs(cx, crate::settings::TabLayout::Horizontal);
     let _right = split(&ws, &left, cx);
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    settle(cx);
     crate::motion::force_for_test(true);
-    left.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    let toggle = bounds(cx, "toggle-split-off").center();
+    press(cx, toggle);
     settle(cx);
 
     cx.executor().advance_clock(Duration::from_millis(65));
@@ -4040,14 +4208,16 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     cx.executor().advance_clock(Duration::from_millis(160));
     settle(cx);
     assert!(cx.debug_bounds("split-pane-exit").is_none());
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), left);
     crate::motion::force_for_test(false);
 
-    // Vertical tabs: the right toolbar also retracts the right pane and its caption.
+    // Vertical tabs: the right toolbar retracts the left pane and its caption.
     set_tabs(cx, crate::settings::TabLayout::Vertical);
     let right = split(&ws, &left, cx);
-    let split_path_w = left.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
+    let split_path_w = right.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
     crate::motion::force_for_test(true);
-    right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    let toggle = bounds(cx, "toggle-split-off").center();
+    press(cx, toggle);
     settle(cx);
 
     cx.executor().advance_clock(Duration::from_millis(65));
@@ -4055,11 +4225,11 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     let exit_pane = bounds(cx, "split-pane-exit");
     let exit_caption = bounds(cx, "split-caption-exit");
     assert!(
-        exit_pane.left() > px(800.) && exit_pane.size.width > px(0.),
+        exit_pane.right() < px(800.) && exit_pane.size.width > px(0.),
         "vertical split-pane-exit should animate mid-flight: {exit_pane:?}"
     );
     assert!(
-        exit_caption.left() > px(800.) && exit_caption.size.width > px(0.),
+        exit_caption.right() < px(800.) && exit_caption.size.width > px(0.),
         "vertical split-caption-exit should animate mid-flight: {exit_caption:?}"
     );
 
@@ -4067,8 +4237,8 @@ fn split_exit_animates_in_both_horizontal_and_vertical_layouts(cx: &mut TestAppC
     settle(cx);
     assert!(cx.debug_bounds("split-pane-exit").is_none());
     assert!(cx.debug_bounds("split-caption-exit").is_none());
-    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), left);
-    let final_path_w = left.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), right);
+    let final_path_w = right.read_with(cx, |e, _| e.path_bar_bounds_for_test().size.width);
     assert!(
         final_path_w > split_path_w,
         "surviving address bar should expand after split exit: {split_path_w:?} -> {final_path_w:?}"

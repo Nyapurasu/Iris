@@ -138,6 +138,17 @@ fn flip_or_clamp(at: i32, len: i32, start: i32, end: i32) -> i32 {
     place.min(end - len).max(start)
 }
 
+/// An independent popup (such as the tray menu) has no owner window to anchor to.
+#[cfg(windows)]
+pub fn position_menu(window: &Window, at: (i32, i32), size: gpui::Size<Pixels>) {
+    let monitor = monitor_at(&monitors(), at.0, at.1);
+    let width = phys(size.width.into(), monitor.scale).min(monitor.work.width());
+    let height = phys(size.height.into(), monitor.scale).min(monitor.work.height());
+    if let Some(hwnd) = hwnd_of(window) {
+        move_popup(hwnd, place_at(at, (width, height), monitor.work));
+    }
+}
+
 /// A menu opened at `at` (a right-click): its top-left corner there, flipped left or up only
 /// where it doesn't fit `work`, and kept inside it when neither way fits. `size` is physical.
 pub(crate) fn place_at(at: (i32, i32), size: (i32, i32), work: ScreenRect) -> ScreenRect {

@@ -173,7 +173,7 @@ impl Export {
         if paths.is_empty() || result.skipped_existing != 0 {
             return Err(error());
         }
-        if let Some(zone) = crate::platform::windows::read_zone(&self.source) {
+        if let Some(zone) = crate::platform::sys::read_zone(&self.source) {
             let mut pending = paths.clone();
             while let Some(path) = pending.pop() {
                 let report = |source| ArchiveError::Read {
@@ -186,7 +186,7 @@ impl Export {
                         pending.push(entry.map_err(report)?.path());
                     }
                 } else if meta.is_file() {
-                    crate::platform::windows::write_zone(&path, &zone);
+                    crate::platform::sys::write_zone(&path, &zone);
                 }
             }
         }

@@ -1418,7 +1418,7 @@ impl Conversion {
             .child(
                 Checkbox::new(("video-queue-check", id), filename.to_string(), selected)
                     .child(div())
-                    .gap_0()
+                    .gap(gpui::px(0.))
                     .disabled(disabled)
                     .key_stop()
                     .on_toggle(move |_, _, cx| {

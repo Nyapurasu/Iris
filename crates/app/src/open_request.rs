@@ -40,6 +40,14 @@ pub(crate) fn answer_taken_over(
     services: &Services,
     request: platform::takeover::OpenRequest,
 ) {
+    if request
+        .explorer_kept
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        log::info!("takeover: Explorer already restored, skipping late request");
+        let _ = request.reply.send(false);
+        return;
+    }
     if !request.unchecked {
         let opened = open_taken_over(cx, services, &request);
         let _ = request.reply.send(opened);

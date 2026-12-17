@@ -222,7 +222,7 @@ pub(crate) fn open_member(
             message: t!("extensions.incompatible").into_owned(),
             unsupported: true,
         })?;
-    crate::platform::windows::copy_zone(source, &path);
+    crate::platform::sys::copy_zone(source, &path);
     let EditReply::Watch(names) = engine.call(
         EditRequest::Record(wire_path(temp.path()), member.into(), original_digest),
         cancel,

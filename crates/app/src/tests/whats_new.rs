@@ -112,21 +112,21 @@ fn lists_every_version_since_the_last_one_run(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    change(cx, |s| s.whats_new_seen = Some("0.1.1".into()));
-    restart_as(&ws, cx, "0.3.0", Some(Channel::Stable), false);
+    change(cx, |s| s.whats_new_seen = Some("0.1.8".into()));
+    restart_as(&ws, cx, "0.1.10", Some(Channel::Stable), false);
     assert_eq!(
         page_versions(cx),
         Some(vec![
-            ("0.3.0".to_string(), true),
-            ("0.2.0".to_string(), false)
+            ("0.1.10".to_string(), true),
+            ("0.1.9".to_string(), false)
         ])
     );
     click(cx, "whats-new-section-1");
     assert_eq!(
         page_versions(cx),
         Some(vec![
-            ("0.3.0".to_string(), true),
-            ("0.2.0".to_string(), true)
+            ("0.1.10".to_string(), true),
+            ("0.1.9".to_string(), true)
         ])
     );
 }

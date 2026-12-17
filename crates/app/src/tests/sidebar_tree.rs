@@ -452,13 +452,14 @@ fn right_click(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     cx.run_until_parked();
 }
 
-/// Opens the menu of the sidebar's empty space, as a right click below the tabs does.
+/// Opens the menu of the sidebar's empty space, below the last place.
 fn open_space_menu(cx: &mut VisualTestContext) {
     refresh(cx);
     let at = cx
-        .debug_bounds("tab-list-end")
-        .expect("the end of the tab list is drawn")
-        .center();
+        .debug_bounds("sidebar-places-frame")
+        .expect("the sidebar places are drawn")
+        .bottom_left()
+        + gpui::point(gpui::px(8.), gpui::px(-8.));
     right_click(cx, at);
 }
 

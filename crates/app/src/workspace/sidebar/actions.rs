@@ -127,6 +127,18 @@ impl Workspace {
             }
             SidebarAction::HideSection(section) => Self::show_section(section, false, cx),
             SidebarAction::ShowSection(section, shown) => Self::show_section(section, !shown, cx),
+            SidebarAction::FilterHomeFiles(choice, _) => {
+                if let Some(home) = self.home_here() {
+                    home.view
+                        .update(cx, |page, cx| page.set_file_filter(choice, cx));
+                }
+            }
+            SidebarAction::ShowHomeSection(section, shown) => {
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(|settings| section.set(settings, !shown), cx);
+                });
+                cx.notify();
+            }
             SidebarAction::ToggleFollow(on) => self.set_follow(!on, cx),
             SidebarAction::SetHomeFilePinned(path, pinned) => {
                 let favorites =

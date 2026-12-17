@@ -335,15 +335,7 @@ fn right_click_on_the_empty_search_box_gives_a_working_edit_menu(cx: &mut TestAp
     // Where the panel shows when the box is focused.
     cx.dispatch_action(FocusFilter);
     cx.run_until_parked();
-    let panel = view
-        .update(cx, |v, _| {
-            v.panel_geometry_for_test(iris_core::index_query::Facet::Type)
-                .0
-        })
-        .expect("search panel drawn");
-    cx.simulate_keystrokes("escape escape");
-    cx.run_until_parked();
-    let filter_box = cx.debug_bounds("filter-box").expect("search box drawn");
+    let filter_box = cx.debug_bounds("path-bar").expect("unified address bar");
     // Just past the magnifier, on the text.
     let at = gpui::point(filter_box.left() + gpui::px(50.), filter_box.center().y);
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
@@ -354,7 +346,7 @@ fn right_click_on_the_empty_search_box_gives_a_working_edit_menu(cx: &mut TestAp
     assert_eq!(enabled(&open), [E::Paste]);
     // The menu is in a window of its own, over the panel and everything else in the window.
     let (_, paste) = menu_item(E::Paste, cx);
-    assert!(!paste.is_empty(), "paste row drawn over {panel:?}");
+    assert!(!paste.is_empty(), "paste row drawn over {filter_box:?}");
     click_item(E::Paste, cx);
     assert_eq!(text(&input, cx), "report");
     assert!(rows(&input, cx).is_none());
@@ -373,6 +365,8 @@ fn settings_field_edit_menu_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
+    settings_category(cx, &t!("settings.appearance"));
+    click_settings_control(cx, "custom-accent");
     let input = read_settings(&ws, cx, |p, _| p.accent_input_for_test()).expect("hex field");
     let hex = text(&input, cx);
     cx.update(|window, cx| {

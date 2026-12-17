@@ -60,6 +60,6 @@ pub(crate) fn observe_admin_programs<V: 'static>(cx: &mut gpui::Context<V>) -> g
 // it in step with the setting, `--restore-explorer`, and what it is now (for a bug report).
 #[cfg(windows)]
 pub(crate) use super::windows::folder_handler::{
-    describe as describe_registration, follow_registration, restore_cli,
-    shell_allowed as registration_allowed,
+    describe as describe_registration, follow_registration, pause_for_installer,
+    recover_failed_update, restore_cli, shell_allowed as registration_allowed,
 };

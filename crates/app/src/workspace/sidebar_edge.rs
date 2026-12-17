@@ -53,7 +53,11 @@ impl Workspace {
         }
         let hit = div()
             .absolute()
-            .top_0()
+            .top(if self.tabs_horizontal(cx) {
+                theme::h_tab_bar()
+            } else {
+                px(0.)
+            })
             .bottom_0()
             .left(self.visible_sidebar_width(cx) - px(4.))
             .w(px(8.));

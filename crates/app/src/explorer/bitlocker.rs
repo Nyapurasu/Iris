@@ -46,7 +46,7 @@ struct UnlockForm {
     focus_password: bool,
     native: bool,
     #[cfg(windows)]
-    input_mode: Option<crate::platform::windows::popup_input::EnglishMode>,
+    input_mode: Option<crate::platform::sys::popup_input::EnglishMode>,
 }
 
 /// Clears the worker's copy of the password when the request finishes.
@@ -241,7 +241,7 @@ impl Explorer {
                         && form.password.focus_handle(cx).is_focused(window)
                     {
                         form.input_mode = Self::owner_from(window).and_then(|owner| {
-                            crate::platform::windows::popup_input::EnglishMode::enter(owner, None)
+                            crate::platform::sys::popup_input::EnglishMode::enter(owner, None)
                         });
                     }
                 });

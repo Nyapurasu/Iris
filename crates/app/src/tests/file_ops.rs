@@ -863,6 +863,45 @@ fn shortcut_names_follow_windows_and_never_overwrite() {
 /// "Move to new folder": creates a uniquely named folder, moves the selection into it, then starts
 /// renaming it.
 #[gpui::test]
+fn move_to_new_folder_uses_the_directory_actually_created_after_a_collision(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new();
+    let parent = Path::new(r"C:\move-late");
+    fs.insert_dir(parent, vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let first = t!("ops.new_folder_name").into_owned();
+    let second = format!("{first} (2)");
+    shell.occupied.lock().push(parent.join(&first));
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\move-late");
+    wait_until(cx, &view, "load", loaded(r"C:\move-late"));
+    wait_watcher(&fs, parent);
+    right_click(&view, cx, Some(0));
+    run_command(&view, cx, MenuCommand::MoveToNewFolder);
+    wait_until(cx, &view, "editing actual destination", |v| {
+        v.renaming.as_ref().is_some_and(|r| *r.name == second)
+    });
+    assert_eq!(
+        shell.ops(),
+        [
+            FileOp::NewFolder {
+                parent: parent.to_owned(),
+                name: first
+            },
+            FileOp::NewFolder {
+                parent: parent.to_owned(),
+                name: second.clone()
+            },
+            FileOp::Move {
+                sources: vec![parent.join("a.txt")],
+                dest: parent.join(second)
+            },
+        ]
+    );
+}
+
+#[gpui::test]
 fn move_selection_into_a_new_folder(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let dir_path = Path::new(r"C:\m");
@@ -1129,4 +1168,79 @@ fn operations_in_a_local_folder_do_not_relist(cx: &mut TestAppContext) {
     });
     wait_until(cx, &view, "delete shows", |v| names(v) == ["a.txt"]);
     assert_eq!(fs.read_dir_calls(), reads, "the watcher did it, no relist");
+}
+
+#[gpui::test]
+fn undo_of_clipboard_text_refuses_a_same_size_replacement(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path();
+    let shown = folder.to_string_lossy();
+    let fs = FakeFs::new();
+    fs.insert_dir(folder, vec![]);
+    let shell = Arc::new(FakeShell::default());
+    *shell.clipboard_payload.lock() = Some(b"old".to_vec());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), &shown);
+    wait_until(cx, &view, "load", loaded(&shown));
+    let path = folder.join("Clipboard.txt");
+    for replaced in [false, true] {
+        cx.simulate_keystrokes("ctrl-v");
+        wait_until(cx, &view, "paste", |v| v.running.count() == 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        if replaced {
+            std::fs::rename(&path, folder.join("original")).unwrap();
+            std::fs::write(&path, b"new").unwrap();
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        wait_until(cx, &view, "undo", |v| v.running.count() == 0);
+        assert_eq!(shell.undone.lock().len(), 1);
+        if replaced {
+            assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        } else {
+            // FakeShell records rather than performing the recycle.
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+#[gpui::test]
+fn undo_regular_paste_recycles_only_untouched_files(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let shown = dir.path().to_string_lossy();
+    let fs = FakeFs::new();
+    fs.insert_dir(dir.path(), vec![]);
+    let shell = Arc::new(FakeShell::default());
+    *shell.on_op.lock() = Some(Box::new(|op| {
+        if let FileOp::Copy { sources, dest } = op {
+            for source in sources {
+                std::fs::copy(source, dest.join(source.file_name().unwrap())).unwrap();
+            }
+        }
+    }));
+    let source = tempfile::tempdir().unwrap();
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), &shown);
+    wait_until(cx, &view, "load", loaded(&shown));
+    for leaf in ["one.txt", "two.txt"] {
+        let src = source.path().join(leaf);
+        std::fs::write(&src, b"original").unwrap();
+        *shell.clipboard.lock() = Some((
+            ClipboardFiles {
+                paths: vec![src],
+                cut: false,
+            },
+            42,
+        ));
+        cx.simulate_keystrokes("ctrl-v");
+        wait_until(cx, &view, "copy", |v| v.running.count() == 0);
+        let copied = dir.path().join(leaf);
+        assert_eq!(std::fs::read(&copied).unwrap(), b"original");
+        if leaf == "two.txt" {
+            std::fs::write(&copied, b"edited").unwrap();
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        wait_until(cx, &view, "undo", |v| v.running.count() == 0);
+        assert_eq!(
+            *shell.undone.lock(),
+            [crate::shell::Undo::Remove(vec![dir.path().join("one.txt")])]
+        );
+    }
 }

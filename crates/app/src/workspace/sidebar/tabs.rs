@@ -161,7 +161,12 @@ impl Sidebar {
             .filter(|_| request_icon && (tab.is_split() || closing.is_some()))
             .and_then(|path| self.window_place_icon(path, Icon::Folder, theme::icon(), cx));
         let mut glyph = Some(self.tab_glyph(tab, request_icon, cx));
-        let narrow = tab.split_progress / 2.;
+        let narrow = tab.split_progress
+            * if shrinking == 0 {
+                tab.left_share
+            } else {
+                1. - tab.left_share
+            };
         let split = tab.is_split();
         div()
             .flex()
@@ -196,8 +201,8 @@ impl Sidebar {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(theme::s_6())
-                            .px(theme::s_6() * tab.split_progress)
+                            .gap(theme::s_8())
+                            .px(theme::s_4() * tab.split_progress)
                             .rounded(theme::r_4())
                             .when(split && active && tab.active_pane == side, |d| {
                                 d.bg(theme::blend(
@@ -207,7 +212,14 @@ impl Sidebar {
                                 ))
                             })
                             .child(icon)
-                            .child(div().min_w_0().truncate().child(title)),
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("tab-title-{ix}-{side}"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(title),
+                            ),
                     )
                     .when(split, |d| {
                         d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
@@ -467,8 +479,10 @@ impl Sidebar {
             })
             .when(!active, |d| {
                 let hover = if horizontal { theme::wash() } else { theme::sidebar_hover() };
+                // Hover only changes the surface. The old tab must lose its
+                // active ink even while the pointer is still over its title.
                 d.text_color(theme::text_muted())
-                    .hover(move |s| s.bg(hover).text_color(theme::text()))
+                    .hover(move |s| s.bg(hover))
             })
             // Dragging another tab over this one reorders live (workspace/tabdrag.rs); dropping on the right half
             // of the content area opens it side by side. Files dropped on a tab go into its current folder (#32).

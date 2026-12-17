@@ -1214,6 +1214,33 @@ pub(crate) struct FavoriteGroup {
     pub(crate) color: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeSection {
+    Folders,
+    Recent,
+    Files,
+}
+
+impl HomeSection {
+    pub(crate) fn shown(self, settings: &Settings) -> bool {
+        match self {
+            Self::Folders => settings
+                .home_show_folders
+                .unwrap_or_else(|| !settings.is_hidden(SidebarSection::Favorites)),
+            Self::Recent => settings.home_show_recent,
+            Self::Files => settings.home_show_files,
+        }
+    }
+
+    pub(crate) fn set(self, settings: &mut Settings, shown: bool) {
+        match self {
+            Self::Folders => settings.home_show_folders = Some(shown),
+            Self::Recent => settings.home_show_recent = shown,
+            Self::Files => settings.home_show_files = shown,
+        }
+    }
+}
+
 impl FavoriteGroup {
     /// Parsed `0xRRGGBB` color for this user-created group, if set.
     pub(crate) fn parsed_color(&self) -> Option<u32> {
@@ -1251,6 +1278,10 @@ pub(crate) struct Settings {
     pub(crate) recent_exclusions: Vec<crate::home::RecentExclusion>,
     /// Preferred width of Home's recent files pane, at 100% interface scale.
     pub(crate) home_recent_width: u32,
+    /// Follow the sidebar until Home's folder favorites are customized separately.
+    pub(crate) home_show_folders: Option<bool>,
+    pub(crate) home_show_recent: bool,
+    pub(crate) home_show_files: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) batch_rename_templates:
         std::collections::BTreeMap<String, crate::explorer::BatchOptions>,
@@ -1456,6 +1487,8 @@ pub(crate) struct Settings {
     /// Copies of new items on local SSDs done by Iris, several files at once, instead of the
     /// Windows engine (`platform/src/windows/fast_copy.rs`).
     pub(crate) fast_copy: bool,
+    /// Directly create ordinary files and folders when supported.
+    pub(crate) fast_create: bool,
     #[serde(deserialize_with = "lenient::language")]
     pub(crate) language: Language,
     /// What a drag of files with no key held does: File Explorer's rule (a move on the same
@@ -1646,6 +1679,9 @@ impl Default for Settings {
             home_pinned_files: Vec::new(),
             recent_exclusions: Vec::new(),
             home_recent_width: crate::home::RECENT_WIDTH_DEFAULT,
+            home_show_folders: None,
+            home_show_recent: true,
+            home_show_files: true,
             batch_rename_templates: std::collections::BTreeMap::default(),
             tab_layout: TabLayout::default(),
             one_tab_per_folder: true,
@@ -1738,6 +1774,7 @@ impl Default for Settings {
             mouse_gesture_bindings: default_mouse_gesture_bindings(),
             fast_recycle: true,
             fast_copy: true,
+            fast_create: true,
             language: Language::default(),
             drag_default: crate::explorer::drop_policy::DragDefault::Explorer,
             confirm_recycle: false,
@@ -3117,6 +3154,19 @@ mod tests {
                 .unwrap()
                 .get("icon_style")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn fast_create_defaults_on_for_old_settings_and_remembers_windows() {
+        let mut settings = decode(br#"{"fast_copy":false}"#).unwrap();
+        assert!(settings.fast_create);
+        assert!(!settings.fast_copy);
+        settings.fast_create = false;
+        assert!(
+            !decode(&serde_json::to_vec(&settings).unwrap())
+                .unwrap()
+                .fast_create
         );
     }
 

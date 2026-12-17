@@ -767,7 +767,7 @@ impl Host for RealHost {
         {
             Ok(_) => Ok(Applied::Quit),
             Err(err) => {
-                let _ = update::roll_back(&exe);
+                update::recover_start(&exe)?;
                 Err(UpdateError::NotStarted(err))
             }
         }

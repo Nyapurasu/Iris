@@ -746,10 +746,48 @@ pub struct RecycleIds {
     pub children: Vec<Vec<u8>>,
 }
 
+/// Metadata captured from the newly created object, never inferred from its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreationStamp {
+    /// Volume serial and file index.
+    pub identity: (u32, u64),
+    /// Creation and last-write times in Windows ticks.
+    pub times: (u64, u64),
+    /// File length.
+    pub length: u64,
+    /// Whether this was a directory.
+    pub folder: bool,
+}
+
+/// Identities and direct child counts for one undo operation. Paths are
+/// verbatim so a parent and every child have the same spelling on Windows.
+#[derive(Debug, Default)]
+pub struct RemovalSnapshot {
+    pub(crate) items: std::collections::HashMap<PathBuf, (CreationStamp, usize)>,
+}
+
+/// A file created from a shell template.
+pub struct CreatedFile {
+    /// Actual path, after resolving collisions.
+    pub path: PathBuf,
+    /// Missing when the file system cannot establish identity.
+    pub stamp: Option<CreationStamp>,
+}
+
 /// File operation progress. Iris draws its own progress instead of the Windows progress window.
 /// Written by the background thread, read by the UI thread.
 #[derive(Default)]
 pub struct OpProgress {
+    /// Prefer IFileOperation for this job's new items. Set before queuing the job.
+    pub windows_create: std::sync::OnceLock<()>,
+    /// Proof for undoing a single new file or folder.
+    pub created: std::sync::OnceLock<CreationStamp>,
+    /// Revalidate this creation in the Shell callback immediately before recycling.
+    pub undo_creation: std::sync::OnceLock<std::sync::Arc<RemovalSnapshot>>,
+    /// The object changed between queueing and the Shell's delete callback.
+    pub undo_changed: std::sync::atomic::AtomicBool,
+    /// FTP STOU may assign its own unique leaf.
+    pub remote_leaf: std::sync::OnceLock<Option<String>>,
     /// Items on their way to the Recycle Bin were deleted for good instead: Windows asked, as
     /// they didn't fit, and the user agreed (#1132).
     pub deleted_for_good: std::sync::atomic::AtomicBool,
@@ -762,7 +800,10 @@ pub struct OpProgress {
     pub transfer_total: std::sync::atomic::AtomicU64,
     /// Files processed by the engine that supplied `transfer_total`.
     pub transfer_done: std::sync::atomic::AtomicU64,
-    /// Optional item tracking, enabled by callers that need exact per-item outcomes.
+    /// Native copies beside themselves need the actual names chosen by Windows.
+    /// Unlike plugin batches these operations may contain directories and links.
+    pub duplicate_results: std::sync::OnceLock<parking_lot::Mutex<Vec<FileItemResult>>>,
+    /// Plugin file batches require both per-item results and regular-file checks.
     pub item_results: std::sync::OnceLock<parking_lot::Mutex<Vec<FileItemResult>>>,
     /// Cancel requested; stops before the next item starts.
     pub cancel: std::sync::atomic::AtomicBool,

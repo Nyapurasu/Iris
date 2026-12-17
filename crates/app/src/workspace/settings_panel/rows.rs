@@ -37,7 +37,7 @@ pub(super) type OptionFont = std::rc::Rc<dyn Fn(usize) -> Option<SharedString>>;
 
 /// Open dropdown: its id, keyboard cursor, and per-option appliers for arrow keys and Enter.
 pub(super) struct Dropdown {
-    pub(super) id: &'static str,
+    pub(super) id: SharedString,
     pub(super) cursor: usize,
     /// Whether the cursor is shown: only once an arrow key moved it. Opened with the mouse, the
     /// row under the pointer is the only one lit, as in a Windows combo box; the current row lit
@@ -77,7 +77,7 @@ pub(super) fn font_list_w() -> gpui::Pixels {
 /// (the outside layer has to cover it).
 pub(in crate::workspace) struct Ui {
     /// Open dropdown and the keyboard cursor in it, while shown.
-    pub(super) open: Option<(&'static str, Option<usize>)>,
+    pub(super) open: Option<(SharedString, Option<usize>)>,
     /// The view whose dropdown this is.
     pub(super) view: WeakEntity<SettingsPanel>,
     pub(super) viewport: gpui::Size<gpui::Pixels>,
@@ -88,7 +88,7 @@ pub(in crate::workspace) struct Ui {
     pub(super) panel: Rc<std::cell::RefCell<Option<PanelBuilder>>>,
     /// Every dropdown records where its button is.
     pub(super) buttons:
-        Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
+        Rc<std::cell::RefCell<std::collections::HashMap<SharedString, gpui::Bounds<gpui::Pixels>>>>,
     /// Active expander animations (fraction in `0..=1`), keyed by card id.
     pub(super) card_fractions: std::collections::HashMap<&'static str, f32>,
     /// Last measured natural body height of each expander card.
@@ -440,7 +440,7 @@ pub(in crate::workspace) fn row_desc(text: Cow<'static, str>) -> AnyElement {
 /// Dropdown for picking one of a few options. The button shows the current value; the list checks the selected one.
 /// While open, an invisible layer covers the rest so an outside click only closes the menu.
 pub(in crate::workspace) fn choice<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     options: &[(T, Cow<'static, str>)],
     current: T,
     apply: impl Fn(&mut Settings, T) + Clone + 'static,
@@ -466,15 +466,16 @@ pub(in crate::workspace) fn choice<T: Copy + PartialEq + 'static>(
     reason = "Button, list and outside layer are parts of one control; splitting them makes it harder to read"
 )]
 pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     options: &[(T, Cow<'static, str>)],
     current: T,
     pick: impl Fn(T, &mut App) + Clone + 'static,
     fonts: Option<OptionFont>,
     ui: &Ui,
 ) -> AnyElement {
-    let (open, cursor) = match ui.open {
-        Some((open, cursor)) if open == id => (true, cursor),
+    let id = id.into();
+    let (open, cursor) = match &ui.open {
+        Some((open, cursor)) if open == &id => (true, *cursor),
         _ => (false, None),
     };
     let at = options
@@ -489,8 +490,11 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
     let view = ui.view.clone();
     let long = options.len() > LONG_LIST;
     let button = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
+        .id(id.clone())
+        .debug_selector({
+            let id = id.clone();
+            move || id.to_string()
+        })
         .a11y_combo(label.clone(), open)
         .key_stop()
         .h(theme::h_ctl())
@@ -527,6 +531,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
         .collect();
     // Opens the list; `keyboard` when a key or a screen reader opened it (the cursor shows).
     let open_list = {
+        let id = id.clone();
         let view = view.clone();
         let scroll = ui.list_scroll.clone();
         let appliers = std::rc::Rc::clone(&appliers);
@@ -538,11 +543,11 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
             set_dropdown(
                 &view,
                 Some(Dropdown {
-                    id,
+                    id: id.clone(),
                     cursor: at,
                     keyboard,
                     options: appliers.to_vec(),
-                    popup: crate::popup::Single::dropdown(id),
+                    popup: crate::popup::Single::dropdown(id.clone()),
                 }),
                 cx,
             );
@@ -597,10 +602,11 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
         });
     // Where each button is, for its list to open under it.
     let buttons = std::rc::Rc::clone(&ui.buttons);
+    let anchor_id = id.clone();
     let button = div().relative().child(button).child(
         canvas(
             move |bounds, _, _| {
-                buttons.borrow_mut().insert(id, bounds);
+                buttons.borrow_mut().insert(anchor_id.clone(), bounds);
             },
             |_, (), _, _| {},
         )
@@ -622,6 +628,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
             .collect(),
     );
     let row = {
+        let id = id.clone();
         let view = view.clone();
         move |ix: usize| {
             let (value, label) = rows[ix].clone();
@@ -629,7 +636,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
             let font = fonts.as_ref().and_then(|font| font(ix));
             let view = view.clone();
             let pick = pick.clone();
-            crate::components::DropdownOption::new((id, ix), label.clone())
+            crate::components::DropdownOption::new((id.clone(), ix), label.clone())
                 .selector(format!("{id}-{ix}"))
                 .selected(on)
                 .highlighted(cursor == Some(ix))
@@ -669,10 +676,11 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
     let min_w = ui
         .buttons
         .borrow()
-        .get(id)
+        .get(&id)
         .map_or_else(dropdown_min_w, |b| b.size.width.max(dropdown_min_w()));
     // The list is drawn in a window of its own (`popup.rs`), under the button and past the
     // window's edge when it has to be; `SettingsPanel::sync_dropdown_popup` opens it.
+    let scrim_id = id.clone();
     *ui.panel.borrow_mut() = Some(std::rc::Rc::new(move || {
         let row = std::rc::Rc::clone(&row);
         let list = if long {
@@ -682,7 +690,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
                 .relative()
                 .w(font_list_w())
                 .child(
-                    uniform_list((id, usize::MAX - 3), count, move |range, _, _| {
+                    uniform_list((id.clone(), usize::MAX - 3), count, move |range, _, _| {
                         range
                             .map(|ix| row(ix).into_any_element())
                             .collect::<Vec<_>>()
@@ -703,7 +711,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
                 .children((0..count).map(|ix| row(ix)))
                 .into_any_element()
         };
-        crate::components::Dropdown::new((id, usize::MAX - 1), count)
+        crate::components::Dropdown::new((id.clone(), usize::MAX - 1), count)
             .scrolls(!long)
             .max_h(dropdown_max_h())
             .min_w(min_w)
@@ -713,7 +721,7 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
     let scrim = deferred(
         anchored().position(point(px(0.), px(0.))).child(
             div()
-                .id((id, usize::MAX))
+                .id((scrim_id, usize::MAX))
                 .w(ui.viewport.width)
                 .h(ui.viewport.height)
                 .occlude()

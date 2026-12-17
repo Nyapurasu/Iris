@@ -93,6 +93,8 @@ fn ftp_loopback() {
     hub.list(&root).unwrap();
     let dir = root.join("Iris 临时目录");
     hub.mkdir(&dir).unwrap();
+    let assigned = hub.create_empty(&dir.join("new.txt")).unwrap().unwrap();
+    assert_eq!(hub.stat(&dir.join(&assigned)).unwrap().size, 0);
     let file = dir.join("报告 1.bin");
     let bytes = vec![42; 512_345];
     hub.upload_file(
@@ -162,6 +164,7 @@ fn browses_and_changes_a_real_sftp_server() {
             ("報告.txt".to_owned(), EntryKind::File)
         ]
     );
+    check_lost_create(&hub, &url, &root);
     let report = url.join("報告.txt");
     assert_eq!(hub.stat(&report).unwrap().size, 300_000);
     assert_eq!(
@@ -172,6 +175,15 @@ fn browses_and_changes_a_real_sftp_server() {
         hub.stat(&url.join("missing")),
         Err(RemoteError::NotFound)
     ));
+
+    let fresh = url.join("docs/empty.txt");
+    hub.create_empty(&fresh).unwrap();
+    assert_eq!(hub.stat(&fresh).unwrap().size, 0);
+    assert!(matches!(
+        hub.create_empty(&report),
+        Err(RemoteError::Exists)
+    ));
+    assert_eq!(hub.stat(&report).unwrap().size, 300_000);
 
     // Cached copy for previews: fetched once, reused while unchanged.
     let local = hub.fetch(&report, u64::MAX).unwrap();
@@ -198,6 +210,10 @@ fn browses_and_changes_a_real_sftp_server() {
     );
     hub.mkdir(&url.join("new")).unwrap();
     assert!(root.join("new").is_dir());
+    assert!(matches!(
+        hub.mkdir(&url.join("new")),
+        Err(RemoteError::Exists)
+    ));
     assert!(matches!(
         hub.rename(&url.join("docs/up.bin"), &url.join("docs/readme.txt")),
         Err(RemoteError::Exists)
@@ -301,6 +317,12 @@ fn browses_and_changes_a_webdav_server_over_winhttp() {
     assert_eq!(hub.read_head(&file, 3).unwrap(), b"dav");
     let local = hub.fetch(&file, u64::MAX).unwrap();
     assert_eq!(std::fs::read(local).unwrap(), b"dav says hi");
+    assert!(matches!(hub.create_empty(&file), Err(RemoteError::Exists)));
+    assert_eq!(hub.read_head(&file, 11).unwrap(), b"dav says hi");
+    let empty = docs.join("empty.txt");
+    hub.create_empty(&empty).unwrap();
+    assert_eq!(hub.stat(&empty).unwrap().size, 0);
+    hub.delete(&empty, &NoProgress).unwrap();
 
     let mut data: &[u8] = b"put me";
     hub.upload_file(
@@ -329,4 +351,14 @@ fn browses_and_changes_a_webdav_server_over_winhttp() {
     assert!(root.join("Sub").join("moved.txt").is_file());
     hub.delete(&url.join("Sub"), &NoProgress).unwrap();
     assert!(!root.join("Sub").exists());
+}
+
+fn check_lost_create(hub: &Remotes, url: &RemoteUrl, root: &Path) {
+    // A replay would find the name occupied and trigger a second, numbered creation.
+    assert!(matches!(
+        hub.create_empty(&url.join("lost-reply.txt")),
+        Err(RemoteError::Lost)
+    ));
+    assert!(root.join("lost-reply.txt").is_file());
+    std::fs::remove_file(root.join("lost-reply.txt")).unwrap();
 }

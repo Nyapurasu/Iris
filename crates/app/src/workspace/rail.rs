@@ -38,9 +38,6 @@ pub(super) struct Peek {
     closing: bool,
     /// Pending open timer over the collapsed rail (dropping cancels the previous one).
     hover_task: Option<gpui::Task<()>>,
-    /// The open-over-the-content sidebar just closed and fades out (serial, for the animation id).
-    ghost: Option<u64>,
-    ghost_task: Option<gpui::Task<()>>,
 }
 
 impl Peek {
@@ -52,8 +49,6 @@ impl Peek {
         self.width_drawn.set(None);
         self.closing = false;
         self.hover_task = None;
-        self.ghost = None;
-        self.ghost_task = None;
     }
 
     fn open_at(&mut self, now: std::time::Instant) {
@@ -423,11 +418,7 @@ impl Workspace {
         }
         // A favorite being dragged out of it to be removed: it stays until the drag ends.
         let sidebar = self.sidebar.read(cx);
-        let right = if theme::acrylic() {
-            sidebar.peek.width_drawn.get().unwrap_or_else(theme::rail_w)
-        } else {
-            sidebar.peek_width(cx)
-        };
+        let right = sidebar.peek.width_drawn.get().unwrap_or_else(theme::rail_w);
         let outside = e.position.x > right
             && !sidebar.favorite_drag.pin_dragging
             && !(sidebar.more_favorites.is_open()
@@ -465,36 +456,15 @@ impl Workspace {
         .detach();
     }
 
-    /// The full sidebar went away (the pointer left the one open over the content, or Ctrl+B
-    /// collapsed it): draw it sliding back into the column of icons as it fades, for
-    /// `motion::EXIT`.
+    /// Retract from the last visible width, even when leaving halfway through
+    /// the reveal. The panel and the cutout beneath it share this clock.
     fn fade_out_peek(&mut self, cx: &mut Context<Self>) {
-        if !crate::motion::enabled() {
-            return;
-        }
-        if theme::acrylic() {
+        if crate::motion::enabled() {
             let now = cx.background_executor().now();
             self.sidebar.update(cx, |s, _| {
                 s.peek.retreat = s.peek.width_drawn.get().map(|width| (now, width));
             });
-            return;
         }
-        let serial = self.sidebar.read(cx).peek.ghost.unwrap_or(0) + 1;
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::motion::EXIT + Duration::from_millis(20))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.sidebar.read(cx).peek.ghost == Some(serial) {
-                    this.sidebar.update(cx, |s, _| s.peek.ghost = None);
-                    cx.notify();
-                }
-            });
-        });
-        self.sidebar.update(cx, |s, _| {
-            s.peek.ghost = Some(serial);
-            s.peek.ghost_task = Some(task);
-        });
     }
 
     /// Right click on the column: turn opening on hover on or off.
@@ -506,9 +476,29 @@ impl Workspace {
 /// The column of icons, the full sidebar opened over it, and the title row of the full sidebar:
 /// drawn by the sidebar, what they do to the window going through [`Sidebar::on_window`].
 impl Sidebar {
+    /// The toggle has a single identity for the entire dock/peek transition.
+    /// Only the content below it participates in the crossfade.
+    pub(super) fn fixed_sidebar_toggle(&self) -> impl IntoElement + use<> {
+        let center_y = if self.props.vertical {
+            theme::h_bar() / 2.
+        } else {
+            (theme::h_tab_bar() + theme::horizontal_caption_inset()) / 2.
+        };
+        deferred(
+            Workspace::sidebar_toggle(
+                self.workspace.clone(),
+                self.props.collapsed && !self.props.use_drawer,
+                self.peek.is_open(),
+            )
+            .absolute()
+            .left((theme::rail_w() - px(BUTTON)) / 2.)
+            .top(center_y - px(BUTTON) / 2.)
+            .occlude(),
+        )
+        .with_priority(2)
+    }
+
     pub(super) fn render_sidebar_header(&self) -> gpui::Div {
-        // Keep the toggle on the left edge while the dock animation moves the contents.
-        let offset = self.props.dock_offset.unwrap_or(px(0.));
         div()
             .debug_selector(|| "sidebar-header".to_owned())
             .window_control_area(gpui::WindowControlArea::Drag)
@@ -518,22 +508,12 @@ impl Sidebar {
                 theme::h_tab_bar()
             })
             .flex_none()
-            .w_full()
+            .when(self.props.vertical, gpui::Styled::w_full)
+            .when(!self.props.vertical, |d| d.w(theme::rail_w()))
             .flex()
             .items_center()
             .pl((theme::rail_w() - px(BUTTON)) / 2.)
-            .child(
-                Workspace::sidebar_toggle(
-                    self.workspace.clone(),
-                    self.props.collapsed && !self.props.use_drawer,
-                    self.peek.is_open(),
-                )
-                .relative()
-                .left(-offset)
-                .when(!self.props.vertical, |d| {
-                    d.top(theme::horizontal_caption_inset() / 2.)
-                }),
-            )
+            .child(div().size(px(BUTTON)).flex_none())
             .map(|header| {
                 if self.props.vertical
                     && let Some(zone) = self.pin_drop_zone()
@@ -1195,13 +1175,8 @@ impl Sidebar {
             .collect()
     }
 
-    /// The full sidebar over the content while the collapsed one is open (painted after the panes,
-    /// so it covers them). It slides out from behind the column and back into it when the pointer
-    /// leaves (or the sidebar was just collapsed), fading like the other panels over the content.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps the layout and its interaction handlers together"
-    )]
+    /// Reveal the header and the list in the same full-height clip. Only
+    /// Acrylic paints beyond the edge to feather its backdrop into the pane.
     pub(super) fn render_peek(
         &self,
         window: &Window,
@@ -1211,24 +1186,16 @@ impl Sidebar {
             return None;
         }
         let frame = || div().absolute().top_0().left_0().h_full();
-        let peek_frame = || {
-            frame().when(!self.props.vertical, |d| {
-                d.top(theme::h_tab_bar()).bottom_0().h_auto()
-            })
-        };
         let full = self.peek_width(cx);
-        if theme::acrylic() {
-            let width = self.props.peek_width?;
-            // Keep some blur at the panel's edge and fade the rest into the list.
-            let overhang = theme::scaled_px(60.);
-            let material_width = width + overhang;
+        let width = self.props.peek_width?;
+        let reveal = theme::scaled_px(20.);
+        let opacity = ((width - theme::rail_w()) / reveal).clamp(0., 1.);
+        let material = theme::acrylic().then(|| {
+            let material_width = width + theme::scaled_px(60.);
             let feather = theme::scaled_px(138.);
-            let reveal_distance = theme::scaled_px(20.);
-            let opacity =
-                (f32::from(width - theme::rail_w()) / f32::from(reveal_distance)).clamp(0., 1.);
             let tint = theme::sidebar_acrylic_tint();
             let radius = theme::acrylic_blur();
-            let material = gpui::canvas(
+            gpui::canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
                     window.paint_frosted_backdrop(bounds, radius, tint, feather, opacity);
@@ -1238,99 +1205,51 @@ impl Sidebar {
             .top_0()
             .left_0()
             .h_full()
-            .w(material_width);
-            // The fade reaches just past the interactive panel. The canvas has no hitbox.
-            let panel = frame().w(width).overflow_hidden().child(
-                self.full_sidebar_body(window, cx, self.props.vertical)
+            .w(material_width)
+        });
+        let panel = frame()
+            .w(width)
+            .overflow_hidden()
+            .when(!theme::acrylic(), |d| {
+                d.bg(theme::frame()).shadow(theme::elev_float())
+            })
+            .child(
+                self.full_sidebar_body(window, cx)
                     .w(full)
                     .h_full()
                     .when(!self.peek.is_open(), |body| body.opacity(opacity)),
             );
-            let panel = if self.peek.is_open() {
-                self.peek.width_drawn.set(Some(width));
-                panel
-                    .id("sidebar-peek")
-                    .debug_selector(|| "sidebar-peek".to_owned())
-                    .occlude()
-                    .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, window, cx| {
-                        this.peek_pointer_moved(e, cx);
-                        this.sidebar.update(cx, |s, cx| {
-                            s.more_locations_pointer_moved(e.position, window, cx);
-                        });
-                    }))
-                    .into_any_element()
-            } else {
-                panel
-                    .debug_selector(|| "sidebar-leaving".to_owned())
-                    .child(
-                        frame()
-                            .id("sidebar-peek-cover")
-                            .w_full()
-                            .occlude()
-                            .on_mouse_move(self.on_window(
-                                |this, e: &MouseMoveEvent, window, cx| {
-                                    this.rail_hovered(e.position.x <= theme::rail_w(), window, cx);
-                                },
-                            )),
-                    )
-                    .into_any_element()
-            };
-            return Some(
-                deferred(peek_frame().w(width).child(material).child(panel))
-                    .with_priority(1)
-                    .into_any_element(),
-            );
-        }
-        let travel = f32::from(full - theme::rail_w());
-        if let Some(width) = self.props.peek_width {
+        let panel = if self.peek.is_open() {
             self.peek.width_drawn.set(Some(width));
-            let body = self.peek_body(window, cx).absolute().top_0().left_0();
-            return Some(
-                deferred(
-                    peek_frame()
-                        .id("sidebar-peek")
-                        .debug_selector(|| "sidebar-peek".to_owned())
-                        .w(width)
-                        .overflow_hidden()
+            panel
+                .id("sidebar-peek")
+                .debug_selector(|| "sidebar-peek".to_owned())
+                .occlude()
+                .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, window, cx| {
+                    this.peek_pointer_moved(e, cx);
+                    this.sidebar.update(cx, |s, cx| {
+                        s.more_locations_pointer_moved(e.position, window, cx);
+                    });
+                }))
+                .into_any_element()
+        } else {
+            panel
+                .debug_selector(|| "sidebar-leaving".to_owned())
+                .child(
+                    frame()
+                        .id("sidebar-peek-cover")
+                        .w_full()
                         .occlude()
-                        // The window's own listener doesn't see moves over this cover:
-                        // coming back here must still cancel a pending close.
                         .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, window, cx| {
-                            this.peek_pointer_moved(e, cx);
-                            this.sidebar
-                                .update(cx, |s, cx| s.more_locations_pointer_moved(e.position, window, cx));
-                        }))
-                        .child(body),
+                            this.rail_hovered(e.position.x <= theme::rail_w(), window, cx);
+                        })),
                 )
+                .into_any_element()
+        };
+        Some(
+            deferred(frame().w(width).children(material).child(panel))
                 .with_priority(1)
                 .into_any_element(),
-            );
-        }
-        let serial = self.peek.ghost.filter(|_| crate::motion::enabled())?;
-        let body = self.peek_body(window, cx);
-        Some(
-            deferred(
-                peek_frame()
-                    .debug_selector(|| "sidebar-leaving".to_owned())
-                    .child(gpui::AnimationExt::with_animation(
-                        body,
-                        ElementId::NamedInteger("sidebar-peek-out".into(), serial),
-                        crate::motion::exit(),
-                        move |el, t| crate::motion::slide_out(el, t, -travel, 0.),
-                    ))
-                    // Inert while it fades: a cover takes the pointer.
-                    .child(
-                        div()
-                            .id("sidebar-peek-cover")
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .occlude(),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
         )
     }
 
@@ -1352,10 +1271,7 @@ impl Sidebar {
                 from + (full - from) * progress
             }));
         }
-        if theme::acrylic() {
-            return self.peek.retreating_width(now).map(|width| width.min(full));
-        }
-        None
+        self.peek.retreating_width(now).map(|width| width.min(full))
     }
     pub(super) fn peek_width(&self, _cx: &App) -> gpui::Pixels {
         if self.props.vertical {
@@ -1363,17 +1279,6 @@ impl Sidebar {
         } else {
             theme::sidebar_full_width()
         }
-    }
-
-    fn peek_body(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .w(self.peek_width(cx))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme::frame())
-            .shadow(theme::elev_float())
-            .child(self.full_sidebar_body(window, cx, self.props.vertical))
     }
 }
 

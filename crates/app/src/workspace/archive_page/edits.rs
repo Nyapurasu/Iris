@@ -1,12 +1,10 @@
 //! Tracks the private copy opened by an editor and asks before writing its changes back.
 use iris_core::archive::wire::{EditReply, EditRequest, path_to_wire as path};
-use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::time::{Duration, SystemTime};
 
+use crate::platform::sys::handle_is_running as process_running;
 use gpui::{ClickEvent, Context, FocusHandle, Window, prelude::*};
 use rust_i18n::t;
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::{
     ArchivePage,
@@ -18,15 +16,6 @@ pub(super) struct PendingEdit {
     copy: EditCopy,
     digest: [u8; 32],
     previous_focus: Option<FocusHandle>,
-}
-
-fn process_running(handle: &OwnedHandle) -> Option<bool> {
-    // SAFETY: the process handle remains owned by the edit session during the query.
-    match unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) } {
-        WAIT_TIMEOUT => Some(true),
-        WAIT_OBJECT_0 => Some(false),
-        _ => None,
-    }
 }
 
 fn delete_copy(copy: &EditCopy, digest: [u8; 32]) -> bool {
@@ -212,9 +201,7 @@ impl ArchivePage {
                     let path = copy.path.clone();
                     reused_editor = cx
                         .background_executor()
-                        .spawn(
-                            async move { iris_platform::windows::foreground_file_process(&path) },
-                        )
+                        .spawn(async move { crate::platform::sys::foreground_file_process(&path) })
                         .await;
                     saw_running_process |= reused_editor.is_some();
                 }

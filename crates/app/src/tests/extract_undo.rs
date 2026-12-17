@@ -21,8 +21,8 @@ struct Extracting<'a> {
 }
 
 /// The operation before the extraction, which Ctrl+Z must not reach in its place.
-fn older() -> Undo {
-    Undo::Remove(vec![PathBuf::from("older")])
+fn older(dir: &Path) -> Undo {
+    Undo::Remove(vec![dir.join("older")])
 }
 
 impl<'a> Extracting<'a> {
@@ -45,7 +45,10 @@ impl<'a> Extracting<'a> {
         let shown = dir.path().to_string_lossy().into_owned();
         let (view, cx) = setup(cx, fs, Arc::clone(&shell), &shown);
         wait_until(cx, &view, "load", loaded(&shown));
-        cx.update(|_, cx| UndoHistory::push(cx, "op.copy", older(), None, true));
+        let prior = dir.path().join("older");
+        std::fs::write(&prior, b"earlier copy").unwrap();
+        let proof = crate::platform::sys::capture_removals(&[prior]);
+        cx.update(|_, cx| UndoHistory::push(cx, "op.copy", older(dir.path()), None, true, proof));
         Self {
             dir,
             shell,
@@ -104,7 +107,10 @@ fn the_folder_an_extraction_made_is_undone(cx: &mut TestAppContext) {
     assert!(test.offers_undo());
     assert_eq!(test.undo(), [Undo::Remove(vec![made.clone()])]);
     assert!(!test.offers_undo(), "once");
-    assert_eq!(test.undo(), [Undo::Remove(vec![made]), older()]);
+    assert_eq!(
+        test.undo(),
+        [Undo::Remove(vec![made]), older(test.dir.path())]
+    );
 }
 
 /// A file put in the folder, or one changed there, since: nothing goes, Ctrl+Z says so, and it

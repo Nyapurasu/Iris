@@ -48,10 +48,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reverse the split by retracting the right pane regardless of focus. Ctrl+Shift+T
-    /// can reopen it as a tab. Explicitly closing the active pane uses `close_side`.
+    /// Retract the inactive side. The survivor stays in its original slot while
+    /// the closing pane, caption and tab label collapse together.
     pub(super) fn unsplit(&mut self, tab_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_pane(tab_ix, 1, window, cx);
+        if let Some(tab) = self.tabs.get(tab_ix).filter(|tab| tab.is_split()) {
+            self.close_pane(tab_ix, 1 - tab.active_pane, window, cx);
+        }
     }
 
     /// Drops tab `from` on the right half of the content area: merges it with tab `into` as a split, `from` on the right.

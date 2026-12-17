@@ -10,8 +10,8 @@ use iris_indexd::sec::{
     OwnedHandle, SecurityDescriptor, current_user_sid, is_plain_sid, token_user_sid,
 };
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
+    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::{RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
@@ -216,6 +216,14 @@ fn serve_for<R: Into<Reply>>(
                 if let Err(err) = connected
                     && err.code() != ERROR_PIPE_CONNECTED.to_hresult()
                 {
+                    // A client can inspect the server PID and close before we even
+                    // enter ConnectNamedPipe. Reset this instance before listening again.
+                    if err.code() == ERROR_NO_DATA.to_hresult() {
+                        // SAFETY: current owns the server handle and no I/O is outstanding.
+                        if unsafe { DisconnectNamedPipe(*current.0) }.is_ok() {
+                            continue;
+                        }
+                    }
                     log::warn!("resident pipe connect failed: {err}");
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
@@ -614,6 +622,8 @@ mod tests {
         let listener = listen_at(name.clone()).unwrap();
         // With a resident process present, a second one can't become resident.
         assert!(listen_at(name.clone()).is_none());
+        // Force the inspect-and-disconnect race before the server thread starts.
+        drop(connect(&name).unwrap());
 
         let (tx, rx) = flume::unbounded();
         serve(listener, move |req| {

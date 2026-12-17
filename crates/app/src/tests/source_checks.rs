@@ -35,7 +35,7 @@ fn ui_code_uses_theme_tokens() {
     let mut problems = Vec::new();
     for (name, path) in sources {
         let source = std::fs::read_to_string(&path).unwrap();
-        for (no, line) in source.lines().enumerate() {
+        for (no, line, _) in non_test_lines(&source) {
             for (pattern, why) in forbidden {
                 if line.contains(pattern) {
                     problems.push(format!("{name}:{} {why}: {}", no + 1, line.trim()));
@@ -127,7 +127,21 @@ fn ui_text_comes_from_locales() {
                     let after = &rest[start + 1..];
                     let Some(end) = after.find('"') else { break };
                     let literal = &after[..end];
-                    if !test_code && literal.chars().any(is_cjk) {
+                    // Matching OS-provided names and normalizing kana are input data.
+                    let input_data = match (krate, name.as_str()) {
+                        ("app", "launcher/duplicates.rs") => code
+                            .split_once("=>")
+                            .is_some_and(|(pattern, _)| pattern.contains(literal)),
+                        ("app", "launcher/platform.rs") => {
+                            code.contains(&format!("lower_name.starts_with(\"{literal}\")"))
+                        }
+                        ("core", "transliteration.rs") => {
+                            trimmed.starts_with("const HALF_WIDTH:")
+                                || trimmed.starts_with("const FULL_WIDTH:")
+                        }
+                        _ => false,
+                    };
+                    if !test_code && !input_data && literal.chars().any(is_cjk) {
                         hardcoded.push(format!("{krate}/{name}:{} {literal}", no + 1));
                     }
                     // A key prefix ("op.", to match keys by) is no key.
@@ -168,7 +182,7 @@ fn ui_text_comes_from_locales() {
         hardcoded.join("\n")
     );
     let languages: BTreeSet<String> = [
-        "en", "zh-TW", "zh-CN", "ja", "de", "es", "fr", "pt-BR", "ru",
+        "en", "zh-TW", "zh-CN", "ja", "de", "es", "fr", "pt-BR", "ru", "ko",
     ]
     .iter()
     .map(|s| (*s).to_owned())
@@ -211,6 +225,14 @@ fn code_stays_in_its_layer() {
     // directly by nature: the uninstaller, the legacy tools, the conversion of the windows crate's
     // error, and tests of the Windows code.
     const WINDOWS_ONLY: &[&str] = &[
+        // Native bridges for DLL loading, COM preview handlers and installed apps.
+        "app/archive_tools/native.rs",
+        "app/explorer/preview/office_native.rs",
+        "app/explorer/preview/office_native/pages.rs",
+        "app/explorer/preview/office_native/word.rs",
+        "app/launcher/platform.rs",
+        "app/launcher/tests.rs",
+        "app/uninstall/busy.rs",
         "app/legacy_tools.rs",
         "app/uninstall.rs",
         "app/shell.rs",
@@ -284,17 +306,49 @@ const STAYS_LOCAL: &[&str] = &[
     // row's own hit area (the row takes the click); Checkbox draws a box that is always there.
     "explorer/checks.rs item_checkbox",
     "explorer/checks.rs header_checkbox",
-    // Groups of components laid out for one bar (the context bar's chip and toggles, the
-    // folder's and the selection's buttons): the controls inside are Button, Toggle and
-    // IconButton.
-    "explorer/compare.rs render_compare_chip",
-    "explorer/compare.rs render_dual_toggles",
-    "explorer/view/context_bar.rs render_folder_buttons",
-    "explorer/view/context_bar.rs add_selection_buttons",
+    // Navigation uses shared controls with history menus, drag targets and
+    // keyboard stops. The layout editor also wraps these controls.
+    "explorer/compare.rs compare_toggle",
+    "explorer/compare.rs sync_toggle",
+    "explorer/path_bar.rs breadcrumb_chip",
+    "explorer/status_chip.rs calculate_sizes_button",
+    "explorer/top_bar.rs render_refresh_button",
+    "explorer/top_bar.rs render_up_button",
+    "explorer/top_bar.rs render_back_button",
+    "explorer/view/context_bar.rs render_view_switcher",
+    "home/file_filter.rs file_filter_button",
+    "workspace/archive_page/navigation.rs search_button",
+    "workspace/edit_layout.rs layout_button",
+    "workspace/rail.rs fixed_sidebar_toggle",
+    // Compositions with domain-specific state (progress, extension lifecycle,
+    // launch confirmation and conversion presets), not reusable primitives.
+    "extensions/download_notice.rs card",
+    "launcher/confirm.rs dialog_button",
+    "workspace/video_conversion.rs preset_cards",
+    "plugins/settings_page.rs management_card",
+    "plugins/settings_page.rs enable_button",
+    "plugins/settings_page.rs settings_button",
+    "plugins/settings_page.rs restart_button",
+    "plugins/settings_page.rs keep_running_switch",
+    "plugins/settings_page.rs disable_button",
+    "plugins/settings_page.rs option_card",
+    "plugins/settings_page.rs update_button",
+    "plugins/settings_page.rs rollback_button",
+    // Settings rows wire shared controls to search, focus order and live previews.
+    "workspace/settings_panel/appearance.rs accent_card",
+    "workspace/settings_panel/appearance.rs stacked_card",
+    "workspace/settings_panel/appearance.rs picker_button",
+    "workspace/settings_panel/appearance.rs tint_card",
+    "workspace/settings_panel/extensions.rs button",
+    "workspace/settings_panel/favorites.rs draw_add_favorite_card",
+    "workspace/settings_panel/favorites.rs small_action_btn",
+    "workspace/settings_panel/gestures.rs draw_add_gesture_card",
+    "workspace/settings_panel/rows.rs flyout_switch_action",
+    "workspace/settings_panel/rows.rs switch_action",
+    "workspace/settings_panel/rows.rs inline_switch",
     // Shorthands for `view::buttons::ghost_button_inked`, which draws an IconButton.
     "explorer/view/buttons.rs ghost_button",
     "explorer/view/buttons.rs ghost_button_turned",
-    "explorer/view/buttons.rs ghost_button_signal",
     // The context menu's rows carry access-key underlines, a pin that shows on hover, and
     // submenus that open after a pause; MenuRow is the same look without them.
     "explorer/menu/render.rs pin_button",
@@ -323,13 +377,11 @@ const STAYS_LOCAL: &[&str] = &[
     "explorer/preview/quick_look.rs doc_zoom_chip",
     "explorer/preview/quick_look.rs zoom_chip",
     // The search box's scope: a part of the text box, not a button beside it.
-    "explorer/scope.rs render_scope_chip",
     "page_filter.rs scope_chip",
     // A list of failures in a toast, not a card component.
     "explorer/view/toasts.rs failure_list_card",
     // The other pane's button carries that pane's accent edge (signal_line and signal_wash)
     // to say which pane it acts on.
-    "explorer/view/context_bar.rs peer_button",
     // The window's buttons: the system takes their clicks (for maximize's snap layouts),
     // and maximized they reach the screen's edge and corner (`caption.rs`).
     "explorer/view/buttons.rs caption_buttons",
@@ -380,8 +432,6 @@ const STAYS_LOCAL: &[&str] = &[
     // The bubble every tooltip draws in: a tooltip, not a control.
     "workspace/tooltips.rs tooltip_card",
     // The first-run card in the window's corner, and its keys.
-    "workspace/welcome.rs welcome_card",
-    "workspace/welcome.rs card_keys",
 ];
 /// What drawing through a component looks like in a function's body.
 const COMPONENTS: &[&str] = &[
@@ -526,7 +576,17 @@ fn no_code_is_written_for_one_third_party() {
                 || lower
                     .split(|c: char| !c.is_alphanumeric())
                     .any(|word| word.starts_with(prefix.as_str()));
-            if named {
+            // The document suffix is also a vendor abbreviation. Keep rejecting
+            // application names, COM class names, paths and executable names.
+            let format = match name.as_str() {
+                "app/explorer/preview/office_native.rs" | "core/index_query/software.rs" => {
+                    lower.trim_start_matches([' ', '|']).trim() == format!("\"{prefix}\"")
+                        || lower.trim() == format!("\"{prefix}\", \"wpt\",")
+                }
+                "core/index_query.rs" => lower.trim() == format!("\"report.{prefix}\","),
+                _ => false,
+            };
+            if named && !format {
                 problems.push(format!(
                     "{name}:{} names one third party: {}",
                     no + 1,
@@ -669,14 +729,106 @@ fn every_file_drop_asks_the_drop_policy() {
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
     (
+        "archive_tools/native.rs MODULE",
+        "verified archive DLL handle retained for native calls",
+    ),
+    (
+        "explorer/preview/office_native.rs WORKERS",
+        "COM host bookkeeping and discovery cache, preview events update the pane",
+    ),
+    (
+        "explorer/preview/office_native.rs CACHE",
+        "COM host bookkeeping and discovery cache, preview events update the pane",
+    ),
+    (
+        "explorer/preview/office_native.rs INSTALLED",
+        "COM host bookkeeping and discovery cache, preview events update the pane",
+    ),
+    (
+        "explorer/preview/office_native.rs HOSTS",
+        "COM host bookkeeping and discovery cache, preview events update the pane",
+    ),
+    (
+        "explorer/preview/office_native/word.rs OWNERS",
+        "ownership and startup coordination for native preview processes",
+    ),
+    (
+        "explorer/preview/office_native/word.rs PENDING",
+        "ownership and startup coordination for native preview processes",
+    ),
+    (
+        "explorer/preview/office_native/word.rs SPAWNED",
+        "ownership and startup coordination for native preview processes",
+    ),
+    (
+        "explorer/preview/office_native/word.rs OPENING",
+        "ownership and startup coordination for native preview processes",
+    ),
+    (
+        "extensions/video_tools.rs PACKAGE",
+        "serializes package operations, completion refreshes windows",
+    ),
+    (
+        "home/recent_rules.rs EXCLUSIONS",
+        "worker snapshot of recent file exclusions",
+    ),
+    (
+        "launcher/duplicates.rs ROOT",
+        "lookup cache for installed app deduplication",
+    ),
+    (
+        "launcher/platform.rs FAILED",
+        "native launcher error bookkeeping",
+    ),
+    (
+        "platform/windows.rs ENABLED",
+        "system capability and root lookup caches",
+    ),
+    (
+        "platform/windows.rs ROOTS",
+        "system capability and root lookup caches",
+    ),
+    (
+        "plugins/file_operations/journal.rs CHANGES",
+        "operation journal consumed by plugin workers",
+    ),
+    ("plugins/native.rs NEXT_SESSION", "unique session counter"),
+    ("plugins/package.rs NEXT", "unique staging counter"),
+    ("plugins/wasm.rs ENGINE", "reused WASM engine"),
+    (
+        "prefs.rs DATE_FORMAT",
+        "render snapshots applied from observed settings",
+    ),
+    (
+        "prefs.rs FAVORITE_COLORS",
+        "render snapshots applied from observed settings",
+    ),
+    (
+        "recycle_bin/clipboard.rs NEXT_CUT",
+        "clipboard generation counter",
+    ),
+    ("thumb_host.rs CLOUD", "thumbnail worker cloud metadata"),
+    (
+        "uninstall/busy.rs ARCHIVE_WORK",
+        "uninstall busy checks, queried outside rendering",
+    ),
+    (
+        "uninstall/busy.rs NAMES",
+        "uninstall busy checks, queried outside rendering",
+    ),
+    (
+        "uninstall/busy.rs LAST",
+        "uninstall busy checks, queried outside rendering",
+    ),
+    (
+        "workspace/welcome.rs NEXT_OPEN_SERIAL",
+        "distinguishes consecutive welcome openings",
+    ),
+    (
         "api.rs WINDOWS",
         "what the integration API reports of each window; never drawn",
     ),
     ("brand.rs LARGE", "the logo, decoded once; never changes"),
-    (
-        "caption.rs CLOSE_EDGE_HOVERED",
-        "drawn by Close; a change refreshes the window (`caption.rs`)",
-    ),
     ("crashlog.rs LOG_PATH", "where the crash log goes; set once"),
     (
         "crashlog.rs QUEUE",
@@ -1089,6 +1241,58 @@ fn shared_state_is_listed() {
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
     (
+        "explorer/dnd.rs RecycledDragStart",
+        "transient payload consumed by drag event handlers",
+    ),
+    (
+        "explorer/dnd.rs ArchiveDropHint",
+        "transient payload consumed by drag event handlers",
+    ),
+    (
+        "extensions.rs State",
+        "updates explicitly refresh all windows",
+    ),
+    (
+        "extensions/download_notice.rs Notices",
+        "progress updates call refresh_windows",
+    ),
+    (
+        "extensions/video_tools.rs Management",
+        "installation and completion refresh all windows",
+    ),
+    (
+        "home/favorites.rs SharedFavorites",
+        "shared entity handle, entity changes notify subscribers",
+    ),
+    (
+        "home/recent.rs SharedRecentFiles",
+        "shared entity handle, entity changes notify subscribers",
+    ),
+    (
+        "launcher.rs LauncherServices",
+        "launcher dependencies and history read when a search starts",
+    ),
+    (
+        "launcher.rs LauncherHistory",
+        "launcher dependencies and history read when a search starts",
+    ),
+    (
+        "plugins/settings_page/choice.rs ChoiceWindows",
+        "handles to separately managed popup windows",
+    ),
+    (
+        "recycle_bin/clipboard.rs CutItems",
+        "clipboard payload, cut actions notify the bin",
+    ),
+    (
+        "recycle_bin/search.rs Catalog",
+        "search state shared between pages, results notify their page",
+    ),
+    (
+        "recycle_bin/search.rs Pages",
+        "search state shared between pages, results notify their page",
+    ),
+    (
         "explorer/copying.rs Copying",
         "pending copies and pastes, no visible state",
     ),
@@ -1412,6 +1616,40 @@ const MOVE_LATER_AT_MOST: usize = 0;
 /// Every `*_for_test` function outside test files, keyed `crate/path name`, with why the test
 /// can't use the window instead.
 const TEST_HOOKS: &[(&str, &str)] = &[
+    ("app/explorer.rs filter_list_for_test", SETS_UP),
+    ("app/explorer/bitlocker.rs unlocking_drive_for_test", INSIDE),
+    ("app/explorer/bitlocker.rs bitlocker_open_for_test", INSIDE),
+    (
+        "app/explorer/preview/office_native.rs set_loading_for_test",
+        OUTSIDE,
+    ),
+    (
+        "app/explorer/preview/pane.rs set_office_loading_for_test",
+        OUTSIDE,
+    ),
+    (
+        "app/explorer/search.rs scroll_search_by_rows_for_test",
+        DRAWN,
+    ),
+    ("app/explorer/search.rs scroll_search_row_for_test", DRAWN),
+    (
+        "app/extensions/download_notice.rs report_archive_progress_for_test",
+        OUTSIDE,
+    ),
+    ("app/op_center.rs notified_for_test", INSIDE),
+    (
+        "app/workspace/video_conversion.rs set_video_conversion_progress_for_test",
+        OUTSIDE,
+    ),
+    (
+        "app/workspace/video_conversion.rs set_video_conversion_media_for_test",
+        OUTSIDE,
+    ),
+    (
+        "app/workspace/video_conversion.rs video_conversion_inputs_for_test",
+        INSIDE,
+    ),
+    ("core/transliteration.rs pinyin_for_test", INSIDE),
     (
         "app/platform/windows/machine_class.rs set_for_test",
         SETS_UP,

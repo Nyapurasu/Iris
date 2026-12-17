@@ -6,7 +6,6 @@ use std::sync::atomic::AtomicBool;
 
 /// Versioned Windows ABI for the official archive component.
 #[cfg(windows)]
-#[path = "archive/wire.rs"]
 pub mod wire;
 
 /// Archive format, detected from the file name.

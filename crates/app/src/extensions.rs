@@ -258,10 +258,7 @@ fn remove_archive(store: &Store<'_>, resume: bool) -> Result<Option<std::path::P
             })
         },
         || {
-            recovery = crate::platform::windows::uninstall_cleanup::archive_cache(
-                &crate::paths::scratch_dir(),
-                false,
-            )?;
+            recovery = crate::platform::sys::archive_cache(&crate::paths::scratch_dir(), false)?;
             if let Some(path) = &recovery {
                 log::info!("Recovered archive edits: {}", path.display());
             }
@@ -314,8 +311,7 @@ fn fetch_release(component: Component, store: &Store<'_>) -> Result<Option<Relea
     let asset = component.manifest_asset();
     let url = format!("{ASSETS}/{asset}");
     let agent = format!("Iris/{}", crate::build_info::VERSION);
-    let get =
-        |url: &str| crate::platform::windows::http::get_small_text(&agent, url, MAX_MANIFEST, None);
+    let get = |url: &str| crate::platform::http::get_small_text(&agent, url, MAX_MANIFEST, None);
     let manifest = match get(&url) {
         Ok(manifest) => manifest,
         Err(HttpError::Status(404)) => return Ok(None),

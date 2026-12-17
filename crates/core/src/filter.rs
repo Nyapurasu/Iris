@@ -362,6 +362,34 @@ mod tests {
     }
 
     #[test]
+    fn unicode_filter_uses_the_correct_normalization_table() {
+        use nucleo::chars::normalize;
+
+        for (source, expected) in [
+            ('\u{00e9}', 'e'),
+            ('\u{1e3b}', 'l'),
+            ('\u{1e59}', 'r'),
+            ('\u{1e77}', 'u'),
+            ('\u{1e87}', 'w'),
+            ('\u{1e93}', 'z'),
+            ('\u{1eaf}', 'a'),
+            ('\u{1ebb}', 'e'),
+            ('\u{1ef9}', 'y'),
+            ('\u{2099}', 'n'),
+            ('\u{1ef7}', 'y'),
+            ('\u{2071}', 'i'),
+            ('\u{2095}', 'h'),
+            ('\u{1d01}', '\u{1d01}'),
+            ('\u{7167}', '\u{7167}'),
+        ] {
+            assert_eq!(normalize(source), expected, "{source}");
+        }
+        let filename = "m\u{1eaf}t.png";
+        let list = [Entry::new(filename, EntryKind::File, 0, None, 0)];
+        assert_eq!(names(&filter_entries(&list, "mat").unwrap()), [filename]);
+    }
+
+    #[test]
     fn fuzzy_keeps_order_and_supports_syntax() {
         let list: Vec<Entry> = [
             "Cargo.toml",

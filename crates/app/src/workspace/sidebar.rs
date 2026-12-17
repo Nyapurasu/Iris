@@ -137,6 +137,8 @@ pub(super) enum SidebarAction {
     /// A section's row in the menu of the sidebar's empty space, checked while it is shown
     /// (`true`): picked, it is hidden or shown again (#323).
     ShowSection(SidebarSection, bool),
+    ShowHomeSection(crate::settings::HomeSection, bool),
+    FilterHomeFiles(crate::home::QuickFilter, bool),
     /// "Expand to open folder" in the menu of the sidebar's empty space, checked while the tree
     /// follows the current folder (`true`): picked, it is turned off or on (#416).
     ToggleFollow(bool),
@@ -200,6 +202,8 @@ pub(super) struct SidebarProps {
     pub(super) peek_width: Option<gpui::Pixels>,
     pub(super) collapsed: bool,
     pub(super) use_drawer: bool,
+    /// Pointer callbacks can run inside Workspace::update, so the sidebar cannot read it back.
+    pub(super) menu_open: bool,
     /// Home is showing: a place being renamed is renamed there, not in the sidebar.
     pub(super) home_open: bool,
     /// The Recycle Bin is showing in the active tab: its row is marked like the current folder.
@@ -245,6 +249,8 @@ pub(super) struct TabRow {
     /// The side of a split tab that has the keyboard.
     pub(super) active_pane: usize,
     pub(super) split_progress: f32,
+    pub(super) preferred_width: gpui::Pixels,
+    pub(super) left_share: f32,
     pub(super) split_exit: Option<super::tab_lifecycle::SplitExit>,
     /// The full path of its folders, on hover (`Workspace::tip_of`).
     pub(super) tip: Option<String>,
@@ -715,7 +721,7 @@ impl Sidebar {
 
     /// How far the vertical tab list scrolls past what is shown, and how far it is scrolled.
     pub(crate) fn tabs_scroll(&self) -> (Pixels, Pixels) {
-        (self.tabs_scroll.max_offset().y, self.tabs_scroll.offset().y)
+        (self.fusion_tabs.max_offset().y, self.fusion_tabs.offset().y)
     }
 
     /// Key of the row under the sidebar's cursor.
@@ -994,6 +1000,8 @@ impl Workspace {
                 pinned: tab.pinned,
                 active_pane: tab.active_pane,
                 split_progress,
+                preferred_width: gpui::px(0.),
+                left_share: 0.5,
                 split_exit,
                 flash: self.tab_flash(ix),
                 drop_folder,
@@ -1030,6 +1038,7 @@ impl Workspace {
             peek_width: None,
             collapsed: self.layout_editor.is_none() && Self::sidebar_collapsed(cx),
             use_drawer: !self.tabs_horizontal(cx) && self.narrow_sidebar_open,
+            menu_open: self.menu.is_some(),
             home_open: self.home_open(),
             recycle_open: self.recycle_open(),
             settings_open: self.settings_open(),
@@ -1074,12 +1083,7 @@ impl Sidebar {
     }
 
     /// The expanded sidebar in its own column, drawer, or peek overlay.
-    pub(super) fn full_sidebar_body(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-        header: bool,
-    ) -> Div {
+    pub(super) fn full_sidebar_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let horizontal = !self.props.vertical;
         let body = div()
             .flex_1()
@@ -1087,7 +1091,7 @@ impl Sidebar {
             .w_full()
             .flex()
             .flex_col()
-            .when(header, |d| d.child(self.render_sidebar_header()))
+            .child(self.render_sidebar_header())
             .when(horizontal, |d| {
                 d.child(self.render_home_and_places(&[], cx))
             })
@@ -1125,7 +1129,7 @@ impl Render for Sidebar {
             let rail_mix = self.props.dock_rail_mix;
             let slide = theme::s_8();
             let expanded = self
-                .full_sidebar_body(window, cx, true)
+                .full_sidebar_body(window, cx)
                 .w(width)
                 .h_full()
                 .relative()
@@ -1158,13 +1162,7 @@ impl Render for Sidebar {
                 .into_any_element()
         } else if collapsed {
             match (self.peek.is_open(), self.render_peek(window, cx)) {
-                (true, Some(peek)) if self.props.vertical => peek,
-                (true, Some(peek)) => div()
-                    .size_full()
-                    .relative()
-                    .child(self.render_sidebar_header())
-                    .child(peek)
-                    .into_any_element(),
+                (true, Some(peek)) => peek,
                 (_, peek) => div()
                     .id("sidebar-rail-and-peek")
                     .size_full()
@@ -1174,7 +1172,7 @@ impl Render for Sidebar {
                     .into_any_element(),
             }
         } else {
-            self.full_sidebar_body(window, cx, true).into_any_element()
+            self.full_sidebar_body(window, cx).into_any_element()
         };
         let mut column = div()
             .size_full()
@@ -1188,14 +1186,20 @@ impl Render for Sidebar {
             .child(contents);
         if let Some((width, floating)) = self.props.dock_visual {
             let floating_at_edge = floating > 0.;
+            // The horizontal tab strip stays interactive during a manual toggle.
+            let top = if self.props.vertical {
+                gpui::px(0.)
+            } else {
+                theme::h_tab_bar()
+            };
             column = div().size_full().relative().child(
                 gpui::deferred(
                     div()
                         .absolute()
-                        .top_0()
+                        .top(top)
                         .left_0()
                         .w(width)
-                        .h_full()
+                        .bottom_0()
                         .debug_selector(|| "sidebar-docking".to_owned())
                         .when(!theme::mica(), |d| d.bg(theme::frame()))
                         .when(floating_at_edge, |d| {
@@ -1210,11 +1214,13 @@ impl Render for Sidebar {
                             )
                         })
                         .occlude()
-                        .child(column),
+                        .overflow_hidden()
+                        .child(div().absolute().top(-top).bottom_0().w_full().child(column)),
                 )
                 .with_priority(1),
             );
         }
+        column = column.child(self.fixed_sidebar_toggle());
         if let Some(menu) = self.render_favorites_more_menu(window, cx) {
             column = column.child(menu);
         }

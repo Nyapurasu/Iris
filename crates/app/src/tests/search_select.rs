@@ -469,3 +469,86 @@ fn result_checkboxes_follow_the_search_selection(cx: &mut TestAppContext) {
     }
     assert_eq!(view.update(cx, |v, _| v.search_selected_count()), 2);
 }
+
+#[gpui::test]
+fn search_rename_targets_one_path_and_undo_keeps_the_query(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = search(cx, same_names(), Arc::clone(&shell), "report", 3);
+    select_both_reports(&view, cx);
+    cx.simulate_keystrokes("f2");
+    assert_eq!(renaming(&view, cx), None);
+    click(cx, r"location:notes\report.txt", Modifiers::none());
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    assert_eq!(renaming(&view, cx).as_deref(), Some(r"notes\report.txt"));
+    assert!(cx.debug_bounds("rename-box").is_some());
+    cx.simulate_input("report_new");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "renamed hit", |v| {
+        final_hits(v).contains(&r"notes\report_new.txt".to_owned())
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Rename {
+            path: PathBuf::from(r"C:\s\notes\report.txt"),
+            new_name: "report_new.txt".to_owned()
+        }]
+    );
+    assert_eq!(selected(&view, cx), [r"notes\report_new.txt"]);
+    assert!(
+        view.update(cx, |v, _| final_hits(v))
+            .contains(&r"docs\report.txt".to_owned())
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    wait_until(cx, &view, "rename undone", |v| {
+        final_hits(v).contains(&r"notes\report.txt".to_owned())
+    });
+    assert_eq!(selected(&view, cx), [r"notes\report.txt"]);
+    assert!(view.update(cx, |v, _| v.search.mode && v.query == "report"));
+}
+
+#[gpui::test]
+fn search_rename_slow_click_and_menu(cx: &mut TestAppContext) {
+    let (view, cx) = search(cx, four_hits(), Arc::default(), "_x", 4);
+    click(cx, "name:alpha_x.txt", Modifiers::none());
+    past_double_click_time(cx);
+    click(cx, "name:alpha_x.txt", Modifiers::none());
+    past_double_click_time(cx);
+    assert_eq!(renaming(&view, cx).as_deref(), Some(ALPHA));
+    cx.simulate_keystrokes("escape");
+    let ix = hit_index(&view, cx, BETA);
+    right_click(&view, cx, Some(ix));
+    run_command(&view, cx, MenuCommand::Rename);
+    assert_eq!(renaming(&view, cx).as_deref(), Some(BETA));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(renaming(&view, cx).as_deref(), Some(DELTA));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(renaming(&view, cx).as_deref(), Some(BETA));
+}
+
+#[gpui::test]
+fn search_rename_absolute_hit_keeps_its_directory(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![]);
+    fs.insert_dir(r"C:\elsewhere", vec![file("outside_x.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = search(cx, fs, Arc::clone(&shell), "outside_x", 1);
+    click(cx, "name:outside_x.txt", Modifiers::none());
+    cx.simulate_keystrokes("f2");
+    assert_eq!(
+        renaming(&view, cx).as_deref(),
+        Some(r"C:\elsewhere\outside_x.txt")
+    );
+    cx.simulate_input("outside_x_new");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "absolute renamed hit", |v| {
+        final_hits(v) == [r"C:\elsewhere\outside_x_new.txt"]
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Rename {
+            path: PathBuf::from(r"C:\elsewhere\outside_x.txt"),
+            new_name: "outside_x_new.txt".into()
+        }]
+    );
+}

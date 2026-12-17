@@ -707,6 +707,12 @@ impl Explorer {
     /// it). ShellExecuteExW loads third-party shell extensions, so it runs on a dedicated STA
     /// thread. Shortcuts (`.lnk`) to folders open in Iris instead of Explorer.
     pub(super) fn open_file(&self, path: PathBuf, cx: &mut App) {
+        self.open_with_handler(path, true, cx);
+    }
+
+    /// A request to use the system default after an extraction error must
+    /// bypass Iris's archive browser, even when Archive Tools is installed.
+    pub(super) fn open_with_handler(&self, path: PathBuf, allow_archive: bool, cx: &mut App) {
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.services.shell);
@@ -716,7 +722,7 @@ impl Explorer {
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
         let sort = self.sort;
         spawn_thread("shell-open", move || {
-            if crate::archive_tools::can_browse(&path) {
+            if allow_archive && crate::archive_tools::can_browse(&path) {
                 let _ = tx.send(AppEvent::OpenArchive(path));
                 return;
             }
@@ -808,14 +814,21 @@ impl Explorer {
             && event.click_count == 1
             && !event.first_mouse
             && !(m.control || m.shift || m.alt || m.platform)
-            && !self.search.mode
             && self.renaming.is_none()
             && !crate::prefs::single_click()
-            && self.selection.len() == 1
-            && let Some(entry) = self.view().and_then(|v| v.get(ix).cloned())
-            && self.selection.contains(&entry.name)
+            && was_selected
         {
-            self.press.rename = Some(entry.name);
+            if self.search.mode {
+                if self.search_selected_count() == 1
+                    && let Some(hit) = self.search_hit(Some(ix))
+                {
+                    self.press.rename = Some((Arc::clone(&hit.rel), true));
+                }
+            } else if self.selection.len() == 1
+                && let Some(entry) = self.view().and_then(|v| v.get(ix).cloned())
+            {
+                self.press.rename = Some((entry.name, false));
+            }
         }
         if self.search.mode {
             self.search_press(ix, m, event.click_count);
@@ -835,6 +848,7 @@ impl Explorer {
             && !m.shift
             && !m.alt
             && !cx.has_global::<super::RightDrag>()
+            && !cx.has_global::<crate::touch_hold::TouchPress>()
             && self.marquee_allowed()
             && !self.columns_active()
         {
@@ -884,14 +898,16 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = self.press.rename.take() else {
+        let Some((name, search)) = self.press.rename.take() else {
             return;
         };
         if event.click_count() != 1
-            || self
-                .view()
-                .and_then(|v| v.get(ix).map(|e| Arc::clone(&e.name)))
-                .is_none_or(|n| n != name)
+            || search != self.search.mode
+            || (!search
+                && self
+                    .view()
+                    .and_then(|v| v.get(ix).map(|e| Arc::clone(&e.name)))
+                    .is_none_or(|n| n != name))
         {
             return;
         }
@@ -900,8 +916,16 @@ impl Explorer {
             cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.press.rename_wait = None;
-                // Search results can't be renamed; a search may have started meanwhile.
-                if this.renaming.is_none()
+                if search
+                    && this.search.mode
+                    && this.renaming.is_none()
+                    && this.list_focus.is_focused(window)
+                    && this.hit_ix_selected(ix)
+                    && this.search_hit(Some(ix)).is_some_and(|hit| hit.rel == name)
+                {
+                    this.start_hit_rename(ix, window, cx);
+                } else if !search
+                    && this.renaming.is_none()
                     && !this.search.mode
                     && this.list_focus.is_focused(window)
                     && this.selection.len() == 1

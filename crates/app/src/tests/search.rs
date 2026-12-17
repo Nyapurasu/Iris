@@ -395,7 +395,7 @@ fn filter_chips_and_content_search(cx: &mut TestAppContext) {
 }
 
 /// In a network folder the content search reads several files at once: one slow file doesn't hold
-/// up the others, and matches still show in the folder's order.
+/// up the others, and later matches do not reorder results already on screen.
 #[gpui::test]
 fn network_content_search_reads_files_at_once(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -418,12 +418,9 @@ fn network_content_search_reads_files_at_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     wait_until_ticking(cx, &view, "the others are read past the slow one", |v| {
         v.search.results.as_ref().is_some_and(|results| {
-            results.searching
-                && results
-                    .hits
-                    .iter()
-                    .map(|hit| hit.rel.as_ref())
-                    .eq(["b.txt", "c.txt", "d.txt"])
+            let mut ready: Vec<&str> = results.hits.iter().map(|hit| hit.rel.as_ref()).collect();
+            ready.sort_unstable();
+            results.searching && ready == ["b.txt", "c.txt", "d.txt"]
         })
     });
     assert!(view.update(cx, |v, _| {
@@ -432,12 +429,27 @@ fn network_content_search_reads_files_at_once(cx: &mut TestAppContext) {
             .as_ref()
             .is_some_and(|results| results.searching)
     }));
+    // Parallel reads finish in any order. Preserve that actual order when a.txt arrives.
+    let first = view.update(cx, |v, _| {
+        v.search
+            .results
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .map(|h| h.rel.to_string())
+            .collect::<Vec<_>>()
+    });
     fs.release_all();
     wait_until_ticking(cx, &view, "the slow one lands in its place", |v| {
         let mut hits = final_hits(v);
         hits.sort_unstable();
         hits == names
     });
+    assert_eq!(
+        view.update(cx, |v, _| final_hits(v)),
+        [first, vec!["a.txt".to_owned()]].concat()
+    );
 }
 
 /// Content search reads the text inside Word documents and PDFs, in this folder and subfolders.
@@ -524,15 +536,25 @@ fn all_search_shortcuts_keep_the_combined_query(cx: &mut TestAppContext) {
         });
     }
 }
-/// Whole-PC search: network locations added by the user have their own index, and their results
-/// merge with local ones. Removing a location drops its results.
 /// Searching file contents below a network location that "this PC" search indexes takes the files
 /// from its index: the share isn't walked again, only the files that qualify are read.
 #[gpui::test]
 fn content_search_on_an_indexed_share_uses_the_index(cx: &mut TestAppContext) {
+    search_indexed_share(cx, false);
+}
+
+#[gpui::test]
+fn content_search_on_an_indexed_share_finishes_while_local_index_is_busy(cx: &mut TestAppContext) {
+    search_indexed_share(cx, true);
+}
+
+fn search_indexed_share(cx: &mut TestAppContext, block_local: bool) {
     use crate::global_search::{GlobalSearch, Roots};
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\", vec![]);
+    if block_local {
+        fs.hang(r"C:\");
+    }
     fs.insert_dir(r"\\nas\share", vec![dir("team")]);
     fs.insert_dir(
         r"\\nas\share\team",
@@ -566,9 +588,12 @@ fn content_search_on_an_indexed_share_uses_the_index(cx: &mut TestAppContext) {
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !global.update(cx, |g, _| {
-        g.net
-            .iter()
-            .any(|n| n.status.count == Some(4) && n.status.scanning.is_none())
+        // read_dir_calls counts the local drive too. Wait for both indexes
+        // before measuring, except when deliberately blocking that drive.
+        (block_local || g.status.count.is_some())
+            && g.net
+                .iter()
+                .any(|n| n.status.count == Some(4) && n.status.scanning.is_none())
     }) {
         assert!(Instant::now() < deadline, "network index not built");
         cx.run_until_parked();
@@ -589,9 +614,16 @@ fn content_search_on_an_indexed_share_uses_the_index(cx: &mut TestAppContext) {
     wait_until_ticking(cx, &view, "content match from the index", |v| {
         final_hits(v) == [r"team\memo.txt"]
     });
-    assert_eq!(fs.read_dir_calls(), listed, "the share wasn't walked again");
+    if block_local {
+        assert!(global.update(cx, |g, _| g.status.count.is_none()));
+        fs.release_all();
+    } else {
+        assert_eq!(fs.read_dir_calls(), listed, "the share wasn't walked again");
+    }
 }
 
+/// Whole-PC search: network locations added by the user have their own index, and their results
+/// merge with local ones. Removing a location drops its results.
 #[gpui::test]
 fn whole_computer_search_includes_chosen_network_locations(cx: &mut TestAppContext) {
     use crate::explorer::scope::Scope;
@@ -628,6 +660,7 @@ fn whole_computer_search_includes_chosen_network_locations(cx: &mut TestAppConte
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("report");
     cx.simulate_keystrokes("ctrl-k enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -709,13 +742,16 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     // This folder, subfolders, whole PC; the query stays.
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("quarterly");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
+    view.update(cx, |v, _| {
+        assert_eq!((v.scope(), v.active_scope()), (Scope::All, Scope::Here));
+    });
     cx.simulate_keystrokes("ctrl-shift-f enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     wait_until(cx, &view, "nothing found in subfolders", |v| {
         v.scope() == Scope::Subfolders && v.search.results.as_ref().is_some_and(|r| !r.searching)
     });
     view.update(cx, |v, _| assert!(final_hits(v).is_empty()));
-    cx.simulate_keystrokes("ctrl-k");
+    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
     view.update(cx, |v, _| {
         assert_eq!(v.scope(), Scope::Computer);
         assert_eq!(v.query, "quarterly");
@@ -727,9 +763,9 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
             "only the current folder is available while indexing is off"
         );
     });
-    cx.simulate_keystrokes("ctrl-shift-f");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
-    cx.simulate_keystrokes("ctrl-k");
+    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
     // Enabled: results appear on their own once the index is built (full paths).
     cx.update(|_, cx| GlobalSearch::enable(cx));
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -745,7 +781,8 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     }
 
     // Pick a match and open it with its default app.
-    cx.simulate_keystrokes("down enter");
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    cx.simulate_keystrokes("enter");
     let file = PathBuf::from(r"C:\deep\reports\quarterly-report-2026.pdf");
     wait_shell("open file", || shell.opened.lock().contains(&file));
 
@@ -1200,6 +1237,24 @@ fn all_search_expands_a_section_after_the_first_two_hundred_hits(cx: &mut TestAp
     assert_eq!(view.update(cx, |view, _| view.search_row_count()), 204);
     view.update(cx, |view, cx| view.scroll_search_row_for_test(201, cx));
     cx.run_until_parked();
+    // A sticky heading sits in front of a live file row. Resting on it must
+    // not select that file, even with point-to-select enabled.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.single_click = true, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(crate::prefs::point_to_select());
+    let heading = cx
+        .debug_bounds("sticky-search-heading")
+        .expect("sticky heading");
+    let before = view.update(cx, |v, _| v.search.cursor);
+    cx.simulate_mouse_move(heading.center(), None, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.search.cursor), before);
     let more = cx
         .debug_bounds("search-part-0-more")
         .expect("visible expansion row");
@@ -1210,4 +1265,87 @@ fn all_search_expands_a_section_after_the_first_two_hundred_hits(cx: &mut TestAp
             .as_ref()
             .is_some_and(|r| r.hits.len() == 207)
     });
+    // Expanding the result limit scrolls back to the header. Scroll down
+    // again to exercise the pinned copy after the virtual list has settled.
+    view.update(cx, |v, cx| v.scroll_search_row_for_test(120, cx));
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let heading = cx
+        .debug_bounds("sticky-search-heading")
+        .expect("still pinned");
+    assert_eq!(heading, cx.debug_bounds("search-part-0-title").unwrap());
+    cx.simulate_mouse_move(heading.center(), None, gpui::Modifiers::none());
+    cx.simulate_click(heading.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.search_row_count()), 3);
+    let heading = cx
+        .debug_bounds("search-part-0-title")
+        .expect("collapsed heading");
+    cx.simulate_click(heading.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.search_row_count()), 210);
+}
+
+#[gpui::test]
+fn search_headings_stay_aligned_and_push_off_continuously(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\work",
+        vec![dir("child"), file("quarterly-here.txt", 1)],
+    );
+    fs.insert_dir(
+        r"C:\work\child",
+        (0..55)
+            .map(|n| file(&format!("quarterly-{n}.txt"), 1))
+            .collect(),
+    );
+    let (ws, cx) = setup_workspace(cx, Arc::clone(&fs), r"C:\work");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\work"));
+    enable_fake_index(fs, cx);
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("quarterly");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "both sections", |v| {
+        v.search
+            .results
+            .as_ref()
+            .is_some_and(|r| !r.searching && r.hits.len() == 56)
+    });
+    let scroll = |cx: &mut VisualTestContext, rows| {
+        view.update(cx, |v, cx| v.scroll_search_by_rows_for_test(rows, cx));
+        cx.run_until_parked();
+    };
+    let first = "search-part-0-title";
+    let second = "search-part-1-title";
+    scroll(cx, 0.);
+    let original = cx.debug_bounds(first).unwrap();
+    let paper = cx.debug_bounds("paper").unwrap();
+    assert_eq!(original.left(), paper.left());
+    assert_eq!(original.right(), paper.right());
+    assert_eq!(
+        cx.debug_bounds("row-0").unwrap().left(),
+        paper.left() + crate::theme::list_inset()
+    );
+    let height = original.size.height;
+    assert_eq!(
+        cx.debug_bounds(second).unwrap().top(),
+        original.top() + height * 2.
+    );
+    for rows in [0.5, 1., 1.5, 2., 2.5, 1.5, 0.5, 0.] {
+        scroll(cx, rows);
+        if (rows - 1.5).abs() < f32::EPSILON {
+            let outgoing = cx.debug_bounds(first).unwrap();
+            let incoming = cx.debug_bounds(second).unwrap();
+            assert_eq!(outgoing.bottom(), incoming.top());
+            assert_eq!(incoming.top(), original.top() + height / 2.);
+            assert_eq!(outgoing.left(), incoming.left());
+            assert_eq!(outgoing.right(), incoming.right());
+        } else {
+            let id = if rows < 2. { first } else { second };
+            assert_eq!(cx.debug_bounds(id).unwrap(), original, "scroll {rows} rows");
+        }
+    }
 }

@@ -180,10 +180,6 @@ impl Explorer {
     }
 
     /// Top bar button plus its open list; takes no space when there are no jobs.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps the layout and its interaction handlers together"
-    )]
     pub(super) fn render_op_center(
         &self,
         window: &Window,
@@ -246,14 +242,8 @@ impl Explorer {
             t!("ops.center_running", count = running.len()).into_owned()
         };
         let busy = !running.is_empty();
-        // Speed next to the ring (first running job with a known speed)
-        let speed = jobs
-            .iter()
-            .rev()
-            .filter(|job| job.running())
-            .find_map(crate::op_center::Job::speed_text);
         let ring = busy.then(|| self.ring_frame(overall, cx));
-        let button = button(ring, unseen, open, tip, speed, cx);
+        let button = button(ring, unseen, open, tip, cx);
         let viewport = window.viewport_size();
         // A short window: the list ends above the window's edge (and scrolls) rather than being
         // pushed up over its own button. It opens under the button, which is centered in the
@@ -337,10 +327,8 @@ fn button(
     unseen: Option<bool>,
     open: bool,
     tip: String,
-    speed: Option<String>,
     cx: &mut Context<Explorer>,
 ) -> gpui::Stateful<gpui::Div> {
-    let busy = ring.is_some();
     div()
         .id("op-center")
         .debug_selector(|| "op-center".to_owned())
@@ -350,25 +338,15 @@ fn button(
             this.toggle_ops(cx);
         })
         .relative()
-        .h(theme::h_ctl())
-        .min_w(theme::h_ctl())
-        .px(if speed.is_some() { theme::s_8() } else { px(0.) })
-        .gap(theme::s_6())
+        .size(theme::h_ctl())
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .when(speed.is_some(), |d| d.rounded(theme::r_8()))
-        .when(speed.is_none(), |d| d.rounded(theme::R_FULL))
+        .rounded(theme::R_FULL)
         .cursor_pointer()
         .when(open, |d| d.bg(theme::wash_strong()))
         .interaction_ink(super::icon_ink())
-        .children(speed.filter(|_| busy).map(|speed| {
-            div()
-                .text_size(theme::fs_12())
-                .text_color(theme::text_muted())
-                .child(speed)
-        }))
         .child(if let Some((start, sweep)) = ring {
             self::ring(start, sweep).into_any_element()
         } else {

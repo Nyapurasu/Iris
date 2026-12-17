@@ -110,6 +110,13 @@ pub(super) fn perform_recorded(
     settled: Option<&SettledOp>,
     elevate: bool,
 ) -> (Result<OpOutcome, PlatformError>, EngineUndo) {
+    if matches!(op, FileOp::NewFile { .. } | FileOp::NewFolder { .. })
+        && progress
+            .as_ref()
+            .is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire))
+    {
+        return (Ok(OpOutcome::Cancelled), EngineUndo::Recorded(None));
+    }
     let unchecked;
     let settled = match settled {
         None if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) => {
@@ -134,14 +141,7 @@ pub(super) fn perform_recorded(
         }
         _ => Vec::new(),
     };
-    let top = match op {
-        // A permanent delete run as administrator goes through the engine too (Iris's own walk
-        // can't), which also reports what is inside each item.
-        FileOp::Delete { paths, .. } if recycled.is_some() || elevate => {
-            Some(TopItems::new(paths, &shorts))
-        }
-        _ => None,
-    };
+    let top = tracked_roots(op, progress.as_deref(), elevate, &shorts);
     // A copy or move always: the engine asks about nothing (`run`), so every target is checked.
     // Run as administrator, an operation whose names the engine doesn't settle by renaming.
     let guard = settled.and_then(|settled| match &settled.op {
@@ -152,7 +152,7 @@ pub(super) fn perform_recorded(
     let cancel = progress.clone();
     let selected_files = progress
         .as_ref()
-        .is_some_and(|p| p.item_results.get().is_some());
+        .is_some_and(|p| p.item_results.get().is_some() || p.duplicate_results.get().is_some());
     let recorder: IFileOperationProgressSink = Recorder {
         done: std::cell::RefCell::new(Vec::new()),
         progress,
@@ -274,7 +274,50 @@ fn long_names_back(shorts: &[((String, String), PathBuf)], done: &mut [Done]) {
     }
 }
 
-/// What of `op` is done here rather than by the engine: a rename, a new folder or a new file whose
+// Do not replay ambiguous writes (especially network timeouts), full disks,
+// locks, or missing directories through IFileOperation.
+fn shell_can_help(error: &std::io::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_ELEVATION_REQUIRED, ERROR_NOT_SUPPORTED,
+        ERROR_PRIVILEGE_NOT_HELD, WIN32_ERROR,
+    };
+    error.raw_os_error().is_some_and(|code| {
+        matches!(
+            WIN32_ERROR(code.cast_unsigned()),
+            ERROR_ACCESS_DENIED
+                | ERROR_ELEVATION_REQUIRED
+                | ERROR_PRIVILEGE_NOT_HELD
+                | ERROR_NOT_SUPPORTED
+        )
+    })
+}
+
+/// Restrict per-item reporting to the selected roots for recursive operations.
+fn tracked_roots(
+    op: &FileOp,
+    progress: Option<&crate::types::OpProgress>,
+    elevate: bool,
+    shorts: &[((String, String), PathBuf)],
+) -> Option<TopItems> {
+    match op {
+        FileOp::Copy { sources, .. }
+            if progress.is_some_and(|p| {
+                p.duplicate_results.get().is_some() && p.item_results.get().is_none()
+            }) =>
+        {
+            Some(TopItems::new(sources, &[]))
+        }
+        // A permanent delete run as administrator goes through the engine too (Iris's own walk
+        // can't), which also reports what is inside each item.
+        FileOp::Delete { paths, recycle } if *recycle || elevate => {
+            Some(TopItems::new(paths, shorts))
+        }
+        _ => None,
+    }
+}
+
+/// Direct creation of ordinary local files and folders avoids starting a shell
+/// operation. Also handle a rename, new folder or new file whose
 /// path is past `MAX_PATH` (#645). The shell can't take such a path on a share at all, and on a
 /// drive the engine works by 8.3 names and reports the item by them, so its undo would bring back
 /// the 8.3 name. Done here by the file system with `\\?\` paths ([`long_path`]), each as the
@@ -308,16 +351,29 @@ fn direct_part<'a>(
             (!rest.is_empty()).then_some(Cow::Owned(FileOp::RenameMany { items: rest }))
         }
         FileOp::NewFolder { parent, name } | FileOp::NewFile { parent, name }
-            if over_max_path(&parent.join(name)) =>
+            if over_max_path(&parent.join(name))
+                || (progress.is_some_and(|p| {
+                    p.windows_create.get().is_none()
+                        && !p.cancel.load(std::sync::atomic::Ordering::Relaxed)
+                }) && parent.is_absolute()
+                    && iris_core::path::validate_file_name(name).is_ok()) =>
         {
             let path = parent.join(name);
             let folder = matches!(op, FileOp::NewFolder { .. });
             match long_path::create(&path, folder) {
-                Ok(()) => {
+                Ok(stamp) => {
+                    if let (Some(p), Some(stamp)) = (progress, stamp) {
+                        let _ = p.created.set(stamp);
+                    }
                     done.push(Done::Created(path));
                     if let Some(p) = progress {
                         p.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
+                }
+                // Report collisions to the reservation owner. The shell may choose
+                // an unrelated name, so never delegate a known collision.
+                Err(error) if shell_can_help(&error) && !over_max_path(&path) => {
+                    return Some(Cow::Borrowed(op));
                 }
                 Err(error) => failed.push(ItemFailure::new(
                     path,
@@ -491,6 +547,14 @@ pub(super) fn run(
     if selected_files {
         flags |= FOF_NO_CONNECTED_ELEMENTS;
     }
+    // A name can become occupied after Iris reserves it. With progress hidden,
+    // let Windows keep both and report the actual path via PostNewItem.
+    if !elevate
+        && HIDE_PROGRESS.get()
+        && matches!(op, FileOp::NewFolder { .. } | FileOp::NewFile { .. })
+    {
+        flags |= FOF_RENAMEONCOLLISION;
+    }
     // IFileOperation arguments below are valid interfaces or wide strings that outlive the
     // calls; per-item sinks are always None.
     match op {
@@ -625,6 +689,12 @@ pub(super) fn run(
             })
             .ok()
     });
+    // A tracked delete may depend on PreDeleteItem to veto a replaced object.
+    if matches!(op, FileOp::Delete { .. }) && sink.is_some() && cookie.is_none() {
+        return Err(PlatformError::Io(
+            std::io::ErrorKind::PermissionDenied.into(),
+        ));
+    }
     // SAFETY: COM is initialized on this thread and fo was created on it.
     let result = unsafe { finish(&fo, flags, owner, silent, elevate) };
     if let Some(cookie) = cookie {
@@ -820,6 +890,18 @@ pub(super) unsafe fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_permission_and_capability_failures_fall_back_to_shell() {
+        for code in [5, 50, 740, 1314] {
+            assert!(shell_can_help(&std::io::Error::from_raw_os_error(code)));
+        }
+        // Missing parent, sharing violation, lost network, existing name,
+        // full disk, timeout, invalid filename, cancellation.
+        for code in [3, 32, 64, 80, 112, 121, 123, 183, 995, 1223] {
+            assert!(!shell_can_help(&std::io::Error::from_raw_os_error(code)));
+        }
+    }
 
     /// Run as administrator, the engine comes from the elevation moniker for the copy engine's
     /// own class, asked for its class object so one prompt serves every part (#586).

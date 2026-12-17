@@ -737,6 +737,29 @@ fn tr(key: &str) -> String {
     t!(key).into_owned()
 }
 
+#[gpui::test]
+fn new_folder_in_tree_is_editable_without_a_watch_event(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![dir("alpha")]);
+    fs.insert_dir(r"C:\t\alpha", vec![file("one.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let made = Arc::clone(&fs);
+    *shell.on_op.lock() = Some(Box::new(move |op| {
+        if let FileOp::NewFolder { parent, name } = op {
+            made.add_entry(parent, dir(name));
+        }
+    }));
+    let (view, cx) = setup_tree(cx, fs, shell);
+    right_click(&view, cx, Some(0));
+    run_command(&view, cx, MenuCommand::NewFolderIn);
+    let name = sep(&["alpha", &tr("ops.new_folder_name")]);
+    wait_until(cx, &view, "editing the nested folder", |v| {
+        v.renaming.as_ref().is_some_and(|r| *r.name == *name)
+    });
+    assert_eq!(view.update(cx, |v, _| selected_name(v)), Some(name));
+    assert_eq!(view.update(cx, |v, _| names(v)), ["alpha"]);
+}
+
 /// "New folder…" / "New file…" on a folder row of the tree create inside that folder: a folder
 /// that isn't expanded opens in place (listed first, so the name is free there) and the new row is
 /// renamed where it appears. "New file…" selects the whole name, so a typed extension needs no
@@ -763,10 +786,11 @@ fn tree_folder_menu_creates_inside_nested_folders(cx: &mut TestAppContext) {
     right_click(&view, cx, Some(1));
     let labels = menu_labels(&view, cx).unwrap();
     assert_eq!(
-        labels[..5],
+        labels[..6],
         [
             tr("menu.open"),
             tr("menu.open_in_new_tab"),
+            tr("menu.open_in_split"),
             "—".into(),
             format!("{} ›", tr("menu.new")),
             tr("menu.search_in_folder"),
@@ -908,15 +932,19 @@ fn tree_copy_relative_path(cx: &mut TestAppContext) {
 #[gpui::test]
 fn search_in_this_folder_from_the_menu(cx: &mut TestAppContext) {
     use crate::explorer::scope::Scope;
-    let (view, cx) = setup_tree(cx, tree_fs(), Arc::default());
+    let fs = tree_fs();
+    let (view, cx) = setup_tree(cx, Arc::clone(&fs), Arc::default());
+    super::search::enable_fake_index(fs, cx);
     right_click(&view, cx, Some(0));
     run_command(&view, cx, MenuCommand::SearchInFolder);
     let walk = |view: &Entity<Explorer>, cx: &mut VisualTestContext| {
         cx.update(|window, cx| view.read(cx).search_walk_for_test(window, cx))
     };
-    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::Subfolders);
+    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::All);
     assert!(walk(&view, cx).1, "the cursor is in the search box");
     cx.simulate_input("deep");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     wait_until(cx, &view, "results below alpha", |v| {
         final_hits(v) == [sep(&["inner", "deep.md"])]
     });
@@ -941,7 +969,10 @@ fn search_in_this_folder_from_the_menu(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
-    assert_eq!(walk(&view, cx).0, Some(PathBuf::from(r"C:\t\beta")));
+    assert_eq!(
+        view.update(cx, |v, _| v.search_in_name()).as_deref(),
+        Some("beta")
+    );
     view.update(cx, |v, cx| v.set_scope(Scope::Here, cx));
     view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     wait_until(cx, &view, "whole folder again", |v| {
@@ -1003,6 +1034,20 @@ fn rename_box_shows_the_name_in_every_view(cx: &mut TestAppContext) {
         let mode = icons_of(&view, cx);
         let shown = cx.debug_bounds("rename-box").expect("rename box drawn");
         let tile = view.update(cx, |v, _| v.tile().w);
+        let font_size = view.update(cx, |v, cx| {
+            v.renaming
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .filename_font_size()
+        });
+        let expected = if mode.0 == ViewMode::Details {
+            crate::theme::fs_14()
+        } else {
+            crate::theme::fs_12()
+        };
+        assert_eq!(font_size, Some(expected), "{mode:?}: match the label font");
         let least = if mode.0 == ViewMode::Details {
             px(200.)
         } else {
@@ -1013,11 +1058,94 @@ fn rename_box_shows_the_name_in_every_view(cx: &mut TestAppContext) {
             "{mode:?}: box {:?}, wanted at least {least:?}",
             shown.size
         );
-        assert_eq!(
-            shown.size.height,
-            crate::theme::s_24(),
-            "{mode:?}: one line"
+        if mode.0 == ViewMode::Details {
+            assert_eq!(shown.size.height, crate::theme::s_24());
+        } else {
+            assert!(
+                shown.size.height > crate::theme::s_24(),
+                "{mode:?}: wrapped name"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+/// A wrapped editor must map mouse positions back to the same UTF-8 name, even over
+/// neighboring cells. Dragging slightly above its first line should keep the horizontal offset.
+#[gpui::test]
+fn long_filename_editor_keeps_both_ends_visible_and_selectable(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let fs = FakeFs::new();
+    let stem = format!("2026实验记录{}", "数据分析ABC".repeat(27));
+    let name = format!("{stem}.docx");
+    fs.insert_dir(r"C:\r", vec![file(&name, 1), file("z.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\r");
+    wait_until(cx, &view, "load", loaded(r"C:\r"));
+    cx.simulate_resize(gpui::size(px(800.), px(540.)));
+    for keys in ["", "ctrl-shift-4"] {
+        if !keys.is_empty() {
+            cx.simulate_keystrokes(keys);
+        }
+        cx.simulate_keystrokes("home f2");
+        cx.run_until_parked();
+        let input = view.update(cx, |v, _| v.renaming.as_ref().unwrap().input.clone());
+        let editor = cx.debug_bounds("rename-box").unwrap();
+        let (start, end, selection) = input.read_with(cx, |field, _| {
+            (
+                field.point_at(2).unwrap(),
+                field.point_at(name.len()).unwrap(),
+                field.selection(),
+            )
+        });
+        assert_eq!(selection, 0..stem.len());
+        assert!(
+            editor.contains(&start) && editor.contains(&end),
+            "{editor:?}: {start:?} {end:?}"
         );
+        assert!(end.y > start.y && end.y < px(540.) && start.y > px(0.));
+        let right = point(editor.right() - px(6.), start.y);
+        cx.simulate_click(right, Modifiers::none());
+        cx.run_until_parked();
+        input.read_with(cx, |field, _| {
+            assert_eq!(field.point_at(field.selection().end).unwrap().y, start.y);
+        });
+        cx.simulate_mouse_down(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(
+            point(start.x, editor.top() - px(2.)),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            input.read_with(cx, |field, _| field.selection()),
+            2..name.len()
+        );
+        cx.simulate_input(".txt");
+        cx.run_until_parked();
+        assert_eq!(
+            input.read_with(cx, |field, _| field.text().to_owned()),
+            "20.txt"
+        );
+        let short = cx.debug_bounds("rename-box").unwrap();
+        assert_eq!(short.size.height, crate::theme::s_24());
+        let (left, right, click) = input.read_with(cx, |field, _| {
+            (
+                field.point_at(0).unwrap(),
+                field.point_at(field.text().len()).unwrap(),
+                field.point_at(3).unwrap(),
+            )
+        });
+        if keys.is_empty() {
+            assert!((left.x - short.left()).abs() < px(8.));
+        } else {
+            assert!(((left.x + right.x) * 0.5 - short.center().x).abs() < px(1.));
+        }
+        cx.simulate_click(click, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |field, _| field.selection()), 3..3);
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
     }
@@ -1243,17 +1371,18 @@ fn search_results_sort_by_header_clicks(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\sr"));
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "results", |v| final_hits(v).len() == 3);
     let relevance = view.update(cx, |v, _| final_hits(v));
     let hits = |cx: &mut gpui::VisualTestContext| view.update(cx, |v, _| final_hits(v));
 
-    // Size starts largest first, then flips.
+    // Current folder first, then subfolders by size descending and ascending.
     click_drawn(cx, "search-header-size");
     assert_eq!(
         hits(cx),
         [
-            r"docs\report_big.txt",
             "report_mid.txt",
+            r"docs\report_big.txt",
             r"src\report_small.txt"
         ]
     );
@@ -1261,8 +1390,8 @@ fn search_results_sort_by_header_clicks(cx: &mut TestAppContext) {
     assert_eq!(
         hits(cx),
         [
-            r"src\report_small.txt",
             "report_mid.txt",
+            r"src\report_small.txt",
             r"docs\report_big.txt"
         ]
     );
@@ -1270,13 +1399,13 @@ fn search_results_sort_by_header_clicks(cx: &mut TestAppContext) {
     click_drawn(cx, "search-header-size");
     assert_eq!(hits(cx), relevance);
 
-    // Name: report_big, report_mid, report_small.
+    // Name order also stays within each section.
     click_drawn(cx, "search-header-name");
     assert_eq!(
         hits(cx),
         [
-            r"docs\report_big.txt",
             "report_mid.txt",
+            r"docs\report_big.txt",
             r"src\report_small.txt"
         ]
     );

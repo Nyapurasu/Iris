@@ -101,9 +101,22 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
     screen::connect(cx);
     open_home(cx, false);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while cx.debug_bounds("home-files-recent-tab").is_none() {
+    // Home measures its width on the first frame. Wait for the two columns to
+    // move side by side before clicking the tab at its final position.
+    loop {
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        assert!(Instant::now() < deadline, "Recent tab never appeared");
+        if let (Some(folders), Some(tab)) = (
+            cx.debug_bounds("home-folders-column"),
+            cx.debug_bounds("home-files-recent-tab"),
+        ) && tab.left() >= folders.right()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Recent tab never moved into place"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     click_drawn(cx, "home-files-recent-tab");

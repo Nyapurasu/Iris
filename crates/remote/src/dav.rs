@@ -388,6 +388,24 @@ impl DavClient {
         self.status(status)
     }
 
+    /// Conditional PUT also protects against writers between listing and creation.
+    pub fn create_empty(&self, path: &str) -> RemoteResult<()> {
+        let status = self.send(
+            "PUT",
+            path,
+            false,
+            vec![("If-None-Match", "*".to_owned())],
+            Body::Empty,
+            &mut io::sink(),
+            &mut |_| true,
+        )?;
+        // For PUT, 405 means the method is unavailable, not a name collision.
+        if status == 405 {
+            return Err(RemoteError::Denied);
+        }
+        self.status(status)
+    }
+
     /// Creates a folder.
     pub fn mkdir(&self, path: &str) -> RemoteResult<()> {
         let status = self.send(
@@ -399,6 +417,15 @@ impl DavClient {
             &mut io::sink(),
             &mut |_| true,
         )?;
+        // A server can disable MKCOL for the entire share. Only retry
+        // another name if the collection really exists.
+        if status == 405 {
+            return match self.stat(path) {
+                Ok(_) => Err(RemoteError::Exists),
+                Err(RemoteError::NotFound) => Err(RemoteError::Denied),
+                Err(error) => Err(error),
+            };
+        }
         self.status(status)
     }
 
@@ -574,6 +601,29 @@ mod tests {
             seen: Mutex::default(),
             reply: Mutex::new(replies.into_iter().map(|(s, b)| (s, b.to_vec())).collect()),
         })
+    }
+
+    #[test]
+    fn disabled_mkcol_does_not_trigger_numbered_retries() {
+        let t = script(vec![(405, b""), (404, b"")]);
+        let url = RemoteUrl::from_path(std::path::Path::new("https://cloud.example.com/")).unwrap();
+        let dav = DavClient::new(&url, None, t, false);
+        assert!(matches!(dav.mkdir("/dir"), Err(RemoteError::Denied)));
+    }
+
+    #[test]
+    fn empty_file_uses_conditional_put_and_reports_collisions() {
+        let t = script(vec![(412, b""), (201, b"")]);
+        let url = RemoteUrl::from_path(std::path::Path::new("https://cloud.example.com/")).unwrap();
+        let dav = DavClient::new(&url, None, Arc::clone(&t) as Arc<dyn Transport>, false);
+        assert!(matches!(dav.create_empty("/a"), Err(RemoteError::Exists)));
+        dav.create_empty("/b").unwrap();
+        assert!(t.seen.lock().iter().all(|(method, _, headers)| {
+            method == "PUT"
+                && headers
+                    .iter()
+                    .any(|(k, v)| *k == "If-None-Match" && v == "*")
+        }));
     }
 
     #[test]

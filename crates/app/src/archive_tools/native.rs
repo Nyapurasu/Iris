@@ -1,7 +1,6 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::SeekFrom;
-use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -73,7 +72,7 @@ fn load_verified(maintenance: bool) -> Result<Arc<Module>, ArchiveError> {
     .map_err(error)?
     .ok_or(ArchiveError::Unavailable)?;
     let absolute = std::path::absolute(&path).map_err(error)?;
-    let wide: Vec<u16> = absolute.as_os_str().encode_wide().chain([0]).collect();
+    let wide: Vec<u16> = iris_core::wide(&absolute);
     // SAFETY: wide owns the terminated absolute path. The verified DLL is pinned by the lease,
     // and Windows resolves its imports from System32.
     let handle =

@@ -6,7 +6,6 @@
 //! any target directory without COM menu-open latency.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,7 +54,7 @@ pub fn create_item(
     dir: &Path,
     item: &ShellNewItem,
     new_prefix: &str,
-) -> Result<Option<PathBuf>, PlatformError> {
+) -> Result<Option<crate::types::CreatedFile>, PlatformError> {
     match &item.action {
         ShellNewAction::Folder => Ok(None),
         ShellNewAction::Shortcut => {
@@ -66,28 +65,37 @@ pub fn create_item(
                 .spawn()?;
             Ok(None)
         }
-        ShellNewAction::NullFile => {
-            let dst = unique_target_path(dir, item, new_prefix);
-            OpenOptions::new().write(true).create_new(true).open(&dst)?;
-            Ok(Some(dst))
-        }
+        ShellNewAction::NullFile => create_reserved(dir, item, new_prefix, |_| Ok(())).map(Some),
         ShellNewAction::Data(bytes) => {
-            let dst = unique_target_path(dir, item, new_prefix);
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&dst)?;
-            file.write_all(bytes)?;
-            Ok(Some(dst))
+            create_reserved(dir, item, new_prefix, |file| file.write_all(bytes)).map(Some)
         }
-        ShellNewAction::Template(src) => copy_template_new(src, dir, item, new_prefix),
+        ShellNewAction::Template(src) => {
+            let mut source = std::fs::File::open(src)?;
+            create_reserved(dir, item, new_prefix, |file| {
+                std::io::copy(&mut source, file).map(|_| ())
+            })
+            .map(Some)
+        }
         ShellNewAction::Command(template) => {
-            let dst = unique_target_path(dir, item, new_prefix);
-            run_shell_new_command(template, dir, &dst)?;
+            // The external handler creates its own file. Never pre-create it.
+            let mut slot = reserve_target(dir, item, new_prefix)?;
+            while dir.join(slot.name()).try_exists()? {
+                if !slot.advance() {
+                    return Err(taken().into());
+                }
+            }
+            run_shell_new_command(template, dir, &dir.join(slot.name()))?;
             Ok(None)
         }
     }
 }
 
 /// Computes a non-colliding filename inside `dir` (e.g. `新建 文本文档.txt`, `新建 文本文档 (2).txt`).
-fn unique_target_path(dir: &Path, item: &ShellNewItem, new_prefix: &str) -> PathBuf {
+pub fn reserve_target(
+    dir: &Path,
+    item: &ShellNewItem,
+    new_prefix: &str,
+) -> std::io::Result<iris_core::new_name::Reservation> {
     let raw_stem = if item.default_stem.trim().is_empty() {
         let prefix = new_prefix.trim();
         if prefix.is_empty() {
@@ -100,18 +108,28 @@ fn unique_target_path(dir: &Path, item: &ShellNewItem, new_prefix: &str) -> Path
     };
     let stem = sanitize_filename(&raw_stem);
     let stem = if stem.is_empty() { "New File" } else { &stem };
-    let ext = &item.extension;
-    let first = dir.join(format!("{stem}{ext}"));
-    if !first.exists() {
-        return first;
-    }
-    for n in 2..=9_999 {
-        let candidate = dir.join(format!("{stem} ({n}){ext}"));
-        if !candidate.exists() {
-            return candidate;
+    iris_core::new_name::Reservation::acquire(dir, stem, &item.extension, &[]).ok_or_else(taken)
+}
+
+fn taken() -> std::io::Error {
+    std::io::ErrorKind::AlreadyExists.into()
+}
+
+fn create_reserved(
+    dir: &Path,
+    item: &ShellNewItem,
+    new_prefix: &str,
+    mut write: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<crate::types::CreatedFile, PlatformError> {
+    let mut slot = reserve_target(dir, item, new_prefix)?;
+    loop {
+        let dst = dir.join(slot.name());
+        match super::creation::write_new(&dst, &mut write) {
+            Ok(created) => return Ok(created),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && slot.advance() => {}
+            Err(error) => return Err(error.into()),
         }
     }
-    dir.join(format!("{stem} (new){ext}"))
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -130,27 +148,6 @@ fn system_rundll32() -> PathBuf {
     root.join("System32").join("rundll32.exe")
 }
 
-fn copy_template_new(
-    src: &Path,
-    dir: &Path,
-    item: &ShellNewItem,
-    new_prefix: &str,
-) -> Result<Option<PathBuf>, PlatformError> {
-    let dst = unique_target_path(dir, item, new_prefix);
-    let mut dst_file = OpenOptions::new().write(true).create_new(true).open(&dst)?;
-    let copy = (|| -> std::io::Result<()> {
-        let mut src_file = std::fs::File::open(src)?;
-        std::io::copy(&mut src_file, &mut dst_file)?;
-        Ok(())
-    })();
-    if let Err(err) = copy {
-        drop(dst_file);
-        let _ = std::fs::remove_file(&dst);
-        return Err(err.into());
-    }
-    Ok(Some(dst))
-}
-
 fn run_shell_new_command(template: &str, dir: &Path, target: &Path) -> Result<(), PlatformError> {
     let (exe, args) = expand_shell_new_command(template, dir, target);
     if exe.is_empty() {
@@ -164,7 +161,15 @@ fn run_shell_new_command(template: &str, dir: &Path, target: &Path) -> Result<()
     for arg in args {
         cmd.arg(arg);
     }
-    cmd.spawn()?;
+    let mut child = cmd.spawn()?;
+    // This runs on the ShellNew worker. Keep the caller's reservation during
+    // startup without waiting indefinitely for a long-lived editor to exit.
+    for _ in 0..100 {
+        if target.try_exists().unwrap_or(true) || !matches!(child.try_wait(), Ok(None)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     Ok(())
 }
 
@@ -925,6 +930,8 @@ mod tests {
             icon: None,
         };
         let created = create_item(&root, &item, "New").unwrap().unwrap();
+        assert!(created.stamp.is_some());
+        let created = created.path;
         assert_ne!(created, existing);
         assert_eq!(std::fs::read(&existing).unwrap(), b"original");
         assert_eq!(std::fs::read(&created).unwrap(), b"template");

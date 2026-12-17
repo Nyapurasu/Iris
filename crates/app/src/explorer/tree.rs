@@ -493,6 +493,25 @@ impl Explorer {
         }
     }
 
+    /// Use the same invalidation, sorting and scroll anchoring as a watch event.
+    pub(super) fn apply_created_tree_item(
+        &mut self,
+        row: &str,
+        delta: iris_core::Delta,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((rel, node)) = self.tree.nodes.get_key_value(row) else {
+            return;
+        };
+        let generation = node.service.current_gen();
+        self.handle_tree_io(
+            node.id,
+            &Arc::clone(rel),
+            IoEvent::Delta { generation, delta },
+            cx,
+        );
+    }
+
     /// A listing, change or failure for the expanded folder `rel`.
     pub(super) fn handle_tree_io(
         &mut self,

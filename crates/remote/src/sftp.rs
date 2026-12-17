@@ -193,7 +193,13 @@ pub(crate) fn sftp_error(err: SftpError) -> RemoteError {
             StatusCode::NoSuchFile => RemoteError::NotFound,
             StatusCode::PermissionDenied => RemoteError::Denied,
             StatusCode::ConnectionLost | StatusCode::NoConnection => RemoteError::Lost,
-            _ if status.error_message.to_ascii_lowercase().contains("exist") => RemoteError::Exists,
+            _ if status
+                .error_message
+                .to_ascii_lowercase()
+                .contains("already exists") =>
+            {
+                RemoteError::Exists
+            }
             _ if status.error_message.is_empty() => {
                 RemoteError::Server(status.status_code.to_string())
             }
@@ -385,6 +391,18 @@ impl SftpConn {
         self.sftp.create(path).await.map_err(sftp_error)
     }
 
+    pub(crate) async fn create_empty(&self, path: &str) -> RemoteResult<()> {
+        use russh_sftp::protocol::OpenFlags;
+        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
+        let opened = self
+            .sftp
+            .open_with_flags(path, flags)
+            .await
+            .map_err(sftp_error);
+        let mut file = self.check_collision(path, opened).await?;
+        file.shutdown().await.map_err(lost)
+    }
+
     /// Up to `len` bytes from the start.
     pub(crate) async fn read_head(&self, path: &str, len: u64) -> RemoteResult<Vec<u8>> {
         let file = self.open(path).await?;
@@ -394,7 +412,16 @@ impl SftpConn {
     }
 
     pub(crate) async fn mkdir(&self, path: &str) -> RemoteResult<()> {
-        self.sftp.create_dir(path).await.map_err(sftp_error)
+        let created = self.sftp.create_dir(path).await.map_err(sftp_error);
+        self.check_collision(path, created).await
+    }
+
+    // SFTP v3 servers often return just "Failure" for an occupied name.
+    async fn check_collision<T>(&self, path: &str, result: RemoteResult<T>) -> RemoteResult<T> {
+        if matches!(result, Err(RemoteError::Server(_))) && self.stat(path).await.is_ok() {
+            return Err(RemoteError::Exists);
+        }
+        result
     }
 
     pub(crate) async fn rename(&self, from: &str, to: &str) -> RemoteResult<()> {

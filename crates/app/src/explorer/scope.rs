@@ -789,8 +789,12 @@ impl Explorer {
             }
         });
         if self.search.parts.active {
+            // A content-only query has no work for the name index. Waiting for
+            // it would leave the combined result busy with no completion event.
             self.combined_computer_pending(
-                search.is_some() || Self::computer_enabled(cx) && !self.pc_query.ready,
+                search.is_some()
+                    || (!query.is_empty() && Self::computer_enabled(cx) && !self.pc_query.ready),
+                cx,
             );
         }
         let Some(search) = search else {
@@ -1539,12 +1543,10 @@ mod tests {
             Some(here),
             "stops at the start"
         );
-        assert_eq!(
-            step(&rows, computer, Move::Right),
-            Some(computer),
-            "stops at the end"
-        );
-        assert_eq!(step(&rows, here, Move::End), Some(computer));
+        let all = PanelItem::Scope(Scope::All);
+        assert_eq!(step(&rows, computer, Move::Right), Some(all));
+        assert_eq!(step(&rows, all, Move::Right), Some(all), "stops at the end");
+        assert_eq!(step(&rows, here, Move::End), Some(all));
         // Down keeps the column; a shorter row takes its last item.
         assert_eq!(step(&rows, computer, Move::Down), Some(Filter(Facet::Date)));
         assert_eq!(step(&rows, ClearFilters, Move::Down), Some(Contents));

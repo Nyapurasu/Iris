@@ -146,6 +146,7 @@ fn shell_item(path: &Path) -> Result<IShellItem, PlatformError> {
 struct TopItems {
     /// [`recycled_key`] of each item, plus its short (8.3) form, which the engine may report.
     keys: std::collections::HashSet<(String, String)>,
+    names: std::collections::HashSet<String>,
     counted: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
 }
 
@@ -158,26 +159,29 @@ impl TopItems {
                 Some(recycled_key(plain.parent()?, plain.file_name()?))
             })
             .chain(shorts.iter().map(|(short, _)| short.clone()))
-            .collect();
+            .collect::<std::collections::HashSet<_>>();
         Self {
+            names: keys.iter().map(|(_, name)| name.clone()).collect(),
             keys,
             counted: std::cell::RefCell::default(),
         }
     }
 
-    /// Whether `path` is one of the items, seen finished for the first time.
-    fn first_finish(&self, path: &Path) -> bool {
+    /// Shell callbacks include every descendant. Avoid a long-path lookup
+    /// and the 64 KiB conversion buffer unless a selected name matches.
+    fn matching_key(&self, path: &Path) -> Option<(String, String)> {
         let plain = iris_core::path::unverbatim(path);
-        let (Some(folder), Some(name)) = (plain.parent(), plain.file_name()) else {
-            return false;
-        };
-        let name = name.to_string_lossy().to_lowercase();
-        // Cheap name check first: inside a folder deleted for good there can be many thousands.
-        if !self.keys.iter().any(|(_, n)| *n == name) {
-            return false;
+        let name = plain.file_name()?;
+        if !self.names.contains(&name.to_string_lossy().to_lowercase()) {
+            return None;
         }
-        let key = recycled_key(folder, std::ffi::OsStr::new(&name));
-        self.keys.contains(&key) && self.counted.borrow_mut().insert(key)
+        let key = recycled_key(plain.parent()?, name);
+        self.keys.contains(&key).then_some(key)
+    }
+
+    fn first_finish(&self, path: &Path) -> bool {
+        self.matching_key(path)
+            .is_some_and(|key| self.counted.borrow_mut().insert(key))
     }
 }
 

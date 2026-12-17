@@ -84,9 +84,13 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::SetTabLayout(_, true)
         | A::HistoryCurrent
         | A::ShowSection(_, true)
+        | A::ShowHomeSection(_, true)
+        | A::FilterHomeFiles(_, true)
         | A::ToggleFollow(true) => Icon::Check,
         A::HideSection(_) => Icon::EyeOff,
         A::ShowSection(_, false)
+        | A::ShowHomeSection(_, false)
+        | A::FilterHomeFiles(_, false)
         | A::SetTabLayout(_, false)
         | A::ToggleFollow(false)
         | A::CloseOtherTabs(_)
@@ -102,6 +106,9 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => "open_tab",
+        A::OpenInSplit(_) => "open_split",
+        A::OpenInNewWindow(_) => "new_window",
+        A::CopyFolder(_) => "copy",
         // "Add" and "Remove" are one row with two texts, and each has its own letter.
         A::TogglePin(_) if label != t!("sidebar.remove_favorite") => "fav_add",
         A::TogglePin(_) | A::SetRecyclePinned(false) => "fav_remove",
@@ -137,9 +144,6 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::WindowClose => "win_close",
         A::OpenSettings => "settings",
         A::MapDrive
-        | A::OpenInSplit(_)
-        | A::OpenInNewWindow(_)
-        | A::CopyFolder(_)
         | A::SetHomeFilePinned(..)
         | A::SetRecentExcluded { .. }
         | A::SetSidebarPeek(_)
@@ -147,6 +151,8 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         | A::HistoryCurrent
         | A::HideSection(_)
         | A::ShowSection(..)
+        | A::ShowHomeSection(..)
+        | A::FilterHomeFiles(..)
         | A::ToggleFollow(_)
         | A::ShelfToHere { .. }
         | A::ShelfClear
@@ -223,7 +229,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         A::ShelfClear | A::ShelfRemove(_) => 10,
         A::HistoryJump { .. } | A::TimelineStep { .. } | A::HistoryCurrent => 11,
         A::SetSidebarPeek(_) => 12,
-        A::ShowSection(..) => 13,
+        A::ShowSection(..) | A::ShowHomeSection(..) | A::FilterHomeFiles(..) => 13,
         A::ToggleFollow(_) => 14,
         // A heading's own Hide, kept apart from the sections list under it (#465).
         A::HideSection(_) => 15,
@@ -303,6 +309,7 @@ pub(in crate::workspace) fn file_menu(
 
 pub(in crate::workspace) struct SidebarMenu {
     position: Point<Pixels>,
+    dropdown: Option<gpui::Bounds<Pixels>>,
     items: Vec<(SharedString, SidebarAction)>,
     /// The tabs when it opened: rows name tabs by index, so a tab opened or closed meanwhile
     /// would make them act on the wrong one; the menu closes instead.
@@ -558,6 +565,7 @@ impl Workspace {
         }
         self.menu = Some(SidebarMenu {
             position,
+            dropdown: None,
             access: menu_access(&items),
             cues,
             items,
@@ -569,6 +577,18 @@ impl Workspace {
         });
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(in crate::workspace) fn open_sidebar_dropdown(
+        &mut self,
+        control: gpui::Bounds<Pixels>,
+        items: Vec<SidebarRow>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_sidebar_menu(control.origin, items, cx);
+        if let Some(menu) = &mut self.menu {
+            menu.dropdown = Some(control);
+        }
     }
 
     /// The open menu was opened from the keyboard: its access keys are underlined from the start.
@@ -617,6 +637,8 @@ impl Workspace {
                     matches!(
                         a,
                         SidebarAction::ShowSection(_, true)
+                            | SidebarAction::ShowHomeSection(_, true)
+                            | SidebarAction::FilterHomeFiles(_, true)
                             | SidebarAction::ToggleFollow(true)
                             | SidebarAction::SetTabLayout(_, true)
                             | SidebarAction::HistoryCurrent
@@ -624,6 +646,11 @@ impl Workspace {
                 })
                 .collect(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_rect(&self) -> Option<crate::popup::ScreenRect> {
+        self.menu.as_ref()?.popup.drawn_on_screen()
     }
 
     /// The window the open menu is drawn in.
@@ -797,7 +824,10 @@ impl Workspace {
             .map(|(ix, (label, action))| {
                 let checked = matches!(
                     action,
-                    SidebarAction::ShowSection(_, true) | SidebarAction::ToggleFollow(true)
+                    SidebarAction::ShowSection(_, true)
+                        | SidebarAction::ShowHomeSection(_, true)
+                        | SidebarAction::FilterHomeFiles(_, true)
+                        | SidebarAction::ToggleFollow(true)
                 );
                 div()
                     .id(("sidebar-menu-a11y", ix))
@@ -834,9 +864,17 @@ impl Workspace {
         let told = self.told_menu_rows(cx);
         let menu = self.menu.as_mut()?;
         let focus = menu.focus.clone();
-        let at = crate::popup::to_screen(window, menu.position);
+        let anchor = if let Some(control) = menu.dropdown {
+            crate::popup::Anchor::Below {
+                control: crate::popup::rect_to_screen(window, control),
+                align_right: true,
+            }
+        } else {
+            let at = crate::popup::to_screen(window, menu.position);
+            crate::popup::Anchor::At(at.0, at.1)
+        };
         menu.popup.ensure(
-            || crate::popup::Anchor::At(at.0, at.1),
+            || anchor,
             |this: &mut Self| this.menu.as_mut().map(|m| &mut m.popup),
             Self::sidebar_menu_panel,
             |this, _, cx| {
@@ -947,6 +985,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let owner = menu.popup.owner();
+        let compact = menu.dropdown.is_some();
         let mut rows: Vec<AnyElement> = Vec::with_capacity(menu.items.len() * 2);
         for (ix, (label, action)) in menu.items.iter().enumerate() {
             if line_before(&menu.items, ix) {
@@ -975,6 +1014,8 @@ impl Workspace {
             let checked = matches!(
                 action,
                 SidebarAction::ShowSection(_, true)
+                    | SidebarAction::ShowHomeSection(_, true)
+                    | SidebarAction::FilterHomeFiles(_, true)
                     | SidebarAction::ToggleFollow(true)
                     | SidebarAction::SetTabLayout(_, true)
                     | SidebarAction::HistoryCurrent
@@ -1032,8 +1073,8 @@ impl Workspace {
                     .child(mark)
                     .child(
                         div()
-                            .when(folder, gpui::Styled::flex_none)
-                            .when(!folder, |d| d.flex_1().min_w_0().truncate())
+                            .when(folder || compact, gpui::Styled::flex_none)
+                            .when(!folder && !compact, |d| d.flex_1().min_w_0().truncate())
                             .child(access_text(label.clone(), access, menu.cues)),
                     )
                     .when_some(detail, |d, detail| {
@@ -1076,8 +1117,8 @@ impl Workspace {
                 .id("sidebar-menu")
                 .role(gpui::Role::Menu)
                 .occlude()
-                // As wide as the file list's menu at least.
-                .min_w(crate::theme::scaled_px(240.))
+                // Dropdowns fit their longest label and checkmark.
+                .when(!compact, |d| d.min_w(theme::scaled_px(240.)))
                 .max_h(max_h)
                 .overflow_y_scroll()
                 .py(theme::s_4())

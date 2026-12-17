@@ -426,6 +426,7 @@ pub(crate) enum AppEvent {
     },
     CompressDone {
         job: u64,
+        proof: Option<Arc<crate::platform::types::RemovalSnapshot>>,
         result: Result<iris_core::archive::CompressSummary, iris_core::archive::ArchiveError>,
         name: String,
         dest: PathBuf,
@@ -1111,7 +1112,7 @@ struct Press {
     alt_props_opened: bool,
     /// A press on the name of the only selected item (#89): released without a second click, it
     /// renames once the double-click time has passed, like Explorer.
-    rename: Option<Arc<str>>,
+    rename: Option<(Arc<str>, bool)>,
     rename_wait: Option<Task<()>>,
     /// Single-click mode, point to select: the item the pointer rests on (row, name) and the
     /// timer that selects it when the system hover time has passed (#46).
@@ -1396,7 +1397,7 @@ impl Explorer {
                 let _ = search_tx.send(AppEvent::Search(results));
             }),
             Arc::new(crate::global_search::indexed_tree),
-            Arc::new(crate::global_search::indexed_local_filenames),
+            Arc::new(crate::global_search::indexed_filenames),
             iris_core::search::SearchDepth::Indexed,
         );
         // Background results are handled in order on this foreground task; awaiting doesn't block

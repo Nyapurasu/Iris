@@ -278,3 +278,23 @@ fn lost_watch_events_soon_after_a_rebuild_are_caught_up_later() {
     });
     assert_eq!(svc.last_rebuild(), Some(Rebuild::WatchOverflow));
 }
+
+#[test]
+fn search_rename_updates_both_paths_without_a_watch_event() {
+    let fs = FakeFs::new();
+    let dir = Path::new(r"C:\Users\me");
+    fs.insert_dir(
+        dir,
+        vec![Entry::new("before.txt", EntryKind::File, 1, None, 0)],
+    );
+    let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, opts(None), || {});
+    wait("index built", || ready(&svc));
+    for (from, to) in [("before.txt", "after.txt"), ("after.txt", "before.txt")] {
+        fs.remove(dir, from);
+        fs.add_file(dir, to, 1);
+        svc.note_rename([dir.join(from), dir.join(to)]);
+        wait("only the new path", || {
+            found(&svc, from).is_empty() && found(&svc, to).len() == 1
+        });
+    }
+}

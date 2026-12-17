@@ -176,11 +176,7 @@ fn f6_goes_round_the_window(cx: &mut TestAppContext) {
     key(cx, "f6");
     assert_eq!(region(&ws, cx), "toolbar");
     key(cx, "f6");
-    assert_eq!(region(&ws, cx), "search");
-    key(cx, "f6");
     assert_eq!(region(&ws, cx), "list");
-    key(cx, "shift-f6");
-    assert_eq!(region(&ws, cx), "search");
     key(cx, "shift-f6");
     assert_eq!(region(&ws, cx), "toolbar");
     key(cx, "shift-f6");
@@ -274,7 +270,7 @@ fn the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home(cx: &mut Tes
         });
     });
     refresh(cx);
-    let tile = r"tile-C:\music".to_owned();
+    let tile = r"ftree-0-C:\music".to_owned();
     assert!(
         walk_down(&ws, cx).contains(&tile),
         "shown: the tile is a stop"
@@ -293,7 +289,7 @@ fn the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home(cx: &mut Tes
         hide(cx, hidden.clone());
         let walked = walk_down(&ws, cx);
         assert!(
-            walked.iter().all(|at| !at.starts_with("tile-")),
+            walked.iter().all(|at| !at.starts_with("ftree-")),
             "{hidden:?}: no tile is a stop: {walked:?}"
         );
         assert!(
@@ -304,7 +300,7 @@ fn the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home(cx: &mut Tes
         let forward = round(&ws, cx, "tab");
         assert_eq!(
             parts(&forward),
-            ["sidebar", "path", "toolbar", "search"],
+            ["sidebar", "path", "toolbar"],
             "{hidden:?}: {forward:?}"
         );
     }
@@ -327,7 +323,7 @@ fn the_keyboard_walk_meets_the_favorites_heading_before_its_tiles(cx: &mut TestA
         Box::new(|st| st.favorites = Some(vec![PathBuf::from(r"C:\music")])),
     );
     let heading = "section-pin-list-label".to_owned();
-    let tile = r"tile-C:\music".to_owned();
+    let tile = r"ftree-0-C:\music".to_owned();
     let walked = walk_down(&ws, cx);
     let at = |name: &String| walked.iter().position(|w| w == name);
     assert!(
@@ -342,7 +338,7 @@ fn the_keyboard_walk_meets_the_favorites_heading_before_its_tiles(cx: &mut TestA
     let walked = walk_down(&ws, cx);
     assert!(walked.contains(&heading), "the heading stays: {walked:?}");
     assert!(
-        walked.iter().all(|w| !w.starts_with("tile-")),
+        walked.iter().all(|w| !w.starts_with("ftree-")),
         "collapsed, no tile is a stop: {walked:?}"
     );
 
@@ -553,7 +549,7 @@ fn tab_walks_every_stop_and_shift_tab_walks_back(cx: &mut TestAppContext) {
     let forward = round(&ws, cx, "tab");
     assert_eq!(
         parts(&forward),
-        ["sidebar", "path", "toolbar", "search"],
+        ["sidebar", "path", "toolbar"],
         "{forward:?}"
     );
     let row = buttons(&forward);
@@ -573,11 +569,7 @@ fn tab_walks_every_stop_and_shift_tab_walks_back(cx: &mut TestAppContext) {
     assert_eq!(stop(&ws, cx), "list0");
 
     let back = round(&ws, cx, "shift-tab");
-    assert_eq!(
-        parts(&back),
-        ["search", "toolbar", "path", "sidebar"],
-        "{back:?}"
-    );
+    assert_eq!(parts(&back), ["toolbar", "path", "sidebar"], "{back:?}");
     let mut reversed = buttons(&back);
     reversed.reverse();
     assert_eq!(reversed, row, "the same buttons, the other way round");
@@ -588,16 +580,16 @@ fn tab_walks_every_stop_and_shift_tab_walks_back(cx: &mut TestAppContext) {
 fn tab_goes_on_from_the_search_box_the_path_bar_and_the_tree(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx);
     key(cx, "ctrl-f");
-    assert_eq!(stop(&ws, cx), "search");
+    // Ctrl+F and Ctrl+L now share one address field.
+    assert_eq!(stop(&ws, cx), "path");
     key(cx, "shift-tab");
-    let last = stop(&ws, cx);
-    assert!(last.starts_with("toolbar:"), "{last}");
+    assert_eq!(stop(&ws, cx), "sidebar");
     key(cx, "tab");
-    assert_eq!(stop(&ws, cx), "search", "and forward again");
-    // Past the search panel straight to the list, as in File Explorer (#795): Alt+Down is
-    // the way into the panel.
+    assert_eq!(stop(&ws, cx), "path");
     key(cx, "tab");
-    assert_eq!(stop(&ws, cx), "list0", "the box, then the list");
+    assert!(stop(&ws, cx).starts_with("toolbar:"));
+    key(cx, "tab");
+    assert_eq!(stop(&ws, cx), "list0");
 
     key(cx, "ctrl-l");
     assert_eq!(stop(&ws, cx), "path");
@@ -666,7 +658,7 @@ fn tab_reaches_the_other_pane_and_shift_tab_comes_back(cx: &mut TestAppContext) 
     let forward = round(&ws, cx, "tab");
     assert_eq!(
         parts(&forward),
-        ["sidebar", "path", "toolbar", "search", "list0"],
+        ["sidebar", "path", "toolbar", "list0"],
         "{forward:?}"
     );
 }
@@ -768,7 +760,10 @@ fn tab_stays_put_in_a_menu_and_in_a_rename_box(cx: &mut TestAppContext) {
     // Tab in the rename box commits and goes on to the next item: still renaming, no stop.
     key(cx, "tab");
     assert!(view.update(cx, |v, _| v.renaming.is_some()));
-    assert_eq!(stop(&ws, cx), "none");
+    assert_eq!(
+        screen::Screen::read(cx).focus_holder().unwrap().role(),
+        "TextInput"
+    );
     key(cx, "escape");
 }
 
@@ -820,7 +815,7 @@ fn sidebar_rows_follow_the_density(cx: &mut TestAppContext) {
         let tree = cx.debug_bounds("sidebar work").expect("work in the tree");
         let tab = cx.debug_bounds("tab-0").expect("the tab in the sidebar");
         assert_eq!(tree.size.height, gpui::px(side), "{density:?}: tree row");
-        assert_eq!(tab.size.height, gpui::px(side), "{density:?}: tab row");
+        assert_eq!(tab.size.height, gpui::px(32.), "{density:?}: tab row");
         assert_eq!(crate::theme::h_row_side(), gpui::px(side), "{density:?}");
         assert_eq!(
             view.update(cx, |v, _| v.row_height()),

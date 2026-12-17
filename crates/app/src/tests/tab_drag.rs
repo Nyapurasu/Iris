@@ -256,6 +256,7 @@ fn dropping_a_tab_on_another_windows_tabs_moves_it_there(cx: &mut TestAppContext
     wait_until(cx, &first, "a", loaded(r"C:\a"));
     with_settings(cx, |_| {});
     open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
+    with_settings(cx, |s| s.tab_layout = TabLayout::Vertical);
     // Narrow, so there is room for another window beside it.
     cx.simulate_resize(size(px(800.), px(1000.)));
     cx.run_until_parked();
@@ -561,7 +562,7 @@ fn folders_from_explorer_dropped_on_the_favorites_are_added(cx: &mut TestAppCont
     });
 
     // A folder and a file: checked, nothing offers to add them.
-    let edge = top_edge(cx, "pin-row-0") + point(px(0.), crate::theme::h_row_side() - px(4.));
+    let edge = top_edge(cx, "pin-row-0");
     explorer_drag(cx, &[r"C:\f\two", r"C:\f\x.txt"], edge);
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(10));
@@ -575,12 +576,7 @@ fn folders_from_explorer_dropped_on_the_favorites_are_added(cx: &mut TestAppCont
     cx.run_until_parked();
 
     // The folder alone: once checked, the slot shows, and it is added there.
-    let paths = ExternalPaths(vec![p(r"C:\f\two")].into());
-    cx.simulate_event(FileDropEvent::Entered {
-        position: edge,
-        paths,
-    });
-    cx.run_until_parked();
+    explorer_drag(cx, &[r"C:\f\two"], edge);
     let deadline = Instant::now() + Duration::from_secs(20);
     let slot = loop {
         explorer_move(cx, edge);
@@ -606,7 +602,7 @@ fn folders_from_explorer_dropped_on_the_favorites_are_added(cx: &mut TestAppCont
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
-        favorites(cx).and_then(|f| f.last().cloned()),
+        favorites(cx).and_then(|f| f.first().cloned()),
         Some(p(r"C:\f\two"))
     );
     assert_eq!(favorites(cx).map(|f| f.len()), Some(2));
@@ -819,11 +815,15 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
     // A folder: given time to be checked, the mark still shows.
     let edge = top_edge(cx, "pin-row-1");
     explorer_drag(cx, &[r"C:\f\one"], edge);
-    for _ in 0..20 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.debug_bounds("pin-insertion-mark").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "valid drop failed to show an insertion mark"
+        );
         std::thread::sleep(Duration::from_millis(10));
         explorer_move(cx, edge);
     }
-    assert!(cx.debug_bounds("pin-insertion-mark").is_some());
     cx.simulate_event(FileDropEvent::Submit {
         position: edge + point(px(1.), px(0.)),
     });
@@ -1039,21 +1039,25 @@ fn folders_from_the_temp_folder_are_not_added(cx: &mut TestAppContext) {
     assert_eq!(pinned(cx), [p(r"C:\p")]);
     assert_eq!(favorites(cx), Some(vec![p(r"C:\a")]));
 
-    // A folder from elsewhere goes first in the list.
+    // The sidebar may have settled at a new position after the first drag.
+    // Target the leading edge of the first favorite for the positive case.
+    let head = top_edge(cx, "pin-row-0");
     explorer_drag(cx, &[r"C:\f\two"], head);
-    for _ in 0..20 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.debug_bounds("pin-insertion-mark").is_none() {
+        assert!(Instant::now() < deadline, "normal folder never accepted");
         std::thread::sleep(Duration::from_millis(10));
         explorer_move(cx, head);
     }
-    assert!(cx.debug_bounds("pin-insertion-mark").is_some());
     cx.simulate_event(FileDropEvent::Submit {
         position: head + point(px(1.), px(0.)),
     });
     let deadline = Instant::now() + Duration::from_secs(20);
-    while pinned(cx).len() < 2 {
+    while favorites(cx).map_or(0, |f| f.len()) < 2 {
         assert!(Instant::now() < deadline, "the folder should be added");
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(pinned(cx), [p(r"C:\f\two"), p(r"C:\p")]);
+    assert_eq!(favorites(cx), Some(vec![p(r"C:\f\two"), p(r"C:\a")]));
+    assert_eq!(pinned(cx), [p(r"C:\p")]);
 }

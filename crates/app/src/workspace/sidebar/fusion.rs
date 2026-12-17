@@ -633,10 +633,7 @@ impl Sidebar {
             || self.favorite_drag.pin_dragging
             || cx.has_active_drag()
             || self.places_bar.is_dragging()
-            || self
-                .workspace
-                .upgrade()
-                .is_some_and(|ws| ws.read(cx).menu.is_some())
+            || self.props.menu_open
     }
 
     fn schedule_more_locations_close(&mut self, window: &Window, cx: &mut Context<Self>) {

@@ -142,26 +142,23 @@ fn menu_entries_reorder_by_drag_in_settings(cx: &mut TestAppContext) {
     let above = |cx: &mut VisualTestContext, what: &str, a: &str, b: &str| {
         drawn(cx, &format!("{what} {a}")).top() < drawn(cx, &format!("{what} {b}")).top()
     };
-    assert!(above(cx, "menu-row", "open", "properties"));
+    assert!(above(cx, "menu-row", "open", "new_tab"));
     assert!(above(cx, "menu-preview", "open", "properties"));
 
-    // Properties dragged up onto Open.
-    let (from, to) = (drawn(cx, "menu-row properties"), drawn(cx, "menu-row open"));
+    // New tab dragged up onto Open.
+    let (from, to) = (drawn(cx, "menu-row new_tab"), drawn(cx, "menu-row open"));
     drag(cx, from, to);
-    assert_eq!(settings(cx).menu_order, first("properties"));
-    assert!(above(cx, "menu-row", "properties", "open"));
-    assert!(above(cx, "menu-preview", "properties", "open"));
+    assert_eq!(settings(cx).menu_order, first("new_tab"));
+    assert!(above(cx, "menu-row", "new_tab", "open"));
+    assert!(above(cx, "menu-preview", "new_tab", "open"));
     assert!(
-        above(cx, "menu-preview", "open", "new_tab"),
+        above(cx, "menu-preview", "open", "properties"),
         "the rest stay"
     );
 
     // Dragged back down onto the row it came after: the built-in order again, so nothing is
     // stored.
-    let (from, to) = (
-        drawn(cx, "menu-row properties"),
-        drawn(cx, "menu-row reveal"),
-    );
+    let (from, to) = (drawn(cx, "menu-row new_tab"), drawn(cx, "menu-row open"));
     drag(cx, from, to);
     assert!(settings(cx).menu_order.is_empty());
 
@@ -169,6 +166,8 @@ fn menu_entries_reorder_by_drag_in_settings(cx: &mut TestAppContext) {
     change(cx, |st| {
         st.menu_pinned = vec!["Send to › Desktop".into(), "Compress with 7-Zip".into()];
     });
+    refresh(cx);
+    reveal_settings_control(cx, "menu-pinned Compress with 7-Zip");
     refresh(cx);
     let (from, to) = (
         drawn(cx, "menu-pinned Compress with 7-Zip"),
@@ -188,8 +187,7 @@ fn menu_entries_reorder_by_drag_in_settings(cx: &mut TestAppContext) {
     });
     refresh(cx);
     assert!(above(cx, "menu-preview", "more_options", "open"));
-    let reset = drawn(cx, "menu-pref-reset");
-    cx.simulate_click(reset.center(), Modifiers::none());
+    click_settings_control(cx, "menu-pref-reset");
     refresh(cx);
     let st = settings(cx);
     assert!(st.menu_order.is_empty() && st.menu_hidden.is_empty());
@@ -209,7 +207,7 @@ fn menu_rows_reorder_live_with_the_shared_drag(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settings_category(cx, &t!("settings.context_menu"));
     refresh(cx);
-    let (from, to) = (drawn(cx, "menu-row properties"), drawn(cx, "menu-row open"));
+    let (from, to) = (drawn(cx, "menu-row new_tab"), drawn(cx, "menu-row open"));
     cx.simulate_mouse_down(from.center(), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
         from.center() + point(px(8.), px(-2.)),
@@ -220,7 +218,7 @@ fn menu_rows_reorder_live_with_the_shared_drag(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(to.center(), Some(MouseButton::Left), Modifiers::none());
     refresh(cx);
     // Held: already in its new place in the stored order.
-    assert_eq!(settings(cx).menu_order, first("properties"));
+    assert_eq!(settings(cx).menu_order, first("new_tab"));
     let open = drawn(cx, "menu-row open");
     assert!(
         open.top() > to.top(),
@@ -228,11 +226,11 @@ fn menu_rows_reorder_live_with_the_shared_drag(cx: &mut TestAppContext) {
     );
     cx.simulate_mouse_up(to.center(), MouseButton::Left, Modifiers::none());
     refresh(cx);
-    assert_eq!(settings(cx).menu_order, first("properties"));
-    let properties = drawn(cx, "menu-row properties");
+    assert_eq!(settings(cx).menu_order, first("new_tab"));
+    let new_tab = drawn(cx, "menu-row new_tab");
     assert!(
-        properties.top() < drawn(cx, "menu-row open").top(),
-        "drawn at the top once let go: {properties:?}"
+        new_tab.top() < drawn(cx, "menu-row open").top(),
+        "drawn at the top once let go: {new_tab:?}"
     );
 }
 
@@ -252,11 +250,12 @@ fn the_menu_follows_the_order_set_in_settings(cx: &mut TestAppContext) {
     right_click(&view, cx, Some(0));
     let labels = menu_labels(&view, cx).unwrap();
     assert_eq!(
-        labels[..4],
+        labels[..5],
         [
             properties.clone(),
             open.clone(),
             t!("menu.open_in_new_tab").into_owned(),
+            t!("menu.open_in_split").into_owned(),
             "—".to_owned()
         ]
     );

@@ -196,6 +196,7 @@ icons![
     Palette => "palette",
     Pointer => "pointer",
     Swipe => "swipe",
+    Filter => "filter",
     Sliders => "sliders",
     StatusBar => "status-bar",
 ];

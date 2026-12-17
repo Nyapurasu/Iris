@@ -390,7 +390,7 @@ fn has_handler_for_path(path: &Path) -> bool {
     has_handler_for_ext(&format!(".{ext}"))
 }
 
-/// Whether Windows has a registered native Office/WPS preview handler for common Office formats.
+/// Whether Windows has a registered native document preview handler for common Office formats.
 pub(crate) fn office_preview_installed() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
     *INSTALLED.get_or_init(|| OFFICE_PROBE_EXTS.iter().any(|ext| has_handler_for_ext(ext)))

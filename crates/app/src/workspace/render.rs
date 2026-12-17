@@ -161,6 +161,11 @@ impl Render for Workspace {
             }
         }
         let mut props = self.sidebar_props(cx);
+        if horizontal {
+            self.strip.fit_titles(&mut props.tabs.rows, window, cx);
+        } else {
+            self.strip.clear_titles();
+        }
         let peek_full = if horizontal {
             theme::sidebar_full_width()
         } else {
@@ -176,9 +181,24 @@ impl Render for Workspace {
         {
             window.request_animation_frame();
         }
+        // Mica needs a cutout across the caption as well as the file pane.
+        // Acrylic instead samples the tabs underneath the floating panel.
+        let rail = theme::rail_w();
+        let covered = peek_width
+            .filter(|_| !theme::acrylic())
+            .or_else(|| {
+                props
+                    .dock_visual
+                    .map(|(width, floating)| rail + (width - rail) * floating)
+            })
+            .unwrap_or(rail)
+            .max(rail);
         props.peek_width = peek_width;
         self.sidebar.update(cx, |s, cx| s.set_props(props, cx));
-        let caption = self.render_caption(horizontal, window, cx);
+        let mut caption = self.render_caption(horizontal, window, cx);
+        // The tab strip shares the toggle's fixed origin, independent of the
+        // moving sidebar and of any clipping applied to the pane below it.
+        let strip = if horizontal { caption.take() } else { None };
         // Left column: title row (window drag area) and sidebar, or the column of icons it
         // collapses to. The sidebar draws itself, as a view of its own.
         let left = div()
@@ -255,6 +275,9 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .when(horizontal, |column| {
+                column.child(div().h(theme::h_tab_bar()).flex_none())
+            })
             .children(caption)
             .child(content)
             .into_any_element();
@@ -303,6 +326,28 @@ impl Render for Workspace {
             .when(!narrow, |d| d.child(left))
             .child(content)
             .when(!narrow, |d| d.children(self.render_sidebar_edge(cx)))
+            .when_some(strip, |body, strip| {
+                // Clip the covered portion without reflowing the tabs.
+                body.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(covered)
+                        .right_0()
+                        .h(theme::h_tab_bar())
+                        .overflow_hidden()
+                        .occlude()
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(rail - covered)
+                                .right_0()
+                                .h_full()
+                                .child(strip),
+                        ),
+                )
+            })
             .when(drawer, |d| {
                 d.child(
                     div()
@@ -1289,7 +1334,7 @@ impl Workspace {
                 measured
             } else {
                 (self.last_viewport_width
-                    - self.visible_sidebar_width(cx)
+                    - theme::rail_w()
                     - theme::scaled_px(72.)
                     - theme::h_ctl() * 3.)
                     .max(px(0.))
@@ -1318,63 +1363,54 @@ impl Workspace {
         let min_w = theme::scaled_px(tabstrip::TAB_MIN_W);
         let pinned_w = theme::scaled_px(tabstrip::TAB_PINNED_W);
         let tab_gap = theme::s_4();
-        let mut fixed_w = px(0.);
-        let mut unpinned_units = 0.0_f32;
-        for slot in &slots {
-            match slot {
-                TabSlot::Live { index, amount } => {
-                    if self.tabs[*index].pinned {
-                        fixed_w += (pinned_w + tab_gap) * *amount;
-                    } else {
-                        fixed_w += tab_gap * *amount;
-                        unpinned_units += *amount;
-                    }
-                }
-                TabSlot::Leaving { tab, amount } => {
-                    let width = tab.width.unwrap_or(max_w);
-                    fixed_w += (width + tab_gap) * *amount;
-                }
-            }
-        }
-        let target_unpinned_w =
-            tabstrip::unpinned_tab_width(budget, fixed_w, unpinned_units, max_w, min_w);
-        let unpinned_w = if self.tab_lifecycle.has_pin_resizing() {
-            let mut adj_fixed = px(0.);
-            let mut adj_units = 0.0_f32;
+        // Reserve each tab's minimum first, then distribute the rest in
+        // proportion to its measured demand. Gaps and leaving tabs are fixed.
+        let rows = &self.sidebar.read(cx).props.tabs.rows;
+        let sizes: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let floor = if row.pinned { pinned_w } else { min_w };
+                let weight = (row.preferred_width - floor).max(px(0.)) / (max_w - min_w);
+                let fallback = if row.pinned { max_w } else { pinned_w };
+                (floor, weight, fallback)
+            })
+            .collect();
+        let allocate = |pin_target: Option<gpui::Pixels>| {
+            let mut fixed = px(0.);
+            let mut units = 0.;
             for slot in &slots {
                 match slot {
                     TabSlot::Live { index, amount } => {
                         let tab = &self.tabs[*index];
-                        let target = if tab.pinned {
-                            pinned_w
+                        let (floor, weight, fallback) = sizes[*index];
+                        let animated = pin_target.and_then(|unit| {
+                            self.tab_lifecycle.pin_width(
+                                tab.id,
+                                floor + unit * weight,
+                                fallback,
+                                cx,
+                            )
+                        });
+                        let width = if let Some(width) = animated {
+                            width
                         } else {
-                            target_unpinned_w
+                            units += weight * *amount;
+                            floor
                         };
-                        let fallback = if tab.pinned {
-                            target_unpinned_w
-                        } else {
-                            pinned_w
-                        };
-                        if let Some(animated) =
-                            self.tab_lifecycle.pin_width(tab.id, target, fallback, cx)
-                        {
-                            adj_fixed += (animated + tab_gap) * *amount;
-                        } else if tab.pinned {
-                            adj_fixed += (pinned_w + tab_gap) * *amount;
-                        } else {
-                            adj_fixed += tab_gap * *amount;
-                            adj_units += *amount;
-                        }
+                        fixed += (width + tab_gap) * *amount;
                     }
                     TabSlot::Leaving { tab, amount } => {
-                        let width = tab.width.unwrap_or(max_w);
-                        adj_fixed += (width + tab_gap) * *amount;
+                        fixed += (tab.width.unwrap_or(max_w) + tab_gap) * *amount;
                     }
                 }
             }
-            tabstrip::unpinned_tab_width(budget, adj_fixed, adj_units, max_w, min_w)
+            tabstrip::unpinned_tab_width(budget, fixed, units, max_w - min_w, px(0.))
+        };
+        let target_unit = allocate(None);
+        let unit = if self.tab_lifecycle.has_pin_resizing() {
+            allocate(Some(target_unit))
         } else {
-            target_unpinned_w
+            target_unit
         };
         let tabs: Vec<AnyElement> = slots
             .into_iter()
@@ -1400,21 +1436,15 @@ impl Workspace {
                 let divider = index + 1 < self.tabs.len()
                     && !self.strip_close_shown(index)
                     && !self.strip_close_shown(index + 1);
-                let target_width = if tab.pinned {
-                    pinned_w
-                } else {
-                    target_unpinned_w
-                };
-                let fallback_from = if tab.pinned {
-                    target_unpinned_w
-                } else {
-                    pinned_w
-                };
-                let animated =
-                    self.tab_lifecycle
-                        .pin_width(tab.id, target_width, fallback_from, cx);
+                let (floor, weight, fallback) = sizes[index];
+                let animated = self.tab_lifecycle.pin_width(
+                    tab.id,
+                    floor + target_unit * weight,
+                    fallback,
+                    cx,
+                );
                 let resizing = animated.is_some();
-                let width = animated.unwrap_or(if tab.pinned { pinned_w } else { unpinned_w });
+                let width = animated.unwrap_or(floor + unit * weight);
                 let row = self.sidebar.update(cx, |s, cx| {
                     s.render_tab(
                         index,

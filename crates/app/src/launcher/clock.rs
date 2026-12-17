@@ -28,11 +28,8 @@ impl Clock {
         Self { mode }
     }
 }
-fn local_now() -> windows::Win32::Foundation::SYSTEMTIME {
-    // SAFETY: Windows returns a plain SYSTEMTIME by value.
-    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
-}
-pub(super) fn formatted(mode: u8, now: windows::Win32::Foundation::SYSTEMTIME) -> String {
+use crate::platform::sys::local_now;
+pub(super) fn formatted(mode: u8, now: crate::platform::sys::LocalTime) -> String {
     let twelve = matches!(mode, 2 | 4 | 6 | 8);
     let hour = if twelve {
         (now.wHour + 11) % 12 + 1

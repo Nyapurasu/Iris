@@ -27,9 +27,6 @@ use crate::theme;
 /// Number of recent log lines to include.
 const LOG_LINES: usize = 120;
 
-/// Where a report can also be sent, for people without a GitHub account.
-const SUPPORT_EMAIL: &str = "service@koimsurai.com";
-
 /// Result of the last action, shown in the card: a message or the error text.
 #[derive(Clone, Default)]
 pub(crate) struct ReportNote(pub(super) Option<Result<String, String>>);
@@ -168,11 +165,33 @@ fn recent_log() -> String {
     let Some(path) = crate::crashlog::log_path() else {
         return t!("report.no_log").into_owned();
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return t!("report.no_log").into_owned();
+    std::fs::File::open(path)
+        .and_then(log_tail)
+        .unwrap_or_else(|_| t!("report.no_log").into_owned())
+}
+
+/// The file rotates on startup, but may grow for days in resident mode.
+/// Avoid sending a partial first line, which could begin inside a private path.
+fn log_tail(mut reader: impl std::io::Read + std::io::Seek) -> std::io::Result<String> {
+    use std::io::{Read as _, SeekFrom};
+    const MAX_BYTES: u64 = 512 * 1024;
+    let len = reader.seek(SeekFrom::End(0))?;
+    let start = len.saturating_sub(MAX_BYTES);
+    reader.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    reader.take(len - start).read_to_end(&mut bytes)?;
+    let whole = if start == 0 {
+        &bytes[..]
+    } else {
+        bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(&[][..], |i| &bytes[i + 1..])
     };
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
+    let text = String::from_utf8_lossy(whole);
+    let mut lines: Vec<_> = text.lines().rev().take(LOG_LINES).collect();
+    lines.reverse();
+    Ok(lines.join("\n"))
 }
 
 /// Full report text. Runs on a background thread, except for the issue URL, which leaves out what
@@ -235,30 +254,40 @@ pub(super) fn issue_url(repo: &str, report: &str) -> String {
             encode(log)
         )
     };
-    // Drop the oldest log lines (right after the log heading and its fence) until it fits; the
-    // newest stay.
-    let lines: Vec<&str> = report.lines().collect();
-    let heading = format!("## {}", t!("report.log"));
-    let log_start = lines
-        .iter()
-        .position(|l| *l == heading)
-        .map_or(lines.len(), |i| i + 3);
-    let mut skip = 0;
-    loop {
-        let kept = if skip == 0 {
-            report.to_owned()
-        } else {
-            let mut kept: Vec<&str> = lines[..log_start.min(lines.len())].to_vec();
-            kept.push("…");
-            kept.extend(&lines[(log_start + skip).min(lines.len())..]);
-            kept.join("\n")
-        };
-        let candidate = url(&kept);
-        if candidate.len() <= MAX_URL || log_start + skip >= lines.len() {
-            return candidate;
+    // Encode each line at most once. Fit the newest whole log lines after the header.
+    // The clipboard still contains the full preview, even if the header alone is too long.
+    let mut result = url("");
+    let heading = format!("## {}\n\n```\n", t!("report.log"));
+    let (header, lines) = report
+        .find(&heading)
+        .map_or((report, ""), |at| report.split_at(at + heading.len()));
+    for line in header.split_inclusive('\n') {
+        if line.len() > MAX_URL.saturating_sub(result.len()) {
+            return result;
         }
-        skip += 5;
+        let encoded = encode(line);
+        if result.len() + encoded.len() > MAX_URL {
+            return result;
+        }
+        result.push_str(&encoded);
     }
+    let mut tail = Vec::new();
+    let mut remaining = MAX_URL.saturating_sub(result.len());
+    for line in lines.split_inclusive('\n').rev() {
+        if line.len() > remaining {
+            break;
+        }
+        let encoded = encode(line);
+        if encoded.len() > remaining {
+            break;
+        }
+        remaining -= encoded.len();
+        tail.push(encoded);
+    }
+    for line in tail.iter().rev() {
+        result.push_str(line);
+    }
+    result
 }
 
 /// Prepares the report again in the background (card opened, an option changed, Refresh).
@@ -302,8 +331,6 @@ fn text_to_send(cx: &App) -> (Option<String>, bool, bool) {
 pub(super) enum ReportAction {
     /// Copy the report; with a repository, also open a new issue there.
     Copy(Option<&'static str>),
-    /// Copy the support address.
-    CopyEmail,
     /// Save the report to Downloads.
     Save,
 }
@@ -313,7 +340,6 @@ impl Workspace {
     pub(super) fn report(&mut self, action: ReportAction, cx: &mut Context<Self>) {
         match action {
             ReportAction::Copy(repo) => self.copy_report(repo, cx),
-            ReportAction::CopyEmail => self.copy_support_email(cx),
             ReportAction::Save => self.save_report(cx),
         }
     }
@@ -342,28 +368,6 @@ impl Workspace {
                     if ok && let Some(url) = &url {
                         open_url(url, cx);
                     }
-                    cx.refresh_windows();
-                });
-            }
-        })
-        .detach();
-    }
-
-    /// Copies [`SUPPORT_EMAIL`] to the clipboard.
-    fn copy_support_email(&mut self, cx: &mut Context<Self>) {
-        let shell = Arc::clone(&self.active_view().read(cx).services.shell);
-        let (tx, rx) = flume::bounded::<Result<String, ReportError>>(1);
-        crate::explorer::spawn_thread("report-email", move || {
-            let result = shell
-                .set_clipboard_text(SUPPORT_EMAIL)
-                .map(|()| t!("report.email_copied").into_owned())
-                .map_err(ReportError::from);
-            let _ = tx.send(result);
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(result) = rx.recv_async().await {
-                cx.update(|cx| {
-                    cx.set_global(ReportNote(Some(result.map_err(|e| e.to_string()))));
                     cx.refresh_windows();
                 });
             }
@@ -488,25 +492,6 @@ pub(super) fn report_card(
             }),
         ));
     }
-    let email = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(theme::s_8())
-        .child(
-            div()
-                .text_size(theme::fs_12())
-                .text_color(theme::text_subtle())
-                .child(t!("report.email", address = SUPPORT_EMAIL).into_owned()),
-        )
-        .child(button(
-            "report-email-copy",
-            t!("menu.copy"),
-            false,
-            cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
-                cx.emit(SettingsEvent::Report(ReportAction::CopyEmail));
-            }),
-        ));
     let d = draft(cx);
     // Prepared when the card is first opened; Refresh picks up newer log lines.
     if open && d.text.is_none() && !d.loading {
@@ -581,7 +566,6 @@ pub(super) fn report_card(
             Rc::clone(scrollbar),
         ))
         .child(actions)
-        .child(email)
         .children(note.map(|note| {
             let (icon, color, text) = match note {
                 Ok(text) => (Icon::Check, theme::signal(), text),
@@ -653,7 +637,7 @@ mod tests {
         assert_eq!(encode("a b/中"), "a%20b%2F%E4%B8%AD");
         let report = compose(&crate::settings::Settings::default(), false, false);
         assert!(
-            report.contains(", start Home\n"),
+            report.contains(", start HomePage\n"),
             "the start location (#116)"
         );
         assert!(
@@ -671,6 +655,17 @@ mod tests {
             "the report goes in Log"
         );
         assert!(!url.contains(' '));
+    }
+
+    #[test]
+    fn resident_log_reads_only_complete_recent_lines() {
+        let log = format!("{}\r\none\r\ntwo\n", "x".repeat(600_000));
+        assert_eq!(
+            super::log_tail(std::io::Cursor::new(log)).unwrap(),
+            "one\ntwo"
+        );
+        let report = "a".repeat(MAX_URL + 1);
+        assert!(issue_url("me/iris", &report).len() <= MAX_URL);
     }
 
     /// A long log is cut from the oldest lines: the report's sections and the newest lines stay.

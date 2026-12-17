@@ -275,6 +275,7 @@ struct PathPopup {
     control: Bounds<Pixels>,
     /// None while reading
     items: Option<Vec<PopupItem>>,
+    icons: Vec<Option<Arc<gpui::RenderImage>>>,
     /// The entry on the current path (in bold)
     current: Option<PathBuf>,
     /// The keyboard row, on the current entry until an arrow key moves it.
@@ -407,6 +408,7 @@ impl Explorer {
                 point(at + theme::s_8(), bar.bottom()),
             ),
             items,
+            icons: Vec::new(),
             current,
             highlighted,
             keyboard: keys,
@@ -679,9 +681,7 @@ impl Explorer {
         if self.path_bar.editing && self.complete_address(window, cx) {
             return;
         }
-        if self.path_bar.editing
-            && self.path_bar.address.open
-            && !self.path_bar.input.read(cx).text().trim().is_empty()
+        if self.address_search_focused(cx) && !self.path_bar.input.read(cx).text().trim().is_empty()
         {
             self.enter_panel(window, cx);
         } else if let Some(ix) = self.path_bar.popup.as_ref().and_then(|p| p.highlighted) {
@@ -2096,6 +2096,48 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.path_bar.popup.as_mut()?;
+        // Request icons with the owning list so both sets of keys belong to the same frame.
+        // Drawing the popup in its own window must not replace the list's media requests.
+        let scale = window.scale_factor();
+        let icon_px = f32::from(theme::icon());
+        popup.icons = match &popup.items {
+            Some(items) if !items.is_empty() => {
+                let mut key_indices = Vec::new();
+                let mut keys = Vec::new();
+                for (ix, item) in items.iter().enumerate() {
+                    let key = if matches!(item.go, Go::Home) {
+                        Some((crate::media::MediaKey::windows_home(icon_px, scale), None))
+                    } else {
+                        item.path()
+                            .filter(|_| item.icon != Some(Icon::Lock))
+                            .map(|path| {
+                                crate::media::MediaKey::windows_place(
+                                    path,
+                                    item.icon.unwrap_or(Icon::Folder),
+                                    icon_px,
+                                    scale,
+                                )
+                            })
+                    };
+                    if let Some(k) = key {
+                        key_indices.push(ix);
+                        keys.push(k);
+                    }
+                }
+                let mut images = vec![None; items.len()];
+                if !keys.is_empty() {
+                    let view_id = cx.entity_id();
+                    let fetched = self
+                        .media
+                        .update(cx, |media, cx| media.window_icons(view_id, &keys, cx));
+                    for (ix, image) in key_indices.into_iter().zip(fetched) {
+                        images[ix] = image;
+                    }
+                }
+                images
+            }
+            _ => Vec::new(),
+        };
         let control = crate::popup::rect_to_screen(window, popup.control);
         popup.popup.ensure(
             || crate::popup::Anchor::Below {
@@ -2112,6 +2154,22 @@ impl Explorer {
             div()
                 .absolute()
                 .size_0()
+                .id("path-popup-keys")
+                .role(gpui::Role::Menu)
+                .when(crate::a11y::active(), |d| {
+                    // The non-activating popup never owns keyboard focus. Expose its
+                    // options in the owner, where the arrow keys are handled.
+                    d.aria_label(t!("a11y.context_menu").into_owned()).children(
+                        popup.items.iter().flatten().enumerate().map(|(ix, item)| {
+                            div().id(("path-popup-item", ix)).a11y_menu_item(
+                                item.name.clone(),
+                                true,
+                                false,
+                                popup.highlighted == Some(ix),
+                            )
+                        }),
+                    )
+                })
                 .key_context("PathPopup")
                 .track_focus(&popup.focus)
                 .on_action(cx.listener(Self::path_up))
@@ -2170,58 +2228,14 @@ impl Explorer {
     }
 
     /// The › folder menu's panel, drawn in its own window.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "resolves Windows menu icons and builds the scrollable popup menu"
-    )]
     fn path_popup_panel(
         &mut self,
         _: Pixels,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.path_bar.popup.as_ref()?;
         let owner = popup.popup.owner();
-        let scale = window.scale_factor();
-        let icon_px = f32::from(theme::icon());
-        let resolved_icons: Vec<Option<Arc<gpui::RenderImage>>> = match &popup.items {
-            Some(items) if !items.is_empty() => {
-                let mut key_indices = Vec::new();
-                let mut keys = Vec::new();
-                for (ix, item) in items.iter().enumerate() {
-                    let key = if matches!(item.go, Go::Home) {
-                        Some((crate::media::MediaKey::windows_home(icon_px, scale), None))
-                    } else {
-                        item.path()
-                            .filter(|_| item.icon != Some(Icon::Lock))
-                            .map(|path| {
-                                crate::media::MediaKey::windows_place(
-                                    path,
-                                    item.icon.unwrap_or(Icon::Folder),
-                                    icon_px,
-                                    scale,
-                                )
-                            })
-                    };
-                    if let Some(k) = key {
-                        key_indices.push(ix);
-                        keys.push(k);
-                    }
-                }
-                let mut images = vec![None; items.len()];
-                if !keys.is_empty() {
-                    let view_id = cx.entity_id();
-                    let fetched = self
-                        .media
-                        .update(cx, |media, cx| media.window_icons(view_id, &keys, cx));
-                    for (ix, image) in key_indices.into_iter().zip(fetched) {
-                        images[ix] = image;
-                    }
-                }
-                images
-            }
-            _ => Vec::new(),
-        };
         let body: AnyElement = match &popup.items {
             None => note(t!("info.loading").into_owned()),
             Some(items) if items.is_empty() => note(t!("path.no_folders").into_owned()),
@@ -2239,7 +2253,7 @@ impl Explorer {
                         .children(items.iter().enumerate().flat_map(|(ix, item)| {
                     let current =
                         popup.current.is_some() && item.path() == popup.current.as_deref();
-                    let icon = resolved_icons
+                    let icon = popup.icons
                         .get(ix)
                         .and_then(Clone::clone)
                         .map_or_else(

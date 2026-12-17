@@ -219,6 +219,7 @@ fn draw_mouse_section(
         ));
     }
     if !binding_rows.is_empty() {
+        let panel = cx.entity();
         cards.push(nested(
             card(
                 Icon::Swipe,
@@ -227,7 +228,8 @@ fn draw_mouse_section(
                 text_button(
                     "mouse-gestures-reset",
                     t!("settings.gestures_reset"),
-                    |_: &ClickEvent, _, cx| {
+                    move |_: &ClickEvent, _, cx| {
+                        panel.update(cx, |panel, _| panel.gestures.editing_folder = None);
                         set(cx, |st| {
                             st.mouse_gesture_bindings = default_mouse_gesture_bindings();
                         });
@@ -240,6 +242,13 @@ fn draw_mouse_section(
 
     cards.push(draw_add_gesture_card(panel, &options, ui, window, cx));
     cards
+}
+
+// Deleting an earlier binding shifts the editor with its row.
+fn after_removal(editing: Option<usize>, removed: usize) -> Option<usize> {
+    editing
+        .filter(|&row| row != removed)
+        .map(|row| row - usize::from(row > removed))
 }
 
 #[expect(
@@ -255,24 +264,7 @@ fn draw_binding_row(
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
-    let dropdown_id: &'static str = match ix {
-        0 => "mg-act-0",
-        1 => "mg-act-1",
-        2 => "mg-act-2",
-        3 => "mg-act-3",
-        4 => "mg-act-4",
-        5 => "mg-act-5",
-        6 => "mg-act-6",
-        7 => "mg-act-7",
-        8 => "mg-act-8",
-        9 => "mg-act-9",
-        10 => "mg-act-10",
-        11 => "mg-act-11",
-        12 => "mg-act-12",
-        13 => "mg-act-13",
-        14 => "mg-act-14",
-        _ => "mg-act-more",
-    };
+    let dropdown_id = format!("mg-act-{ix}");
     let arrows = format_gesture_stroke(&binding.stroke);
     let current_kind = binding.action.kind();
     let existing_path = binding.action.folder_path().map(str::to_owned);
@@ -284,6 +276,9 @@ fn draw_binding_row(
         .flex()
         .items_center()
         .gap(theme::s_8())
+        .when(crate::a11y::active(), |d| {
+            d.child(crate::a11y::label_scope(arrows.clone().into()))
+        })
         .child(choice(
             dropdown_id,
             options,
@@ -295,6 +290,9 @@ fn draw_binding_row(
             },
             ui,
         ))
+        .when(crate::a11y::active(), |d| {
+            d.child(crate::a11y::end_label_scope())
+        })
         .when(current_kind == GestureActionKind::OpenFolder, |d| {
             let panel_for_btn = panel_entity.clone();
             let label = if is_editing {
@@ -361,9 +359,8 @@ fn draw_binding_row(
                         }
                     });
                     panel_entity.update(cx, |this, cx| {
-                        if this.gestures.editing_folder == Some(ix) {
-                            this.gestures.editing_folder = None;
-                        }
+                        this.gestures.editing_folder =
+                            after_removal(this.gestures.editing_folder, ix);
                         cx.notify();
                     });
                 }),
@@ -737,4 +734,17 @@ fn folder_field(input: &Entity<TextInput>, focused: bool) -> AnyElement {
         .items_center()
         .child(input.clone())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_removal;
+
+    #[test]
+    fn removing_a_binding_preserves_the_edited_gesture() {
+        assert_eq!(after_removal(None, 0), None);
+        assert_eq!(after_removal(Some(0), 0), None);
+        assert_eq!(after_removal(Some(2), 0), Some(1));
+        assert_eq!(after_removal(Some(1), 2), Some(1));
+    }
 }

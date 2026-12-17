@@ -274,6 +274,10 @@ impl FakeVideoHost {
 
 #[derive(Default)]
 pub(crate) struct FakeShell {
+    creation_stamp: Mutex<Option<crate::platform::types::CreationStamp>>,
+    windows_creates: Mutex<Vec<bool>>,
+    new_menu_items: Vec<crate::shell::ShellNewItem>,
+    clipboard_payload: Mutex<Option<Vec<u8>>>,
     /// What Windows' Quick Access has pinned (`None`: unreadable).
     quick_access: Mutex<Option<Vec<PathBuf>>>,
     pub(crate) opened: Mutex<Vec<PathBuf>>,
@@ -290,6 +294,8 @@ pub(crate) struct FakeShell {
     seq: AtomicU32,
     /// Simulates an operation's effect on the file system (e.g. a new folder appears in FakeFs).
     on_op: Mutex<Option<OpHook>>,
+    /// Existing names absent from the visible listing, e.g. hidden files.
+    occupied: Mutex<Vec<PathBuf>>,
     op_gate: Mutex<Option<flume::Receiver<()>>>,
     on_undo: Mutex<Option<UndoHook>>,
     /// Copies and moves count each item they were given as done, as Windows' engine does.
@@ -519,6 +525,21 @@ impl FakeShell {
             rgba: vec![shade; (side * side * 4) as usize],
         })
     }
+    fn refused_create(&self, op: &FileOp) -> Option<ShellError> {
+        if let FileOp::NewFile { parent, name } | FileOp::NewFolder { parent, name } = op
+            && self.occupied.lock().contains(&parent.join(name))
+        {
+            self.ops.lock().push(op.clone());
+            let failed = vec![crate::shell::ItemFailure::new(
+                parent.join(name),
+                FailReason::NameTaken,
+                String::new(),
+            )];
+            return Some(ShellError::Items { failed });
+        }
+        None
+    }
+
     /// A rename refused like a delete is (`fail_delete` names the item): nothing changes.
     fn refused_rename(&self, op: &FileOp) -> Option<ShellError> {
         let FileOp::Rename { path, .. } = op else {
@@ -548,7 +569,19 @@ impl FakeShell {
         progress: &Arc<crate::shell::OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
         let out = self.file_op_undoable(op, owner);
-        if let Some(items) = progress.item_results.get()
+        if matches!(op, FileOp::NewFolder { .. } | FileOp::NewFile { .. }) {
+            self.windows_creates
+                .lock()
+                .push(progress.windows_create.get().is_some());
+            let stamp = self.creation_stamp.lock().take();
+            if let Some(stamp) = stamp {
+                let _ = progress.created.set(stamp);
+            }
+        }
+        if let Some(items) = progress
+            .item_results
+            .get()
+            .or_else(|| progress.duplicate_results.get())
             && matches!(out.0, Ok(OpOutcome::Done))
         {
             use crate::platform::types::{FileItemOutcome, FileItemResult};
@@ -592,6 +625,10 @@ impl FakeShell {
 }
 
 impl Shell for FakeShell {
+    fn shell_new_items(&self) -> &[crate::shell::ShellNewItem] {
+        &self.new_menu_items
+    }
+
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
         self.quick_access.lock().clone()
     }
@@ -802,7 +839,7 @@ impl Shell for FakeShell {
                     .collect(),
             )
         };
-        if let Some(refused) = self.refused_rename(op) {
+        if let Some(refused) = self.refused_create(op).or_else(|| self.refused_rename(op)) {
             return (Err(refused), None);
         }
         // Deletes that fail on some items: the rest go, and only they can be undone. Too big for
@@ -1171,6 +1208,18 @@ impl Shell for FakeShell {
             .lock()
             .as_ref()
             .is_some_and(|(_, s)| *s == seq)
+    }
+
+    fn clipboard_has_content(&self) -> bool {
+        self.clipboard_payload.lock().is_some()
+    }
+
+    fn clipboard_content(&self, _: u32) -> Result<(&'static str, Vec<u8>), ShellError> {
+        self.clipboard_payload
+            .lock()
+            .clone()
+            .map(|data| ("txt", data))
+            .ok_or(ShellError::ClipboardEmpty)
     }
 
     fn clipboard_files(&self) -> Result<Option<(ClipboardFiles, u32)>, ShellError> {
@@ -2147,7 +2196,9 @@ fn wait_until(
         if view.update(cx, |v, _| pred(v)) {
             return;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+        if Instant::now() >= deadline {
+            view.update(cx,|v,_| panic!("timed out waiting for: {what}, scope {:?}, query {:?}, hits {:?}, searching {:?}",v.scope(),v.query,final_hits(v),v.search.results.as_ref().map(|r|r.searching)));
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -2395,6 +2446,11 @@ fn settings_category(cx: &mut VisualTestContext, title: &str) {
 
 /// Scrolls a Settings control into the modal's viewport before clicking it.
 fn click_settings_control(cx: &mut VisualTestContext, selector: &'static str) {
+    reveal_settings_control(cx, selector);
+    click_drawn(cx, selector);
+}
+
+fn reveal_settings_control(cx: &mut VisualTestContext, selector: &'static str) {
     let viewport = cx
         .debug_bounds("settings-scroll")
         .expect("settings viewport");
@@ -2411,7 +2467,7 @@ fn click_settings_control(cx: &mut VisualTestContext, selector: &'static str) {
             source: gpui::ScrollSource::Pointer,
         });
     }
-    click_drawn(cx, selector);
+    cx.run_until_parked();
 }
 
 /// Clicks the element drawn as `selector` with `modifiers` held.

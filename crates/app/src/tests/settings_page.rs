@@ -741,10 +741,8 @@ fn the_settings_file_is_shown_in_arke(cx: &mut TestAppContext) {
     );
 }
 
-/// Settings › About › Report a problem: Copy next to the e-mail address puts the address on the
-/// clipboard, off the UI thread.
 #[gpui::test]
-fn the_report_card_copies_the_support_address(cx: &mut TestAppContext) {
+fn the_report_card_copies_only_the_preview(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
@@ -755,12 +753,15 @@ fn the_report_card_copies_the_support_address(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settings_category(cx, &t!("settings.about"));
     expand_card(cx, &t!("report.title"));
-    scroll_setting_into_view(cx, "report-email-copy");
-    click_drawn(cx, "report-email-copy");
+    cx.update(|_, cx| Workspace::set_report_text_for_test("sample report".into(), cx));
+    scroll_setting_into_view(cx, "report-copy");
+    assert!(cx.debug_bounds("report-email-copy").is_none());
+    assert!(cx.debug_bounds("report-save").is_some());
+    click_drawn(cx, "report-copy");
     wait_shell_in(cx, "the copy", || shell.clipboard_text.lock().is_some());
     assert_eq!(
         shell.clipboard_text.lock().as_deref(),
-        Some("service@koimsurai.com")
+        Some("sample report")
     );
 }
 

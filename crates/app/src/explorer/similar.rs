@@ -110,6 +110,21 @@ impl Similar {
         self.fallback = None;
     }
 
+    /// A new index or directory walk may find exact hits the last one missed.
+    /// Keep an explicit user choice, but never carry an automatic fallback over.
+    pub(super) fn restart_search(&mut self) {
+        self.fallback = None;
+    }
+
+    /// An exact result can also arrive during the fallback itself. Only
+    /// keep both groups when the user actually opened the similar row.
+    fn implicit_extra(&self, query: &str, hits: usize, similar: usize) -> bool {
+        self.open.as_deref() != Some(query)
+            && self.fallback.as_deref() == Some(query)
+            && similar > 0
+            && hits > similar
+    }
+
     /// The keyboard cursor left the row.
     pub(super) const fn unfocus(&mut self) {
         self.focus = false;
@@ -144,6 +159,18 @@ impl Explorer {
         iq::Query {
             names: self.search_names(),
             ..iq::Query::parse(&self.query, crate::platform::sys::clock())
+        }
+    }
+
+    pub(super) fn keep_requested_hits(&self, results: &mut iris_core::SearchResults) {
+        if self
+            .similar
+            .implicit_extra(&self.query, results.hits.len(), results.similar)
+        {
+            let exact = results.hits.len() - results.similar;
+            Arc::make_mut(&mut results.hits).truncate(exact);
+            results.matched = u32::try_from(exact).unwrap_or(u32::MAX);
+            results.similar = 0;
         }
     }
 
@@ -459,6 +486,21 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_refresh_retries_exact_names_but_preserves_explicit_similar_results() {
+        let mut row = Similar::new();
+        row.fallback = Some("notes".into());
+        assert!(row.implicit_extra("notes", 2, 1));
+        assert!(!row.implicit_extra("notes", 2, 2));
+        row.restart_search();
+        assert!(row.fallback.is_none());
+        row.open = Some("notes".into());
+        row.fallback = Some("notes".into());
+        assert!(!row.implicit_extra("notes", 2, 1));
+        row.restart_search();
+        assert_eq!(row.open.as_deref(), Some("notes"));
+    }
 
     /// The extra row sits between hits: rows and hits convert both ways around it.
     #[test]

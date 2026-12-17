@@ -41,6 +41,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         preview,
         external_preview,
         navigation,
+        fast_create,
         fast_recycle,
         fast_copy,
     ] = [
@@ -185,6 +186,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             ),
         ),
         card(
+            Icon::FolderPlus,
+            t!("settings.fast_create"),
+            Some(t!("settings.fast_create_desc")),
+            switch("fast-create", s.fast_create, |st| {
+                st.fast_create = !st.fast_create;
+            }),
+        ),
+        card(
             Icon::Trash,
             t!("settings.fast_recycle"),
             Some(t!("settings.fast_recycle_desc")),
@@ -238,7 +247,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
     let copy_focused = page.copy_input.focus_handle(cx).is_focused(window);
     files.push(group(
         Some(t!("settings.group_file_ops")),
-        [fast_recycle, fast_copy]
+        [fast_create, fast_recycle, fast_copy]
             .into_iter()
             .chain(file_ops_rows(s, (&page.copy_input, copy_focused), ui))
             .collect(),

@@ -43,6 +43,8 @@ pub(crate) struct Search {
     /// Deleted or moved away since the walk started: the walk doesn't watch for changes, so
     /// hits at or below these are left out of every result until the next fresh walk.
     pub(super) gone: Vec<PathBuf>,
+    /// A running walk can still send the pre-rename path until the query changes.
+    renamed: Vec<(PathBuf, PathBuf)>,
     /// The keyboard cursor in the results.
     pub(crate) cursor: Option<usize>,
     /// The results list's scroll position.
@@ -63,6 +65,7 @@ impl Search {
             sort: None,
             relevance: None,
             gone: Vec::new(),
+            renamed: Vec::new(),
             cursor: None,
             scroll: UniformListScrollHandle::new(),
         }
@@ -81,12 +84,20 @@ impl Search {
         self.sort = None;
         self.relevance = None;
         self.gone.clear();
+        self.renamed.clear();
         self.cursor = None;
         self.global = false;
     }
 }
 
 impl Explorer {
+    #[cfg(test)]
+    pub(crate) fn scroll_search_by_rows_for_test(&self, rows: f32, cx: &mut Context<Self>) {
+        let handle = &self.search.scroll.0.borrow().base_handle;
+        handle.set_offset(gpui::point(gpui::px(0.), -self.row_height() * rows));
+        cx.notify();
+    }
+
     #[cfg(test)]
     pub(crate) fn scroll_search_row_for_test(&mut self, row: usize, cx: &mut Context<Self>) {
         self.search
@@ -116,6 +127,7 @@ impl Explorer {
     /// Updates the subfolder search for the current query and folder. Rewalks only when the root or
     /// hidden setting changes.
     pub(super) fn update_search(&mut self, cx: &mut Context<Self>) {
+        self.search.renamed.clear();
         // A new query starts a new selection.
         self.reset_search_pick();
         if self.search.parts.active {
@@ -152,6 +164,7 @@ impl Explorer {
         self.watch_global(cx);
         self.pc_query.remember_index_ready(Self::computer_ready(cx));
         self.search.results = None;
+        self.similar.restart_search();
         // Names as typed first; similar ones once asked for (#396, `explorer/similar.rs`).
         let query = self.search_query();
         if self.search.root.as_ref() == Some(&key) {
@@ -182,7 +195,8 @@ impl Explorer {
             cx.notify();
             return;
         }
-        let results = self.without_gone(results);
+        let mut results = self.without_gone(results);
+        self.keep_requested_hits(&mut results);
         let results = self.arrange_results(results);
         self.show_search_results(results);
         cx.notify();
@@ -273,6 +287,9 @@ impl Explorer {
 
     /// `results` without hits that were deleted or moved away (see `Search::gone`).
     pub(crate) fn without_gone(&self, mut results: SearchResults) -> SearchResults {
+        for (from, to) in &self.search.renamed {
+            rename_hits(&mut results.hits, &results.root, from, to);
+        }
         if self.search.gone.is_empty() {
             return results;
         }
@@ -299,6 +316,46 @@ impl Explorer {
             results.hits = Arc::new(kept);
         }
         results
+    }
+
+    /// Keep the current snapshot in place, including when the new name no longer
+    /// matches. The next query starts a fresh walk and applies its own filter.
+    pub(super) fn rename_search_hit(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        if !self.search.mode {
+            return;
+        }
+        let Some(results) = self.search.results.as_mut() else {
+            return;
+        };
+        let root = &results.root;
+        let selected = self
+            .search_pick
+            .selection
+            .names()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut changed = rename_hits(&mut results.hits, root, from, to);
+        if let Some(relevance) = &mut self.search.relevance {
+            rename_hits(relevance, root, from, to);
+        }
+        if self.search.parts.active {
+            changed |= self.search.parts.rename_hits(from, to);
+        }
+        if !changed {
+            return;
+        }
+        if self.search_pick.picked && !selected.is_empty() {
+            let selection = &mut self.search_pick.selection;
+            let rebase = |name: Arc<str>| renamed_rel(root, &name, from, to).unwrap_or(name);
+            let cursor = selection.cursor_name().cloned().map(rebase);
+            selection.select_names(selected.into_iter().map(rebase));
+            selection.set_cursor_name(cursor);
+        }
+        self.search.renamed.push((from.to_owned(), to.to_owned()));
+        self.search.root = None;
+        self.search.parts.invalidate_walk();
+        self.sync_search_pick();
+        cx.notify();
     }
 
     /// Items an operation deleted or moved away leave the search results now, and stay out of
@@ -335,4 +392,46 @@ impl Explorer {
         }
         cx.notify();
     }
+}
+
+/// Local walks use relative paths, indexed results use absolute paths. Preserve
+/// that representation so an identically named hit in another directory stays distinct.
+fn renamed_rel(root: &Path, rel: &str, from: &Path, to: &Path) -> Option<Arc<str>> {
+    let path = Path::new(rel);
+    let (from, to) = if path.is_absolute() {
+        (from, to)
+    } else {
+        (from.strip_prefix(root).ok()?, to.strip_prefix(root).ok()?)
+    };
+    let tail = path.strip_prefix(from).ok()?;
+    let new = if tail.as_os_str().is_empty() {
+        to.to_owned()
+    } else {
+        to.join(tail)
+    };
+    Some(Arc::from(new.to_str()?))
+}
+
+pub(super) fn rename_hits(
+    hits: &mut Arc<Vec<Arc<SearchHit>>>,
+    root: &Path,
+    from: &Path,
+    to: &Path,
+) -> bool {
+    let mut changed = false;
+    for ix in 0..hits.len() {
+        let hit = &hits[ix];
+        let Some(rel) = renamed_rel(root, &hit.rel, from, to) else {
+            continue;
+        };
+        let entry = hit.entry.renamed(iris_core::tree::leaf(&rel));
+        let snippet = hit.snippet.clone();
+        Arc::make_mut(hits)[ix] = Arc::new(SearchHit {
+            rel,
+            entry,
+            snippet,
+        });
+        changed = true;
+    }
+    changed
 }

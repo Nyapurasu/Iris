@@ -53,11 +53,34 @@ pub(super) fn own_access(name: &str, label: &str, skip: Option<&str>) -> Option<
 pub(crate) fn assign_access(rows: &[(Option<&'static str>, &str)]) -> Vec<Option<Access>> {
     let mut taken: Vec<char> = Vec::new();
     rows.iter()
-        .map(|&(name, label)| {
+        .enumerate()
+        .map(|(ix, &(name, label))| {
+            if rows[..ix].contains(&(name, label)) {
+                return None;
+            }
             let access = own_access(name?, label, None)?;
             let key = access.key.to_lowercase().next()?;
             if taken.contains(&key) {
-                return None;
+                // Localized labels can share a mnemonic. Prefer a free letter in
+                // the row, reserving other rows' configured letters.
+                let alternate = label
+                    .chars()
+                    .filter(char::is_ascii_alphabetic)
+                    .map(|c| c.to_ascii_lowercase())
+                    .find(|k| {
+                        !taken.contains(k)
+                            && !rows.iter().any(|(name, text)| {
+                                name.and_then(|n| own_access(n, text, None))
+                                    .is_some_and(|a| a.key.eq_ignore_ascii_case(k))
+                            })
+                    })?;
+                taken.push(alternate);
+                return Some(derive_access(
+                    alternate,
+                    label,
+                    None,
+                    writes_key_after(&rust_i18n::locale()),
+                ));
             }
             taken.push(key);
             Some(access)

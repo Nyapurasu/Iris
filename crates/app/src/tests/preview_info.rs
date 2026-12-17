@@ -212,12 +212,10 @@ fn a_search_hit_reads_its_creation_time(cx: &mut TestAppContext) {
         r"C:\proj",
     );
     wait_until(cx, &view, "load", loaded(r"C:\proj"));
-    view.update(cx, |v, cx| {
-        v.display.preview_pane = true;
-        cx.notify();
-    });
+
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "search results", |v| final_hits(v).len() == 1);
     // Only the stat knows the creation time now; the hit keeps what the walk found.
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
@@ -225,7 +223,11 @@ fn a_search_hit_reads_its_creation_time(cx: &mut TestAppContext) {
         Path::new(r"C:\proj\docs"),
         file("report.txt", 5).with_created(Some(at)),
     );
-    cx.simulate_keystrokes("down");
+    view.update(cx, |v, cx| {
+        v.display.preview_pane = true;
+        v.select_index(0, cx);
+        cx.notify();
+    });
     wait_until_app(cx, &view, "creation time read", |v, cx| {
         v.preview
             .read(cx)

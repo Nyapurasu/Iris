@@ -237,8 +237,7 @@ impl ArchivePage {
         let code = if self.encoding.0 == 0 {
             #[cfg(windows)]
             {
-                // SAFETY: GetACP takes no arguments and reads the current ANSI code page.
-                unsafe { windows::Win32::Globalization::GetACP() }
+                crate::platform::sys::ansi_code_page()
             }
             #[cfg(not(windows))]
             {

@@ -57,3 +57,6 @@ pub enum DriveEvent {
         to: std::path::PathBuf,
     },
 }
+
+#[cfg(all(windows, debug_assertions))]
+pub use windows::process::attach_parent_console;

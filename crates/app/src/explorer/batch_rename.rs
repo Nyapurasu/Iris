@@ -164,22 +164,7 @@ impl DateParts {
     fn from_system_time(time: SystemTime) -> Option<Self> {
         #[cfg(windows)]
         {
-            use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-            use windows::Win32::System::Time::{
-                FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime,
-            };
-            let ticks = iris_core::time::filetime_from_system_time(time)?;
-            let ft = FILETIME {
-                dwLowDateTime: ticks as u32,
-                dwHighDateTime: (ticks >> 32) as u32,
-            };
-            let mut utc = SYSTEMTIME::default();
-            let mut local = SYSTEMTIME::default();
-            // SAFETY: pure conversion on valid stack structs.
-            unsafe { FileTimeToSystemTime(&raw const ft, &raw mut utc) }.ok()?;
-            // SAFETY: pure timezone conversion using OS timezone data.
-            unsafe { SystemTimeToTzSpecificLocalTime(None, &raw const utc, &raw mut local) }
-                .ok()?;
+            let local = crate::platform::sys::local_time(time)?;
             Some(Self {
                 year: local.wYear,
                 month: u8::try_from(local.wMonth).ok()?,

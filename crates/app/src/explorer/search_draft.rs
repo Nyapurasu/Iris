@@ -59,7 +59,7 @@ impl DraftWorkers {
             fs,
             sink(1),
             Arc::new(crate::global_search::indexed_tree),
-            Arc::new(crate::global_search::indexed_local_filenames),
+            Arc::new(crate::global_search::indexed_filenames),
             SearchDepth::Below,
         );
         let forward = cx.spawn(async move |_, cx| {
@@ -126,8 +126,10 @@ impl DraftWorkers {
     fn stop(&mut self) {
         self.here.stop();
         self.below.stop();
-        self.here_gen = self.here.current_gen();
-        self.below_gen = self.below.current_gen();
+        // Stop drops the coordinator's active query. The next input must start
+        // a fresh walk, since set_parsed only updates an existing one.
+        self.here_gen = 0;
+        self.below_gen = 0;
     }
 }
 

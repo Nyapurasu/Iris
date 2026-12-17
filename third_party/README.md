@@ -574,5 +574,8 @@ The `examples`, `tests` and `benches` folders and their
 
 The bundled matcher includes [Arke's fix for #1648](https://github.com/Koimsurai/Arke/commit/5a28f1f2).
 In `src/exact.rs`, `Matcher::substring_match_non_ascii` checks the last possible start
-position so a query such as `.png` matches the end of `照片.png`. The copy retains the
-MPL-2.0 license. Remove the Cargo patch when a released matcher includes this fix.
+position so a query such as `.png` matches the end of `照片.png`. The local patch also makes the
+borrowed UTF-32 slices explicit and builds each Unicode normalization table from
+its own mappings, including out-of-order entries, using checked character conversion.
+The copy retains the MPL-2.0 license. Before removing the Cargo patch, verify both
+non-ASCII suffix matching and the Unicode normalization tests in iris-core.

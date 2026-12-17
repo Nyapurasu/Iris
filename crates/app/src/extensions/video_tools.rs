@@ -243,7 +243,7 @@ fn probe_local_version(ffmpeg: &Path) -> io::Result<Option<String>> {
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     let mut command = std::process::Command::new(ffmpeg);
     #[cfg(windows)]
-    iris_platform::windows::process::as_background_helper(&mut command);
+    crate::platform::sys::as_background_helper(&mut command);
     command
         .arg("-version")
         .stdin(std::process::Stdio::null())
@@ -254,7 +254,7 @@ fn probe_local_version(ffmpeg: &Path) -> io::Result<Option<String>> {
         io::Error::other(t!("video_convert.local_invalid").into_owned())
     })?;
     #[cfg(windows)]
-    iris_platform::windows::process::end_with_arke(&child);
+    crate::platform::sys::end_with_arke(&child);
     let reader = child.stdout.take().map(|stdout| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -592,7 +592,7 @@ fn run_management(action: Action, install: Option<&Install>) -> io::Result<Strin
                     None => t!("video_convert.local_ready_plain").into_owned(),
                 });
             }
-            let release = crate::platform::windows::http::get_small_text(
+            let release = crate::platform::http::get_small_text(
                 &format!("Iris/{}", crate::build_info::VERSION),
                 RELEASE_VERSION,
                 64,

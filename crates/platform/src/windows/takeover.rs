@@ -283,6 +283,7 @@ enum Stage {
     /// Iris was asked to open it; waiting for the answer.
     Opening {
         reply: flume::Receiver<bool>,
+        kept: Arc<AtomicBool>,
         since: Instant,
         shown: Duration,
         selected: usize,
@@ -801,7 +802,9 @@ impl Watch {
                 let (reply, answer) = flume::bounded(1);
                 // SAFETY: only reads the window's thread id.
                 let explorer_thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
+                let kept = Arc::new(AtomicBool::new(false));
                 let request = OpenRequest {
+                    explorer_kept: Arc::clone(&kept),
                     target: target.clone(),
                     select,
                     explorer_thread,
@@ -816,6 +819,7 @@ impl Watch {
                     return true;
                 }
                 c.stage = Stage::Opening {
+                    kept,
                     reply: answer,
                     since: now,
                     shown: *hidden_after,
@@ -824,6 +828,7 @@ impl Watch {
                 false
             }
             Stage::Opening {
+                kept,
                 reply,
                 since,
                 shown,
@@ -853,6 +858,11 @@ impl Watch {
                 }
                 Err(flume::TryRecvError::Empty) => {
                     if now.duration_since(*since) > OPEN_TIMEOUT {
+                        kept.store(true, Ordering::SeqCst);
+                        log::warn!(
+                            "takeover: no answer from Iris within {} ms, restoring Explorer",
+                            OPEN_TIMEOUT.as_millis()
+                        );
                         // SAFETY: asynchronous post to a window handle.
                         let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWNA) };
                         return true;
@@ -1321,6 +1331,9 @@ impl Early {
         let line = command_line(process)?;
         let args = takeover::command_line_arguments(&line);
         let Some(launch) = takeover::parse_explorer_args(args) else {
+            if args.to_ascii_lowercase().contains("/select") {
+                log::info!("takeover: early: unrecognized /select arguments, waiting for Explorer");
+            }
             log::debug!("takeover: early: leaving explorer.exe {args}");
             return None;
         };
@@ -1408,6 +1421,7 @@ impl Early {
             // No Explorer window; Iris comes to the front through the foreground thread.
             explorer_thread: 0,
             early: true,
+            explorer_kept: Arc::default(),
             unchecked,
             reply,
         };

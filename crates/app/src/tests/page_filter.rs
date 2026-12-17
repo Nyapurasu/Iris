@@ -184,8 +184,8 @@ fn ctrl_f_on_home_searches_this_pc(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(shown_page(cx), home);
         assert!(
-            in_page_box(cx, &t!("filter.computer_placeholder")),
-            "Ctrl+F is in Home's box, which names this PC"
+            super::search::in_search_box(cx),
+            "Ctrl+F focuses the shared address bar on Home"
         );
 
         let section = t!("scope.section").into_owned();
@@ -195,6 +195,10 @@ fn ctrl_f_on_home_searches_this_pc(cx: &mut TestAppContext) {
                 .any(|n| n.label() == section)
         };
         cx.simulate_input("a");
+        assert_eq!(shown_page(cx), home);
+        cx.simulate_input("bc");
+        assert_eq!(tab.update(cx, |v, _| v.editing_query().to_owned()), "abc");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(shown_page(cx), None);
         assert_eq!(
@@ -204,15 +208,13 @@ fn ctrl_f_on_home_searches_this_pc(cx: &mut TestAppContext) {
         );
         let active = ws.update(cx, |ws, _| ws.active_view().clone());
         assert_eq!(active.entity_id(), tab.entity_id());
-        tab.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
-        assert!(super::search::in_search_box(cx));
+        tab.update(cx, |v, _| {
+            assert_eq!((v.scope(), v.query.as_str()), (Scope::All, "abc"));
+        });
         assert!(
             !strip_shown(cx),
             "typing in Home's box closes the scope strip, as in a folder"
         );
-        cx.simulate_input("bc");
-        let input = tab.update(cx, |v, _| v.path_input_for_test());
-        assert_eq!(input.update(cx, |i, _| i.committed_text()), "abc");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
     }
@@ -286,16 +288,19 @@ fn search_results_name_the_search_in_the_tab_and_path_bar(cx: &mut TestAppContex
     let in_t = t!("search.results_in", place = "t").into_owned();
     cx.simulate_keystrokes("ctrl-shift-f");
     cx.simulate_input("alpha");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
     cx.run_until_parked();
     assert_eq!(titles(cx), std::slice::from_ref(&in_t));
     assert_eq!(
         ws.update(cx, |ws, cx| ws.window_title(cx)),
         format!("{in_t} - Iris")
     );
-    assert!(tagged(cx), "the path bar ends in the search's tag");
+    assert!(cx.debug_bounds("address-clear").is_some());
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "alpha");
 
     // This PC.
-    cx.simulate_keystrokes("ctrl-k");
+    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
     cx.run_until_parked();
     let pc = Scope::Computer.label().into_owned();
     assert_eq!(

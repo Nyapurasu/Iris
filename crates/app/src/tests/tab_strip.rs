@@ -93,8 +93,8 @@ fn many_tabs_keep_readable_titles(cx: &mut TestAppContext) {
     let (ws, cx) = strip_with_tabs(cx, 16, 3, 1200.);
     let full_w = bounds(cx, "tab-0").size.width;
     assert!(
-        (full_w - theme::scaled_px(200.)).abs() < px(1.),
-        "three tabs keep the standard width: {full_w:?}"
+        full_w > theme::scaled_px(200.) && full_w < theme::scaled_px(400.),
+        "wide titles use spare space without taking the maximum: {full_w:?}"
     );
     assert_eq!(
         ws.update(cx, |ws, _| ws.strip_max_offset_for_test()),

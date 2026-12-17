@@ -165,6 +165,7 @@ enum Cmd {
         show_hidden: bool,
         query: Query,
         direct: bool,
+        listing: Option<Arc<Vec<Entry>>>,
         spelling: crate::Transliteration,
     },
     Query {
@@ -327,15 +328,33 @@ impl SearchService {
 
     /// [`Self::start`] with a parsed query (to choose how names match, [`Query::names`]).
     pub fn start_parsed(&self, root: PathBuf, show_hidden: bool, query: Query) -> Gen {
-        self.request_start(root, show_hidden, query, false)
+        self.request_start(root, show_hidden, query, false, None)
     }
 
     /// Searches just this folder for a query whose index scope is temporarily unavailable.
     pub fn start_direct(&self, root: PathBuf, show_hidden: bool, query: Query) -> Gen {
-        self.request_start(root, show_hidden, query, true)
+        self.request_start(root, show_hidden, query, true, None)
     }
 
-    fn request_start(&self, root: PathBuf, show_hidden: bool, query: Query, direct: bool) -> Gen {
+    /// Search a complete snapshot of this folder only. A new start or stop releases it.
+    pub fn start_listed(
+        &self,
+        root: PathBuf,
+        show_hidden: bool,
+        query: Query,
+        entries: Arc<Vec<Entry>>,
+    ) -> Gen {
+        self.request_start(root, show_hidden, query, false, Some(entries))
+    }
+
+    fn request_start(
+        &self,
+        root: PathBuf,
+        show_hidden: bool,
+        query: Query,
+        direct: bool,
+        listing: Option<Arc<Vec<Entry>>>,
+    ) -> Gen {
         self.run();
         let generation = self.next_gen();
         let _ = self.cmd.send(Cmd::Start {
@@ -344,6 +363,7 @@ impl SearchService {
             show_hidden,
             query,
             direct,
+            listing,
             spelling: crate::Transliteration::active(),
         });
         generation
@@ -434,6 +454,7 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// Coordinator thread state.
 struct Coordinator {
+    listing: Option<Arc<Vec<Entry>>>,
     fs: Arc<dyn Fs>,
     sources: IndexSources,
     depth: SearchDepth,
@@ -471,6 +492,7 @@ fn coordinator(
         })
     };
     let mut c = Coordinator {
+        listing: None,
         fs: Arc::clone(fs),
         sources,
         depth,
@@ -515,8 +537,12 @@ impl Coordinator {
                 show_hidden,
                 query,
                 direct,
+                listing,
                 spelling,
-            } => self.restart(generation, root, show_hidden, query, direct, spelling),
+            } => {
+                self.listing = listing;
+                self.restart(generation, root, show_hidden, query, direct, spelling);
+            }
             Cmd::Query {
                 generation,
                 query,
@@ -552,6 +578,7 @@ impl Coordinator {
                 }
             }
             Cmd::Stop => {
+                self.listing = None;
                 self.active = None;
                 if let Some(nucleo) = self.nucleo.as_mut() {
                     nucleo.restart(true);
@@ -607,8 +634,10 @@ impl Coordinator {
                 } else {
                     self.sources.live.clone()
                 },
-                listed: self.sources.listed.as_ref().and_then(|(path, entries)| {
-                    crate::path::same(path, &root).then(|| Arc::clone(entries))
+                listed: self.listing.clone().or_else(|| {
+                    self.sources.listed.as_ref().and_then(|(path, entries)| {
+                        crate::path::same(path, &root).then(|| Arc::clone(entries))
+                    })
                 }),
                 depth: if direct {
                     SearchDepth::Here
@@ -1337,6 +1366,29 @@ mod tests {
 
     fn rels(r: &SearchResults) -> Vec<String> {
         r.hits.iter().map(|h| h.rel.to_string()).collect()
+    }
+
+    #[test]
+    fn a_listing_is_replaced_on_restart_and_released_on_stop() {
+        let fs = FakeFs::new();
+        let root = PathBuf::from(r"C:\p");
+        fs.insert_dir(r"C:\p", vec![file("disk.txt")]);
+        let (sink, rx) = collect();
+        let svc = SearchService::new(Arc::clone(&fs) as Arc<dyn Fs>, sink);
+        for name in ["first.txt", "second.txt"] {
+            let g = svc.start_listed(
+                root.clone(),
+                false,
+                Query::parse("txt", Clock::default()),
+                Arc::new(vec![file(name)]),
+            );
+            assert_eq!(rels(&settle(&rx, g)), [name]);
+        }
+        assert_eq!(fs.read_dir_calls(), 0);
+        svc.stop();
+        let g = svc.start(root, false, "txt", Clock::default());
+        assert_eq!(rels(&settle(&rx, g)), ["disk.txt"]);
+        assert_eq!(fs.read_dir_calls(), 1);
     }
 
     #[test]

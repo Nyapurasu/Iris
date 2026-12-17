@@ -267,12 +267,13 @@ fn the_name_shows_wherever_the_drive_does(cx: &mut TestAppContext) {
         view.update_in(cx, |v, window, cx| {
             v.search_in_folder(PathBuf::from(DRIVE), window, cx);
         });
-        super::search::search_box_name(cx)
+        assert_eq!(
+            super::search::search_box_name(cx),
+            t!("address.placeholder")
+        );
+        view.update(cx, |v, _| v.search_in_name().expect("search location"))
     };
-    assert_eq!(
-        search_in_drive(cx),
-        t!("filter.search_in_placeholder", name = "Backup (Z:)")
-    );
+    assert_eq!(search_in_drive(cx), "Backup (Z:)");
     view.update(cx, |v, cx| {
         v.navigate(PathBuf::from(DRIVE), NavKind::New, cx);
     });
@@ -296,10 +297,7 @@ fn the_name_shows_wherever_the_drive_does(cx: &mut TestAppContext) {
         v.navigate(PathBuf::from(r"C:\a"), NavKind::New, cx);
     });
     wait_until(cx, &view, "back", loaded(r"C:\a"));
-    assert_eq!(
-        search_in_drive(cx),
-        t!("filter.search_in_placeholder", name = r"Z:\")
-    );
+    assert_eq!(search_in_drive(cx), r"Z:\");
 
     // A network place: its share name becomes the name, folders below it keep theirs.
     rename(&ws, cx, SHARE, SHARE_ROW, "Team files");

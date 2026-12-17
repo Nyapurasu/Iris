@@ -171,7 +171,7 @@ impl ContextMenu {
             return (0..self.loading_rows)
                 .map(|ix| {
                     placeholder(if ix == 0 {
-                        t!("menu.reading_others").into_owned()
+                        t!("menu.loading").into_owned()
                     } else {
                         String::new()
                     })

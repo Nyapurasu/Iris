@@ -321,6 +321,7 @@ fn search_results_record_nothing(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\proj"));
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
+    cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "search results", |v| final_hits(v).len() == 1);
     assert!(view.update(cx, |v, _| v.search.mode));
     view.update(cx, |v, cx| v.set_sort(by_size_descending(), cx));

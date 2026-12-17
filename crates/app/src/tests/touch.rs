@@ -263,6 +263,8 @@ fn the_mouse_still_draws_a_marquee(cx: &mut TestAppContext) {
     assert!(scroll_y(&view, cx).abs() < 0.5);
 
     let on_first = point(bounds.left() + px(60.), bounds.top() + row * 0.5);
+    cx.simulate_click(on_first, Modifiers::none());
+    cx.run_until_parked();
     cx.simulate_mouse_down(on_first, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
         on_first + point(px(30.), px(4.)),

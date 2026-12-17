@@ -153,6 +153,12 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
+    /// Inline file names wrap visually, but Enter still commits a single file name.
+    filename: Option<FilenameMode>,
+    last_filename: Option<Box<FilenameLayout>>,
+    /// The byte at a soft break belongs to two visual positions. Remember a click on
+    /// the trailing edge so its caret doesn't jump down to the next row.
+    filename_line_end: Option<usize>,
     last_bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled left so the caret stays in view when it is wider than the field.
     scroll_x: Pixels,
@@ -279,6 +285,9 @@ impl TextInput {
             selection_reversed: false,
             marked_range: None,
             last_layout: None,
+            filename: None,
+            last_filename: None,
+            filename_line_end: None,
             last_bounds: None,
             scroll_x: Pixels::ZERO,
             is_selecting: false,
@@ -346,6 +355,11 @@ impl TextInput {
             .char_indices()
             .nth(display / MASK.len())
             .map_or(self.content.len(), |(at, _)| at)
+    }
+
+    /// Size the in-place file editor to the icon label or grow it along the details row.
+    pub fn edit_filename(&mut self, tile_width: Option<Pixels>) {
+        self.filename = Some(tile_width.map_or(FilenameMode::Row, FilenameMode::Tile));
     }
 
     /// The selected byte range (empty: the caret).
@@ -590,24 +604,47 @@ impl TextInput {
                     - self.scroll_x,
                 bounds.bottom(),
             ),
-            (Some(bounds), None) => bounds.bottom_left(),
+            (Some(bounds), None) => self.last_filename.as_ref().map_or_else(
+                || bounds.bottom_left(),
+                |layout| {
+                    bounds.origin
+                        + layout.position(self.cursor_offset())
+                        + point(px(0.), layout.height)
+                },
+            ),
             _ => point(px(0.), px(0.)),
         };
         self.show_menu(position, cx);
         self.move_in_menu(true, cx);
     }
 
-    fn menu_up(&mut self, _: &MenuUp, _: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_none() {
+    fn filename_vertical(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(layout) = &self.last_filename else {
             cx.propagate();
+            return;
+        };
+        let at = layout.position(self.cursor_offset());
+        let target = point(at.x, at.y + layout.height * if down { 1.5 } else { -0.5 });
+        let offset = layout.index(target);
+        self.move_to(
+            self.content
+                .floor_char_boundary(offset.min(self.content.len())),
+            window,
+            cx,
+        );
+    }
+
+    fn menu_up(&mut self, _: &MenuUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_none() {
+            self.filename_vertical(false, window, cx);
             return;
         }
         self.move_in_menu(false, cx);
     }
 
-    fn menu_down(&mut self, _: &MenuDown, _: &mut Window, cx: &mut Context<Self>) {
+    fn menu_down(&mut self, _: &MenuDown, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_none() {
-            cx.propagate();
+            self.filename_vertical(true, window, cx);
             return;
         }
         self.move_in_menu(true, cx);
@@ -817,6 +854,12 @@ impl TextInput {
             self.select_to(at, window, cx);
         } else {
             self.move_to(at, window, cx);
+            if let (Some(layout), Some(bounds)) = (&self.last_filename, self.last_bounds) {
+                self.filename_line_end = (layout
+                    .row_start(at)
+                    .is_some_and(|y| event.position.y < bounds.top() + y))
+                .then_some(at);
+            }
         }
     }
 
@@ -866,6 +909,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.filename_line_end = None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.step = None;
@@ -885,6 +929,13 @@ impl TextInput {
         if self.content.is_empty() {
             return 0;
         }
+        if let (Some(layout), Some(bounds)) = (&self.last_filename, self.last_bounds) {
+            return self.content.floor_char_boundary(
+                layout
+                    .index(position - bounds.origin)
+                    .min(self.content.len()),
+            );
+        }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
             return 0;
@@ -903,6 +954,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.filename_line_end = None;
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -1152,11 +1204,27 @@ impl EntityInputHandler for TextInput {
                 point(left, bounds.bottom()),
             ));
         }
+        let range = self.range_from_utf16(&range_utf16);
+        if let Some(layout) = &self.last_filename {
+            if layout.line.text != self.content {
+                return None;
+            }
+            let start = layout.position(range.start);
+            let end = layout.position(range.end);
+            let width = if start.y == end.y {
+                (end.x - start.x).max(px(0.))
+            } else {
+                caret_width()
+            };
+            return Some(Bounds::new(
+                bounds.origin + start,
+                size(width, layout.height),
+            ));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
             return None;
         }
-        let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(left + last_layout.x_for_index(range.start), bounds.top()),
             point(left + last_layout.x_for_index(range.end), bounds.bottom()),
@@ -1182,6 +1250,10 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
+        if let Some(layout) = &self.last_filename {
+            return (layout.line.text == self.content)
+                .then(|| self.offset_to_utf16(layout.index(line_point)));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
             return None;
@@ -1306,8 +1378,175 @@ fn text_runs(run: TextRun, marked: Option<&Range<usize>>) -> Vec<TextRun> {
     .collect()
 }
 
+#[derive(Clone, Copy)]
+enum FilenameMode {
+    Row,
+    Tile(Pixels),
+}
+
+struct FilenameLayout {
+    line: gpui::WrappedLine,
+    align: gpui::TextAlign,
+    trailing: Option<usize>,
+    height: Pixels,
+    width: Pixels,
+}
+
+impl FilenameLayout {
+    fn new(input: &TextInput, mode: FilenameMode, window: &Window) -> Option<Self> {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let (align, height) = match mode {
+            FilenameMode::Tile(_) => (gpui::TextAlign::Center, window.line_height()),
+            FilenameMode::Row => (
+                gpui::TextAlign::Left,
+                window.line_height().min(theme::s_20().max(font_size)),
+            ),
+        };
+        let text = input.content.clone();
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = text_runs(run, input.marked_range.as_ref());
+        let max_width = (window.viewport_size().width - theme::s_32()).max(px(32.));
+        let max_height = (window.viewport_size().height - theme::s_32()).max(height);
+        let mut width = match mode {
+            FilenameMode::Row => {
+                let natural = window
+                    .text_system()
+                    .shape_line(text.clone(), font_size, &runs, None)
+                    .width();
+                (natural + caret_width() + px(2.)).max(theme::scaled_px(200.))
+            }
+            FilenameMode::Tile(width) => width,
+        }
+        .min(max_width);
+        // A very long name in a small tile may exceed the window. Widen before clipping.
+        loop {
+            let line = window
+                .text_system()
+                .shape_text(
+                    text.clone(),
+                    font_size,
+                    &runs,
+                    Some(width - caret_width()),
+                    None,
+                )
+                .ok()?
+                .into_iter()
+                .next()?;
+            if line.size(height).height <= max_height || width >= max_width {
+                return Some(Self {
+                    line,
+                    align,
+                    trailing: input
+                        .filename_line_end
+                        .filter(|&end| input.cursor_offset() == end),
+                    height,
+                    width,
+                });
+            }
+            width = (width * 1.5).min(max_width);
+        }
+    }
+
+    // GPUI centers each wrapped line separately. Use those same glyph boundaries for
+    // painting the selection, hit testing and positioning the caret and IME.
+    fn row_span(&self, row: usize) -> Range<Pixels> {
+        let edge = |i: usize| {
+            self.line
+                .wrap_boundaries()
+                .get(i)
+                .map_or(self.line.unwrapped_layout.width, |b| {
+                    self.line.runs()[b.run_ix].glyphs[b.glyph_ix].position.x
+                })
+        };
+        let start = if row == 0 { px(0.) } else { edge(row - 1) };
+        start..edge(row)
+    }
+
+    fn inset(&self, row: usize) -> Pixels {
+        if self.align == gpui::TextAlign::Center {
+            let span = self.row_span(row);
+            (self.width - (span.end - span.start)) * 0.5
+        } else {
+            px(0.)
+        }
+    }
+
+    fn highlights(&self, origin: Point<Pixels>, selected: &Range<usize>) -> Vec<PaintQuad> {
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        let glyphs = self
+            .line
+            .runs()
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|g| (g.position.x, g.index));
+        let (first, rest) = selection_spans(glyphs, self.line.unwrapped_layout.width, selected);
+        let mut quads = Vec::new();
+        for span in first.into_iter().chain(rest) {
+            for row in 0..=self.line.wrap_boundaries().len() {
+                let line = self.row_span(row);
+                let start = span.start.max(line.start);
+                let end = span.end.min(line.end);
+                if start < end {
+                    let pos =
+                        origin + point(self.inset(row) + start - line.start, self.height * row);
+                    quads.push(fill(
+                        Bounds::new(pos, size(end - start, self.height)),
+                        theme::text_selection(),
+                    ));
+                }
+            }
+        }
+        quads
+    }
+
+    fn row_start(&self, offset: usize) -> Option<Pixels> {
+        for (row, boundary) in self.line.wrap_boundaries().iter().enumerate() {
+            if self.line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index == offset {
+                return Some(self.height * (row + 1));
+            }
+        }
+        None
+    }
+
+    fn position(&self, offset: usize) -> Point<Pixels> {
+        if self.trailing != Some(offset)
+            && let Some(y) = self.row_start(offset)
+        {
+            return point(self.inset((y / self.height).round() as usize), y);
+        }
+        let mut at = self
+            .line
+            .position_for_index(offset.min(self.line.len()), self.height)
+            .unwrap_or_default();
+        at.x += self.inset((at.y / self.height).round() as usize);
+        at
+    }
+
+    fn index(&self, mut local: Point<Pixels>) -> usize {
+        // Keep horizontal positioning when the mouse just leaves the top or bottom.
+        local.y = local
+            .y
+            .clamp(px(0.), self.line.size(self.height).height - px(1.));
+        local.x -= self.inset((local.y / self.height) as usize);
+        self.line
+            .closest_index_for_position(local, self.height)
+            .unwrap_or_else(|edge| edge)
+    }
+}
+
 struct TextElement {
     input: Entity<TextInput>,
+    filename: Option<FilenameLayout>,
 }
 
 struct PrepaintState {
@@ -1339,8 +1578,13 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
+        if let Some(layout) = &self.filename {
+            style.size.width = layout.width.into();
+            style.size.height = layout.line.size(layout.height).height.into();
+        } else {
+            style.size.width = relative(1.).into();
+            style.size.height = window.line_height().into();
+        }
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1354,6 +1598,24 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
+        if let Some(layout) = &self.filename {
+            let cursor = input.selected_range.is_empty().then(|| {
+                fill(
+                    Bounds::new(
+                        bounds.origin + layout.position(input.cursor_offset()),
+                        size(caret_width(), layout.height),
+                    ),
+                    theme::signal(),
+                )
+            });
+            return PrepaintState {
+                line: None,
+                cursor,
+                selection: None,
+                more_selection: layout.highlights(bounds.origin, &input.selected_range),
+                scroll_x: px(0.),
+            };
+        }
         let content = input.content.clone();
         // Password fields draw dots: map cursor, selection and composition to offsets in the drawn
         // line.
@@ -1464,6 +1726,31 @@ impl Element for TextElement {
                     input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
                 }
             });
+        }
+        if let Some(layout) = self.filename.take() {
+            for selection in prepaint.more_selection.drain(..) {
+                window.paint_quad(selection);
+            }
+            if let Err(err) = layout.line.paint(
+                bounds.origin,
+                layout.height,
+                layout.align,
+                Some(bounds),
+                window,
+                cx,
+            ) {
+                log::warn!("file name paint failed: {err}");
+            }
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+            self.input.update(cx, |input, _| {
+                input.last_filename = Some(Box::new(layout));
+                input.last_bounds = Some(bounds);
+            });
+            return;
         }
         let Some(line) = prepaint.line.take() else {
             return;
@@ -1576,9 +1863,23 @@ impl TextInput {
         self.undo.len()
     }
 
+    /// Actual shaped font size of the inline file name.
+    pub fn filename_font_size(&self) -> Option<Pixels> {
+        self.last_filename
+            .as_ref()
+            .map(|layout| layout.line.font_size())
+    }
+
     /// Window position of the left edge of the character at byte `offset`, as drawn last, in the
     /// middle of the line.
     pub fn point_at(&self, offset: usize) -> Option<Point<Pixels>> {
+        if let Some(layout) = &self.last_filename {
+            return Some(
+                self.last_bounds?.origin
+                    + layout.position(offset)
+                    + point(px(0.), layout.height * 0.5),
+            );
+        }
         let (bounds, line) = (self.last_bounds?, self.last_layout.as_ref()?);
         Some(point(
             bounds.left() + line.x_for_index(self.display_offset(offset)) - self.scroll_x,
@@ -1790,6 +2091,9 @@ impl Render for TextInput {
         }
         let menu = self.render_menu(window, cx);
         let a11y = crate::a11y::active().then(|| self.a11y_text());
+        let filename = self
+            .filename
+            .and_then(|mode| FilenameLayout::new(self, mode, window));
         div()
             .id("text-input")
             .role(if self.masked {
@@ -1802,7 +2106,13 @@ impl Render for TextInput {
                 gpui::StatefulInteractiveElement::a11y_synthetic_children,
             )
             .flex()
-            .flex_1()
+            .map(|d| match &filename {
+                Some(layout) => d
+                    .flex_none()
+                    .w(layout.width)
+                    .h(layout.line.size(layout.height).height),
+                None => d.flex_1(),
+            })
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle(cx))
             .when(self.key_stop, crate::keynav::KeyStop::key_stop_plain)
@@ -1838,7 +2148,10 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(TextElement { input: cx.entity() })
+            .child(TextElement {
+                input: cx.entity(),
+                filename,
+            })
             .children(menu)
     }
 }

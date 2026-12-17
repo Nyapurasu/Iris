@@ -97,6 +97,9 @@ fn a_double_click_whose_release_went_to_the_opened_app_starts_no_drag(cx: &mut T
 #[gpui::test]
 fn a_drag_whose_release_was_lost_ends_on_the_next_move(cx: &mut TestAppContext) {
     let (shell, _view, cx, on_sub, on_file) = obsidian_folder(cx);
+    // Dragging an unselected row starts a marquee.
+    cx.simulate_click(on_file, Modifiers::none());
+    cx.run_until_parked();
     press(cx, on_file, MouseButton::Left, 1);
     hover(
         cx,
@@ -121,6 +124,9 @@ fn a_drag_whose_release_was_lost_ends_on_the_next_move(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_new_press_ends_a_drag_whose_release_was_lost(cx: &mut TestAppContext) {
     let (shell, _view, cx, on_sub, on_file) = obsidian_folder(cx);
+    // Dragging an unselected row starts a marquee.
+    cx.simulate_click(on_file, Modifiers::none());
+    cx.run_until_parked();
     press(cx, on_file, MouseButton::Left, 1);
     hover(
         cx,

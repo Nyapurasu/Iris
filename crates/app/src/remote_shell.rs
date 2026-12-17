@@ -993,7 +993,9 @@ impl RemoteShell {
                 Ok(remotes.mkdir(&Self::need(parent)?.join(name))?)
             }
             FileOp::NewFile { parent, name } => {
-                Ok(remotes.create_empty(&Self::need(parent)?.join(name))?)
+                let actual = remotes.create_empty(&Self::need(parent)?.join(name))?;
+                let _ = progress.remote_leaf.set(actual);
+                Ok(())
             }
         }
     }
@@ -1191,7 +1193,11 @@ impl RemoteShell {
                 // couldn't be read has failed above.
                 _ => {}
             }
-            if let Some(results) = progress.item_results.get() {
+            if let Some(results) = progress
+                .item_results
+                .get()
+                .or_else(|| progress.duplicate_results.get())
+            {
                 use iris_platform::types::{FileItemOutcome, FileItemResult};
                 results.lock().push(FileItemResult {
                     source: item.source.clone(),
@@ -1634,7 +1640,7 @@ impl Shell for RemoteShell {
         dir: &Path,
         index: usize,
         new_prefix: &str,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Option<crate::platform::types::CreatedFile>, ShellError> {
         if remote(dir).is_some() {
             return Err(ShellError::NotOnRemote);
         }

@@ -44,14 +44,9 @@ impl FileFavorites {
             .map(|favorites| favorites.0.clone())
     }
 
-    pub(super) fn paths(&self, local: &[PathBuf]) -> Vec<PathBuf> {
-        let mut paths = self.native.clone();
-        for path in local {
-            if !contains(&paths, path) {
-                paths.push(path.clone());
-            }
-        }
-        paths
+    // The caller deduplicates both sources by normalized path, preserving native order.
+    pub(super) fn paths<'a>(&'a self, local: &'a [PathBuf]) -> impl Iterator<Item = &'a PathBuf> {
+        self.native.iter().chain(local)
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {

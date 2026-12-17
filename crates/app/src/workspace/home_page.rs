@@ -346,6 +346,20 @@ impl Workspace {
                 }
                 return;
             }
+            HomeEvent::FilterMenu { control, selected } => {
+                use super::sidebar::SidebarAction;
+                let items = crate::home::QuickFilter::ALL
+                    .into_iter()
+                    .map(|choice| {
+                        (
+                            choice.label().into(),
+                            SidebarAction::FilterHomeFiles(choice, choice == *selected),
+                        )
+                    })
+                    .collect();
+                self.open_sidebar_dropdown(*control, items, cx);
+                return;
+            }
             HomeEvent::FileMenu { path, position } => {
                 let pinned = crate::home::is_file_favorite(path, cx);
                 let show_recent = crate::home::RecentFiles::existing(cx).is_some_and(|recent| {
@@ -436,6 +450,7 @@ impl Workspace {
             | HomeEvent::PlaceMenu { .. }
             | HomeEvent::FavoriteMenu { .. }
             | HomeEvent::RenameCard { .. }
+            | HomeEvent::FilterMenu { .. }
             | HomeEvent::FileMenu { .. }
             | HomeEvent::MoveFavorite { .. }
             | HomeEvent::Search { .. } => {}
@@ -490,6 +505,7 @@ impl Workspace {
             | HomeEvent::OpenInNewTab { .. }
             | HomeEvent::PlaceMenu { .. }
             | HomeEvent::FavoriteMenu { .. }
+            | HomeEvent::FilterMenu { .. }
             | HomeEvent::FileMenu { .. }
             | HomeEvent::RenameCard { .. }
             | HomeEvent::MoveFavorite { .. }
@@ -667,6 +683,29 @@ impl Workspace {
             top_bar,
             div()
                 .id("home-page")
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                        use super::sidebar::SidebarAction;
+                        use crate::settings::HomeSection;
+                        let store = SettingsStore::global(cx);
+                        let settings = &store.read(cx).settings;
+                        let items = [
+                            (t!("sidebar.favorites"), HomeSection::Folders),
+                            (t!("home.recent_tab"), HomeSection::Recent),
+                            (t!("home.favorite_files"), HomeSection::Files),
+                        ]
+                        .into_iter()
+                        .map(|(label, section)| {
+                            (
+                                label.into_owned().into(),
+                                SidebarAction::ShowHomeSection(section, section.shown(settings)),
+                            )
+                        })
+                        .collect();
+                        this.open_sidebar_menu(e.position, items, cx);
+                    }),
+                )
                 .flex_1()
                 .min_w_0()
                 .h_full()

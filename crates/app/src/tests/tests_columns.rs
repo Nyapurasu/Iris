@@ -386,7 +386,7 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\p", vec![file("a.txt", 1), file("b.txt", 2)]);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\p");
-    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.simulate_resize(gpui::size(px(1610.), px(900.)));
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     change_settings(cx, |st| {
@@ -404,7 +404,7 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
             cols.iter().find(|c| c.0 == col).map(|c| c.2)
         })
     };
-    let widths = [140., 149., 149., 75.].map(|w| Some(px(w)));
+    let widths = [180., 149., 149., 75.].map(|w| Some(px(w)));
     let size_clears_the_preview = |cx: &mut VisualTestContext, when: &str| {
         let size = drawn(cx, "details-header-size");
         let pane = drawn(cx, "preview-pane");
@@ -426,7 +426,10 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
     let name = columns(&view, cx)[0].2;
     drag_preview_edge(cx, px(-100.));
     assert_eq!(view.update(cx, |v, _| v.fit_for_test()), (true, 436.));
-    assert_eq!(columns(&view, cx)[0].2, name - px(100.));
+    assert_eq!(
+        columns(&view, cx)[0].2,
+        (name - px(100.)).max(crate::theme::col_name())
+    );
     size_clears_the_preview(cx, "436 px preview");
     assert!(scroll_max(cx) < px(0.5), "still fits without scrolling");
     assert_eq!(hand_sized(cx), widths);
@@ -434,7 +437,7 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
     // Sizing Size by hand: its divider follows the cursor (Name holds still during the drag),
     // and Name gives up the room on release, down to its minimum.
     drag_divider(&view, cx, Col::Size, px(40.));
-    let widths = [140., 149., 149., 115.].map(|w| Some(px(w)));
+    let widths = [180., 149., 149., 115.].map(|w| Some(px(w)));
     assert_eq!(hand_sized(cx), widths);
     assert_eq!(saved_width(cx, Col::Size), Some(115));
     assert_eq!(columns(&view, cx)[0].2, crate::theme::col_name());

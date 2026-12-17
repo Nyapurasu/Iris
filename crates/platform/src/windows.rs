@@ -7,6 +7,7 @@ pub(crate) mod bin_evict;
 pub(crate) mod bin_usage;
 pub mod bitlocker;
 pub mod cloud;
+pub mod creation;
 pub mod devnotify;
 pub mod dll;
 pub mod dragimage;
@@ -879,13 +880,14 @@ mod locale_tests {
             ("fr-CA", "fr"),
             ("pt-BR", "pt-BR"),
             ("pt-PT", "pt-BR"),
+            ("ko-KR", "ko"),
             ("ru-RU", "ru"),
             ("ru", "ru"),
             ("DE", "de"),
         ] {
             assert_eq!(locale_for(system), ui, "{system}");
         }
-        for en in ["en-US", "it-IT", "", "zhx", "dex", "jav", "ko-KR"] {
+        for en in ["en-US", "it-IT", "", "zhx", "dex", "jav", "kok-IN"] {
             assert_eq!(locale_for(en), "en", "{en}");
         }
     }

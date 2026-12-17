@@ -5,6 +5,12 @@ archive.repeat_drag:
   zh-CN: "已输入密码，请再次将文件拖到目标位置"
   zh-TW: "已輸入密碼，請再次將檔案拖到目的地"
   ko: "암호를 입력했습니다. 파일을 대상 위치로 다시 끌어 놓으세요"
+  ja: "パスワードを入力しました。もう一度コピー先にドラッグしてください"
+  de: "Passwort eingegeben. Ziehen Sie die Dateien erneut zum Ziel"
+  es: "Contraseña introducida. Vuelve a arrastrar los archivos al destino"
+  fr: "Mot de passe saisi. Faites à nouveau glisser les fichiers vers la destination"
+  pt-BR: "Senha inserida. Arraste os arquivos novamente para o destino"
+  ru: "Пароль введён. Снова перетащите файлы в место назначения"
 
 archive.drag_extract:
   en: Extract to %{dest}
@@ -12,160 +18,331 @@ archive.drag_extract:
   zh-TW: 解壓縮到 %{dest}
   ja: "%{dest} に展開"
   ko: "%{dest}(으)로 압축 풀기"
+  de: "Nach %{dest} entpacken"
+  es: "Extraer en %{dest}"
+  fr: "Extraire vers %{dest}"
+  pt-BR: "Extrair para %{dest}"
+  ru: "Распаковать в %{dest}"
 archive.drag_compress:
   en: Compress into %{dest}
   zh-CN: 压缩进 %{dest}
   zh-TW: 壓縮至 %{dest}
   ja: "%{dest} に追加"
   ko: "%{dest}에 압축하여 추가"
+  de: "In %{dest} komprimieren"
+  es: "Comprimir en %{dest}"
+  fr: "Compresser dans %{dest}"
+  pt-BR: "Compactar em %{dest}"
+  ru: "Сжать в %{dest}"
 archive.drag_move:
   en: Move to %{dest}
   zh-CN: 移动到 %{dest}
   zh-TW: 移動到 %{dest}
   ja: "%{dest} に移動"
   ko: "%{dest}(으)로 이동"
+  de: "Nach %{dest} verschieben"
+  es: "Mover a %{dest}"
+  fr: "Déplacer vers %{dest}"
+  pt-BR: "Mover para %{dest}"
+  ru: "Переместить в %{dest}"
 archive.selection_count:
   en: "%{selected} of %{count} selected"
   zh-CN: "已选 %{selected} 项，共 %{count} 项"
   zh-TW: "已選取 %{selected} 項，共 %{count} 項"
   ko: "%{count}개 중 %{selected}개 선택"
+  ja: "%{selected} 件を選択（全 %{count} 件）"
+  de: "%{selected} von %{count} ausgewählt"
+  es: "%{selected} de %{count} seleccionados"
+  fr: "%{selected} sur %{count} sélectionnés"
+  pt-BR: "%{selected} de %{count} selecionados"
+  ru: "Выбрано %{selected} из %{count}"
 
 archive.encoding:
   en: "Filename encoding"
   zh-CN: "文件名编码"
   zh-TW: "檔名編碼"
   ko: "파일 이름 인코딩"
+  ja: "ファイル名の文字コード"
+  de: "Dateinamenkodierung"
+  es: "Codificación de nombres"
+  fr: "Encodage des noms de fichiers"
+  pt-BR: "Codificação dos nomes"
+  ru: "Кодировка имён"
 
 archive.system_encoding:
   en: "System default"
   zh-CN: "系统默认"
   zh-TW: "系統預設"
   ko: "시스템 기본값"
+  ja: "システム既定"
+  de: "Systemstandard"
+  es: "Predeterminada del sistema"
+  fr: "Par défaut du système"
+  pt-BR: "Padrão do sistema"
+  ru: "По умолчанию"
 
 archive.test:
   en: "Test archive"
   zh-CN: "测试压缩包"
   zh-TW: "測試壓縮檔"
   ko: "압축 파일 검사"
+  ja: "アーカイブをテスト"
+  de: "Archiv prüfen"
+  es: "Probar archivo comprimido"
+  fr: "Tester l’archive"
+  pt-BR: "Testar arquivo compactado"
+  ru: "Проверить архив"
 
 archive.testing:
   en: "Testing archive…"
   zh-CN: "正在校验压缩包…"
   zh-TW: "正在檢查壓縮檔…"
   ko: "압축 파일 검사 중…"
+  ja: "アーカイブをテスト中…"
+  de: "Archiv wird geprüft…"
+  es: "Probando archivo…"
+  fr: "Test de l’archive…"
+  pt-BR: "Testando arquivo…"
+  ru: "Проверка архива…"
 
 archive.tested:
   en: "Verified %{count} files · %{skipped} entries skipped"
   zh-CN: "已校验 %{count} 个文件，跳过 %{skipped} 项"
   zh-TW: "已檢查 %{count} 個檔案，略過 %{skipped} 項"
   ko: "파일 %{count}개 검사 완료 · 항목 %{skipped}개 건너뜀"
+  ja: "%{count} ファイルを検証、%{skipped} 項目をスキップ"
+  de: "%{count} Dateien geprüft · %{skipped} Einträge übersprungen"
+  es: "%{count} archivos verificados · %{skipped} elementos omitidos"
+  fr: "%{count} fichiers vérifiés · %{skipped} éléments ignorés"
+  pt-BR: "%{count} arquivos verificados · %{skipped} itens ignorados"
+  ru: "Проверено файлов %{count} · Пропущено элементов %{skipped}"
 
 archive.search:
   en: Search archive
   zh-CN: 搜索压缩包
   zh-TW: 搜尋壓縮檔
   ko: 압축 파일 검색
+  ja: "アーカイブ内を検索"
+  de: "Archiv durchsuchen"
+  es: "Buscar en el archivo"
+  fr: "Rechercher dans l’archive"
+  pt-BR: "Pesquisar no arquivo"
+  ru: "Поиск в архиве"
 archive.read_only_format:
   en: This archive format supports browsing and extraction only
   zh-CN: 此格式目前仅支持浏览和解压
   zh-TW: 此格式目前僅支援瀏覽和解壓縮
   ko: 이 압축 형식은 탐색과 압축 풀기만 지원합니다
+  ja: "この形式は閲覧と展開のみ可能です"
+  de: "Dieses Format erlaubt nur Anzeigen und Entpacken"
+  es: "Este formato solo permite ver y extraer"
+  fr: "Ce format permet seulement la consultation et l’extraction"
+  pt-BR: "Este formato só permite visualizar e extrair"
+  ru: "Этот формат поддерживает только просмотр и распаковку"
 archive.read_only_encrypted:
   en: Editing encrypted archives is unavailable
   zh-CN: 暂不支持修改加密压缩包
   zh-TW: 暫不支援修改加密壓縮檔
   ko: 암호화된 압축 파일은 수정할 수 없습니다
+  ja: "暗号化されたアーカイブは編集できません"
+  de: "Verschlüsselte Archive können nicht bearbeitet werden"
+  es: "No se pueden editar archivos cifrados"
+  fr: "Modification des archives chiffrées indisponible"
+  pt-BR: "Não é possível editar arquivos criptografados"
+  ru: "Редактирование зашифрованных архивов недоступно"
 archive.read_only_file:
   en: The archive is read-only or could not be checked for changes
   zh-CN: 压缩包为只读，或无法确认原包是否发生变化
   zh-TW: 壓縮檔為唯讀，或無法確認壓縮檔是否變更
   ko: 압축 파일이 읽기 전용이거나 변경 여부를 확인할 수 없습니다
+  ja: "読み取り専用か、変更を確認できませんでした"
+  de: "Archiv schreibgeschützt oder Änderungen nicht prüfbar"
+  es: "El archivo es de solo lectura o no se pudieron comprobar los cambios"
+  fr: "Archive en lecture seule ou vérification des modifications impossible"
+  pt-BR: "O arquivo é somente leitura ou não foi possível verificar as alterações"
+  ru: "Архив доступен только для чтения или не удалось проверить изменения"
 archive.cannot_update:
   en: Could not update the archive
   zh-CN: 无法更新压缩包
   zh-TW: 無法更新壓縮檔
   ko: 압축 파일을 업데이트할 수 없습니다
+  ja: "アーカイブを更新できません"
+  de: "Archiv konnte nicht aktualisiert werden"
+  es: "No se pudo actualizar el archivo"
+  fr: "Mise à jour de l’archive impossible"
+  pt-BR: "Não foi possível atualizar o arquivo"
+  ru: "Не удалось обновить архив"
 archive.confirm_delete:
   en: Delete %{count} selected items from the archive?
   zh-CN: 要从压缩包删除选中的 %{count} 个项目吗？
   zh-TW: 要從壓縮檔刪除選取的 %{count} 個項目嗎？
   ko: 선택한 항목 %{count}개를 압축 파일에서 삭제할까요?
+  ja: "選択した %{count} 項目をアーカイブから削除しますか？"
+  de: "%{count} ausgewählte Elemente aus dem Archiv löschen?"
+  es: "¿Eliminar los %{count} elementos seleccionados del archivo?"
+  fr: "Supprimer les %{count} éléments sélectionnés de l’archive ?"
+  pt-BR: "Excluir os %{count} itens selecionados do arquivo?"
+  ru: "Удалить из архива выбранные элементы (%{count})?"
 archive.confirm_delete_body:
   en: Selected folders are deleted together with their contents
   zh-CN: 选中的文件夹及其内容将一起删除
   zh-TW: 選取的資料夾及其內容將一併刪除
   ko: 선택한 폴더와 내용이 함께 삭제됩니다
+  ja: "選択したフォルダーの中身も削除されます"
+  de: "Ausgewählte Ordner werden samt Inhalt gelöscht"
+  es: "Se eliminarán las carpetas seleccionadas y su contenido"
+  fr: "Les dossiers sélectionnés seront supprimés avec leur contenu"
+  pt-BR: "As pastas selecionadas serão excluídas com seu conteúdo"
+  ru: "Выбранные папки будут удалены вместе с содержимым"
 archive.read_only:
   en: "This archive format is read-only"
   zh-CN: "此格式仅支持读取和解压"
   zh-TW: "此格式僅支援讀取和解壓縮"
   ko: "읽기 전용 압축 형식입니다"
+  ja: "この形式は読み取り専用です"
+  de: "Dieses Archivformat ist schreibgeschützt"
+  es: "Este formato es de solo lectura"
+  fr: "Ce format d’archive est en lecture seule"
+  pt-BR: "Este formato é somente leitura"
+  ru: "Этот формат архива доступен только для чтения"
 
 archive.add:
   en: "Add to archive"
   zh-CN: "添加到压缩包"
   zh-TW: "加入壓縮檔"
   ko: "압축 파일에 추가"
+  ja: "アーカイブに追加"
+  de: "Zum Archiv hinzufügen"
+  es: "Añadir al archivo"
+  fr: "Ajouter à l’archive"
+  pt-BR: "Adicionar ao arquivo"
+  ru: "Добавить в архив"
 
 archive.confirm_add:
   en: "Add %{count} selected items to %{name}?"
   zh-CN: "将选中的 %{count} 项添加到 %{name}？"
   zh-TW: "將選取的 %{count} 個項目加入 %{name}？"
   ko: "선택한 항목 %{count}개를 %{name}에 추가할까요?"
+  ja: "選択した %{count} 項目を %{name} に追加しますか？"
+  de: "%{count} ausgewählte Elemente zu %{name} hinzufügen?"
+  es: "¿Añadir %{count} elementos seleccionados a %{name}?"
+  fr: "Ajouter les %{count} éléments sélectionnés à %{name} ?"
+  pt-BR: "Adicionar %{count} itens selecionados a %{name}?"
+  ru: "Добавить выбранные элементы (%{count}) в %{name}?"
 
 archive.adding:
   en: "Adding files…"
   zh-CN: "正在添加文件…"
   zh-TW: "正在加入檔案…"
   ko: "파일 추가 중…"
+  ja: "ファイルを追加中…"
+  de: "Dateien werden hinzugefügt…"
+  es: "Añadiendo archivos…"
+  fr: "Ajout des fichiers…"
+  pt-BR: "Adicionando arquivos…"
+  ru: "Добавление файлов…"
 
 extensions.archive_title:
   en: "Archive Tools"
   zh-CN: "压缩包工具"
   zh-TW: "壓縮檔工具"
   ko: "압축 파일 도구"
+  ja: "アーカイブツール"
+  de: "Archivtools"
+  es: "Herramientas de archivo"
+  fr: "Outils d’archivage"
+  pt-BR: "Ferramentas de compactação"
+  ru: "Инструменты архивации"
 
 extensions.archive_desc:
   en: "Browse archives in Iris, open individual files, extract archives and create ZIP files"
   zh-CN: "在 Iris 内浏览压缩包、打开单个文件、解压和创建 ZIP"
   zh-TW: "在 Iris 內瀏覽壓縮檔、開啟個別檔案、解壓縮及建立 ZIP"
   ko: "Iris에서 압축 파일 탐색, 개별 파일 열기, 압축 풀기 및 ZIP 만들기"
+  ja: "Iris でアーカイブを閲覧し、個別のファイルを開く、展開する、ZIP を作成する"
+  de: "Archive in Iris durchsuchen, einzelne Dateien öffnen, Archive entpacken und ZIP-Dateien erstellen"
+  es: "Explora archivos comprimidos en Iris, abre archivos individuales, extrae y crea archivos ZIP"
+  fr: "Parcourez et extrayez des archives, ouvrez des fichiers individuels et créez des ZIP dans Iris"
+  pt-BR: "Explore arquivos compactados no Iris, abra arquivos individuais, extraia e crie arquivos ZIP"
+  ru: "Просматривайте архивы в Iris, открывайте отдельные файлы, распаковывайте архивы и создавайте ZIP"
 
 archive.update_member:
   en: Update %{name} in %{archive}?
   zh-CN: 要更新 %{archive} 中的 %{name} 吗？
   zh-TW: 要更新 %{archive} 中的 %{name} 嗎？
   ko: "%{archive}의 %{name}을(를) 업데이트할까요?"
+  ja: "%{name} を %{archive} 内で更新しますか？"
+  de: "%{name} in %{archive} aktualisieren?"
+  es: "¿Actualizar %{name} en %{archive}?"
+  fr: "Mettre à jour %{name} dans %{archive} ?"
+  pt-BR: "Atualizar %{name} em %{archive}?"
+  ru: "Обновить %{name} в %{archive}?"
 archive.update_member_body:
   en: The file you opened was modified
   zh-CN: 打开的文件已修改
   zh-TW: 已開啟的檔案已修改
   ko: 열었던 파일이 변경됨
+  ja: "開いたファイルが変更されました"
+  de: "Die geöffnete Datei wurde geändert"
+  es: "Se modificó el archivo abierto"
+  fr: "Le fichier ouvert a été modifié"
+  pt-BR: "O arquivo aberto foi alterado"
+  ru: "Открытый файл изменён"
 archive.update:
   en: Update archive
   zh-CN: 更新压缩包
   zh-TW: 更新壓縮檔
   ko: 압축 파일 업데이트
+  ja: "アーカイブを更新"
+  de: "Archiv aktualisieren"
+  es: "Actualizar archivo"
+  fr: "Mettre à jour l’archive"
+  pt-BR: "Atualizar arquivo"
+  ru: "Обновить архив"
 archive.discard_copy:
   en: Discard changes
   zh-CN: 放弃修改
   zh-TW: 捨棄修改
   ko: 변경 사항 버리기
+  ja: "変更を破棄"
+  de: "Änderungen verwerfen"
+  es: "Descartar cambios"
+  fr: "Ignorer les modifications"
+  pt-BR: "Descartar alterações"
+  ru: "Отменить изменения"
 archive.edit_copy_changed:
   en: The edited copy changed again or is still in use
   zh-CN: 临时副本再次发生变化，或仍在被占用
   zh-TW: 暫存副本再次變更，或仍在使用中
   ko: 편집 사본이 다시 변경되었거나 사용 중입니다
+  ja: "編集したコピーが再変更されたか使用中です"
+  de: "Die bearbeitete Kopie wurde erneut geändert oder wird noch verwendet"
+  es: "La copia editada volvió a cambiar o sigue en uso"
+  fr: "La copie modifiée a encore changé ou reste utilisée"
+  pt-BR: "A cópia editada mudou novamente ou ainda está em uso"
+  ru: "Изменённая копия снова изменилась или ещё используется"
 archive.copy_location:
   en: "Edited copy: %{path}"
   zh-CN: 修改后的副本位于 %{path}
   zh-TW: 修改後的副本位於 %{path}
   ko: "수정된 사본: %{path}"
+  ja: "編集したコピー %{path}"
+  de: "Bearbeitete Kopie %{path}"
+  es: "Copia editada %{path}"
+  fr: "Copie modifiée %{path}"
+  pt-BR: "Cópia editada %{path}"
+  ru: "Изменённая копия %{path}"
 archive.extract_selected:
   en: Extract selected items
   zh-CN: 解压所选项目
   zh-TW: 解壓縮選取的項目
   ko: 선택한 항목 압축 풀기
+  ja: "選択した項目を展開"
+  de: "Auswahl entpacken"
+  es: "Extraer selección"
+  fr: "Extraire la sélection"
+  pt-BR: "Extrair seleção"
+  ru: "Извлечь выбранное"
 archive.extract_all:
   en: "Extract entire archive"
   zh-CN: "解压整个压缩包"
@@ -207,54 +384,108 @@ archive.component_error:
   zh-CN: "压缩包工具未能完成操作"
   zh-TW: "壓縮檔工具未能完成操作"
   ko: "압축 파일 도구가 작업을 완료하지 못했습니다"
+  ja: "アーカイブ処理を完了できませんでした"
+  de: "Die Archivkomponente konnte den Vorgang nicht abschließen"
+  es: "El componente de archivos no pudo completar la operación"
+  fr: "Le composant d’archivage n’a pas pu terminer l’opération"
+  pt-BR: "O componente de compactação não concluiu a operação"
+  ru: "Модуль архивации не смог завершить операцию"
 
 archive.member_unavailable:
   en: "This archive item cannot be opened"
   zh-CN: "无法打开此压缩包条目"
   zh-TW: "無法開啟此壓縮檔項目"
   ko: "이 압축 파일 항목을 열 수 없습니다"
+  ja: "この項目を開けません"
+  de: "Archiveintrag kann nicht geöffnet werden"
+  es: "No se puede abrir este elemento"
+  fr: "Impossible d’ouvrir cet élément de l’archive"
+  pt-BR: "Não é possível abrir este item do arquivo"
+  ru: "Не удаётся открыть этот элемент архива"
 
 archive.reading_contents:
   en: "Reading archive contents…"
   zh-CN: "正在读取压缩包内容…"
   zh-TW: "正在讀取壓縮檔內容…"
   ko: "압축 파일 내용 읽는 중…"
+  ja: "内容を読み込み中…"
+  de: "Archivinhalt wird gelesen…"
+  es: "Leyendo el contenido…"
+  fr: "Lecture de l’archive…"
+  pt-BR: "Lendo conteúdo…"
+  ru: "Чтение архива…"
 
 archive.opening_member:
   en: "Opening file…"
   zh-CN: "正在打开文件…"
   zh-TW: "正在開啟檔案…"
   ko: "파일 여는 중…"
+  ja: "ファイルを開いています…"
+  de: "Datei wird geöffnet…"
+  es: "Abriendo archivo…"
+  fr: "Ouverture du fichier…"
+  pt-BR: "Abrindo arquivo…"
+  ru: "Открытие файла…"
 
 archive.empty_folder:
   en: "This folder is empty"
   zh-CN: "此文件夹为空"
   zh-TW: "此資料夾為空"
   ko: "이 폴더는 비어 있습니다"
+  ja: "このフォルダーは空です"
+  de: "Dieser Ordner ist leer"
+  es: "Esta carpeta está vacía"
+  fr: "Ce dossier est vide"
+  pt-BR: "Esta pasta está vazia"
+  ru: "Папка пуста"
 
 archive.list_truncated:
   en: "The archive listing reached the limit of %{count} items"
   zh-CN: "压缩包列表已达到 %{count} 项的上限"
   zh-TW: "壓縮檔清單已達 %{count} 項的上限"
   ko: "압축 목록이 최대 %{count}개에 도달했습니다"
+  ja: "表示上限の %{count} 項目に達しました"
+  de: "Limit von %{count} Archiveinträgen erreicht"
+  es: "Se alcanzó el límite de %{count} elementos"
+  fr: "Limite de %{count} éléments atteinte"
+  pt-BR: "Limite de %{count} itens atingido"
+  ru: "Достигнут предел списка архива (%{count})"
 
 archive.parent:
   en: "Up"
   zh-CN: "上一级"
   zh-TW: "上一層"
   ko: "위로"
+  ja: "上へ"
+  de: "Nach oben"
+  es: "Subir"
+  fr: "Monter"
+  pt-BR: "Subir"
+  ru: "Вверх"
 
 archive_password.member_intro:
   en: "Enter the password to open %{name}"
   zh-CN: "输入密码以打开 %{name}"
   zh-TW: "輸入密碼以開啟 %{name}"
   ko: "%{name}을(를) 열려면 암호를 입력하세요"
+  ja: "%{name} を開くパスワードを入力してください"
+  de: "Passwort zum Öffnen von %{name} eingeben"
+  es: "Introduce la contraseña para abrir %{name}"
+  fr: "Saisissez le mot de passe pour ouvrir %{name}"
+  pt-BR: "Insira a senha para abrir %{name}"
+  ru: "Введите пароль для открытия %{name}"
 
 archive_password.member_ok:
   en: "Open"
   zh-CN: "打开"
   zh-TW: "開啟"
   ko: "열기"
+  ja: "開く"
+  de: "Öffnen"
+  es: "Abrir"
+  fr: "Ouvrir"
+  pt-BR: "Abrir"
+  ru: "Открыть"
 
 extensions.download_meter:
   en: "%{percent}% · %{done} of %{total} · %{speed}/s"
@@ -294,6 +525,12 @@ extensions.title:
   zh-CN: "拓展"
   zh-TW: "擴充功能"
   ko: "확장 기능"
+  ja: "拡張機能"
+  de: "Erweiterungen"
+  es: "Extensiones"
+  fr: "Extensions"
+  pt-BR: "Extensões"
+  ru: "Расширения"
 
 
 
@@ -302,192 +539,384 @@ extensions.reading:
   zh-CN: "正在读取安装状态…"
   zh-TW: "正在讀取安裝狀態…"
   ko: "설치 상태 확인 중…"
+  ja: "インストール状態を確認中…"
+  de: "Installationsstatus wird gelesen…"
+  es: "Leyendo estado de instalación…"
+  fr: "Lecture de l’état de l’installation…"
+  pt-BR: "Lendo estado da instalação…"
+  ru: "Проверка состояния установки…"
 
 extensions.checking:
   en: "Checking for a release…"
   zh-CN: "正在检查可用版本…"
   zh-TW: "正在檢查可用版本…"
   ko: "사용 가능한 버전 확인 중…"
+  ja: "リリースを確認中…"
+  de: "Version wird gesucht…"
+  es: "Buscando versión…"
+  fr: "Recherche d’une version…"
+  pt-BR: "Buscando versão…"
+  ru: "Поиск версии…"
 
 extensions.installing:
   en: "Downloading and verifying…"
   zh-CN: "正在下载并校验…"
   zh-TW: "正在下載並驗證…"
   ko: "다운로드 및 확인 중…"
+  ja: "ダウンロードして検証中…"
+  de: "Herunterladen und prüfen…"
+  es: "Descargando y verificando…"
+  fr: "Téléchargement et vérification…"
+  pt-BR: "Baixando e verificando…"
+  ru: "Загрузка и проверка…"
 
 extensions.removing:
   en: "Uninstalling… Waiting for active edits and transfers to finish"
   zh-CN: "正在卸载，待当前编辑和传输结束后完成清理"
   zh-TW: "正在解除安裝，待目前的編輯與傳輸結束後完成清理"
   ko: "제거 중… 현재 편집 및 전송이 끝나면 정리를 완료합니다"
+  ja: "アンインストール中… 編集と転送の終了を待っています"
+  de: "Deinstallation wartet auf laufende Bearbeitungen und Übertragungen"
+  es: "Desinstalando… Esperando a que terminen las ediciones y transferencias"
+  fr: "Désinstallation en attente de la fin des modifications et transferts"
+  pt-BR: "Desinstalando… Aguardando o fim das edições e transferências"
+  ru: "Удаление… Ожидание завершения правки и передачи файлов"
 
 extensions.check:
   en: "Check for updates"
   zh-CN: "检查可用版本"
   zh-TW: "檢查可用版本"
   ko: "사용 가능한 버전 확인"
+  ja: "更新を確認"
+  de: "Nach Updates suchen"
+  es: "Buscar actualizaciones"
+  fr: "Rechercher des mises à jour"
+  pt-BR: "Verificar atualizações"
+  ru: "Проверить обновления"
 
 extensions.install:
   en: "Install"
   zh-CN: "安装"
   zh-TW: "安裝"
   ko: "설치"
+  ja: "インストール"
+  de: "Installieren"
+  es: "Instalar"
+  fr: "Installer"
+  pt-BR: "Instalar"
+  ru: "Установить"
 
 extensions.update:
   en: "Update (%{size})"
   zh-CN: "更新（%{size}）"
   zh-TW: "更新（%{size}）"
   ko: "업데이트 (%{size})"
+  ja: "更新（%{size}）"
+  de: "Aktualisieren (%{size})"
+  es: "Actualizar (%{size})"
+  fr: "Mettre à jour (%{size})"
+  pt-BR: "Atualizar (%{size})"
+  ru: "Обновить (%{size})"
 
 extensions.remove:
   en: "Uninstall"
   zh-CN: "卸载"
   zh-TW: "解除安裝"
   ko: "제거"
+  ja: "アンインストール"
+  de: "Deinstallieren"
+  es: "Desinstalar"
+  fr: "Désinstaller"
+  pt-BR: "Desinstalar"
+  ru: "Удалить"
 
 extensions.discard_download:
   en: "Discard download"
   zh-CN: "清除下载"
   zh-TW: "清除下載"
   ko: "다운로드 삭제"
+  ja: "ダウンロードを破棄"
+  de: "Download verwerfen"
+  es: "Descartar descarga"
+  fr: "Supprimer le téléchargement"
+  pt-BR: "Descartar download"
+  ru: "Удалить загрузку"
 
 extensions.installed:
   en: "Installed · %{version} · %{size}"
   zh-CN: "已安装 · %{version} · %{size}"
   zh-TW: "已安裝 · %{version} · %{size}"
   ko: "설치됨 · %{version} · %{size}"
+  ja: "インストール済み · %{version} · %{size}"
+  de: "Installiert · %{version} · %{size}"
+  es: "Instalado · %{version} · %{size}"
+  fr: "Installé · %{version} · %{size}"
+  pt-BR: "Instalado · %{version} · %{size}"
+  ru: "Установлено · %{version} · %{size}"
 
 extensions.available:
   en: "Version %{version} available"
   zh-CN: "可安装 %{version}"
   zh-TW: "可安裝 %{version}"
   ko: "%{version} 버전 사용 가능"
+  ja: "バージョン %{version} が利用可能"
+  de: "Version %{version} verfügbar"
+  es: "Versión %{version} disponible"
+  fr: "Version %{version} disponible"
+  pt-BR: "Versão %{version} disponível"
+  ru: "Доступна версия %{version}"
 
 extensions.not_installed:
   en: "Not installed"
   zh-CN: "未安装"
   zh-TW: "未安裝"
   ko: "설치되지 않음"
+  ja: "未インストール"
+  de: "Nicht installiert"
+  es: "Sin instalar"
+  fr: "Non installé"
+  pt-BR: "Não instalado"
+  ru: "Не установлено"
 
 extensions.unpublished:
   en: "No version published yet"
   zh-CN: "暂无已发布版本"
   zh-TW: "尚無已發行版本"
   ko: "아직 출시된 버전이 없음"
+  ja: "公開されたバージョンはありません"
+  de: "Noch keine Version veröffentlicht"
+  es: "Aún no se ha publicado ninguna versión"
+  fr: "Aucune version publiée"
+  pt-BR: "Nenhuma versão publicada"
+  ru: "Нет опубликованных версий"
 
 extensions.incompatible:
   en: "Incompatible with this Iris version"
   zh-CN: "与此 Iris 版本不兼容"
   zh-TW: "與此 Iris 版本不相容"
   ko: "현재 Iris 버전과 호환되지 않음"
+  ja: "この Iris とは互換性がありません"
+  de: "Mit dieser Iris-Version inkompatibel"
+  es: "Incompatible con esta versión de Iris"
+  fr: "Incompatible avec cette version d’Iris"
+  pt-BR: "Incompatível com esta versão do Iris"
+  ru: "Несовместимо с этой версией Iris"
 
 extensions.busy_elsewhere:
   en: "Another Iris instance is changing this extension"
   zh-CN: "另一个 Iris 实例正在更改此拓展"
   zh-TW: "另一個 Iris 執行個體正在變更此擴充功能"
   ko: "다른 Iris 인스턴스에서 이 확장 기능을 변경하는 중"
+  ja: "別の Iris がこの拡張機能を変更中です"
+  de: "Eine andere Iris-Instanz ändert diese Erweiterung"
+  es: "Otra instancia de Iris está modificando esta extensión"
+  fr: "Une autre instance d’Iris modifie cette extension"
+  pt-BR: "Outra instância do Iris está alterando esta extensão"
+  ru: "Другой экземпляр Iris изменяет это расширение"
 
 extensions.invalid:
   en: "Component verification failed"
   zh-CN: "组件校验失败"
   zh-TW: "元件驗證失敗"
   ko: "구성 요소 확인 실패"
+  ja: "コンポーネントの検証に失敗しました"
+  de: "Komponentenprüfung fehlgeschlagen"
+  es: "Error al verificar el componente"
+  fr: "Échec de la vérification du composant"
+  pt-BR: "Falha na verificação do componente"
+  ru: "Ошибка проверки компонента"
 
 extensions.damaged:
   en: "Installation needs repair"
   zh-CN: "安装文件需要修复"
   zh-TW: "安裝檔案需要修復"
   ko: "설치 복구 필요"
+  ja: "修復が必要です"
+  de: "Installation muss repariert werden"
+  es: "La instalación requiere reparación"
+  fr: "Installation à réparer"
+  pt-BR: "É preciso reparar a instalação"
+  ru: "Требуется восстановление установки"
 
 extensions.newer_installed:
   en: "A newer version is already installed"
   zh-CN: "已安装更新版本"
   zh-TW: "已安裝較新版本"
   ko: "최신 버전이 이미 설치됨"
+  ja: "新しいバージョンが既にインストールされています"
+  de: "Eine neuere Version ist bereits installiert"
+  es: "Ya se instaló una versión más reciente"
+  fr: "Une version plus récente est déjà installée"
+  pt-BR: "Uma versão mais recente já está instalada"
+  ru: "Уже установлена более новая версия"
 
 remove_busy.title:
   en: "Iris is in use"
   zh-CN: "Iris 正被占用"
   zh-TW: "Iris 正在使用中"
   ko: "Iris 사용 중"
+  ja: "Iris は使用中です"
+  de: "Iris wird verwendet"
+  es: "Iris está en uso"
+  fr: "Iris est en cours d’utilisation"
+  pt-BR: "Iris está em uso"
+  ru: "Iris используется"
 
 remove_busy.wait:
   en: "Wait for completion"
   zh-CN: "等待完成"
   zh-TW: "等待完成"
   ko: "완료될 때까지 기다리기"
+  ja: "完了を待つ"
+  de: "Auf Abschluss warten"
+  es: "Esperar a que termine"
+  fr: "Attendre la fin"
+  pt-BR: "Aguardar conclusão"
+  ru: "Дождаться завершения"
 
 remove_busy.force:
   en: "Force uninstall"
   zh-CN: "强制继续卸载"
   zh-TW: "強制繼續解除安裝"
   ko: "강제로 제거 계속"
+  ja: "強制アンインストール"
+  de: "Deinstallation erzwingen"
+  es: "Forzar desinstalación"
+  fr: "Forcer la désinstallation"
+  pt-BR: "Forçar desinstalação"
+  ru: "Удалить принудительно"
 
 remove_busy.files:
   en: "File operations are running or queued. Forcing Iris to close can leave a partial copy or move."
   zh-CN: "文件操作正在进行或排队。强制关闭 Iris 可能导致复制或移动只完成一部分"
   zh-TW: "檔案操作正在進行或排隊。強制關閉 Iris 可能導致複製或移動只完成一部分"
   ko: "파일 작업 중이거나 대기 중입니다. Iris를 강제로 닫으면 복사 또는 이동이 일부만 완료될 수 있습니다"
+  ja: "ファイル操作が実行中か待機中です。強制終了するとコピーや移動が未完了になることがあります。"
+  de: "Dateivorgänge laufen oder warten. Erzwungenes Schließen kann Kopier- oder Verschiebevorgänge unvollständig lassen."
+  es: "Hay operaciones activas o pendientes. Forzar el cierre de Iris puede dejar copias o movimientos incompletos."
+  fr: "Des opérations sont en cours ou en attente. Forcer la fermeture d’Iris peut interrompre des copies ou déplacements."
+  pt-BR: "Há operações em andamento ou na fila. Forçar o fechamento do Iris pode interromper cópias ou movimentações."
+  ru: "Есть активные или ожидающие операции. Принудительное закрытие Iris может прервать копирование или перемещение."
 
 remove_busy.transfer:
   en: "Archive operations or transfers are active. Forcing removal can interrupt extraction or leave a destination incomplete."
   zh-CN: "压缩包操作或传输正在进行。强制卸载可能中断解压或使目标文件不完整"
   zh-TW: "壓縮檔操作或傳輸正在進行。強制解除安裝可能中斷解壓縮或使目的檔案不完整"
   ko: "압축 파일 작업 또는 전송 중입니다. 강제 제거하면 압축 해제나 대상 파일이 완성되지 않을 수 있습니다"
+  ja: "アーカイブ操作または転送中です。強制削除すると展開が中断され、転送先に不完全なファイルが残ることがあります。"
+  de: "Archivvorgänge oder Übertragungen laufen. Erzwungenes Entfernen kann das Entpacken unterbrechen oder unvollständige Zieldateien hinterlassen."
+  es: "Hay operaciones de archivo o transferencias activas. Forzar la eliminación puede interrumpir la extracción o dejar archivos incompletos."
+  fr: "Des opérations d’archivage ou des transferts sont en cours. Forcer la suppression peut interrompre l’extraction ou laisser des fichiers incomplets."
+  pt-BR: "Há operações de compactação ou transferências ativas. Forçar a remoção pode interromper a extração ou deixar arquivos incompletos."
+  ru: "Идёт работа с архивами или передача данных. Принудительное удаление может прервать распаковку или оставить неполные файлы."
 
 remove_busy.clipboard:
   en: "The clipboard refers to files from the archive. Finish pasting and replace or clear the clipboard. After forced removal those paths may no longer work."
   zh-CN: "剪贴板中有压缩包内的文件。请先完成粘贴，再复制其他内容或清空剪贴板。强制卸载后原剪贴板路径可能失效"
   zh-TW: "剪貼簿中有壓縮檔內的檔案。請先完成貼上，再複製其他內容或清空剪貼簿。強制解除安裝後原路徑可能失效"
   ko: "클립보드에 압축 파일의 항목이 있습니다. 붙여넣은 뒤 다른 항목을 복사하거나 클립보드를 비우세요. 강제 제거하면 기존 경로를 사용할 수 없게 될 수 있습니다"
+  ja: "クリップボードにアーカイブ内のファイルがあります。貼り付けを終え、内容を置換または消去してください。強制削除後はパスが無効になることがあります。"
+  de: "Die Zwischenablage verweist auf Archivdateien. Schließen Sie das Einfügen ab und ersetzen oder leeren Sie die Zwischenablage. Nach erzwungenem Entfernen können die Pfade ungültig sein."
+  es: "El portapapeles contiene rutas del archivo comprimido. Termina de pegar y reemplaza o borra el contenido. Forzar la eliminación puede invalidar esas rutas."
+  fr: "Le presse-papiers contient des chemins de l’archive. Terminez le collage puis remplacez ou videz le presse-papiers. Une suppression forcée peut invalider ces chemins."
+  pt-BR: "A área de transferência contém caminhos do arquivo compactado. Termine de colar e substitua ou limpe o conteúdo. A remoção forçada pode invalidar esses caminhos."
+  ru: "Буфер обмена содержит пути к файлам архива. Завершите вставку и замените или очистите содержимое буфера. После принудительного удаления пути могут стать недействительными."
 
 remove_busy.editor:
   en: "An archive document is being monitored or awaits a write-back choice. Save and close the editor and answer any write-back prompt. Forcing removal may leave changes only in the working copy."
   zh-CN: "有压缩包文件仍在编辑、等待写回，或编辑器尚未报告关闭。请先保存并关闭编辑器，再处理写回提示。强制卸载可能使修改只保留在工作副本中"
   zh-TW: "有壓縮檔案仍在編輯、等待寫回，或編輯器尚未回報關閉。請先儲存並關閉編輯器，再處理寫回提示。強制解除安裝可能使修改只保留在工作副本中"
   ko: "압축 파일 문서가 편집 중이거나 변경 사항 반영을 기다리고 있습니다. 편집기를 저장하고 닫은 뒤 확인 창에 응답하세요. 강제 제거하면 변경 사항이 작업 사본에만 남을 수 있습니다"
+  ja: "アーカイブ内の文書を監視中か、書き戻しの選択待ちです。保存してエディターを閉じ、確認に応答してください。強制削除すると作業用コピーにしか変更が残らない場合があります。"
+  de: "Ein Archivdokument wird überwacht oder wartet auf Rückschreiben. Speichern und schließen Sie den Editor und beantworten Sie die Rückfrage. Bei erzwungenem Entfernen bleiben Änderungen eventuell nur in der Arbeitskopie."
+  es: "Se supervisa un documento del archivo o se espera la confirmación de escritura. Guarda, cierra el editor y responde al aviso. Si fuerzas la eliminación, los cambios pueden quedar solo en la copia de trabajo."
+  fr: "Un document de l’archive est surveillé ou attend une confirmation de mise à jour. Enregistrez, fermez l’éditeur et répondez à la demande. Une suppression forcée peut laisser les modifications uniquement dans la copie de travail."
+  pt-BR: "Um documento está sendo monitorado ou aguarda confirmação de atualização. Salve, feche o editor e responda ao aviso. Forçar a remoção pode deixar alterações apenas na cópia de trabalho."
+  ru: "Документ архива отслеживается или ждёт подтверждения записи. Сохраните его, закройте редактор и ответьте на запрос. При принудительном удалении изменения могут остаться только в рабочей копии."
 
 remove_busy.process:
   en: "Another process using this Iris executable is still running. Close it normally to continue. Forcing it to exit can interrupt work and lose unsaved state."
   zh-CN: "此 Iris 程序仍有进程在运行。可以正常退出后继续。强制结束可能中断操作并丢失未保存的状态"
   zh-TW: "此 Iris 程式仍有處理程序正在執行。可正常結束後繼續。強制結束可能中斷操作並遺失未儲存的狀態"
   ko: "이 Iris 실행 파일을 사용하는 프로세스가 있습니다. 정상적으로 닫으면 계속합니다. 강제로 종료하면 작업이 중단되고 저장되지 않은 상태를 잃을 수 있습니다"
+  ja: "別のプロセスがこの Iris を使用中です。通常の手順で終了してください。強制終了すると未保存の作業が失われることがあります。"
+  de: "Ein weiterer Prozess verwendet diese Iris-Datei. Schließen Sie ihn regulär. Ein erzwungenes Beenden kann Arbeit unterbrechen und ungespeicherte Daten verlieren."
+  es: "Otro proceso usa este ejecutable de Iris. Ciérralo normalmente. Forzar su cierre puede interrumpir tareas y perder cambios sin guardar."
+  fr: "Un autre processus utilise cet exécutable Iris. Fermez-le normalement. Un arrêt forcé peut interrompre le travail et perdre des données non enregistrées."
+  pt-BR: "Outro processo usa este executável do Iris. Feche-o normalmente. Forçar o encerramento pode interromper o trabalho e perder dados não salvos."
+  ru: "Другой процесс использует этот файл Iris. Закройте его обычным способом. Принудительное завершение может прервать работу и привести к потере несохранённых данных."
 
 remove_busy.app_force:
   en: "Uninstall continues automatically when these items are released. Force uninstall closes Iris. Other editors stay open."
   zh-CN: "占用解除后会自动继续卸载。强制卸载会关闭 Iris，外部编辑器会保持打开"
   zh-TW: "占用解除後會自動繼續解除安裝。強制解除安裝會關閉 Iris，外部編輯器仍保持開啟"
   ko: "사용이 끝나면 자동으로 제거합니다. 강제 제거하면 Iris가 종료되며 외부 편집기는 계속 열려 있습니다"
+  ja: "使用が終わると自動で続行します。強制アンインストールで Iris は閉じますが、他のエディターは閉じません。"
+  de: "Nach Freigabe wird die Deinstallation automatisch fortgesetzt. Erzwingen schließt Iris. Andere Editoren bleiben geöffnet."
+  es: "La desinstalación continuará al liberarse los elementos. Forzarla cierra Iris y deja abiertos los demás editores."
+  fr: "La désinstallation reprendra après libération des éléments. La forcer ferme Iris et laisse les autres éditeurs ouverts."
+  pt-BR: "A desinstalação continuará após a liberação dos itens. Forçá-la fecha o Iris e mantém os outros editores abertos."
+  ru: "Удаление продолжится после освобождения ресурсов. Принудительное удаление закроет Iris. Другие редакторы останутся открытыми."
 
 remove_busy.extension_force:
   en: "Uninstall continues automatically when these items are released. Force uninstall disables Archive Tools immediately. Files still in use are cleaned up after release or on a later start."
   zh-CN: "占用解除后会自动继续卸载。强制卸载会立即停用压缩包扩展，仍在使用的文件会在释放后或下次启动时清理"
   zh-TW: "占用解除後會自動繼續解除安裝。強制解除安裝會立即停用壓縮檔擴充功能，仍在使用的檔案會在釋放後或下次啟動時清理"
   ko: "사용이 끝나면 자동으로 제거합니다. 강제 제거하면 압축 도구가 즉시 비활성화되며 사용 중인 파일은 사용이 끝나거나 다음 실행 시 정리됩니다"
+  ja: "使用が終わると自動で続行します。強制削除するとアーカイブツールはすぐに無効になり、使用中のファイルは解放後または次回起動時に削除されます。"
+  de: "Nach Freigabe geht die Deinstallation weiter. Erzwingen deaktiviert die Archivtools sofort. Verwendete Dateien werden nach Freigabe oder beim nächsten Start entfernt."
+  es: "La desinstalación continuará al liberarse los elementos. Forzarla desactiva las herramientas de archivo de inmediato. Los archivos en uso se eliminarán al liberarse o en otro inicio."
+  fr: "La désinstallation reprendra après libération. La forcer désactive immédiatement les outils d’archivage. Les fichiers utilisés seront supprimés une fois libérés ou au prochain démarrage."
+  pt-BR: "A desinstalação continuará após a liberação. Forçá-la desativa as ferramentas de compactação imediatamente. Arquivos em uso serão removidos quando liberados ou em outra inicialização."
+  ru: "Удаление продолжится после освобождения ресурсов. Принудительное удаление сразу отключит инструменты архивации. Занятые файлы будут удалены после освобождения или при следующем запуске."
 
 remove_busy.declined:
   en: "Uninstall did not continue because Iris is in use"
   zh-CN: "Iris 仍被占用，卸载已取消"
   zh-TW: "Iris 仍在使用中，已取消解除安裝"
   ko: "Iris를 사용 중이어서 제거를 취소했습니다"
+  ja: "Iris の使用中はアンインストールできません"
+  de: "Deinstallation angehalten, da Iris verwendet wird"
+  es: "Desinstalación detenida porque Iris está en uso"
+  fr: "Désinstallation suspendue car Iris est utilisé"
+  pt-BR: "Desinstalação interrompida porque o Iris está em uso"
+  ru: "Удаление остановлено, так как Iris используется"
 
 extensions.recovered:
   en: "Recovered edits saved in %{path}"
   zh-CN: "已将待保留的编辑副本保存到 %{path}"
   zh-TW: "已將待保留的編輯副本儲存至 %{path}"
   ko: "복구된 편집 파일을 %{path}에 저장했습니다"
+  ja: "復元した変更を %{path} に保存しました"
+  de: "Wiederhergestellte Änderungen in %{path} gespeichert"
+  es: "Cambios recuperados guardados en %{path}"
+  fr: "Modifications récupérées enregistrées dans %{path}"
+  pt-BR: "Alterações recuperadas salvas em %{path}"
+  ru: "Восстановленные изменения сохранены в %{path}"
 
 extensions.cleanup_pending:
   en: "Close Iris and reopen this page to finish cleanup"
   zh-CN: "退出 Iris 后重新打开此页面以完成清理"
   zh-TW: "結束 Iris 後重新開啟此頁面以完成清理"
   ko: "Iris를 종료하고 이 페이지를 다시 열어 정리 완료"
+  ja: "クリーンアップを完了するには Iris を閉じ、このページを開き直してください"
+  de: "Schließen Sie Iris und öffnen Sie diese Seite erneut, um die Bereinigung abzuschließen"
+  es: "Cierra Iris y vuelve a abrir esta página para terminar la limpieza"
+  fr: "Fermez Iris et rouvrez cette page pour terminer le nettoyage"
+  pt-BR: "Feche o Iris e reabra esta página para concluir a limpeza"
+  ru: "Закройте Iris и снова откройте эту страницу для завершения очистки"
 
 extensions.error:
   en: "Extension operation failed (%{error})"
   zh-CN: "拓展操作失败（%{error}）"
   zh-TW: "擴充功能操作失敗（%{error}）"
   ko: "확장 기능 작업 실패 (%{error})"
+  ja: "拡張機能の操作に失敗しました（%{error}）"
+  de: "Erweiterungsvorgang fehlgeschlagen (%{error})"
+  es: "Error de extensión (%{error})"
+  fr: "Échec de l’opération sur l’extension (%{error})"
+  pt-BR: "Falha na operação da extensão (%{error})"
+  ru: "Ошибка операции с расширением (%{error})"
 
 plugins.integer_placeholder:
   de: "Ganze Zahl eingeben"
@@ -2989,6 +3418,28 @@ filter.clear_all:
   fr: "Effacer les filtres"
   ru: "Сбросить фильтры"
   ko: "필터 지우기"
+filter.quick:
+  en: Filter
+  zh-TW: 篩選
+  zh-CN: 筛选
+  de: Filter
+  es: Filtrar
+  pt-BR: Filtrar
+  ja: フィルター
+  fr: Filtrer
+  ru: Фильтр
+  ko: 필터
+filter.all_files:
+  en: All files
+  zh-TW: 所有檔案
+  zh-CN: 所有文件
+  de: Alle Dateien
+  es: Todos los archivos
+  pt-BR: Todos os arquivos
+  ja: すべてのファイル
+  fr: Tous les fichiers
+  ru: Все файлы
+  ko: 모든 파일
 filter.any_type:
   en: Any type
   zh-TW: 所有類型
@@ -7182,6 +7633,28 @@ settings.pinch_zoom_desc:
   fr: "Écartez ou pincez deux doigts sur la vue des fichiers, avec les mêmes paliers que Ctrl + molette"
   ru: "Сводите или разводите два пальца над списком файлов с тем же шагом, что и Ctrl + колесо мыши"
   ko: "파일 보기에서 두 손가락을 모으거나 벌리면 Ctrl과 마우스 휠을 사용할 때처럼 크기가 바뀝니다"
+settings.fast_create:
+  en: "Fast creation"
+  zh-TW: "快速新增"
+  zh-CN: "快速新建"
+  de: "Schnelles Erstellen"
+  es: "Creación rápida"
+  pt-BR: "Criação rápida"
+  ja: "高速な新規作成"
+  fr: "Création rapide"
+  ru: "Быстрое создание"
+  ko: "빠른 만들기"
+settings.fast_create_desc:
+  en: "Let Iris create empty files and folders directly. Turn off to use Windows."
+  zh-TW: "由 Iris 直接建立空白檔案和資料夾。關閉後改由 Windows 建立。"
+  zh-CN: "由 Iris 直接创建空白文件和文件夹。关闭后改由 Windows 创建。"
+  de: "Iris erstellt leere Dateien und Ordner direkt. Deaktivieren, um Windows zu verwenden."
+  es: "Iris crea directamente archivos vacíos y carpetas. Desactiva esta opción para usar Windows."
+  pt-BR: "O Iris cria arquivos vazios e pastas diretamente. Desative para usar o Windows."
+  ja: "空のファイルとフォルダーを Iris が直接作成します。オフにすると Windows が作成します。"
+  fr: "Iris crée directement les fichiers vides et les dossiers. Désactivez cette option pour utiliser Windows."
+  ru: "Iris создаёт пустые файлы и папки напрямую. Отключите, чтобы использовать Windows."
+  ko: "Iris가 빈 파일과 폴더를 직접 만듭니다. 끄면 Windows에서 만듭니다."
 settings.fast_recycle:
   en: "Fast Recycle Bin"
   zh-TW: "快速丟回收筒"
@@ -12503,6 +12976,17 @@ home.recent:
   fr: "Fichiers récents"
   ru: "Недавние файлы"
   ko: "최근 파일"
+home.favorite_files:
+  en: Favorite files
+  zh-CN: 收藏的文件
+  zh-TW: 收藏的檔案
+  de: Favorisierte Dateien
+  es: Archivos favoritos
+  pt-BR: Arquivos favoritos
+  ja: お気に入りのファイル
+  fr: Fichiers favoris
+  ru: Избранные файлы
+  ko: 즐겨찾는 파일
 home.favorites_tab:
   en: "Favorites"
   zh-CN: "收藏"
@@ -14838,16 +15322,16 @@ verify.reason_unreadable:
   ru: "%{name} (не удалось прочитать: %{error})"
   ko: "%{name}(읽을 수 없음: %{error})"
 settings.group_file_ops:
-  en: "Copy and move"
-  zh-TW: "複製與移動"
-  zh-CN: "复制和移动"
-  de: Kopieren und Verschieben
-  es: Copiar y mover
-  pt-BR: Copiar e mover
-  ja: コピーと移動
-  fr: "Copie et déplacement"
-  ru: "Копирование и перемещение"
-  ko: "복사 및 이동"
+  en: "File operations"
+  zh-TW: "檔案操作"
+  zh-CN: "文件操作"
+  de: "Dateivorgänge"
+  es: "Operaciones de archivos"
+  pt-BR: "Operações de arquivo"
+  ja: "ファイル操作"
+  fr: "Opérations sur les fichiers"
+  ru: "Операции с файлами"
+  ko: "파일 작업"
 settings.queue_same_drive:
   en: "One job at a time per drive"
   zh-TW: "同一個磁碟一次只做一項工作"
@@ -17156,28 +17640,6 @@ report.refresh:
   fr: "Actualiser"
   ru: "Обновить"
   ko: "새로 고침"
-report.email:
-  en: "Problems can also be sent to %{address}"
-  zh-TW: "也可以把問題寄到 %{address}"
-  zh-CN: "也可以把问题发送到 %{address}"
-  de: "Probleme können auch an %{address} gesendet werden"
-  es: "También puede enviar los problemas a %{address}"
-  pt-BR: "Também é possível enviar problemas para %{address}"
-  ja: "問題は %{address} に送ることもできます"
-  fr: "Les problèmes peuvent également être signalés à %{address}"
-  ru: "Сообщить о проблемах также можно на %{address}"
-  ko: "문제는 %{address}(으)로 보낼 수도 있습니다"
-report.email_copied:
-  en: "Address copied"
-  zh-TW: "已複製地址"
-  zh-CN: "已复制地址"
-  de: Adresse kopiert
-  es: Dirección copiada
-  pt-BR: Endereço copiado
-  ja: アドレスをコピーしました
-  fr: "Adresse copiée"
-  ru: "Адрес скопирован"
-  ko: "주소를 복사했습니다"
 
 # ─── Command palette (Ctrl+Shift+P) and Settings > Keyboard shortcuts
 palette.hint_run:
@@ -23743,310 +24205,926 @@ settings.tint_strength:
 video_convert.title:
   en: "Convert video"
   zh-CN: "视频转换"
+  zh-TW: "轉換影片"
+  ko: "동영상 변환"
+  ja: "動画を変換"
+  de: "Video konvertieren"
+  es: "Convertir vídeo"
+  fr: "Convertir une vidéo"
+  pt-BR: "Converter vídeo"
+  ru: "Преобразовать видео"
 
 video_convert.extension_desc:
   en: "Convert local videos and change containers without re-encoding."
   zh-CN: "转换本地视频，或无损更换视频封装。"
+  zh-TW: "轉換本機影片，或不重新編碼直接更換封裝格式。"
+  ko: "로컬 동영상을 변환하거나 재인코딩 없이 컨테이너를 변경합니다."
+  ja: "ローカル動画を変換し、再エンコードせずにコンテナーを変更します。"
+  de: "Lokale Videos konvertieren und Container ohne Neucodierung wechseln."
+  es: "Convierte vídeos locales y cambia el contenedor sin recodificar."
+  fr: "Convertissez des vidéos locales et changez de conteneur sans réencodage."
+  pt-BR: "Converta vídeos locais e troque o contêiner sem recodificar."
+  ru: "Преобразуйте локальные видео и меняйте контейнер без перекодирования."
 
 video_convert.package_size:
   en: "Package %{size}"
   zh-CN: "安装包 %{size}"
+  zh-TW: "套件 %{size}"
+  ko: "패키지 %{size}"
+  ja: "パッケージ %{size}"
+  de: "Paket %{size}"
+  es: "Paquete %{size}"
+  fr: "Paquet %{size}"
+  pt-BR: "Pacote %{size}"
+  ru: "Пакет %{size}"
 
 video_convert.runtime_size:
   en: "Installed size %{size}"
   zh-CN: "占用 %{size}"
+  zh-TW: "安裝大小 %{size}"
+  ko: "설치 크기 %{size}"
+  ja: "インストールサイズ %{size}"
+  de: "Installationsgröße %{size}"
+  es: "Tamaño instalado %{size}"
+  fr: "Taille installée %{size}"
+  pt-BR: "Tamanho instalado %{size}"
+  ru: "Размер после установки %{size}"
 
 video_convert.uninstalled:
   en: "Video conversion is uninstalled."
   zh-CN: "视频转换已卸载。"
+  zh-TW: "已解除安裝影片轉換。"
+  ko: "동영상 변환이 제거되었습니다."
+  ja: "動画変換をアンインストールしました。"
+  de: "Videokonvertierung deinstalliert."
+  es: "Conversión de vídeo desinstalada."
+  fr: "Conversion vidéo désinstallée."
+  pt-BR: "Conversão de vídeo desinstalada."
+  ru: "Конвертер видео удалён."
 
 video_convert.runtime_in_use:
   en: "FFmpeg is in use. Try again when video conversion finishes."
   zh-CN: "FFmpeg 正在使用中，请在转换完成后重试。"
+  zh-TW: "FFmpeg 使用中，請在轉換完成後重試。"
+  ko: "FFmpeg 사용 중입니다. 변환 후 다시 시도하세요."
+  ja: "FFmpeg は使用中です。変換後に再試行してください。"
+  de: "FFmpeg wird verwendet. Nach der Konvertierung erneut versuchen."
+  es: "FFmpeg está en uso. Inténtalo al terminar la conversión."
+  fr: "FFmpeg est utilisé. Réessayez après la conversion."
+  pt-BR: "FFmpeg em uso. Tente após a conversão."
+  ru: "FFmpeg занят. Повторите после преобразования."
 
 video_convert.install_done:
   en: "Video conversion is ready."
   zh-CN: "视频转换已安装。"
+  zh-TW: "影片轉換已就緒。"
+  ko: "동영상 변환 준비 완료."
+  ja: "動画変換の準備ができました。"
+  de: "Videokonvertierung bereit."
+  es: "Conversión lista."
+  fr: "Conversion vidéo prête."
+  pt-BR: "Conversão pronta."
+  ru: "Конвертер видео готов."
 
 video_convert.current_release:
   en: "FFmpeg is up to date."
   zh-CN: "当前 FFmpeg 已是最新版本。"
+  zh-TW: "FFmpeg 已是最新版。"
+  ko: "FFmpeg가 최신 버전입니다."
+  ja: "FFmpeg は最新です。"
+  de: "FFmpeg ist aktuell."
+  es: "FFmpeg está actualizado."
+  fr: "FFmpeg est à jour."
+  pt-BR: "FFmpeg está atualizado."
+  ru: "FFmpeg обновлён."
 
 video_convert.new_release:
   en: "FFmpeg %{version} is available upstream. Iris updates provide newer runtime builds."
   zh-CN: "上游已发布 FFmpeg %{version}。运行组件随 Iris 版本更新。"
+  zh-TW: "上游已發布 FFmpeg %{version}，新版執行環境將隨 Iris 更新提供。"
+  ko: "FFmpeg %{version} 버전이 출시되었습니다. 새 실행 파일은 Iris 업데이트로 제공됩니다."
+  ja: "FFmpeg %{version} が公開されました。新しい実行環境は Iris の更新で提供されます。"
+  de: "FFmpeg %{version} ist erschienen. Neue Laufzeitversionen kommen über Iris-Updates."
+  es: "FFmpeg %{version} ya está disponible. Iris incluye nuevas compilaciones en sus actualizaciones."
+  fr: "FFmpeg %{version} est disponible. Les nouvelles versions sont distribuées avec les mises à jour d’Iris."
+  pt-BR: "FFmpeg %{version} está disponível. Novas versões chegam nas atualizações do Iris."
+  ru: "Вышел FFmpeg %{version}. Новые сборки поставляются с обновлениями Iris."
 
 video_convert.preparing_tools:
   en: "Preparing FFmpeg…"
   zh-CN: "正在准备 FFmpeg…"
+  zh-TW: "正在準備 FFmpeg…"
+  ko: "FFmpeg 준비 중…"
+  ja: "FFmpeg を準備中…"
+  de: "FFmpeg wird vorbereitet…"
+  es: "Preparando FFmpeg…"
+  fr: "Préparation de FFmpeg…"
+  pt-BR: "Preparando FFmpeg…"
+  ru: "Подготовка FFmpeg…"
 
 video_convert.prepare_failed:
   en: "Could not prepare FFmpeg. %{error}"
   zh-CN: "无法准备 FFmpeg。%{error}"
+  zh-TW: "無法準備 FFmpeg。%{error}"
+  ko: "FFmpeg 준비 실패. %{error}"
+  ja: "FFmpeg の準備に失敗しました。%{error}"
+  de: "FFmpeg konnte nicht vorbereitet werden. %{error}"
+  es: "No se pudo preparar FFmpeg. %{error}"
+  fr: "Préparation de FFmpeg impossible. %{error}"
+  pt-BR: "Falha ao preparar FFmpeg. %{error}"
+  ru: "Не удалось подготовить FFmpeg. %{error}"
 
 video_convert.tools_incomplete:
   en: "The FFmpeg extension is incomplete. Start the conversion again to repair it."
   zh-CN: "FFmpeg 扩展不完整。请重新开始转换以修复。"
+  zh-TW: "FFmpeg 擴充功能不完整，請重新啟動轉換來修復。"
+  ko: "FFmpeg 확장이 불완전합니다. 변환을 다시 시작해 복구하세요."
+  ja: "FFmpeg 拡張機能が不完全です。変換を再開して修復してください。"
+  de: "FFmpeg-Erweiterung unvollständig. Zur Reparatur Konvertierung neu starten."
+  es: "La extensión FFmpeg está incompleta. Reinicia la conversión para repararla."
+  fr: "Extension FFmpeg incomplète. Relancez la conversion pour la réparer."
+  pt-BR: "Extensão FFmpeg incompleta. Reinicie a conversão para reparar."
+  ru: "Расширение FFmpeg неполное. Запустите преобразование заново для восстановления."
 
 video_convert.output_folder:
   en: "Choose output folder…"
   zh-CN: "选择输出文件夹…"
+  zh-TW: "選擇輸出資料夾…"
+  ko: "출력 폴더 선택…"
+  ja: "出力フォルダーを選択…"
+  de: "Zielordner wählen…"
+  es: "Elegir carpeta de salida…"
+  fr: "Choisir le dossier de sortie…"
+  pt-BR: "Escolher pasta de saída…"
+  ru: "Выбрать папку вывода…"
 
 video_convert.beside_source:
   en: "Save beside the source"
   zh-CN: "保存到源文件旁"
+  zh-TW: "儲存至來源資料夾"
+  ko: "원본 폴더에 저장"
+  ja: "元のファイルと同じ場所に保存"
+  de: "Im Quellordner speichern"
+  es: "Guardar junto al original"
+  fr: "Enregistrer à côté de la source"
+  pt-BR: "Salvar junto ao original"
+  ru: "Сохранить рядом с исходным файлом"
 
 video_convert.mp4:
   en: "MP4 · H.264 + AAC"
   zh-CN: "MP4 · H.264 + AAC"
+  zh-TW: "MP4 · H.264 + AAC"
+  ko: "MP4 · H.264 + AAC"
+  ja: "MP4 · H.264 + AAC"
+  de: "MP4 · H.264 + AAC"
+  es: "MP4 · H.264 + AAC"
+  fr: "MP4 · H.264 + AAC"
+  pt-BR: "MP4 · H.264 + AAC"
+  ru: "MP4 · H.264 + AAC"
 
 video_convert.mkv_copy:
   en: "MKV · Remux"
   zh-CN: "MKV · 无损换封装"
+  zh-TW: "MKV · 重新封裝"
+  ko: "MKV · 리먹스"
+  ja: "MKV · 再多重化"
+  de: "MKV · Remux"
+  es: "MKV · Remultiplexar"
+  fr: "MKV · Remultiplexage"
+  pt-BR: "MKV · Remux"
+  ru: "MKV · Смена контейнера"
 
 video_convert.mp4_copy:
   en: "MP4 · Remux"
   zh-CN: "MP4 · 无损换封装"
+  zh-TW: "MP4 · 重新封裝"
+  ko: "MP4 · 리먹스"
+  ja: "MP4 · 再多重化"
+  de: "MP4 · Remux"
+  es: "MP4 · Remultiplexar"
+  fr: "MP4 · Remultiplexage"
+  pt-BR: "MP4 · Remux"
+  ru: "MP4 · Смена контейнера"
 
 video_convert.original:
   en: "Original resolution"
   zh-CN: "原始分辨率"
+  zh-TW: "原始解析度"
+  ko: "원본 해상도"
+  ja: "元の解像度"
+  de: "Originalauflösung"
+  es: "Resolución original"
+  fr: "Résolution d’origine"
+  pt-BR: "Resolução original"
+  ru: "Исходное разрешение"
 
 video_convert.full_hd:
   en: "Up to 1080p"
   zh-CN: "最高 1080p"
+  zh-TW: "最高 1080p"
+  ko: "최대 1080p"
+  ja: "最大 1080p"
+  de: "Bis 1080p"
+  es: "Hasta 1080p"
+  fr: "Jusqu’à 1080p"
+  pt-BR: "Até 1080p"
+  ru: "До 1080p"
 
 video_convert.hd:
   en: "Up to 720p"
   zh-CN: "最高 720p"
+  zh-TW: "最高 720p"
+  ko: "최대 720p"
+  ja: "最大 720p"
+  de: "Bis 720p"
+  es: "Hasta 720p"
+  fr: "Jusqu’à 720p"
+  pt-BR: "Até 720p"
+  ru: "До 720p"
 
 video_convert.high:
   en: "High quality"
   zh-CN: "高画质"
+  zh-TW: "高品質"
+  ko: "고화질"
+  ja: "高画質"
+  de: "Hohe Qualität"
+  es: "Alta calidad"
+  fr: "Haute qualité"
+  pt-BR: "Alta qualidade"
+  ru: "Высокое качество"
 
 video_convert.balanced:
   en: "Balanced"
   zh-CN: "均衡"
+  zh-TW: "平衡"
+  ko: "균형"
+  ja: "バランス"
+  de: "Ausgewogen"
+  es: "Equilibrado"
+  fr: "Équilibré"
+  pt-BR: "Equilibrado"
+  ru: "Баланс"
 
 video_convert.small:
   en: "Smaller file"
   zh-CN: "更小体积"
+  zh-TW: "較小檔案"
+  ko: "작은 파일"
+  ja: "サイズ優先"
+  de: "Kleinere Datei"
+  es: "Archivo más pequeño"
+  fr: "Fichier plus petit"
+  pt-BR: "Arquivo menor"
+  ru: "Меньший размер"
 
 video_convert.keep_tracks:
   en: "Require all tracks"
   zh-CN: "保留所有轨道"
+  zh-TW: "保留所有軌道"
+  ko: "모든 트랙 유지"
+  ja: "全トラックを保持"
+  de: "Alle Spuren erforderlich"
+  es: "Exigir todas las pistas"
+  fr: "Exiger toutes les pistes"
+  pt-BR: "Exigir todas as faixas"
+  ru: "Сохранить все дорожки"
 
 video_convert.allow_drop:
   en: "Allow dropping extra tracks"
   zh-CN: "允许舍弃额外轨道"
+  zh-TW: "允許捨棄額外軌道"
+  ko: "추가 트랙 삭제 허용"
+  ja: "追加トラックの破棄を許可"
+  de: "Zusätzliche Spuren dürfen entfallen"
+  es: "Permitir descartar pistas adicionales"
+  fr: "Autoriser la suppression des pistes supplémentaires"
+  pt-BR: "Permitir remover faixas extras"
+  ru: "Разрешить удаление дополнительных дорожек"
 
 video_convert.selection:
   en: "%{count} videos"
   zh-CN: "%{count} 个视频"
+  zh-TW: "%{count} 部影片"
+  ko: "동영상 %{count}개"
+  ja: "動画 %{count} 本"
+  de: "%{count} Videos"
+  es: "%{count} vídeos"
+  fr: "%{count} vidéos"
+  pt-BR: "%{count} vídeos"
+  ru: "Видео %{count}"
 
 video_convert.selected_count:
   en: "%{count} selected"
   zh-CN: "已选 %{count} 项"
+  zh-TW: "已選取 %{count} 項"
+  ko: "%{count}개 선택됨"
+  ja: "%{count} 件選択"
+  de: "%{count} ausgewählt"
+  es: "%{count} seleccionados"
+  fr: "%{count} sélectionnés"
+  pt-BR: "%{count} selecionados"
+  ru: "Выбрано %{count}"
 
 video_convert.select_files:
   en: "Select files in the queue to edit their output settings."
   zh-CN: "在队列中选择文件以编辑输出设置。"
+  zh-TW: "在佇列中選取檔案以編輯輸出設定。"
+  ko: "대기열에서 파일을 선택해 출력 설정을 편집하세요."
+  ja: "キューのファイルを選択して出力設定を編集します。"
+  de: "Dateien in der Warteschlange auswählen, um die Ausgabe zu bearbeiten."
+  es: "Selecciona archivos de la cola para editar la salida."
+  fr: "Sélectionnez les fichiers de la file pour modifier la sortie."
+  pt-BR: "Selecione arquivos na fila para editar a saída."
+  ru: "Выберите файлы в очереди для настройки вывода."
 
 video_convert.confirm:
   en: "Confirm"
   zh-CN: "确认"
+  zh-TW: "確認"
+  ko: "확인"
+  ja: "確認"
+  de: "Bestätigen"
+  es: "Confirmar"
+  fr: "Confirmer"
+  pt-BR: "Confirmar"
+  ru: "Подтвердить"
 
 video_convert.remove_selected:
   en: "Remove"
   zh-CN: "移除"
+  zh-TW: "移除"
+  ko: "제거"
+  ja: "削除"
+  de: "Entfernen"
+  es: "Quitar"
+  fr: "Retirer"
+  pt-BR: "Remover"
+  ru: "Убрать"
 
 video_convert.queue_empty:
   en: "Add videos to the queue."
   zh-CN: "请添加要转换的视频。"
+  zh-TW: "請將影片新增至佇列。"
+  ko: "대기열에 동영상을 추가하세요."
+  ja: "動画をキューに追加してください。"
+  de: "Videos zur Warteschlange hinzufügen."
+  es: "Añade vídeos a la cola."
+  fr: "Ajoutez des vidéos à la file."
+  pt-BR: "Adicione vídeos à fila."
+  ru: "Добавьте видео в очередь."
 
 video_convert.more_resolutions:
   en: "More"
   zh-CN: "更多"
+  zh-TW: "更多"
+  ko: "더 보기"
+  ja: "その他"
+  de: "Mehr"
+  es: "Más"
+  fr: "Plus"
+  pt-BR: "Mais"
+  ru: "Ещё"
 
 video_convert.remux_short:
   en: "%{format} remux"
   zh-CN: "%{format} 无损换封装"
+  zh-TW: "%{format} 重新封裝"
+  ko: "%{format} 리먹스"
+  ja: "%{format} 再多重化"
+  de: "%{format}-Remux"
+  es: "Remultiplexar %{format}"
+  fr: "Remultiplexage %{format}"
+  pt-BR: "Remux %{format}"
+  ru: "Смена контейнера на %{format}"
 
 video_convert.working:
   en: "Converting %{current} of %{total}"
   zh-CN: "正在转换 %{current} / %{total}"
+  zh-TW: "正在轉換 %{current} / %{total}"
+  ko: "변환 중 %{current} / %{total}"
+  ja: "変換中 %{current} / %{total}"
+  de: "Konvertiere %{current} von %{total}"
+  es: "Convirtiendo %{current} de %{total}"
+  fr: "Conversion %{current} sur %{total}"
+  pt-BR: "Convertendo %{current} de %{total}"
+  ru: "Преобразование %{current} из %{total}"
 
 video_convert.summary:
   en: "%{done} completed, %{failed} failed"
   zh-CN: "完成 %{done} 个，失败 %{failed} 个"
+  zh-TW: "%{done} 項完成，%{failed} 項失敗"
+  ko: "%{done}개 완료, %{failed}개 실패"
+  ja: "%{done} 件完了、%{failed} 件失敗"
+  de: "%{done} fertig, %{failed} fehlgeschlagen"
+  es: "%{done} completados, %{failed} fallidos"
+  fr: "%{done} terminés, %{failed} échecs"
+  pt-BR: "%{done} concluídos, %{failed} falhas"
+  ru: "Завершено %{done}, ошибок %{failed}"
 
 video_convert.cancelling:
   en: "Cancelling…"
   zh-CN: "正在取消…"
+  zh-TW: "正在取消…"
+  ko: "취소 중…"
+  ja: "キャンセル中…"
+  de: "Abbruch läuft…"
+  es: "Cancelando…"
+  fr: "Annulation…"
+  pt-BR: "Cancelando…"
+  ru: "Отмена…"
 
 video_convert.cancelled:
   en: "Conversion cancelled."
   zh-CN: "已取消转换。"
+  zh-TW: "已取消轉換。"
+  ko: "변환이 취소되었습니다."
+  ja: "変換をキャンセルしました。"
+  de: "Konvertierung abgebrochen."
+  es: "Conversión cancelada."
+  fr: "Conversion annulée."
+  pt-BR: "Conversão cancelada."
+  ru: "Преобразование отменено."
 
 video_convert.cancel:
   en: "Cancel conversion"
   zh-CN: "取消转换"
+  zh-TW: "取消轉換"
+  ko: "변환 취소"
+  ja: "変換をキャンセル"
+  de: "Konvertierung abbrechen"
+  es: "Cancelar conversión"
+  fr: "Annuler la conversion"
+  pt-BR: "Cancelar conversão"
+  ru: "Отменить преобразование"
 
 video_convert.background:
   en: "Continue in background"
   zh-CN: "转入后台"
+  zh-TW: "在背景繼續"
+  ko: "백그라운드에서 계속"
+  ja: "バックグラウンドで続行"
+  de: "Im Hintergrund fortsetzen"
+  es: "Continuar en segundo plano"
+  fr: "Continuer en arrière-plan"
+  pt-BR: "Continuar em segundo plano"
+  ru: "Продолжить в фоне"
 
 video_convert.start:
   en: "Start conversion"
   zh-CN: "开始转换"
+  zh-TW: "開始轉換"
+  ko: "변환 시작"
+  ja: "変換を開始"
+  de: "Konvertierung starten"
+  es: "Iniciar conversión"
+  fr: "Lancer la conversion"
+  pt-BR: "Iniciar conversão"
+  ru: "Начать преобразование"
 
 video_convert.show:
   en: "View"
   zh-CN: "查看"
+  zh-TW: "檢視"
+  ko: "보기"
+  ja: "表示"
+  de: "Anzeigen"
+  es: "Ver"
+  fr: "Afficher"
+  pt-BR: "Exibir"
+  ru: "Просмотр"
 
 video_convert.stopped:
   en: "The conversion process stopped unexpectedly."
   zh-CN: "转换进程意外停止。"
+  zh-TW: "轉換程序意外停止。"
+  ko: "변환 프로세스가 예기치 않게 중단되었습니다."
+  ja: "変換が予期せず停止しました。"
+  de: "Konvertierung unerwartet beendet."
+  es: "La conversión se detuvo inesperadamente."
+  fr: "La conversion s’est arrêtée de façon inattendue."
+  pt-BR: "A conversão parou inesperadamente."
+  ru: "Преобразование неожиданно остановилось."
 
 video_convert.missing_encoder:
   en: "This FFmpeg build has no libx264 or h264_mf encoder."
   zh-CN: "此 FFmpeg 版本缺少 libx264 和 h264_mf 编码器。"
+  zh-TW: "此 FFmpeg 版本缺少 libx264 或 h264_mf 編碼器。"
+  ko: "이 FFmpeg 빌드에는 libx264 또는 h264_mf 인코더가 없습니다."
+  ja: "この FFmpeg には libx264 も h264_mf もありません。"
+  de: "Dieser FFmpeg-Build enthält weder libx264 noch h264_mf."
+  es: "Esta compilación de FFmpeg no incluye libx264 ni h264_mf."
+  fr: "Cette version de FFmpeg ne contient ni libx264 ni h264_mf."
+  pt-BR: "Esta versão do FFmpeg não inclui libx264 nem h264_mf."
+  ru: "В этой сборке FFmpeg нет кодировщиков libx264 и h264_mf."
 
 video_convert.invalid_input:
   en: "Choose a local video file and a writable local folder."
   zh-CN: "请选择本地视频文件和可写入的本地文件夹。"
+  zh-TW: "請選擇本機影片檔與可寫入的本機資料夾。"
+  ko: "로컬 동영상 파일과 쓰기 가능한 로컬 폴더를 선택하세요."
+  ja: "ローカルの動画ファイルと書き込み可能なローカルフォルダーを選択してください。"
+  de: "Lokale Videodatei und beschreibbaren lokalen Ordner auswählen."
+  es: "Elige un vídeo local y una carpeta local con permiso de escritura."
+  fr: "Choisissez une vidéo locale et un dossier local accessible en écriture."
+  pt-BR: "Escolha um vídeo local e uma pasta local com permissão de gravação."
+  ru: "Выберите локальный видеофайл и доступную для записи локальную папку."
 
 video_convert.no_video:
   en: "The file has no video stream."
   zh-CN: "文件中未找到视频轨道。"
+  zh-TW: "檔案不含視訊串流。"
+  ko: "파일에 비디오 스트림이 없습니다."
+  ja: "映像ストリームがありません。"
+  de: "Die Datei enthält keinen Videostream."
+  es: "El archivo no contiene vídeo."
+  fr: "Le fichier ne contient aucun flux vidéo."
+  pt-BR: "O arquivo não contém fluxo de vídeo."
+  ru: "В файле нет видеопотока."
 
 video_convert.hdr_copy:
   en: "This video is HDR. Select a remux preset to preserve it."
   zh-CN: "此视频使用 HDR，请选择无损换封装以保留 HDR。"
+  zh-TW: "此影片為 HDR。請選擇重新封裝以保留 HDR。"
+  ko: "HDR 동영상입니다. HDR을 유지하려면 리먹스를 선택하세요."
+  ja: "HDR 動画です。保持するには再多重化を選択してください。"
+  de: "HDR-Video. Zum Erhalten von HDR ein Remux-Profil wählen."
+  es: "Vídeo HDR. Elige remultiplexar para conservar HDR."
+  fr: "Vidéo HDR. Choisissez le remultiplexage pour conserver le HDR."
+  pt-BR: "Vídeo HDR. Escolha Remux para preservar o HDR."
+  ru: "Видео в HDR. Чтобы сохранить HDR, выберите смену контейнера."
 
 video_convert.extra_tracks:
   en: "Transcoding would discard extra video, subtitle, attachment or data tracks. Choose MKV remux or allow dropping extra tracks."
   zh-CN: "转码会舍弃额外的视频、字幕、附件或数据轨道。请选择 MKV 无损换封装，或允许舍弃额外轨道。"
+  zh-TW: "轉碼將捨棄額外的視訊、字幕、附件或資料軌。請選擇 MKV 重新封裝或允許捨棄額外軌道。"
+  ko: "변환 시 추가 영상, 자막, 첨부 또는 데이터 트랙이 삭제됩니다. MKV 리먹스를 선택하거나 추가 트랙 삭제를 허용하세요."
+  ja: "変換すると追加の映像、字幕、添付、データトラックが失われます。MKV 再多重化を選ぶか、追加トラックの破棄を許可してください。"
+  de: "Beim Umcodieren entfallen zusätzliche Video-, Untertitel-, Anhangs- oder Datenspuren. MKV-Remux wählen oder das Entfernen zulassen."
+  es: "Se perderán pistas adicionales de vídeo, subtítulos, adjuntos o datos. Elige remultiplexar a MKV o permite descartarlas."
+  fr: "Le transcodage supprimera des pistes vidéo, sous-titres, pièces jointes ou données supplémentaires. Choisissez le remultiplexage MKV ou autorisez leur suppression."
+  pt-BR: "A transcodificação descartará faixas extras de vídeo, legendas, anexos ou dados. Escolha Remux MKV ou permita a remoção."
+  ru: "Перекодирование удалит дополнительные видеодорожки, субтитры, вложения или данные. Выберите смену контейнера на MKV или разрешите удаление дорожек."
 
 video_convert.invalid_output:
   en: "FFmpeg did not return a valid video result."
   zh-CN: "FFmpeg 未返回有效的视频结果。"
+  zh-TW: "FFmpeg 未傳回有效的影片。"
+  ko: "FFmpeg에서 유효한 동영상을 반환하지 않았습니다."
+  ja: "FFmpeg から有効な動画が返されませんでした。"
+  de: "FFmpeg lieferte kein gültiges Video."
+  es: "FFmpeg no devolvió un vídeo válido."
+  fr: "FFmpeg n’a pas produit de vidéo valide."
+  pt-BR: "FFmpeg não retornou um vídeo válido."
+  ru: "FFmpeg не вернул корректное видео."
 
 video_convert.names_taken:
   en: "Could not find an unused output name."
   zh-CN: "找不到可用的输出文件名。"
+  zh-TW: "找不到未使用的輸出檔名。"
+  ko: "사용 가능한 출력 파일 이름을 찾지 못했습니다."
+  ja: "未使用の出力ファイル名が見つかりません。"
+  de: "Kein freier Ausgabename gefunden."
+  es: "No se encontró un nombre de salida disponible."
+  fr: "Aucun nom de sortie disponible."
+  pt-BR: "Nenhum nome de saída disponível."
+  ru: "Не найдено свободное имя выходного файла."
 
 video_convert.track_counts:
   en: "%{audio} audio · %{subtitles} subtitle tracks"
   zh-CN: "%{audio} 条音轨 · %{subtitles} 条字幕"
+  zh-TW: "%{audio} 條音軌 · %{subtitles} 條字幕軌"
+  ko: "오디오 %{audio}개 · 자막 %{subtitles}개"
+  ja: "音声 %{audio} 本 · 字幕 %{subtitles} 本"
+  de: "%{audio} Tonspuren · %{subtitles} Untertitelspuren"
+  es: "%{audio} pistas de audio · %{subtitles} de subtítulos"
+  fr: "%{audio} pistes audio · %{subtitles} pistes de sous-titres"
+  pt-BR: "%{audio} faixas de áudio · %{subtitles} de legendas"
+  ru: "Аудиодорожек %{audio} · Дорожек субтитров %{subtitles}"
 
 video_convert.missing_webm_encoder:
   en: "This FFmpeg build needs the libvpx-vp9 and libopus encoders to create WebM."
   zh-CN: "输出 WebM 需要支持 libvpx-vp9 和 libopus 的 FFmpeg。"
+  zh-TW: "建立 WebM 需要 FFmpeg 支援 libvpx-vp9 和 libopus 編碼器。"
+  ko: "WebM을 만들려면 FFmpeg에 libvpx-vp9 및 libopus 인코더가 필요합니다."
+  ja: "WebM 作成には FFmpeg の libvpx-vp9 と libopus が必要です。"
+  de: "Für WebM benötigt FFmpeg libvpx-vp9 und libopus."
+  es: "FFmpeg necesita libvpx-vp9 y libopus para crear WebM."
+  fr: "FFmpeg nécessite libvpx-vp9 et libopus pour créer du WebM."
+  pt-BR: "O FFmpeg precisa de libvpx-vp9 e libopus para criar WebM."
+  ru: "Для создания WebM в FFmpeg нужны кодировщики libvpx-vp9 и libopus."
 
 video_convert.queue:
   en: "File queue"
   zh-CN: "文件队列"
+  zh-TW: "檔案佇列"
+  ko: "파일 대기열"
+  ja: "ファイルキュー"
+  de: "Dateiwarteschlange"
+  es: "Cola de archivos"
+  fr: "File de fichiers"
+  pt-BR: "Fila de arquivos"
+  ru: "Очередь файлов"
 
 video_convert.presets:
   en: "Output preset"
   zh-CN: "输出预设"
+  zh-TW: "輸出預設"
+  ko: "출력 프리셋"
+  ja: "出力プリセット"
+  de: "Ausgabeprofil"
+  es: "Preajuste de salida"
+  fr: "Préréglage de sortie"
+  pt-BR: "Predefinição de saída"
+  ru: "Профиль вывода"
 
 video_convert.mp4_desc:
   en: "H.264 + AAC · broad compatibility"
   zh-CN: "H.264 + AAC · 兼容常见设备"
+  zh-TW: "H.264 + AAC · 廣泛相容"
+  ko: "H.264 + AAC · 높은 호환성"
+  ja: "H.264 + AAC · 高い互換性"
+  de: "H.264 + AAC · hohe Kompatibilität"
+  es: "H.264 + AAC · alta compatibilidad"
+  fr: "H.264 + AAC · compatibilité étendue"
+  pt-BR: "H.264 + AAC · ampla compatibilidade"
+  ru: "H.264 + AAC · широкая совместимость"
 
 video_convert.webm_desc:
   en: "VP9 + Opus · web playback"
   zh-CN: "VP9 + Opus · 网页播放"
+  zh-TW: "VP9 + Opus · 網頁播放"
+  ko: "VP9 + Opus · 웹 재생"
+  ja: "VP9 + Opus · Web 再生"
+  de: "VP9 + Opus · Webwiedergabe"
+  es: "VP9 + Opus · reproducción web"
+  fr: "VP9 + Opus · lecture web"
+  pt-BR: "VP9 + Opus · reprodução na web"
+  ru: "VP9 + Opus · для интернета"
 
 video_convert.remux_desc:
   en: "Remux · original video and audio"
   zh-CN: "无损换封装 · 保留原始音视频"
+  zh-TW: "重新封裝 · 原始視訊和音訊"
+  ko: "리먹스 · 원본 영상 및 오디오"
+  ja: "再多重化 · 元の映像と音声"
+  de: "Remux · Originalbild und -ton"
+  es: "Remultiplexar · vídeo y audio originales"
+  fr: "Remultiplexage · vidéo et audio d’origine"
+  pt-BR: "Remux · vídeo e áudio originais"
+  ru: "Смена контейнера · исходное видео и звук"
 
 video_convert.resolution:
   en: "Resolution"
   zh-CN: "分辨率"
+  zh-TW: "解析度"
+  ko: "해상도"
+  ja: "解像度"
+  de: "Auflösung"
+  es: "Resolución"
+  fr: "Résolution"
+  pt-BR: "Resolução"
+  ru: "Разрешение"
 
 video_convert.quality:
   en: "Quality"
   zh-CN: "画质"
+  zh-TW: "品質"
+  ko: "품질"
+  ja: "画質"
+  de: "Qualität"
+  es: "Calidad"
+  fr: "Qualité"
+  pt-BR: "Qualidade"
+  ru: "Качество"
 
 video_convert.tracks:
   en: "Tracks"
   zh-CN: "轨道"
+  zh-TW: "軌道"
+  ko: "트랙"
+  ja: "トラック"
+  de: "Spuren"
+  es: "Pistas"
+  fr: "Pistes"
+  pt-BR: "Faixas"
+  ru: "Дорожки"
 
 video_convert.destination:
   en: "Save to"
   zh-CN: "保存位置"
+  zh-TW: "儲存至"
+  ko: "저장 위치"
+  ja: "保存先"
+  de: "Speicherort"
+  es: "Guardar en"
+  fr: "Enregistrer dans"
+  pt-BR: "Salvar em"
+  ru: "Сохранить в"
 
 video_convert.browse:
   en: "Browse…"
   zh-CN: "浏览…"
+  zh-TW: "瀏覽…"
+  ko: "찾아보기…"
+  ja: "参照…"
+  de: "Durchsuchen…"
+  es: "Examinar…"
+  fr: "Parcourir…"
+  pt-BR: "Procurar…"
+  ru: "Обзор…"
 
 video_convert.reset:
   en: "Reset"
   zh-CN: "重置"
+  zh-TW: "重設"
+  ko: "초기화"
+  ja: "リセット"
+  de: "Zurücksetzen"
+  es: "Restablecer"
+  fr: "Réinitialiser"
+  pt-BR: "Redefinir"
+  ru: "Сбросить"
 
 video_convert.file_done:
   en: "Completed"
   zh-CN: "已完成"
+  zh-TW: "已完成"
+  ko: "완료"
+  ja: "完了"
+  de: "Fertig"
+  es: "Completado"
+  fr: "Terminé"
+  pt-BR: "Concluído"
+  ru: "Завершено"
 
 video_convert.file_failed:
   en: "Failed"
   zh-CN: "失败"
+  zh-TW: "失敗"
+  ko: "실패"
+  ja: "失敗"
+  de: "Fehlgeschlagen"
+  es: "Error"
+  fr: "Échec"
+  pt-BR: "Falha"
+  ru: "Ошибка"
 
 video_convert.file_running:
   en: "Converting"
   zh-CN: "转换中"
+  zh-TW: "轉換中"
+  ko: "변환 중"
+  ja: "変換中"
+  de: "Konvertierung läuft"
+  es: "Convirtiendo"
+  fr: "Conversion en cours"
+  pt-BR: "Convertendo"
+  ru: "Преобразование"
 
 video_convert.file_waiting:
   en: "Queued"
   zh-CN: "待转换"
+  zh-TW: "排隊中"
+  ko: "대기 중"
+  ja: "待機中"
+  de: "In Warteschlange"
+  es: "En cola"
+  fr: "En attente"
+  pt-BR: "Na fila"
+  ru: "В очереди"
 
 video_convert.add_files:
   en: "Add files"
   zh-CN: "添加文件"
+  zh-TW: "新增檔案"
+  ko: "파일 추가"
+  ja: "ファイルを追加"
+  de: "Dateien hinzufügen"
+  es: "Añadir archivos"
+  fr: "Ajouter des fichiers"
+  pt-BR: "Adicionar arquivos"
+  ru: "Добавить файлы"
 
 video_convert.output_name:
   en: "Output file name"
   zh-CN: "输出文件名"
+  zh-TW: "輸出檔名"
+  ko: "출력 파일 이름"
+  ja: "出力ファイル名"
+  de: "Ausgabedateiname"
+  es: "Nombre de salida"
+  fr: "Nom du fichier de sortie"
+  pt-BR: "Nome do arquivo de saída"
+  ru: "Имя выходного файла"
 
 video_convert.bad_output_name:
   en: "Invalid output name “%{name}”. %{error}"
   zh-CN: "输出文件名「%{name}」无效。%{error}"
+  zh-TW: "輸出名稱「%{name}」無效。%{error}"
+  ko: "잘못된 출력 이름 “%{name}”. %{error}"
+  ja: "出力名「%{name}」が無効です。%{error}"
+  de: "Ungültiger Ausgabename „%{name}“. %{error}"
+  es: "Nombre de salida no válido «%{name}». %{error}"
+  fr: "Nom de sortie incorrect « %{name} ». %{error}"
+  pt-BR: "Nome de saída inválido “%{name}”. %{error}"
+  ru: "Недопустимое имя выходного файла «%{name}». %{error}"
 
 video_convert.unsupported_selection:
   en: "Some files were skipped because their formats are unsupported."
   zh-CN: "已跳过格式不受支持的文件。"
+  zh-TW: "已略過部分格式不支援的檔案。"
+  ko: "지원하지 않는 형식의 파일은 건너뛰었습니다."
+  ja: "非対応形式のファイルをスキップしました。"
+  de: "Dateien mit nicht unterstützten Formaten wurden übersprungen."
+  es: "Se omitieron archivos con formatos no compatibles."
+  fr: "Des fichiers de format non pris en charge ont été ignorés."
+  pt-BR: "Arquivos com formatos incompatíveis foram ignorados."
+  ru: "Файлы неподдерживаемых форматов пропущены."
 
 video_convert.inspecting:
   en: "Reading source resolutions…"
   zh-CN: "正在读取源视频分辨率…"
+  zh-TW: "正在讀取來源解析度…"
+  ko: "원본 해상도 읽는 중…"
+  ja: "元の解像度を読み込み中…"
+  de: "Quellauflösungen werden gelesen…"
+  es: "Leyendo resoluciones de origen…"
+  fr: "Lecture des résolutions d’origine…"
+  pt-BR: "Lendo resoluções de origem…"
+  ru: "Чтение исходных разрешений…"
 
 video_convert.retain_smaller:
   en: "Videos below this resolution keep their original size."
   zh-CN: "低于所选档次的视频保留原尺寸。"
+  zh-TW: "低於此解析度的影片會保留原始尺寸。"
+  ko: "이 해상도보다 낮은 동영상은 원본 크기를 유지합니다."
+  ja: "これより低解像度の動画は元のサイズを保持します。"
+  de: "Videos mit geringerer Auflösung behalten ihre Größe."
+  es: "Los vídeos de menor resolución conservan su tamaño."
+  fr: "Les vidéos de résolution inférieure gardent leur taille."
+  pt-BR: "Vídeos com resolução menor mantêm o tamanho original."
+  ru: "Видео с меньшим разрешением сохранят исходный размер."
 
 video_convert.advanced:
   en: "Advanced"
   zh-CN: "进阶"
+  zh-TW: "進階"
+  ko: "고급"
+  ja: "詳細設定"
+  de: "Erweitert"
+  es: "Avanzado"
+  fr: "Avancé"
+  pt-BR: "Avançado"
+  ru: "Дополнительно"
 
 video_convert.crf:
   en: "Constant quality · CRF %{value}"
   zh-CN: "恒定画质 · CRF %{value}"
+  zh-TW: "固定品質 · CRF %{value}"
+  ko: "고정 품질 · CRF %{value}"
+  ja: "固定品質 · CRF %{value}"
+  de: "Konstante Qualität · CRF %{value}"
+  es: "Calidad constante · CRF %{value}"
+  fr: "Qualité constante · CRF %{value}"
+  pt-BR: "Qualidade constante · CRF %{value}"
+  ru: "Постоянное качество · CRF %{value}"
 
 video_convert.bitrate:
   en: "Target bitrate · %{value} Mbps"
   zh-CN: "目标码率 · %{value} Mbps"
+  zh-TW: "目標位元速率 · %{value} Mbps"
+  ko: "목표 비트 전송률 · %{value} Mbps"
+  ja: "目標ビットレート · %{value} Mbps"
+  de: "Zielbitrate · %{value} Mbit/s"
+  es: "Tasa de bits objetivo · %{value} Mbps"
+  fr: "Débit cible · %{value} Mbit/s"
+  pt-BR: "Taxa de bits alvo · %{value} Mbps"
+  ru: "Целевой битрейт · %{value} Мбит/с"
 
 video_convert.lossless:
   en: "Lossless video encoding"
   zh-CN: "无损视频编码"
+  zh-TW: "無損視訊編碼"
+  ko: "무손실 동영상 인코딩"
+  ja: "可逆動画エンコード"
+  de: "Verlustfreie Videocodierung"
+  es: "Codificación sin pérdida"
+  fr: "Encodage vidéo sans perte"
+  pt-BR: "Codificação sem perdas"
+  ru: "Кодирование видео без потерь"
 
 video_convert.advanced_unsupported:
   en: "This encoder does not support the selected quality option."
   zh-CN: "当前编码器不支持所选的画质选项。"
+  zh-TW: "此編碼器不支援所選的品質選項。"
+  ko: "이 인코더는 선택한 품질 옵션을 지원하지 않습니다."
+  ja: "このエンコーダーは選択した品質設定に対応していません。"
+  de: "Dieser Encoder unterstützt die gewählte Qualität nicht."
+  es: "El codificador no admite la calidad seleccionada."
+  fr: "Cet encodeur ne prend pas en charge la qualité choisie."
+  pt-BR: "O codificador não aceita a qualidade selecionada."
+  ru: "Этот кодировщик не поддерживает выбранное качество."
 
 video_convert.install_dialog_title:
   en: "Install Video Conversion"
@@ -24516,6 +25594,30 @@ net.not_remembered:
   ko: "연결되었지만 Windows가 자격 증명을 저장하지 못했습니다 (오류 %{code})"
   th: "เชื่อมต่อแล้ว แต่ Windows ไม่ได้บันทึกข้อมูลรับรอง (ข้อผิดพลาด %{code})"
 # Ctrl+Z after an extraction that can't be undone: nothing older is undone in its place.
+ops.ftp_stored:
+  en: "FTP created the file but its name could not be verified. Check the refreshed folder."
+  zh-TW: "FTP 已建立檔案，但無法確認檔名。請在重新整理後的資料夾中查看。"
+  zh-CN: "FTP 已创建文件，但无法确认文件名。请在刷新后的文件夹中查看。"
+  de: "FTP hat die Datei erstellt, aber der Name ist unbestätigt. Prüfen Sie den aktualisierten Ordner."
+  es: "FTP creó el archivo pero no se pudo verificar el nombre. Comprueba la carpeta actualizada."
+  pt-BR: "O FTP criou o arquivo, mas o nome não pôde ser confirmado. Confira a pasta atualizada."
+  ja: "FTP でファイルを作成しましたが、名前を確認できません。更新後のフォルダーをご確認ください。"
+  ru: "FTP создал файл, но имя не подтверждено. Проверьте обновлённую папку."
+  fr: "FTP a créé le fichier mais son nom est incertain. Vérifiez le dossier actualisé."
+  ko: "FTP에서 파일을 만들었지만 이름을 확인할 수 없습니다. 새로 고친 폴더를 확인하세요."
+  th: "FTP สร้างไฟล์แล้วแต่ยืนยันชื่อไม่ได้ โปรดตรวจสอบโฟลเดอร์ที่รีเฟรชแล้ว"
+undo.create_blocked:
+  en: "Could not safely undo this operation. The item may have changed or cannot be recycled."
+  zh-TW: "無法安全復原操作。項目可能已變更或無法移至資源回收筒。"
+  zh-CN: "无法安全撤销操作。项目可能已变更或无法移入回收站。"
+  de: "Dieser Vorgang kann nicht sicher rückgängig gemacht werden."
+  es: "No se puede deshacer esta operación de forma segura."
+  pt-BR: "Não foi possível desfazer esta operação com segurança."
+  ja: "この操作を安全に取り消せません。"
+  ru: "Не удалось безопасно отменить эту операцию."
+  fr: "Impossible d’annuler cette opération en toute sécurité."
+  ko: "이 작업을 안전하게 취소할 수 없습니다."
+  th: "ไม่สามารถเลิกทำการดำเนินการนี้ได้อย่างปลอดภัย"
 undo.extract_blocked:
   en: "This extraction can't be undone, so nothing was"
   zh-TW: "這次解壓縮無法復原，所以沒有復原任何操作"
@@ -24560,3 +25662,8 @@ fail.transfer_busy:
   zh-TW: "此項目仍在傳輸中，請在傳輸完成後再試。"
   ja: "転送中です。転送が完了してからもう一度お試しください。"
   ko: "전송 중입니다. 전송이 끝나면 다시 시도하세요."
+  de: "Dieses Element wird noch übertragen. Nach Abschluss erneut versuchen."
+  es: "Este elemento se está transfiriendo. Vuelve a intentarlo cuando termine."
+  fr: "Transfert en cours. Réessayez une fois le transfert terminé."
+  pt-BR: "Este item está em transferência. Tente novamente após a conclusão."
+  ru: "Элемент ещё передаётся. Повторите после завершения передачи."

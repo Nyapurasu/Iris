@@ -221,7 +221,7 @@ pub(crate) struct SettingsPanel {
     /// Which dropdown it is (`Single::serial`), 0 while none is open.
     dropdown_shown: Rc<Cell<u64>>,
     /// Where each dropdown's button is in the window.
-    dropdown_buttons: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    dropdown_buttons: Rc<RefCell<HashMap<gpui::SharedString, Bounds<Pixels>>>>,
     /// The window the open dropdown's list is shown in, which the workspace draws again first
     /// thing next frame. Shared with it, so the list also goes once the page is gone.
     dropdown_window: Rc<Cell<Option<gpui::AnyWindowHandle>>>,
@@ -1177,7 +1177,7 @@ impl SettingsPanel {
     fn sync_dropdown_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dropdown) = self.dropdown.as_mut() {
             self.dropdown_shown.set(dropdown.popup.serial());
-            let Some(button) = self.dropdown_buttons.borrow().get(dropdown.id).copied() else {
+            let Some(button) = self.dropdown_buttons.borrow().get(&dropdown.id).copied() else {
                 return;
             };
             let control = crate::popup::rect_to_screen(window, button);
@@ -1455,7 +1455,7 @@ impl SettingsPanel {
             open: self
                 .dropdown
                 .as_ref()
-                .map(|d| (d.id, d.keyboard.then_some(d.cursor))),
+                .map(|d| (d.id.clone(), d.keyboard.then_some(d.cursor))),
             view: cx.entity().downgrade(),
             viewport: window.viewport_size(),
             list_scroll: self.list_scroll.clone(),

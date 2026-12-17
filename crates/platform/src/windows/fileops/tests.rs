@@ -1325,6 +1325,120 @@ fn bulk_delete_timing() {
 }
 
 #[test]
+fn windows_create_keeps_both_and_records_the_actual_new_item() {
+    let sb = Sandbox::new("windows-create");
+    for folder in [false, true] {
+        let name = if folder { "folder" } else { "sample.txt" };
+        let original = sb.0.join(name);
+        for collision in [false, true] {
+            let p = Arc::new(crate::types::OpProgress::default());
+            p.windows_create.set(()).unwrap();
+            let parent = sb.0.clone();
+            let name = name.to_owned();
+            let op = if folder {
+                FileOp::NewFolder { parent, name }
+            } else {
+                FileOp::NewFile { parent, name }
+            };
+            let (result, undo) = tracked_with(op, &p);
+            assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+            let Some(Undo::Remove(paths)) = undo else {
+                panic!("missing undo")
+            };
+            let [made] = paths.as_slice() else {
+                panic!("one item expected")
+            };
+            assert_eq!(made != &original, collision);
+            assert_eq!(made.is_dir(), folder);
+            let proof = crate::windows::creation::single(made, *p.created.get().unwrap());
+            assert!(crate::windows::creation::unchanged(made, &proof));
+            let marker = if folder {
+                original.join("keep")
+            } else {
+                original.clone()
+            };
+            if collision {
+                assert_eq!(fs::read(marker).unwrap(), b"original");
+            } else {
+                fs::write(marker, b"original").unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn tracked_local_creates_record_undo_and_never_replace_an_existing_file() {
+    let sb = Sandbox::new("create-tracked");
+    let folder = sb.0.join("folder");
+    let (result, undo) = tracked(FileOp::NewFolder {
+        parent: sb.0.clone(),
+        name: "folder".into(),
+    });
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    assert!(folder.is_dir());
+    assert!(matches!(undo, Some(Undo::Remove(paths)) if paths == [folder.clone()]));
+    let op = FileOp::NewFile {
+        parent: folder.clone(),
+        name: "draft.txt".into(),
+    };
+    let file = folder.join("draft.txt");
+    let (result, undo) = tracked(op.clone());
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+    assert!(matches!(undo, Some(Undo::Remove(paths)) if paths == [file.clone()]));
+    fs::write(&file, "keep").unwrap();
+    let (result, undo) = tracked(op);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+    assert!(undo.is_none());
+    assert!(matches!(result, Err(PlatformError::Items { failed })
+        if matches!(failed.as_slice(), [one] if one.reason == FailReason::NameTaken)));
+    let (result, undo) = tracked(FileOp::NewFolder {
+        parent: sb.0.clone(),
+        name: "folder".into(),
+    });
+    assert!(undo.is_none());
+    assert!(matches!(result, Err(PlatformError::Items { failed })
+        if matches!(failed.as_slice(), [one] if one.reason == FailReason::NameTaken)));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+    assert_eq!(sb.names("folder"), ["draft.txt"]);
+}
+
+#[test]
+fn copying_a_folder_beside_itself_records_the_actual_duplicate() {
+    use crate::types::FileItemOutcome;
+    let sb = Sandbox::new("folder-duplicate");
+    let original = sb.file(r"src\folder\a.txt", "sample");
+    let source = sb.0.join(r"src\folder");
+    let dest = sb.0.join("src");
+    let held = fs::read_dir(&source).unwrap();
+    let progress = Arc::new(crate::types::OpProgress::default());
+    let records = progress.duplicate_results.get_or_init(Default::default);
+    let (result, undo) = tracked_with(
+        FileOp::Copy {
+            sources: vec![source.clone()],
+            dest: dest.clone(),
+        },
+        &progress,
+    );
+    drop(held);
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    let records = records.lock();
+    let item = records
+        .iter()
+        .find(|entry| iris_core::path::same(&entry.source, &source))
+        .unwrap_or_else(|| panic!("{records:?} {undo:?} {:?}", sb.names("src")));
+    let FileItemOutcome::Done(Some(copy)) = &item.outcome else {
+        panic!("missing duplicate")
+    };
+    assert!(iris_core::path::same(copy.parent().unwrap(), &dest));
+    assert!(!iris_core::path::same(copy, &source));
+    assert_eq!(records.len(), 1);
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "sample");
+    assert_eq!(fs::read_to_string(original).unwrap(), "sample");
+    assert!(undo.is_some());
+}
+
+#[test]
 fn batch_reports_actual_copy_targets_and_preflight_failures() {
     use crate::types::{FileItemOutcome, FileItemResult};
     let sb = Sandbox::new("file-batch");
@@ -1479,4 +1593,88 @@ fn recycle_bin_drag_ids_and_restore_elsewhere() {
     assert!(!ids.folder.is_empty());
     assert_eq!(ids.children.len(), 1);
     assert!(!ids.children[0].is_empty());
+}
+
+#[test]
+fn creation_proof_rejects_replacements_edits_and_nonempty_folders() {
+    let sb = Sandbox::new("creation-proof");
+    let create = |op| {
+        let p = Arc::new(crate::types::OpProgress::default());
+        let (result, _) = tracked_with(op, &p);
+        assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+        *p.created.get().unwrap()
+    };
+    let untouched = |path: &std::path::Path, stamp| {
+        crate::windows::creation::unchanged(path, &crate::windows::creation::single(path, stamp))
+    };
+    let file = sb.0.join("draft");
+    let stamp = create(FileOp::NewFile {
+        parent: sb.0.clone(),
+        name: "draft".into(),
+    });
+    assert!(untouched(&file, stamp));
+    fs::rename(&file, sb.0.join("old")).unwrap();
+    fs::write(&file, b"").unwrap();
+    assert!(!untouched(&file, stamp));
+    assert!(untouched(&sb.0.join("old"), stamp));
+    fs::write(sb.0.join("old"), "important").unwrap();
+    assert!(!untouched(&sb.0.join("old"), stamp));
+    let folder = sb.0.join("folder");
+    let stamp = create(FileOp::NewFolder {
+        parent: sb.0.clone(),
+        name: "folder".into(),
+    });
+    assert!(untouched(&folder, stamp));
+    fs::write(folder.join("keep"), b"data").unwrap();
+    assert!(!untouched(&folder, stamp));
+    assert_eq!(fs::read(folder.join("keep")).unwrap(), b"data");
+}
+
+#[test]
+fn shell_rechecks_creation_at_delete_time() {
+    let sb = Sandbox::new("guarded-recycle");
+    let path = sb.file("original", "");
+    let expected = crate::windows::creation::snapshot(&path).unwrap();
+    let step = Undo::Remove(vec![path.clone()]);
+    fs::rename(&path, sb.0.join("aside")).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+    let progress = Arc::new(crate::types::OpProgress::default());
+    progress
+        .undo_creation
+        .set(crate::windows::creation::single(&path, expected))
+        .unwrap();
+    let _ = undo_tracked(&step, None, &progress);
+    assert!(progress.undo_changed.load(Ordering::Acquire));
+    assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    let progress = Arc::new(crate::types::OpProgress::default());
+    progress
+        .undo_creation
+        .set(crate::windows::creation::single(
+            &path,
+            crate::windows::creation::snapshot(&path).unwrap(),
+        ))
+        .unwrap();
+    assert!(matches!(
+        undo_tracked(&step, None, &progress),
+        Ok(OpOutcome::Done)
+    ));
+    assert!(!path.exists());
+    sb.purge_own_recycled();
+}
+
+#[test]
+fn cancelled_creation_never_reaches_the_shell() {
+    let sb = Sandbox::new("cancel-create");
+    let progress = Arc::new(crate::types::OpProgress::default());
+    progress.cancel.store(true, Ordering::Release);
+    let (result, undo) = tracked_with(
+        FileOp::NewFolder {
+            parent: sb.0.clone(),
+            name: "unused".into(),
+        },
+        &progress,
+    );
+    assert!(matches!(result, Ok(OpOutcome::Cancelled)));
+    assert!(undo.is_none());
+    assert!(!sb.0.join("unused").exists());
 }
