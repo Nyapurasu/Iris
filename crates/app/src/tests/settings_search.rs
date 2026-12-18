@@ -492,6 +492,68 @@ fn chinese_and_english_find_the_same_setting(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn launcher_files_respect_search_service_without_losing_preference(cx: &mut TestAppContext) {
+    let (_, cx) = settings_window(cx);
+    settings_category(cx, &t!("launcher.title"));
+    for enabled in [false, true] {
+        cx.update(|_, cx| {
+            crate::settings::SettingsStore::global(cx)
+                .update(cx, |s, cx| s.update(|s| s.global_search = enabled, cx));
+        });
+        settle(cx);
+        scroll_setting_into_view(cx, "launcher-files");
+        click_drawn(cx, "launcher-files");
+        cx.update(|_, cx| {
+            let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+            assert_eq!(settings.launcher_results.files, !enabled);
+            assert_eq!(settings.global_search, enabled);
+        });
+    }
+}
+
+#[gpui::test]
+fn delete_indexes_requires_opt_out_and_confirmation(cx: &mut TestAppContext) {
+    use crate::global_search::{GlobalSearch, Roots};
+    use crate::settings::SettingsStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("index.bin");
+    std::fs::write(&path, b"test cache").unwrap();
+    let (_, cx) = settings_window(cx);
+    settings_category(cx, &t!("settings.search"));
+    settle(cx);
+    assert!(cx.debug_bounds("delete-search-indexes").is_none());
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|s| s.global_search = false, cx));
+        GlobalSearch::init(
+            FakeFs::new(),
+            Arc::new(FakeShell::default()),
+            Roots::Fixed(vec![]),
+            Some(path.clone()),
+            cx,
+        );
+    });
+    settle(cx);
+    click_drawn(cx, "delete-search-indexes");
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.debug_bounds("delete-indexes-dialog").is_some());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(path.exists());
+    assert!(cx.debug_bounds("delete-indexes-dialog").is_none());
+    click_drawn(cx, "delete-search-indexes");
+    click_drawn(cx, "delete-indexes-cancel");
+    settle(cx);
+    assert!(path.exists());
+    click_drawn(cx, "delete-search-indexes");
+    assert!(!cx.has_pending_prompt());
+    click_drawn(cx, "delete-indexes-confirm");
+    settle(cx);
+    assert!(!path.exists());
+    assert!(cx.debug_bounds("delete-search-indexes").is_none());
+    cx.update(|_, cx| assert!(!GlobalSearch::allowed(cx)));
+}
+
+#[gpui::test]
 fn launcher_page_records_and_resets_its_key(cx: &mut TestAppContext) {
     let (_, cx) = settings_window(cx);
     settings_category(cx, &t!("launcher.title"));
@@ -548,7 +610,7 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
         (2, t!("settings.fast_create")),
         (3, t!("settings.sort_by")),
         (0, t!("settings.autostart")),
-        (4, t!("settings.index_at_startup")),
+        (4, t!("settings.search_service_enabled")),
         (4, t!("settings.search_pinyin")),
         (6, t!("openwith.title")),
         (7, t!("settings.shortcuts")),
@@ -720,6 +782,10 @@ fn launcher_and_search_setting_labels_are_localized() {
 #[gpui::test]
 fn search_spelling_can_be_selected_before_enabling_the_index(cx: &mut TestAppContext) {
     let (_, cx) = settings_window(cx);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.global_search = false, cx));
+    });
     settings_category(cx, &t!("settings.search"));
     settle(cx);
     assert!(cx.debug_bounds("search-spelling").is_none());
@@ -793,9 +859,10 @@ fn index_schedule_controls_follow_independent_preferences(cx: &mut TestAppContex
     let draw = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).is_some();
     assert!(draw(cx, "index-monitor"));
     assert!(draw(cx, "frequent-index-folders"));
-    assert!(draw(cx, "index-schedule-day"));
-    assert!(draw(cx, "index-schedule-hour"));
-    assert!(draw(cx, "index-catch-up"));
+    assert!(!draw(cx, "index-schedule-day"));
+    assert!(!draw(cx, "index-catch-up"));
+    assert!(draw(cx, "volume-external"));
+    assert!(draw(cx, "volume-removable"));
 
     let set = |cx: &mut VisualTestContext, realtime, schedule| {
         cx.update(|_, cx| {
@@ -812,6 +879,16 @@ fn index_schedule_controls_follow_independent_preferences(cx: &mut TestAppContex
         settle(cx);
     };
 
+    set(cx, false, IndexScheduleMode::Automatic);
+    assert!(!draw(cx, "index-catch-up"));
+    assert!(!draw(cx, "index-interval-unit"));
+    set(cx, false, IndexScheduleMode::Never);
+    assert!(!draw(cx, "index-catch-up"));
+    assert!(draw(cx, "index-update-now"));
+    set(cx, true, IndexScheduleMode::Calendar);
+    assert!(draw(cx, "index-schedule-day"));
+    assert!(draw(cx, "index-schedule-hour"));
+    assert!(draw(cx, "index-catch-up"));
     set(cx, false, IndexScheduleMode::Interval);
     assert!(draw(cx, "frequent-index-folders"));
     assert!(!draw(cx, "index-schedule-day"));

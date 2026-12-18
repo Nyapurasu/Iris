@@ -72,7 +72,7 @@ impl Launcher {
             side_edge
         } else if matches!(
             row.target,
-            Target::App(_) | Target::System(_) | Target::Enable
+            Target::App(_) | Target::System(_) | Target::SearchSettings
         ) {
             24.
         } else {
@@ -95,7 +95,7 @@ impl Launcher {
         if !side
             && matches!(
                 row.target,
-                Target::App(_) | Target::System(_) | Target::Enable
+                Target::App(_) | Target::System(_) | Target::SearchSettings
             )
         {
             return div()
@@ -122,7 +122,7 @@ impl Launcher {
                 Target::App(_) => d
                     .bg(theme::list_selection(false))
                     .text_color(theme::signal()),
-                Target::System(_) | Target::Enable => {
+                Target::System(_) | Target::SearchSettings => {
                     d.bg(theme::wash_strong()).text_color(theme::text_muted())
                 }
                 Target::File(_) => d.bg(theme::wash()).text_color(theme::text_subtle()),

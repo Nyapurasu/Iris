@@ -5,8 +5,9 @@
 //!   compressed tars, so RAR support comes from the copy Windows ships instead of a decoder linked
 //!   into Iris.
 //! - `winfs`, behind `RealFs`: the folder watcher (`ReadDirectoryChangesW`, see there for why not
-//!   notify), folder listings and the folder size walk (`FindFirstFileExW` with large fetches), and
-//!   telling network drives apart (`GetDriveTypeW`).
+//!   notify), folder listings (`GetFileInformationByHandleEx`) and the folder size walk
+//!   (`FindFirstFileExW` with large fetches, also for listings of file servers), and telling
+//!   network drives apart (`GetDriveTypeW`).
 
 // Tests may unwrap / panic.
 #![cfg_attr(
@@ -159,7 +160,7 @@ pub use history::{History, Location, NavKind, NavPage};
 pub use model::{Delta, DeltaOutcome, DirModel};
 pub use search::{SearchHit, SearchResults, SearchService};
 pub use selection::Selection;
-pub use service::{DirService, Gen, IoEvent, ListOptions, ListTiming};
+pub use service::{DirService, Gen, IoEvent, ListAhead, ListOptions, ListTiming};
 pub use sort::{
     DateSection, DayBuckets, SearchColumn, SearchSort, SortColumn, SortKey, SortSpec,
     sort_search_hits,

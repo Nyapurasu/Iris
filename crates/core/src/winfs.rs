@@ -16,8 +16,11 @@
 //! - [`scan_sizes`]: one directory read for the folder size walk, with `FindFirstFileExW` (basic
 //!   info, large fetch) and no allocation per file.
 //! - [`read_dir`]: folder listings, the same entries as std's but fetched in large batches (one
-//!   round trip to a file server per few hundred entries instead of a few dozen).
+//!   round trip to a file server per few hundred entries instead of a few dozen), on this PC's
+//!   drives without a call per entry ([`by_handle`]).
 //! - [`is_network`]: whether a path is on a file server, from the drive type Windows records.
+
+mod by_handle;
 
 use crate::wide;
 use std::collections::HashMap;
@@ -858,10 +861,9 @@ impl Drop for Find {
 /// need the `\\?\` form, which std builds (see [`read_dir`]).
 const FIND_PATTERN_MAX: usize = 247;
 
-/// Lists `dir` with `FindFirstFileExW` asking for large fetches, the same entries as
-/// `std::fs::read_dir` (which asks for small ones). On a network share each fetch is a round
-/// trip to the server, so a folder of a few hundred files comes back in one instead of a dozen.
-/// `None` for paths too long for a plain pattern: std lists those.
+/// Lists `dir`, the same entries as `std::fs::read_dir`: by its handle where that works
+/// ([`by_handle`]), else with [`find_dir`]. `None` for paths too long for a plain pattern: std
+/// lists those.
 pub(crate) fn read_dir(dir: &Path) -> Option<io::Result<crate::fs::DirIter>> {
     // std refuses a path with a NUL in it; passed on, Windows would read it only up to the NUL.
     if dir.as_os_str().encode_wide().any(|c| c == 0) {
@@ -878,6 +880,17 @@ pub(crate) fn read_dir(dir: &Path) -> Option<io::Result<crate::fs::DirIter>> {
     if no_large_fetch().lock().contains(&volume) {
         return None;
     }
+    if let Some(listed) = by_handle::open(dir, &pattern) {
+        return Some(listed.map(|entries| Box::new(entries) as crate::fs::DirIter));
+    }
+    find_dir(&pattern, volume)
+}
+
+/// Lists what `pattern` (`dir\*`, NUL-terminated) names with `FindFirstFileExW`, asking for large
+/// fetches (std asks for small ones). On a network share each fetch is a round trip to the
+/// server, so a folder of a few hundred files comes back in one instead of a dozen. `None` where
+/// `volume` doesn't take them: std lists it, from then on.
+fn find_dir(pattern: &[u16], volume: String) -> Option<io::Result<crate::fs::DirIter>> {
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `pattern` is NUL-terminated; `data` is a WIN32_FIND_DATAW as FindExInfoBasic wants.
     let find = unsafe {
@@ -893,7 +906,9 @@ pub(crate) fn read_dir(dir: &Path) -> Option<io::Result<crate::fs::DirIter>> {
     match find {
         Ok(find) => Some(Ok(Box::new(FindEntries {
             find: Some(Find(find)),
-            first: Some(data),
+            data,
+            first: true,
+            text: Vec::new(),
         }))),
         Err(err) => match find_failure(win32_code(&err)) {
             // Nothing matched, as for the root of an empty drive (which has no `.`): std lists
@@ -912,7 +927,7 @@ pub(crate) fn read_dir(dir: &Path) -> Option<io::Result<crate::fs::DirIter>> {
     }
 }
 
-/// What a failed `FindFirstFileExW` means for [`read_dir`].
+/// What a failed `FindFirstFileExW` means for [`find_dir`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FindFailure {
     /// Nothing matched: an empty listing.
@@ -996,8 +1011,12 @@ pub(crate) fn is_network(path: &Path) -> bool {
 struct FindEntries {
     /// `None` once the listing has ended (or failed).
     find: Option<Find>,
-    /// What `FindFirstFileExW` returned, not handed out yet.
-    first: Option<WIN32_FIND_DATAW>,
+    /// The record read last. It stays here, half a kilobyte, instead of moving for every item.
+    data: WIN32_FIND_DATAW,
+    /// `data` is what `FindFirstFileExW` returned, not handed out yet.
+    first: bool,
+    /// Where names are converted ([`text_of`]).
+    text: Vec<u8>,
 }
 
 // SAFETY: a find handle may be used from any thread, one at a time (the iterator is not Sync).
@@ -1009,19 +1028,15 @@ impl Iterator for FindEntries {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let find = self.find.as_ref()?;
-            let data = if let Some(first) = self.first.take() {
-                first
-            } else {
-                let mut data = WIN32_FIND_DATAW::default();
-                // SAFETY: valid find handle and output buffer.
-                if let Err(err) = unsafe { FindNextFileW(find.0, &raw mut data) } {
-                    self.find = None;
-                    return (err.code() != ERROR_NO_MORE_FILES.to_hresult())
-                        .then(|| Err(err.into()));
-                }
-                data
-            };
-            if let Some(entry) = entry_of(&data) {
+            // SAFETY: valid find handle and output buffer.
+            if !std::mem::take(&mut self.first)
+                // SAFETY: the handle and output buffer are valid for this call.
+                && let Err(err) = unsafe { FindNextFileW(find.0, &raw mut self.data) }
+            {
+                self.find = None;
+                return (err.code() != ERROR_NO_MORE_FILES.to_hresult()).then(|| Err(err.into()));
+            }
+            if let Some(entry) = entry_of(&self.data, &mut self.text) {
                 return Some(Ok(entry));
             }
         }
@@ -1029,47 +1044,90 @@ impl Iterator for FindEntries {
 }
 
 /// The entry `std::fs::DirEntry` would give for this find record; `None` for `.` and `..`.
-fn entry_of(data: &WIN32_FIND_DATAW) -> Option<Entry> {
-    let len = data
-        .cFileName
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(data.cFileName.len());
-    let name = &data.cFileName[..len];
-    if name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')] {
-        return None;
+fn entry_of(data: &WIN32_FIND_DATAW, text: &mut Vec<u8>) -> Option<Entry> {
+    let ticks = |t: windows::Win32::Foundation::FILETIME| {
+        (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+    };
+    Listed {
+        name: &data.cFileName,
+        attributes: data.dwFileAttributes,
+        reparse_tag: data.dwReserved0,
+        size: (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
+        modified: ticks(data.ftLastWriteTime),
+        created: ticks(data.ftCreationTime),
     }
-    let attributes = data.dwFileAttributes;
-    let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-    // dwReserved0 holds the reparse tag when the entry is a reparse point; std counts name
-    // surrogates (symlinks, junctions) as links.
-    let kind = if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        && data.dwReserved0 & NAME_SURROGATE != 0
-    {
-        EntryKind::Link { is_dir }
-    } else if is_dir {
-        EntryKind::Dir
-    } else {
-        EntryKind::File
-    };
-    let size = if kind == EntryKind::File {
-        (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow)
-    } else {
-        0
-    };
-    let time =
-        |t: windows::Win32::Foundation::FILETIME| filetime(t.dwLowDateTime, t.dwHighDateTime);
-    let name = OsString::from_wide(name);
-    Some(
-        Entry::new(
-            name.to_string_lossy(),
-            kind,
-            size,
-            time(data.ftLastWriteTime),
-            attributes,
+    .entry(text)
+}
+
+/// What a directory read says of one item.
+struct Listed<'a> {
+    /// The name, up to the first NUL if there is one.
+    name: &'a [u16],
+    attributes: u32,
+    /// The reparse tag when `attributes` has the reparse point bit (else anything).
+    reparse_tag: u32,
+    size: u64,
+    /// FILETIMEs.
+    modified: u64,
+    created: u64,
+}
+
+impl Listed<'_> {
+    /// The entry `std::fs::DirEntry` would give for the item; `None` for `.` and `..`. `text` is
+    /// room to convert the name in, for the caller to keep from item to item: with it an item
+    /// costs no allocation but its own names.
+    fn entry(&self, text: &mut Vec<u8>) -> Option<Entry> {
+        /// `.`
+        const DOT: u16 = 0x2E;
+        let len = self.name.iter().position(|&c| c == 0);
+        let name = &self.name[..len.unwrap_or(self.name.len())];
+        if matches!(name, [DOT] | [DOT, DOT]) {
+            return None;
+        }
+        let is_dir = self.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        // std counts name surrogates (symlinks, junctions) as links.
+        let kind = if self.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            && self.reparse_tag & NAME_SURROGATE != 0
+        {
+            EntryKind::Link { is_dir }
+        } else if is_dir {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        };
+        let size = if kind == EntryKind::File {
+            self.size
+        } else {
+            0
+        };
+        let time = crate::time::system_time_from_filetime;
+        Some(
+            Entry::new(
+                text_of(name, text),
+                kind,
+                size,
+                time(self.modified),
+                self.attributes,
+            )
+            .with_created(time(self.created)),
         )
-        .with_created(time(data.ftCreationTime)),
-    )
+    }
+}
+
+/// `name` as `OsString::from_wide(name).to_string_lossy()` has it (U+FFFD for each unpaired
+/// surrogate), converted in `text`, which is overwritten.
+fn text_of<'a>(name: &[u16], text: &'a mut Vec<u8>) -> &'a str {
+    text.clear();
+    if name.iter().fold(0u16, |seen, &unit| seen | unit) < 0x80 {
+        text.extend(name.iter().map(|&unit| unit as u8));
+    } else {
+        for c in char::decode_utf16(name.iter().copied()) {
+            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+            text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    // Always valid: ASCII, or whole `char`s.
+    std::str::from_utf8(text).unwrap_or_default()
 }
 
 /// The name the item at `path` is listed under in its folder (see
@@ -1170,6 +1228,36 @@ fn size_item(data: &WIN32_FIND_DATAW) -> SizeItem {
 
 #[cfg(test)]
 mod tests {
+    pub(super) fn fill(dir: &Path, count: usize) {
+        std::fs::create_dir_all(dir).unwrap();
+        let padding = "x".repeat(180);
+        for i in 0..count {
+            std::fs::create_dir(dir.join(format!("{i:04} Name {padding}"))).unwrap();
+        }
+    }
+
+    /// Names are converted as std converts them, whatever was converted before.
+    #[test]
+    fn names_are_converted_as_std_converts_them() {
+        let names: [Vec<u16>; 8] = [
+            "\u{1F389} a long name with an emoji"
+                .encode_utf16()
+                .collect(),
+            "a.txt".encode_utf16().collect(),
+            Vec::new(),
+            "報告 é".encode_utf16().collect(),
+            vec![0x7F, 0x80],
+            vec![0xD83D],
+            vec![0xD83D, 0xD83D, 0xDE00, 0xDE00],
+            vec![0xDC00, 0x61, 0xD800],
+        ];
+        let mut text = Vec::new();
+        for name in names {
+            let expected = OsString::from_wide(&name);
+            assert_eq!(text_of(&name, &mut text), expected.to_string_lossy());
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1237,6 +1325,16 @@ mod tests {
         std_list.sort();
         assert_eq!(ours.len(), 5);
         assert_eq!(ours, std_list);
+        let mut found: Vec<_> = find_dir(&wide(dir.join("*")), volume_of(&dir))
+            .unwrap()
+            .unwrap()
+            .map(|e| key(&e.unwrap()))
+            .collect();
+        found.sort();
+        assert_eq!(
+            ours, found,
+            "both readers agree, including on reparse points"
+        );
         assert!(
             ours.iter()
                 .any(|e| e.0 == "link" && e.1 == crate::entry::EntryKind::Link { is_dir: true })

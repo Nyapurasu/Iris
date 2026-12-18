@@ -1292,7 +1292,7 @@ impl Explorer {
     /// command line, or a line for a named pipe with a command line as its fallback
     /// (`external.rs`). When neither works (exe gone, a pipe that isn't there and no fallback, a
     /// setting it can't read), Iris's Quick Look opens instead.
-    pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn space_preview(&mut self, cx: &mut Context<Self>) {
         let program = crate::external::Preview::parse(
             &crate::settings::SettingsStore::global(cx)
                 .read(cx)
@@ -1531,10 +1531,10 @@ impl Explorer {
         }
     }
 
-    pub(crate) fn prepare_split_exit(&mut self, horizontal: bool, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_split_exit(&mut self, cx: &mut Context<Self>) {
         self.pane.active = false;
         self.pane.split = true;
-        self.pane.toolbar_at_top = !horizontal;
+        self.pane.toolbar_at_top = true;
         self.pane.exiting_split = true;
         if self.pane.preview_host.take().is_some() {
             self.preview.update(cx, PreviewPane::forget);

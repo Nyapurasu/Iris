@@ -398,6 +398,10 @@ impl Explorer {
                 let path = dir.join(&*entry.name);
                 let current = here.as_deref() == Some(path.as_path());
                 let is_dir = entry.is_dir_like();
+                // Through a shortcut, into the folder it leads to (#1786).
+                let shortcut = (!is_dir)
+                    .then(|| DropPlace::shortcut(&path, Some(&dir), Self::drop_tab(cx)))
+                    .flatten();
                 let name: Arc<str> = Arc::clone(&entry.name);
                 let parent = dir.clone();
                 let shown = super::view::cells::shown_name(entry, show_ext);
@@ -450,6 +454,9 @@ impl Explorer {
                             .child(shown),
                     )
                     .when(is_dir, |d| d.child(chevron()))
+                    .when_some(shortcut, |d, place| {
+                        d.drop_target(place)
+                    })
                     // A folder here takes drops like a folder row in the list.
                     .when_some(drop_to, |d, dest| accept_drops(d, dest, Role::Column, true, &me))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

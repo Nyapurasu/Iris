@@ -213,6 +213,7 @@ fn a_search_hit_reads_its_creation_time(cx: &mut TestAppContext) {
     );
     wait_until(cx, &view, "load", loaded(r"C:\proj"));
 
+    super::search::enable_fake_index(Arc::clone(&fs), cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
     cx.simulate_keystrokes("enter");

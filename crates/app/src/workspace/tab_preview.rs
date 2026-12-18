@@ -32,26 +32,69 @@ pub(super) struct TabPreview {
     placement: Option<Placement>,
 }
 
-struct Pose {
-    bounds: Bounds<Pixels>,
-    opacity: f32,
+pub(super) struct Pose {
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) opacity: f32,
 }
 
-struct Placement {
+pub(super) struct Placement {
+    open: bool,
     from: Pose,
     to: Bounds<Pixels>,
     started: Instant,
 }
 
 impl Placement {
+    /// Start only once. When the pointer changes rows, continue from the current pose.
+    pub(super) fn follow(
+        slot: &mut Option<Self>,
+        target: Bounds<Pixels>,
+        offset: gpui::Point<Pixels>,
+        open: bool,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Pose {
+        let now = cx.background_executor().now();
+        let to = if open { target } else { target + offset };
+        let placement = slot.get_or_insert_with(|| Self {
+            from: Pose {
+                bounds: target + offset,
+                opacity: 0.,
+            },
+            to,
+            open,
+            started: now,
+        });
+        if placement.to != to || placement.open != open {
+            *placement = Self {
+                from: placement.at(now).0,
+                to,
+                open,
+                started: now,
+            };
+        }
+        let (pose, moving) = placement.at(now);
+        if moving {
+            window.request_animation_frame();
+        }
+        pose
+    }
+
     fn at(&self, now: Instant) -> (Pose, bool) {
-        let progress =
-            crate::motion::progress(now.saturating_duration_since(self.started), TRANSITION);
+        let progress = crate::motion::progress(
+            now.saturating_duration_since(self.started),
+            if self.open {
+                TRANSITION
+            } else {
+                crate::motion::EXIT
+            },
+        );
+        let opacity = if self.open { 1. } else { 0. };
         if progress >= 1. {
             return (
                 Pose {
                     bounds: self.to,
-                    opacity: 1.,
+                    opacity,
                 },
                 false,
             );
@@ -72,7 +115,7 @@ impl Placement {
                         mix(from.size.height, self.to.size.height),
                     ),
                 ),
-                opacity: self.from.opacity + (1. - self.from.opacity) * t,
+                opacity: self.from.opacity + (opacity - self.from.opacity) * t,
             },
             true,
         )
@@ -212,34 +255,19 @@ impl Workspace {
             )
         };
         let to = Bounds::new(origin, size(width, height));
-        let now = cx.background_executor().now();
-        let placement = self.tab_preview.placement.get_or_insert_with(|| {
-            let offset = if horizontal {
-                point(Pixels::ZERO, -gap)
-            } else {
-                point(-gap, Pixels::ZERO)
-            };
-            Placement {
-                from: Pose {
-                    bounds: to + offset,
-                    opacity: 0.,
-                },
-                to,
-                started: now,
-            }
-        });
-        if placement.to != to {
-            // Carry the current pose over when the pointer moves on before a transition ends.
-            *placement = Placement {
-                from: placement.at(now).0,
-                to,
-                started: now,
-            };
-        }
-        let (pose, moving) = placement.at(now);
-        if moving {
-            window.request_animation_frame();
-        }
+        let offset = if horizontal {
+            point(Pixels::ZERO, -gap)
+        } else {
+            point(-gap, Pixels::ZERO)
+        };
+        let pose = Placement::follow(
+            &mut self.tab_preview.placement,
+            to,
+            offset,
+            true,
+            window,
+            cx,
+        );
         let bounds = pose.bounds;
 
         let card = div()

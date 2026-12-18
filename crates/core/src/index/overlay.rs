@@ -2,7 +2,7 @@
 //! query results.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -14,7 +14,85 @@ use super::search::{ExactMatch, Needle, char_mask, dir_pattern, name_pattern, sp
 use super::{IndexHit, Overlay, Seen, rel_components};
 use crate::index_query::{NameMatch, Query};
 
+#[derive(Clone, Debug)]
+pub(super) enum Masks {
+    Linear(std::sync::Arc<[u32]>),
+    Blocks(std::sync::Arc<[[u64; 32]]>),
+}
+
+fn mask(path: &Path) -> u32 {
+    char_mask(&path.file_name().map_or_default(|n| n.to_string_lossy()))
+}
+
+struct Candidates<'a> {
+    count: usize,
+    offset: usize,
+    bits: u64,
+    masks: Option<(&'a Masks, Needle)>,
+}
+impl<'a> Candidates<'a> {
+    fn new(count: usize, masks: Option<(&'a Masks, Needle)>) -> Self {
+        Self {
+            count,
+            offset: 0,
+            bits: 0,
+            masks,
+        }
+    }
+}
+impl Iterator for Candidates<'_> {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        if let Some((Masks::Blocks(blocks), needle)) = self.masks {
+            while self.bits == 0 {
+                self.bits = needle.matching_bits(blocks.get(self.offset / 64)?);
+                self.offset += 64;
+            }
+            let i = self.offset - 64 + self.bits.trailing_zeros() as usize;
+            self.bits &= self.bits - 1;
+            return (i < self.count).then_some(i);
+        }
+        while self.offset < self.count {
+            let i = self.offset;
+            self.offset += 1;
+            if let Some((Masks::Linear(masks), needle)) = self.masks
+                && !needle.may_match(masks[i])
+            {
+                continue;
+            }
+            return Some(i);
+        }
+        None
+    }
+}
+
 impl Overlay {
+    pub(super) fn candidates(&self, needle: Option<Needle>) -> impl Iterator<Item = usize> + '_ {
+        // Retain only four bytes per name. A large overlay tests 64 names at
+        // once; Unicode always falls back to the actual spelling matcher.
+        let count = self.added.len();
+        if let Some(needle) = needle
+            && count >= 2000
+        {
+            let masks = self.masks.get_or_init(|| {
+                if count < 20_000 {
+                    return Masks::Linear(self.added.keys().map(|p| mask(p)).collect());
+                }
+                let mut blocks = vec![[0u64; 32]; count.div_ceil(64)];
+                for (i, p) in self.added.keys().enumerate() {
+                    let mut letters = mask(p);
+                    while letters != 0 {
+                        blocks[i / 64][letters.trailing_zeros() as usize] |= 1u64 << (i % 64);
+                        letters &= letters - 1;
+                    }
+                }
+                Masks::Blocks(blocks.into())
+            });
+            return Candidates::new(count, Some((masks, needle)));
+        }
+        Candidates::new(count, None)
+    }
+
     /// Number of recorded paths (added plus removed).
     pub fn len(&self) -> usize {
         self.added.len() + self.removed.len()
@@ -36,14 +114,19 @@ impl Overlay {
         self.seq += 1;
         if let Some(seen) = seen {
             self.removed.remove(&path);
-            self.added.insert(path, (seen, self.seq));
+            if self.added.insert(path, (seen, self.seq)).is_none() {
+                self.masks.take();
+            }
         } else {
-            self.added.remove(&path);
+            if self.added.swap_remove(&path).is_some() {
+                self.masks.take();
+            }
             self.removed.insert(path, self.seq);
         }
     }
 
     pub(crate) fn exclude(&mut self, rules: &super::BuildRules) {
+        self.masks.take();
         self.added.retain(|path, _| !rules.is_inside_excluded(path));
         for path in &rules.excluded {
             self.record(crate::path::unverbatim(path), None);
@@ -95,6 +178,7 @@ impl Overlay {
     /// the one before it, without the changes since.
     pub fn prune_before_outside(&mut self, seq: u64, roots: &[PathBuf]) {
         let kept = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+        self.masks.take();
         self.added.retain(|p, (_, s)| *s > seq || kept(p));
         self.removed.retain(|p, s| *s > seq || kept(p));
         self.shrink();
@@ -128,6 +212,9 @@ impl Overlay {
 
     /// Drops the removal records of `paths`, which the index doesn't have.
     pub fn forget_removed(&mut self, paths: &[PathBuf]) {
+        if !paths.is_empty() {
+            self.reset_serialization();
+        }
         for path in paths {
             self.removed.remove(path);
         }
@@ -147,9 +234,66 @@ impl Overlay {
     /// [`Index::merged`]: super::Index::merged
     pub fn prune_merged(&mut self, seq: u64, keep: &[PathBuf]) {
         let keep: HashSet<&PathBuf> = keep.iter().collect();
+        self.masks.take();
         self.added.retain(|p, (_, s)| *s > seq || keep.contains(p));
         self.removed.retain(|_, s| *s > seq);
         self.shrink();
+    }
+
+    pub(crate) fn reset_serialization(&mut self) {
+        self.seq += 1;
+        self.reset_at = self.seq;
+    }
+
+    pub(crate) fn reset_since(&self, seq: u64) -> bool {
+        self.reset_at > seq
+    }
+
+    pub(crate) fn count_since(&self, seq: u64) -> usize {
+        if seq == 0 {
+            return self.len();
+        }
+        self.added.values().filter(|(_, s)| *s > seq).count()
+            + self.removed.values().filter(|s| **s > seq).count()
+    }
+
+    pub(crate) fn replay(&mut self, newer: Self) {
+        if self.seq == 0 && self.is_empty() {
+            *self = newer;
+            return;
+        }
+        for (p, (seen, _)) in newer.added {
+            self.record(p, Some(seen));
+        }
+        for p in newer.removed.into_keys() {
+            self.record(p, None);
+        }
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.added
+            .keys()
+            .chain(self.removed.keys())
+            .map(PathBuf::as_path)
+    }
+
+    pub(crate) fn seen(&self, path: &Path) -> Option<Seen> {
+        self.added.get(path).map(|(s, _)| *s)
+    }
+
+    pub(crate) fn forget_paths(&mut self, paths: &[PathBuf], through: u64) {
+        self.masks.take();
+        for path in paths {
+            if self.added.get(path).is_some_and(|(_, s)| *s <= through) {
+                self.added.swap_remove(path);
+            }
+            if self.removed.get(path).is_some_and(|s| *s <= through) {
+                self.removed.remove(path);
+            }
+        }
+        if !paths.is_empty() {
+            self.reset_serialization();
+        }
     }
 
     /// Saves to a small file (for journal checkpoints, see index_service): added paths with their
@@ -237,7 +381,7 @@ impl Overlay {
         Ok(overlay)
     }
 
-    pub(super) fn is_removed(&self, path: &Path) -> bool {
+    pub(crate) fn is_removed(&self, path: &Path) -> bool {
         !self.removed.is_empty() && path.ancestors().any(|p| self.removed.contains_key(p))
     }
 
@@ -264,6 +408,8 @@ impl Overlay {
                 .chain(removed_above)
                 .collect(),
             seq: self.seq,
+            reset_at: self.reset_at,
+            masks: std::sync::OnceLock::default(),
         }
     }
 
@@ -282,7 +428,19 @@ impl Overlay {
             limit,
             show_hidden,
             crate::Transliteration::new(Some(crate::SearchSpelling::Pinyin), false, false),
+            None,
         )
+    }
+
+    fn retained_hits(&self, hits: Vec<IndexHit>) -> Vec<IndexHit> {
+        let mut seen = HashSet::new();
+        hits.into_iter()
+            .filter(|h| {
+                !self.is_removed(&h.path)
+                    && !self.added.contains_key(&h.path)
+                    && seen.insert(h.path.clone())
+            })
+            .collect()
     }
 
     pub(crate) fn apply_with_spelling(
@@ -292,22 +450,61 @@ impl Overlay {
         limit: usize,
         show_hidden: bool,
         spelling: crate::Transliteration,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Vec<IndexHit> {
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        let mut out: Vec<IndexHit> = hits
-            .into_iter()
-            .filter(|h| {
-                !self.is_removed(&h.path)
-                    && !self.added.contains_key(&h.path)
-                    && seen.insert(h.path.clone())
-            })
-            .collect();
+        let request = super::Search {
+            query,
+            limit,
+            show_hidden,
+            threads: 1,
+            within: None,
+            collect_matched: false,
+            cancel,
+        };
+        let mut sections = [
+            super::SearchResult {
+                hits,
+                ..super::SearchResult::default()
+            },
+            super::SearchResult::default(),
+        ];
+        self.merge_sections(&mut sections, &request, spelling, None);
+        std::mem::take(&mut sections[0].hits)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Share one matcher, scratch buffers and candidate pass across both bounded heaps."
+    )]
+    pub(crate) fn merge_sections(
+        &self,
+        sections: &mut [super::SearchResult; 2],
+        request: &super::Search,
+        spelling: crate::Transliteration,
+        folder: Option<&Path>,
+    ) {
+        let super::Search {
+            query,
+            limit,
+            show_hidden,
+            cancel,
+            ..
+        } = *request;
+        if limit == 0 || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            for section in sections {
+                section.hits.clear();
+            }
+            return;
+        }
+        for section in &mut *sections {
+            section.hits = self.retained_hits(std::mem::take(&mut section.hits));
+            section.hits.truncate(limit);
+        }
         let (dir_part, name_part) = split_query(query.text.trim());
         if self.added.is_empty()
             || (name_part.is_empty() && (!query.has_filters() || query.names == NameMatch::Similar))
         {
-            out.truncate(limit);
-            return out;
+            return;
         }
         let pattern = (!name_part.is_empty()).then(|| name_pattern(name_part, query.names));
         let dir_pattern = dir_part.map(|d| dir_pattern(d, query.names));
@@ -315,19 +512,26 @@ impl Overlay {
         let needle = (!name_part.is_empty()).then(|| Needle::new(name_part));
         let mut matcher = Matcher::new(nucleo::Config::DEFAULT.match_paths());
         let mut buf = Vec::new();
-        let mut indices = Vec::new();
-        let mut fresh = Vec::new();
-        // This runs under the overlay lock on every keystroke, over up to 100,000 records: the
-        // cheap checks reject first, and match positions are found only for names that pass.
-        for (path, (info, _)) in &self.added {
-            if (!show_hidden && info.hidden) || seen.contains(path) {
+        let mut queues = [BinaryHeap::new(), BinaryHeap::new()];
+        let small = self.added.len() < 2000;
+        for (rank, i) in self.candidates(needle).enumerate() {
+            if rank % 256 == 0
+                && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                return;
+            }
+            let Some((path, (info, _))) = self.added.get_index(i) else {
+                continue;
+            };
+            // Index hits present in added were already excluded above.
+            if !show_hidden && info.hidden {
                 continue;
             }
             // Borrowed unless the name isn't valid Unicode.
             let name = path.file_name().map_or_default(|n| n.to_string_lossy());
             // Char mask, as in the index's scan: a name missing a letter the query needs can't
             // match.
-            if needle.is_some_and(|needle| !needle.may_match(char_mask(&name))) {
+            if small && needle.is_some_and(|needle| !needle.may_match(char_mask(&name))) {
                 continue;
             }
             let modified = i64::try_from(info.modified).unwrap_or(i64::MAX);
@@ -372,37 +576,71 @@ impl Overlay {
             if self.is_removed(path) {
                 continue;
             }
-            indices.clear();
-            if let Some(p) = &pattern {
-                spelling.indices(p, &name, &mut matcher, &mut buf, &mut indices);
+            let mut bucket = 0;
+            if let Some(root) = folder
+                && let Some(parent) = path.parent()
+            {
+                if crate::path::same(parent, root) {
+                    continue;
+                }
+                bucket = usize::from(crate::path::is_within(parent, root));
             }
-            fresh.push((
-                name.len(),
-                IndexHit {
-                    highlights: crate::filter::char_ranges_to_bytes(&name, &mut indices),
-                    path: path.clone(),
-                    is_dir: info.is_dir,
-                    size: info.size,
-                    modified: (info.modified != 0)
-                        .then(|| UNIX_EPOCH + Duration::from_secs(info.modified)),
-                    score,
-                    cloud: info.cloud,
-                    attrs: info.attrs,
-                },
-            ));
+            sections[bucket].total += 1;
+            let fresh = &mut queues[bucket];
+            // Worst hit first. Ties prefer shorter names, then path order.
+            let rank = (Reverse(score), name.len(), path, i);
+            if fresh.len() < limit {
+                fresh.push(rank);
+            } else if let Some(mut worst) = fresh.peek_mut()
+                && rank < *worst
+            {
+                *worst = rank;
+            }
         }
-        // `added` iterates in no fixed order. Break ties the way the index does (shorter name
-        // first), then by path, so equal scores keep one order and the same ones survive the limit.
-        fresh.sort_unstable_by(|(a_len, a), (b_len, b)| {
-            b.score
-                .cmp(&a.score)
-                .then(a_len.cmp(b_len))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        out.extend(fresh.into_iter().map(|(_, hit)| hit));
-        // Stable: at equal scores, index hits keep their order ahead of the added ones.
-        out.sort_by_key(|h| Reverse(h.score));
-        out.truncate(limit);
-        out
+        for (fresh, section) in queues.into_iter().zip(sections) {
+            if fresh.is_empty() {
+                continue;
+            }
+            let out = &mut section.hits;
+            // Construct paths and highlights only for the surviving ranks.
+            let mut indices = Vec::new();
+            for (Reverse(score), _, path, i) in fresh.into_sorted_vec() {
+                let info = self.added[i].0;
+                let name = path.file_name().map_or_default(|n| n.to_string_lossy());
+                indices.clear();
+                if let Some(p) = &pattern {
+                    spelling.indices(p, &name, &mut matcher, &mut buf, &mut indices);
+                }
+                out.push(make_hit(
+                    path,
+                    info,
+                    score,
+                    crate::filter::char_ranges_to_bytes(&name, &mut indices),
+                ));
+            }
+            // Stable: at equal scores, index hits keep their order ahead of the added ones.
+            out.sort_by_key(|h| Reverse(h.score));
+            out.truncate(limit);
+        }
+    }
+}
+
+fn make_hit(
+    path: &Path,
+    info: Seen,
+    score: u32,
+    highlights: Vec<std::ops::Range<usize>>,
+) -> IndexHit {
+    IndexHit {
+        highlights,
+        path: path.to_owned(),
+        is_dir: info.is_dir,
+        size: info.size,
+        modified: (info.modified != 0)
+            .then(|| UNIX_EPOCH.checked_add(Duration::from_secs(info.modified)))
+            .flatten(),
+        score,
+        cloud: info.cloud,
+        attrs: info.attributes(),
     }
 }

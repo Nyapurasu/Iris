@@ -296,6 +296,11 @@ fn code_stays_in_its_layer() {
 
 /// The controls that stay local ("file function"), each with why it isn't a component.
 const STAYS_LOCAL: &[&str] = &[
+    // Workspace-specific wrappers around IconButton. They measure the animated tab strip
+    // and bind the hover menu and its anchored preview to the owning workspace.
+    "workspace/saved.rs sidebar_workspaces_button",
+    "workspace/saved/quick.rs button",
+    "workspace/saved/quick/preview.rs preview_card",
     // A row of the network dialog's chips read as one radio group, one Tab stop whose arrows
     // pick (#795): the chips are the dialog's own, and the settings' radio group draws tiles.
     "net_dialog.rs chip_group",
@@ -729,6 +734,23 @@ fn every_file_drop_asks_the_drop_policy() {
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
     (
+        "remote_shell.rs PHONES_ASKED",
+        "throttle device enumeration",
+    ),
+    (
+        "shell_host/learned.rs LEARNED",
+        "host warmup and submenu timing hints",
+    ),
+    ("shell_host/learned.rs SAVING", "coalesces disk persistence"),
+    (
+        "thumb_host.rs PDF_MISSING",
+        "stop querying missing system renderer",
+    ),
+    (
+        "workspace/archive_page/transfer.rs ACTIVE",
+        "weak locks for concurrent archive exports",
+    ),
+    (
         "archive_tools/native.rs MODULE",
         "verified archive DLL handle retained for native calls",
     ),
@@ -886,6 +908,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
     (
         "global_search.rs FOLDERS",
         "known folders for ranking, read once",
+    ),
+    (
+        "global_search/pace.rs TRANSFERS",
+        "count of file operations used only to throttle background scans",
     ),
     (
         "global_search.rs LOCAL_SERVICE",
@@ -1240,6 +1266,19 @@ fn shared_state_is_listed() {
 /// GPUI globals no view follows, each with why: not drawn, or drawn only when the window is
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
+    (
+        "drive_check.rs State",
+        "drive snapshot and throttle for device notifications",
+    ),
+    (
+        "explorer/ahead.rs OpeningList",
+        "one-shot directory service handoff",
+    ),
+    (
+        "explorer/dnd/shortcut.rs Leads",
+        "drag resolution requests, completion refreshes the drop target",
+    ),
+    ("session.rs Opened", "window restoration order only"),
     (
         "explorer/dnd.rs RecycledDragStart",
         "transient payload consumed by drag event handlers",
@@ -1811,6 +1850,8 @@ const TEST_HOOKS: &[(&str, &str)] = &[
         REACHES,
     ),
     ("ui/motion.rs force_for_test", SETS_UP),
+    // GPUI's virtual clock does not control the wall clock used by glide painting.
+    ("ui/motion.rs freeze_glide_for_test", MOTION),
     ("ui/motion.rs set_playing_for_test", MOTION),
     ("ui/splitter.rs hover_color_for_test", DRAWN),
     ("ui/splitter.rs painted_for_test", DRAWN),

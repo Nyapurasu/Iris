@@ -32,6 +32,10 @@ impl Explorer {
                 self.folder_view_on_places(cx);
                 cx.notify();
             }
+            AppEvent::ShellCommandDone => {
+                let places = self.places.to_vec();
+                crate::quick_access::refresh_after_command(&self.services.shell, places, cx);
+            }
             AppEvent::DiskSpace(request, spaces) => {
                 let pending = self.disk_space_request.get_mut();
                 if !pending
@@ -138,6 +142,7 @@ impl Explorer {
                 follow,
             } => self.handle_op_finished(verb, result, *follow, cx),
             AppEvent::ConflictAsk(ask) => self.handle_conflict_ask(ask, cx),
+            AppEvent::BinAsk(ask) => self.handle_bin_ask(ask, cx),
             AppEvent::Notice(Ok(msg)) => {
                 self.notice.text = Some(msg);
                 cx.notify();
@@ -191,7 +196,7 @@ impl Explorer {
         }
     }
 
-    fn handle_io(&mut self, event: IoEvent, cx: &mut Context<Self>) {
+    pub(super) fn handle_io(&mut self, event: IoEvent, cx: &mut Context<Self>) {
         let current = self.dir_service.current_gen();
         match event {
             IoEvent::Listing {
@@ -231,6 +236,7 @@ impl Explorer {
                             self.metrics.clock = StartClock::Untimed;
                         }
                         self.metrics.listing_ready = true;
+                        self.metrics.listed.get_or_insert_with(Instant::now);
                     }
                     // Full content replaced: drop selections that no longer exist (nested tree
                     // rows included, so the whole list).
@@ -271,6 +277,7 @@ impl Explorer {
             IoEvent::NeedsRescan { generation } if generation == current => {
                 self.folder_contents_changed(cx);
                 self.reload(cx);
+                self.watcher_rescan = Some(self.dir_service.current_gen());
             }
             // Stale results are dropped.
             _ => {}
@@ -436,14 +443,41 @@ impl Explorer {
         }
         let shell = Arc::clone(&self.services.shell);
         let probe = path.clone();
+        let fs = Arc::clone(&self.services.fs);
+        let refreshing = self.watcher_rescan == Some(generation)
+            && kind == FailKind::Other
+            && self.current_path() == Some(path.as_path())
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.kind == NavKind::Refresh);
         let (tx, rx) = flume::bounded(1);
         spawn_thread("bitlocker-status", move || {
-            let _ = tx.send(shell.bitlocker_locked(&probe));
+            let locked = shell.bitlocker_locked(&probe);
+            // Only leave an existing view after a confirmed disappearance.
+            // Failure to read a directory (permissions, offline files) is not evidence.
+            let parent = if refreshing
+                && !locked
+                && probe.parent().is_some()
+                && !iris_core::path::is_unc(&probe)
+                && shell
+                    .net_probe()
+                    .is_none_or(|net| net.unc(&probe).is_none())
+            {
+                first_existing_parent(&*fs, &probe)
+            } else {
+                None
+            };
+            let _ = tx.send((locked, parent));
         });
         cx.spawn(async move |this, cx| {
-            let locked = rx.recv_async().await == Ok(true);
+            let (locked, parent) = rx.recv_async().await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 if this.dir_service.current_gen() == generation {
+                    if let Some(parent) = parent {
+                        this.navigate(parent, NavKind::New, cx);
+                        return;
+                    }
                     let kind = if locked {
                         FailKind::BitLockerLocked
                     } else {
@@ -512,6 +546,15 @@ impl Explorer {
             failed.reason.push_str(&t!("error.auto_retry"));
         } else if offline && let Some(error) = self.error.as_mut() {
             error.push_str(&t!("error.auto_retry"));
+        }
+        if restore
+            && self.model.is_some()
+            && let Some(page) = self.page
+        {
+            cx.emit(ExplorerEvent::PageBack(page));
+        }
+        if path.parent().is_none() && iris_core::watches::volume_key(&path).is_some() {
+            crate::drive_check::check(&self.services.shell, cx);
         }
         // Navigation failed: relist the previous folder to restore watching (the old
         // watcher stopped when
@@ -708,11 +751,10 @@ impl Explorer {
             self.cursor = None;
         }
         // Otherwise a refresh keeps the selection.
-        self.model = Some(DirModel::new(
-            path.to_path_buf(),
-            pending.generation,
-            sorted_by,
-        ));
+        let arrived = DirModel::new(path.to_path_buf(), pending.generation, sorted_by);
+        if let Some(left) = self.model.replace(arrived) {
+            iris_core::model::free_aside(left.entries);
+        }
         self.filter.result = None;
         self.show_loading = false;
         self.loading_task = None;
@@ -768,4 +810,17 @@ fn child_toward(dir: &Path, inner: &Path) -> Option<Arc<str>> {
         })
         .nth(depth)
         .map(|name| Arc::from(name.to_string_lossy().as_ref()))
+}
+
+/// A watcher failed to refresh its own directory. Stop at the first
+/// ambiguous result, including access denied, so we never skip a real folder.
+fn first_existing_parent(fs: &dyn iris_core::Fs, path: &Path) -> Option<PathBuf> {
+    for dir in path.ancestors() {
+        match fs.read_dir(dir) {
+            Ok(_) => return (dir != path).then(|| dir.to_path_buf()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }

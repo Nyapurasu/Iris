@@ -181,3 +181,35 @@ fn a_drive_plugged_in_shows_in_the_sidebar(cx: &mut TestAppContext) {
     cx.cx.update(crate::workspace::reload_places_everywhere);
     wait_until(cx, &view, "the drive gone", |v| !has_usb(v));
 }
+
+/// A folder opened from Home that can't be listed (a phone that doesn't answer, a server that is
+/// away) leaves Home where it was, with the reason on it: the folder under Home was never gone
+/// to, and the history has no step for it.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_folder_that_fails_to_open_from_home_leaves_home(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\w", vec![dir("a")]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\w"));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    open_home(cx, false);
+    assert!(cx.debug_bounds("home-path-row").is_some(), "Home opens");
+    view.update(cx, |v, cx| {
+        v.navigate(PathBuf::from(r"C:\gone\deep"), NavKind::New, cx);
+    });
+    wait_until(cx, &view, "the failure", |v| v.error.is_some());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("home-path-row").is_some(),
+        "Home is still here"
+    );
+    view.update(cx, |v, _| {
+        assert_eq!(v.page(), Some(iris_core::NavPage::Home));
+        assert_eq!(
+            v.history_menu(true),
+            [iris_core::Location::Folder(PathBuf::from(r"C:\w"))]
+        );
+    });
+}

@@ -586,6 +586,22 @@ fn warm_up(rx: &flume::Receiver<HostRequest>) -> Option<HostRequest> {
         Err(flume::RecvTimeoutError::Disconnected) => return None,
     };
     let exe = std::env::current_exe().ok()?;
+    // The first host has no paths yet. Only use private temporary stand-ins
+    // for validated file types saved by an earlier session.
+    let mut stand_ins = Vec::new();
+    let scratch = menus
+        .is_empty()
+        .then(tempfile::tempdir)
+        .and_then(Result::ok);
+    if let Some(dir) = scratch.as_ref() {
+        learned::load();
+        for warmer in learned::to_warm_up_with() {
+            if let Some(item) = learned::StandIn::of(&warmer, &exe, dir.path()) {
+                menus.push((item.path.clone(), item.background));
+                stand_ins.push(item);
+            }
+        }
+    }
     if menus.is_empty() {
         menus.push((exe.clone(), false));
     }
@@ -1468,7 +1484,8 @@ fn describe_stuck(secs: u64, phase: &str, modules: &[String]) -> String {
 
 /// A whole menu took `total` in all, read as `timing` says: a slow one is described in the log,
 /// and submenus slow to fill are left to fill after the menu from then on.
-fn note_read(total: Duration, timing: &ReadTiming) {
+fn note_read(total: Duration, timing: &ReadTiming, paths: &[PathBuf]) {
+    learned::slow_to_fill(timing, paths);
     if total >= SLOW_READ {
         log::info!("{}", describe_read(total, timing));
     }
@@ -1553,14 +1570,29 @@ fn query_host(
     let kind = paths
         .first()
         .filter(|first| !crate::platform::sys::is_network_path(first));
+    learned::load();
+    let class = kind.and_then(|path| {
+        crate::shell::menu_handler::item_kind_known(
+            Some(&(path.clone(), path.is_dir())),
+            background,
+        )
+    });
+    if let (Some(k), Some(path)) = (class.as_deref(), kind) {
+        learned::right_clicked(k, path);
+    }
     recycle_if_due();
     hand_over_if_busy();
     let asked = Instant::now();
     let (generation, wait, whole) = with_host(|h| {
-        if let Some(first) = kind {
+        if let Some(first) = kind.filter(|_| !class.as_deref().is_some_and(learned::is_stuck)) {
             remember(&mut h.learned.recent, first, background);
         }
-        let defer = h.learned.slow.clone();
+        let mut defer = learned::slow();
+        for item in &h.learned.slow {
+            if !defer.contains(item) {
+                defer.push(item.clone());
+            }
+        }
         let wait = submit_as(h, true, |id| HostRequest::Query {
             id,
             paths: paths.to_vec(),
@@ -1574,7 +1606,10 @@ fn query_host(
     ensure_spare();
     match wait_for_whole(&wait, &whole, asked) {
         Ok(Ok(Reply::Menu { mut menu, timing })) => {
-            note_read(asked.elapsed(), &timing);
+            note_read(asked.elapsed(), &timing, paths);
+            if let Some(k) = class.as_deref() {
+                learned::read_well(k);
+            }
             menu.session = (generation << 32) | (menu.session & 0xFFFF_FFFF);
             Ok(menu)
         }
@@ -1596,6 +1631,9 @@ fn query_host(
                 let _ = host.child.kill();
                 // Not warmed up with again (#726).
                 if let Some(first) = paths.first() {
+                    if let Some(k) = class.as_deref() {
+                        learned::gave_up_on(k);
+                    }
                     let kind = kind_of(first, background);
                     if !host.learned.stuck.contains(&kind) {
                         host.learned.stuck.push(kind);
@@ -2364,4 +2402,9 @@ mod tests {
             replies[1].result
         );
     }
+}
+
+mod learned;
+pub(crate) fn keep_kinds(keep: bool) {
+    learned::keep_kinds(keep);
 }

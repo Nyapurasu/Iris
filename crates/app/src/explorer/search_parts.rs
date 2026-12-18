@@ -160,7 +160,10 @@ impl SearchParts {
     }
 
     pub(super) fn computer_limit(&self) -> usize {
-        self.section(Partition::Computer).limit.max(PAGE)
+        self.section(Partition::Computer)
+            .limit
+            .max(self.section(Partition::Below).limit)
+            .max(PAGE)
     }
 
     pub(super) fn excluded_root(&self) -> Option<PathBuf> {
@@ -265,6 +268,7 @@ impl SearchParts {
 
 impl Explorer {
     pub(super) fn run_combined_search(&mut self, cx: &mut Context<Self>) {
+        self.delay_search_hint(cx);
         if self.nothing_to_search() {
             self.search.parts.stop();
             self.pc_query.cancel();
@@ -335,6 +339,11 @@ impl Explorer {
         self.search.parts.recycle_limit = INITIAL;
         self.search.parts.recycled.clear();
         self.refresh_combined_index(cx);
+        if !crate::global_search::GlobalSearch::allowed(cx) {
+            self.search.parts.recycle_task = None;
+            self.search.parts.recycle_watch = None;
+            return;
+        }
         let catalog = crate::recycle_bin::RecycleCatalog::request(
             std::sync::Arc::clone(&self.services.shell),
             cx,
@@ -381,14 +390,25 @@ impl Explorer {
         computer.result = None;
         computer.ordered = None;
         computer.pending = false;
-        if let Some(root) = &parts.root {
+        if let Some(root) = &parts.root
+            && (!crate::global_search::GlobalSearch::allowed(cx)
+                || query.content_needle().is_some())
+        {
             let key = (root.clone(), self.display.show_hidden);
             if parts.below_key.as_ref() == Some(&key) {
                 parts.below.set_parsed(query);
             } else {
-                parts
-                    .below
-                    .start_parsed(root.clone(), self.display.show_hidden, query);
+                if crate::global_search::GlobalSearch::allowed(cx) {
+                    parts
+                        .below
+                        .start_parsed(root.clone(), self.display.show_hidden, query);
+                } else {
+                    parts.below.start_recursive_below(
+                        root.clone(),
+                        self.display.show_hidden,
+                        query,
+                    );
+                }
                 parts.below_key = Some(key);
             }
             parts
@@ -399,14 +419,25 @@ impl Explorer {
             parts.below.stop();
             parts.below_key = None;
         }
+        self.watch_global(cx);
         self.run_global(cx);
         self.publish_parts(cx);
+    }
+
+    pub(super) fn indexed_below(&mut self, found: crate::global_search::Found) {
+        let parts = &self.search.parts;
+        if parts.below_key.is_none()
+            && let Some(root) = parts.root.clone()
+        {
+            let results = super::scope::relative_results(found, parts.below.current_gen(), root);
+            self.store_part(Partition::Below, results);
+        }
     }
 
     pub(super) fn combined_computer_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
         let section = self.search.parts.section_mut(Partition::Computer);
         let finished = section.pending && !pending;
-        section.pending = pending;
+        section.pending = pending && section.result.is_none();
         // When the index was disabled or has no task to return, the last
         // snapshot still says "searching" until it is explicitly republished.
         if finished {
@@ -430,6 +461,11 @@ impl Explorer {
         {
             return;
         }
+        self.store_part(part, results);
+        self.publish_parts(cx);
+    }
+
+    fn store_part(&mut self, part: Partition, results: SearchResults) {
         let searching = results.searching;
         let results = self.without_gone(results);
         let section = self.search.parts.section_mut(part);
@@ -439,7 +475,6 @@ impl Explorer {
             .sort
             .map(|sort| Arc::new(super::similar::sort_hits(&results.hits, 0, sort)));
         section.result = Some(results);
-        self.publish_parts(cx);
     }
 
     pub(super) fn forget_partition_hits(&mut self, cx: &mut Context<Self>) {
@@ -464,6 +499,7 @@ impl Explorer {
     }
 
     fn publish_parts(&mut self, cx: &mut Context<Self>) {
+        let include_pc = crate::global_search::GlobalSearch::allowed(cx);
         let parts = &mut self.search.parts;
         let mut hits = Vec::new();
         let mut rows = 0;
@@ -479,7 +515,9 @@ impl Explorer {
             section.hits = hits.len()..hits.len();
             section.header = None;
             section.more = false;
-            if parts.root.is_none() && part != Partition::Computer {
+            if (parts.root.is_none() && part != Partition::Computer)
+                || (!include_pc && part == Partition::Computer)
+            {
                 continue;
             }
             section.header = Some(rows);
@@ -502,6 +540,9 @@ impl Explorer {
                 }
             }
         }
+        if !include_pc {
+            parts.recycled.clear();
+        }
         let listed = parts.recycled.len().min(parts.recycle_limit);
         parts.recycle_more = listed < parts.recycled.len();
         parts.recycle_header = (listed > 0).then_some(rows);
@@ -519,7 +560,13 @@ impl Explorer {
             searching,
             truncated,
             contents,
-            index_scope: IndexScope::Requested,
+            index_scope: IndexScope::for_fallback(
+                parts
+                    .section(Partition::Below)
+                    .result
+                    .as_ref()
+                    .is_some_and(SearchResults::index_unavailable),
+            ),
             read,
             similar: 0,
         };
@@ -616,6 +663,9 @@ impl Explorer {
                 target.pending = true;
                 match part {
                     Partition::Here => self.search.parts.here.set_result_limit(limit),
+                    Partition::Below if self.search.parts.below_key.is_none() => {
+                        self.run_global(cx);
+                    }
                     Partition::Below => self.search.parts.below.set_result_limit(limit),
                     Partition::Computer => self.run_global(cx),
                 }
@@ -691,13 +741,16 @@ impl Explorer {
                     }),
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .when(!more && section.pending, |d| {
-                d.child(
-                    div()
-                        .text_color(theme::text_muted())
-                        .child(t!("list.searching").into_owned()),
-                )
-            })
+            .when(
+                !more && section.pending && self.search.hint_delay.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .text_color(theme::text_muted())
+                            .child(t!("list.searching").into_owned()),
+                    )
+                },
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.activate_part(part, more, cx);
             }));

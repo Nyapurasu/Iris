@@ -27,8 +27,8 @@ use crate::platform::types::RemovalSnapshot;
 use crate::plugins::file_operations::Completion;
 use crate::shell::WindowRef;
 use crate::shell::{
-    ClipboardFiles, FileOp, ItemFailure, Landing, OpOutcome, OpProgress, Placed, SettledOp,
-    ShellError, Undo,
+    BinAnswer, ClipboardFiles, FileOp, ItemFailure, Landing, OpOutcome, OpProgress, Placed,
+    SettledOp, ShellError, Undo,
 };
 use crate::text_input::{InputEvent, TextInput};
 
@@ -360,6 +360,11 @@ impl OpFollowUp {
 /// What to do after an operation finishes.
 #[derive(Default)]
 pub(crate) struct OpFollowUp {
+    /// Items of a recycle that don't fit the Recycle Bin, which the user agreed to delete
+    /// permanently (#1132): next, by an operation of its own.
+    purge: Vec<PathBuf>,
+    // Keep cancellation observable while the completion event waits on the UI thread.
+    purge_progress: Option<Arc<OpProgress>>,
     /// Held through publication so another pane cannot pick this name meanwhile.
     reservation: Option<Reservation>,
     create_focus: Option<Arc<()>>,
@@ -439,12 +444,76 @@ impl OpFollowUp {
         }
     }
 
-    /// This follow-up, announcing `count` recycled items.
-    pub(crate) fn recycled(self, count: usize) -> Self {
+    /// This follow-up of the recycle `op` and the part of `op` that went
+    /// on after the user was asked about items that don't fit the Recycle Bin (`answered`, #1132):
+    /// those are no part of what was recycled, and are deleted next if that was the answer, unless
+    /// the recycle was stopped. With nothing asked, or after a no, both as they were.
+    fn after_bin_ask(
+        mut self,
+        op: FileOp,
+        answered: Option<super::bin_ask::Answered>,
+        progress: &Arc<OpProgress>,
+    ) -> (Self, FileOp) {
+        if !matches!(op, FileOp::Delete { recycle: true, .. })
+            || matches!(answered, Some((BinAnswer::Cancel, _)))
+        {
+            self.purge.clear();
+            return (self, op);
+        }
+        if !self.purge.is_empty() || answered.is_some() {
+            self.purge_progress = Some(Arc::clone(progress));
+        }
+        let (answer, over, paths) = match (answered, op) {
+            (Some((answer, over)), FileOp::Delete { paths, .. }) => (answer, over, paths),
+            (_, op) => return (self, op),
+        };
+        let staying: HashSet<&PathBuf> = over.iter().collect();
+        let fitting: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| !staying.contains(path))
+            .collect();
+        self.announce = self
+            .announce
+            .filter(|_| !fitting.is_empty())
+            .map(|_| Announce::Recycled(fitting.len()));
+        let op = FileOp::Delete {
+            paths: fitting,
+            recycle: true,
+        };
+        self.subject = op.subject();
+        if answer == BinAnswer::Fitting {
+            // What stays, stays selected. Do not dispatch a pending permanent delete.
+            self.deleted = None;
+            self.purge.clear();
+        } else {
+            self.purge.extend(over);
+        }
+        (self, op)
+    }
+
+    /// A mixed selection can also include drives with no bin. Wait for the
+    /// cancellable recycle job before starting any permanent deletion.
+    pub(crate) fn recycled(self, count: usize, purge: Vec<PathBuf>) -> Self {
         Self {
+            purge,
             announce: Some(Announce::Recycled(count)),
             ..self
         }
+    }
+
+    fn take_purge(
+        &mut self,
+        result: &Result<OpOutcome, ShellError>,
+    ) -> Option<(Vec<PathBuf>, Self)> {
+        let progress = self.purge_progress.take()?;
+        if self.purge.is_empty()
+            || progress.cancel.load(Ordering::Acquire)
+            || progress.refused.load(Ordering::Acquire)
+            || !matches!(result, Ok(OpOutcome::Done) | Err(ShellError::Items { .. }))
+        {
+            return None;
+        }
+        Some((std::mem::take(&mut self.purge), Self::purge_part(self)))
     }
 
     /// Follow-up after creating a file from Windows' `ShellNew` menu: refresh `dest`, select and
@@ -624,6 +693,7 @@ impl Announce {
 /// What a job's background thread needs, read on the UI thread when the job starts.
 #[derive(Clone)]
 pub(crate) struct JobEnv {
+    volumes: crate::global_search::VolumeGuard,
     shell: Arc<dyn crate::shell::Shell>,
     /// Reads the destination of a copy or move for the names taken there.
     fs: Arc<dyn iris_core::Fs>,
@@ -787,9 +857,14 @@ pub(crate) struct RenameEnd {
 impl JobEnv {
     /// For a rename asked for outside a pane, in the Properties window: one settles no names with
     /// the user, and neither waits for the drive nor goes to another program.
-    pub(crate) fn outside_pane(services: &super::Services, owner: Option<WindowRef>) -> Self {
+    pub(crate) fn outside_pane(
+        services: &super::Services,
+        owner: Option<WindowRef>,
+        volumes: crate::global_search::VolumeGuard,
+    ) -> Self {
         let (asks, _) = flume::unbounded();
         Self {
+            volumes,
             shell: Arc::clone(&services.shell),
             fs: Arc::clone(&services.fs),
             asks,
@@ -951,7 +1026,12 @@ impl JobEnv {
         }
         // Servers (SFTP, WebDAV) are Iris's own: the external copy program and verify-after-copy
         // only see local and network-share paths.
-        let remote = op_paths(op).iter().any(|p| iris_core::remote::is_remote(p));
+        let paths = op_paths(op);
+        if let Err(error) = self.volumes.check(&paths) {
+            return (Err(error.into()), None, false, None, None);
+        }
+        let remote = paths.iter().any(|p| iris_core::remote::is_remote(p));
+        drop(paths);
         if !staged
             && let Some(program) = &self.external_copy
             && progress.item_results.get().is_none()
@@ -1001,6 +1081,15 @@ impl JobEnv {
         }
         if settled.has_duplicates() {
             progress.duplicate_results.get_or_init(Default::default);
+        }
+        // The queue or a conflict dialog can outlive a USB connection.
+        if !self.volumes.is_empty()
+            && let Err(error) = self.volumes.check(&op_paths(&settled.op))
+        {
+            return (Err(error.into()), None, false, None, None);
+        }
+        if progress.cancel.load(Ordering::Acquire) {
+            return (Ok(OpOutcome::Cancelled), None, false, None, None);
         }
         let (result, undo) = transfer(&settled);
         let result = self.verified(&settled, remote, result, undo.as_ref(), progress);
@@ -1145,6 +1234,11 @@ impl JobEnv {
             if settled.has_duplicates() {
                 progress.duplicate_results.get_or_init(Default::default);
             }
+            if !self.volumes.is_empty()
+                && let Err(error) = self.volumes.check(&op_paths(&settled.op))
+            {
+                return (Err(error.into()), None);
+            }
             let result = self.shell.file_op_elevated(&settled, self.owner, progress);
             (result, Some(landed(&settled, progress, None)))
         }))
@@ -1179,6 +1273,9 @@ impl JobEnv {
                 && !made.untouched()
             {
                 return Err(ShellError::ChangedSince { name: made.name() });
+            }
+            if progress.cancel.load(Ordering::Acquire) {
+                return Ok(OpOutcome::Cancelled);
             }
             let outcome = self.shell.undo_tracked(undo, self.owner, progress);
             if progress.undo_changed.load(Ordering::Acquire) {
@@ -1833,6 +1930,7 @@ impl Explorer {
     fn job_env(&self, transfer: bool, cx: &mut App) -> JobEnv {
         let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
         JobEnv {
+            volumes: crate::global_search::VolumeGuard::capture(cx),
             shell: Arc::clone(&self.services.shell),
             fs: Arc::clone(&self.services.fs),
             asks: self.events_tx.clone(),
@@ -2008,6 +2106,7 @@ impl Explorer {
         self.running.start();
         let (job, progress) = self.track_op("op.paste", None, true, cx);
         spawn_thread("paste", move || {
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             let mut follow = OpFollowUp {
                 dest: Some(dest.clone()),
                 job,
@@ -2222,6 +2321,7 @@ impl Explorer {
             .as_ref()
             .and_then(|_| crate::uninstall::busy::Work::Transfer.hold());
         spawn_thread("transfer", move || {
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             let _hold = (lease, activity);
             let verb = op.verb();
             // Dropped files the program they come from is still writing are waited for first.
@@ -2278,6 +2378,7 @@ impl Explorer {
         self.running.start();
         let (job, progress) = self.track_op("op.copy", drop.subject(), true, cx);
         spawn_thread("virtual drop", move || {
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             let _com = crate::platform::sys::drop_thread();
             let mut follow = OpFollowUp {
                 job,
@@ -3103,6 +3204,7 @@ impl Explorer {
         let (job, progress) = self.track_op(mv.verb(), mv.subject(), mv.listed(), cx);
         let focus = self.awaited.request_create_focus();
         spawn_thread("move-to-new-folder", move || {
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             let (created, record, ..) =
                 env.run_reserved(&mut create, &progress, Some(&mut reservation));
             let leaf = created_item_leaf(&parent, reservation.name(), record.as_ref());
@@ -3536,8 +3638,11 @@ impl Explorer {
             ..OpFollowUp::default()
         };
         spawn_thread("file-op-elevated", move || {
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             note_transfer(&op, &progress);
+            let listening = super::bin_ask::listen(&op, &progress, &tx, &env.fs);
             let (result, landed) = env.run_elevated(&op, &progress, &answers);
+            let (follow, op) = follow.after_bin_ask(op, listening.answered(), &progress);
             let refused = progress.refused.load(std::sync::atomic::Ordering::Relaxed);
             let _ = tx.send(AppEvent::OpFinished {
                 verb,
@@ -3583,6 +3688,7 @@ impl Explorer {
             ..OpFollowUp::default()
         };
         spawn_thread("file-op-without-properties", move || {
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             let (result, undo) = env.run_settled(&rerun, &progress);
             let _ = tx.send(AppEvent::OpFinished {
                 verb,
@@ -3760,6 +3866,8 @@ impl Explorer {
             progress.item_results.get_or_init(Default::default);
         }
         spawn_thread("file-op", move || {
+            let listening = super::bin_ask::listen(&op, &progress, &tx, &env.fs);
+            let _index_yield = crate::global_search::pace::Transfer::begin();
             #[cfg(feature = "plugins")]
             let (result, undo, _, _, lossy) = if let Some(plugin) = &follow.plugin {
                 plugin.execute(&op, &progress, |commit| {
@@ -3777,6 +3885,7 @@ impl Explorer {
             #[cfg(not(feature = "plugins"))]
             let (result, undo, _, _, lossy) =
                 env.run_reserved(&mut op, &progress, follow.reservation.as_mut());
+            let (mut follow, op) = follow.after_bin_ask(op, listening.answered(), &progress);
             if matches!(progress.remote_leaf.get(), Some(None)) {
                 follow.select.clear();
                 follow.rename = None;
@@ -3824,6 +3933,7 @@ impl Explorer {
         mut follow: OpFollowUp,
         cx: &mut Context<Self>,
     ) {
+        let purge = follow.take_purge(&result);
         self.running.finish(follow.job);
         if follow.refused {
             match follow.job {
@@ -3875,7 +3985,17 @@ impl Explorer {
             if let Some(subject) = follow.subject.clone() {
                 crate::op_center::OpCenter::set_subject(cx, id, subject);
             }
-            crate::op_center::OpCenter::finish(cx, id, verb, &result);
+            let nothing_fit = purge.is_some()
+                && follow
+                    .op
+                    .as_deref()
+                    .is_some_and(|op| crate::op_center::item_count(op) == 0);
+            if nothing_fit {
+                // It only asked: the permanent delete has a row of its own.
+                crate::op_center::OpCenter::forget(cx, id);
+            } else {
+                crate::op_center::OpCenter::finish(cx, id, verb, &result);
+            }
         }
         let here = follow.dest.is_none() || follow.dest.as_deref() == self.current_path();
         if here && matches!(result, Ok(OpOutcome::Done)) {
@@ -4100,6 +4220,16 @@ impl Explorer {
             }
             Ok(OpOutcome::Done) => {}
         }
+        if let Some((paths, follow)) = purge {
+            // What was recycled keeps its notice, with Undo.
+            let notice = self.notice.text.take();
+            let op = FileOp::Delete {
+                paths,
+                recycle: false,
+            };
+            self.run_op(op, follow, cx);
+            self.notice.text = notice;
+        }
         cx.notify();
     }
 }
@@ -4202,6 +4332,61 @@ fn batch_names(stem: &str, exts: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permanent_follow_up_requires_consent_and_an_uninterrupted_recycle() {
+        let over = PathBuf::from(r"C:\big.iso");
+        let external = PathBuf::from(r"D:\no-bin.txt");
+        let busy = PathBuf::from(r"C:\busy.txt");
+        let first = FileOp::Delete {
+            paths: vec![over.clone(), busy.clone()],
+            recycle: true,
+        };
+        let partial = Err(ShellError::Items {
+            failed: vec![ItemFailure::new(
+                busy,
+                iris_core::failure::FailReason::InUse,
+                String::new(),
+            )],
+        });
+        let plan = |answer: Option<BinAnswer>, progress: &Arc<OpProgress>| {
+            let follow = OpFollowUp::default().recycled(2, vec![external.clone()]);
+            let answered = answer.map(|a| (a, vec![over.clone()]));
+            follow.after_bin_ask(first.clone(), answered, progress).0
+        };
+        let progress = Arc::new(OpProgress::default());
+        let all = Some(BinAnswer::All);
+        let mut follow = plan(all, &progress);
+        assert_eq!(
+            follow.take_purge(&partial).unwrap().0,
+            [external.clone(), over.clone()]
+        );
+        assert!(follow.take_purge(&partial).is_none());
+        assert_eq!(
+            plan(None, &progress)
+                .take_purge(&Ok(OpOutcome::Done))
+                .unwrap()
+                .0,
+            std::slice::from_ref(&external)
+        );
+        for choice in [Some(BinAnswer::Cancel), Some(BinAnswer::Fitting)] {
+            assert!(plan(choice, &progress).take_purge(&partial).is_none());
+        }
+        assert!(
+            plan(all, &progress)
+                .take_purge(&Ok(OpOutcome::Cancelled))
+                .is_none()
+        );
+        assert!(
+            plan(all, &progress)
+                .take_purge(&Err(job_crashed()))
+                .is_none()
+        );
+        let mut pending = plan(all, &progress);
+        progress.cancel.store(true, Ordering::Release);
+        assert!(pending.take_purge(&partial).is_none());
+        assert!(plan(None, &progress).take_purge(&partial).is_none());
+    }
 
     #[test]
     fn new_folder_uses_the_reported_leaf_only_in_the_expected_parent() {

@@ -315,7 +315,7 @@ impl Workspace {
         cx.notify();
     }
     /// The button that collapses or expands the sidebar of window `ws`.
-    fn sidebar_toggle(
+    pub(super) fn sidebar_toggle(
         ws: gpui::WeakEntity<Self>,
         collapsed: bool,
         pin: bool,
@@ -377,7 +377,7 @@ impl Workspace {
             || self.settings_overlay_visible()
             || window.mouse_position().y
                 < if self.tabs_horizontal(cx) {
-                    theme::h_tab_bar()
+                    theme::h_tab_bar() + theme::h_ctx()
                 } else {
                     theme::h_bar()
                 }
@@ -413,13 +413,18 @@ impl Workspace {
     /// The pointer moved anywhere in the window: past the open sidebar's edge it closes after a
     /// moment; back over it, it stays.
     pub(super) fn peek_pointer_moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.sidebar.read(cx).peek.open {
+        if !self.sidebar.read(cx).peek.open || self.quick_visible(cx) {
             return;
         }
         // A favorite being dragged out of it to be removed: it stays until the drag ends.
         let sidebar = self.sidebar.read(cx);
         let right = sidebar.peek.width_drawn.get().unwrap_or_else(theme::rail_w);
-        let outside = e.position.x > right
+        // Keep the toggle reachable for pinning while the rest of the header dismisses the peek.
+        let over_header = self.tabs_horizontal(cx)
+            && (e.position.y < theme::h_tab_bar()
+                || (e.position.y < theme::h_tab_bar() + theme::h_ctx()
+                    && e.position.x > theme::rail_w()));
+        let outside = (e.position.x > right || over_header)
             && !sidebar.favorite_drag.pin_dragging
             && !(sidebar.more_favorites.is_open()
                 && sidebar.more_favorites.pointer_inside(e.position));
@@ -479,11 +484,7 @@ impl Sidebar {
     /// The toggle has a single identity for the entire dock/peek transition.
     /// Only the content below it participates in the crossfade.
     pub(super) fn fixed_sidebar_toggle(&self) -> impl IntoElement + use<> {
-        let center_y = if self.props.vertical {
-            theme::h_bar() / 2.
-        } else {
-            (theme::h_tab_bar() + theme::horizontal_caption_inset()) / 2.
-        };
+        let center_y = theme::h_bar() / 2.;
         deferred(
             Workspace::sidebar_toggle(
                 self.workspace.clone(),
@@ -502,14 +503,9 @@ impl Sidebar {
         div()
             .debug_selector(|| "sidebar-header".to_owned())
             .window_control_area(gpui::WindowControlArea::Drag)
-            .h(if self.props.vertical {
-                theme::h_bar()
-            } else {
-                theme::h_tab_bar()
-            })
+            .h(theme::h_bar())
             .flex_none()
-            .when(self.props.vertical, gpui::Styled::w_full)
-            .when(!self.props.vertical, |d| d.w(theme::rail_w()))
+            .w_full()
             .flex()
             .items_center()
             .pl((theme::rail_w() - px(BUTTON)) / 2.)
@@ -548,6 +544,13 @@ impl Sidebar {
         reason = "rail layout and its alignment read top to bottom"
     )]
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        // Match the expanded row's outer inset, inner padding and glyph center.
+        let inset = if self.props.vertical {
+            theme::s_8()
+        } else {
+            theme::s_12()
+        };
+        let icon_shift = inset + theme::s_8() + theme::icon() / 2. - theme::rail_w() / 2.;
         let home_open = self.props.home_open;
         let settings_open = self.props.settings_open;
         let peek = SettingsStore::global(cx).read(cx).settings.sidebar_peek;
@@ -605,7 +608,7 @@ impl Sidebar {
         );
         let place_frame = div()
             .w_full()
-            .when(self.props.vertical, gpui::Styled::flex_initial)
+            .when(self.props.vertical, |d| d.flex_initial().min_h_0())
             .when(!self.props.vertical, |d| d.flex_1().min_h_0());
         let menu = vec![(
             if peek {
@@ -626,7 +629,6 @@ impl Sidebar {
             .flex()
             .flex_col()
             .items_center()
-            .gap(theme::s_2())
             // The last button's bottom lines up with the paper's.
             .pb(theme::paper_gap())
             .on_hover(self.on_window(|this, hovered: &bool, window, cx| {
@@ -646,7 +648,7 @@ impl Sidebar {
                     this.open_sidebar_menu(e.position, menu.clone(), cx);
                 }),
             )
-            .child(self.render_sidebar_header())
+            .when(self.props.vertical, |d| d.child(self.render_sidebar_header()))
             .child(
                 div()
                     .flex()
@@ -655,16 +657,13 @@ impl Sidebar {
                     .flex_col()
                     .items_center()
                     .relative()
-                    .gap(theme::s_2())
-                    // Center the Home glyph on the address field below the caption, even
-                    // though the button's hit area is taller than the field.
-                    .when(!self.props.vertical, |d| {
-                        let top = (theme::h_ctx() - px(BUTTON)) / 2.;
-                        d.pt((top - theme::s_2()).max(px(0.)))
+                    .when(self.props.vertical, |d| d.left(icon_shift))
+                    .when(!self.props.vertical && !home_hidden, |d| {
+                        d.pt(((theme::h_ctx() - theme::h_row_side()) / 2.).max(px(0.)))
                     })
                     .children(layer)
                     .when(!home_hidden && !self.props.vertical, |d| {
-                        d.child(self.rail_home(home_open, cx))
+                        d.child(self.rail_home(home_open, icon_shift, cx))
                     })
                     .child(super::sidebar::scrolling(
                         div()
@@ -672,7 +671,7 @@ impl Sidebar {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(theme::s_2()),
+                            .when(!self.props.vertical, |d| d.gap(theme::s_2())),
                         places,
                         &self.rail_places_scroll,
                         place_frame,
@@ -687,7 +686,7 @@ impl Sidebar {
                 crate::components::IconButton::new("rail-new-tab", Icon::Plus, t!("sidebar.new_tab"))
                     .accent_ink()
                     .into_div()
-                    .size(px(BUTTON))
+                    .w(px(BUTTON)).h(theme::h_row_side())
                     .tooltip(crate::workspace::tooltip(t!("sidebar.new_tab").into_owned()))
                     .debug_selector(|| "rail-new-tab".to_owned())
                     .key_stop()
@@ -696,8 +695,8 @@ impl Sidebar {
                         this.open_palette(&super::OpenPalette, window, cx);
                     })),
             ))
-            .child(div().min_h(theme::s_8()).when(self.props.vertical, gpui::Styled::flex_1))
-            .when(self.props.vertical, |d| d.child(self.sidebar_workspaces_button(true).size(px(BUTTON))))
+            .when(self.props.vertical, |d| d.child(self.sidebar_workspaces_button(true)
+                .w(px(BUTTON)).h(theme::h_ctl_sm()).mt(theme::h_row_side())))
             .when(!self.props.vertical, |d| d.child(self.rail_settings(settings_open, cx))))
     }
 
@@ -711,8 +710,10 @@ impl Sidebar {
         tabs.slots
             .iter()
             .filter_map(|slot| {
-                let (ix, amount) = match slot {
-                    &TabSlot::Live { index, amount } => (index, amount),
+                let (height, amount) = self.vertical_slot_metrics(slot);
+                let slot_height = (height + theme::s_4()) * amount;
+                let ix = match slot {
+                    &TabSlot::Live { index, .. } => index,
                     TabSlot::Leaving { tab, amount } => {
                         return Some(
                             div()
@@ -720,13 +721,13 @@ impl Sidebar {
                                 .debug_selector(|| "rail-tab-exit".to_owned())
                                 .flex_none()
                                 .w(px(BUTTON))
-                                .h(px(BUTTON) * *amount)
-                                .mb(theme::s_2() * (*amount - 1.))
+                                .h(slot_height)
                                 .overflow_hidden()
                                 .opacity(*amount)
                                 .child(
                                     div()
-                                        .size(px(BUTTON))
+                                        .w(px(BUTTON))
+                                        .h(height)
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -803,6 +804,7 @@ impl Sidebar {
                     symbol
                 };
                 let row = rail_button_body(("rail-tab", id), glyph, &label, active)
+                    .h(height)
                     .debug_selector(move || format!("rail-tab-{ix}"))
                     .child(super::tabmove::rail_recorder(&tabs.layout, id))
                     .on_hover(self.on_window(move |this, hovered: &bool, _, cx| {
@@ -843,8 +845,7 @@ impl Sidebar {
                     div()
                         .flex_none()
                         .w(px(BUTTON))
-                        .h(px(BUTTON) * amount)
-                        .mb(theme::s_2() * (amount - 1.))
+                        .h(slot_height)
                         .when(amount < 1., |d| d.overflow_hidden().opacity(amount))
                         .child(row)
                         .into_any_element(),
@@ -854,7 +855,12 @@ impl Sidebar {
     }
 
     /// Home: open (Ctrl: in a new tab behind); while it is shown it stays, closing no tab (#581).
-    fn rail_home(&self, home_open: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn rail_home(
+        &self,
+        home_open: bool,
+        icon_shift: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let art = self
             .window_home_icon(theme::icon(), cx)
             .or_else(|| crate::media::stock_place_icon(Icon::KfHome, theme::icon()))
@@ -863,6 +869,9 @@ impl Sidebar {
                 |image| crate::media::icon_element(image, theme::icon()),
             );
         rail_button("rail-home", art, &t!("home.title"), home_open)
+            .h(theme::h_row_side())
+            .mb(theme::s_4())
+            .left(icon_shift)
             .when(home_open, |d| self.rail_selection(d))
             .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
                 if !this.ctrl_clicked_page(super::pages::PageKind::Home, e.modifiers(), window, cx)

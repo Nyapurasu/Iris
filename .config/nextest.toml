@@ -24,10 +24,23 @@ test-group = 'heavy'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 
+# The opt-in directory-size benchmark creates and removes 100,000 files.
+# Include setup and cleanup time when running it explicitly with nextest.
+[[profile.default.overrides]]
+filter = 'package(iris-core) & test(=index::tests::speed::folder_size_speed)'
+test-group = 'heavy'
+slow-timeout = { period = "30s", terminate-after = 6 }
+
 # This test measures wakeup latency on the real journal. Avoid competing
 # with filesystem stress tests while preserving the original timing limits.
 [[profile.default.overrides]]
 filter = 'package(iris-indexd) & test(waits_for_records_instead_of_polling)'
+threads-required = 'num-test-threads'
+
+# Preserve the 500 ms UI responsiveness assertion while filtering 100k
+# entries. Avoid competing with other test binaries for the same CPU.
+[[profile.default.overrides]]
+filter = 'package(iris-app) & test(=tests::search::live_filter_small_and_large_directories)'
 threads-required = 'num-test-threads'
 
 # The decoder hands off rows to worker threads. Measure peak allocation without
@@ -46,4 +59,17 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # and reads the whole accessibility tree at every step; over Settings that adds up.
 [[profile.default.overrides]]
 filter = 'test(/^tests::keyboard_reach::/)'
+slow-timeout = { period = "30s", terminate-after = 3 }
+
+# Each of 86 window widths is exercised twice, with shallow and deep paths.
+[[profile.default.overrides]]
+filter = 'package(iris-app) & test(=tests::top_bar::the_buttons_fold_by_the_width_alone)'
+threads-required = 'num-test-threads'
+slow-timeout = { period = "30s", terminate-after = 3 }
+
+# Rendering the accessibility tree at each Tab stop is CPU intensive.
+[[profile.default.overrides]]
+filter = 'package(iris-app) & test(tab_reaches_every_settings_control)'
+threads-required = 'num-test-threads'
+# Match the other exhaustive keyboard traversal tests above.
 slow-timeout = { period = "30s", terminate-after = 3 }

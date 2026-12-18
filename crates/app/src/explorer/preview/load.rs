@@ -154,6 +154,11 @@ pub(super) fn load_pdf(
                 },
             )
         }
+        // Not the file's fault: Windows lacks its PDF component. Said so, and not logged for
+        // each file (the thumbnails note it once).
+        Err(e) if e.pdf_component_missing() => {
+            PreviewData::Unreadable(t!("preview.pdf_missing").into_owned())
+        }
         Err(e) => {
             log::info!("pdf preview of {} failed: {e}", path.display());
             PreviewData::Unreadable(t!("preview.pdf_unreadable").into_owned())
@@ -487,6 +492,15 @@ pub(super) fn load(
         return load_office(fs, path, size, office, 0);
     }
     if let Some(archive) = archive_kind(&entry.name) {
+        use iris_core::archive::{ArchiveKind, HEAD_LEN, kind_by_head};
+        let archive = if matches!(archive, ArchiveKind::SplitZip | ArchiveKind::SplitSevenZip) {
+            archive
+        } else {
+            fs.read_head(path, HEAD_LEN as u64)
+                .ok()
+                .and_then(|head| kind_by_head(&head))
+                .unwrap_or(archive)
+        };
         let decode = |bytes: &[u8]| shell.decode_ansi(bytes);
         if archive.needs_path() && iris_core::remote::is_remote(path) {
             // libarchive opens the file itself, so it can't read from a server.
@@ -1157,7 +1171,7 @@ mod pdf_tests {
             height: 1,
             pages: 40,
         };
-        let key = |n| PdfKey::new(Path::new(r"C:.pdf"), &entry, n, (100, 100));
+        let key = |n| PdfKey::new(Path::new(r"C:\a.pdf"), &entry, n, (100, 100));
         for n in 0..30 {
             cache.put(key(n), page.clone());
         }

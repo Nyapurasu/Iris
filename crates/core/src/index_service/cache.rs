@@ -20,9 +20,13 @@ impl Shared {
         {
             return None;
         }
-        let index = previous.index.read().clone()?;
         *self.last_scan.lock() = *previous.last_scan.lock();
-        let mut overlay = previous.overlay.lock().clone();
+        let mut applied = previous.applied.lock().1.clone();
+        if applied.is_empty() {
+            applied.clone_from(&previous.resumed_from.lock());
+        }
+        let (index, snapshot) = previous.read_snapshot();
+        let index = index?;
         self.cache_file
             .lock()
             .clone_from(&previous.cache_file.lock());
@@ -36,11 +40,12 @@ impl Shared {
             .collect();
         if index.excluded_hash() == self.rules.fingerprint() {
             *self.index.write() = Some(index);
-            *self.overlay.lock() = overlay;
-            self.resumed_from
-                .lock()
-                .clone_from(&previous.resumed_from.lock());
+            self.overlay.adopt(snapshot);
+            // Never adopt a cursor ahead of the copied overlay. A live reader may have
+            // queued changes which the old service hasn't processed yet.
+            *self.resumed_from.lock() = applied;
         } else if self.rules.hide_excluded {
+            let mut overlay = Arc::unwrap_or_clone(snapshot);
             overlay.exclude(&self.rules);
             let merged = index.merged(&overlay, &self.rules, &self.stopped)?;
             let seq = overlay.seq();
@@ -57,14 +62,15 @@ impl Shared {
     /// mapped directly rather than copied into memory. The other one is deleted. Only the headers
     /// are read to choose; only the file used is validated (the older one only if the newer turns
     /// out damaged), and it is read ahead in the background ([`crate::index::Readahead::run`]).
-    pub(super) fn load_cache(&self) {
+    pub(super) fn load_cache(&self) -> bool {
         let Some(path) = &self.opts.cache else {
-            return;
+            return false;
         };
+        let remappable = self.progress.volume.is_some() && self.opts.roots.len() == 1;
         let fingerprint = self.rules.fingerprint();
         // Roots or the skip-build-dirs setting changed: the old index is unusable.
         let (candidates, mut missing) = usable_caches(path, |header| {
-            header.roots == self.opts.roots
+            (header.roots == self.opts.roots || (remappable && header.roots.len() == 1))
                 && header.skipped_build_dirs == self.opts.skip_build_dirs
                 && header.excluded_hash == fingerprint
                 && header.spelling == self.opts.spelling
@@ -73,8 +79,10 @@ impl Shared {
         for candidate in candidates {
             let init = &self.opts.thread_init;
             let opened = Index::open_with(&candidate, |ahead| {
+                let volume = self.progress.volume.clone();
+                let allowed = Arc::clone(&self.opts.can_build);
                 spawn("index-readahead", init, move || {
-                    ahead.run();
+                    ahead.run_while(|| allowed() && volume.as_ref().is_none_or(|v| v.prefetch()));
                 });
             });
             match opened {
@@ -96,11 +104,20 @@ impl Shared {
                 }
             }
         }
-        let Some((index, from)) = best else {
+        let Some((mut index, from)) = best else {
             *self.no_index.lock() = missing;
-            return;
+            return false;
         };
-        log::info!("loaded index: {} items ({})", index.len(), from.display());
+        let same = index.roots() == self.opts.roots;
+        if !same && (!remappable || index.remount(&self.opts.roots[0]).is_none()) {
+            return false;
+        }
+        log::info!(
+            "loaded index: {} items, {} bytes ({})",
+            index.len(),
+            std::fs::metadata(&from).map_or(0, |m| m.len()),
+            from.display()
+        );
         for other in [path.clone(), alt_path(path)] {
             if other != from {
                 let _ = std::fs::remove_file(&other);
@@ -118,6 +135,8 @@ impl Shared {
             })
             .or_else(|| Some(index.built_at()));
         self.set_index(index);
+        // Checkpoint changes contain absolute paths under the previous letter.
+        same
     }
 
     pub(super) fn record_scan(&self, at: SystemTime) {
@@ -228,8 +247,7 @@ pub(super) fn usable_caches(
     (usable.into_iter().map(|(_, path)| path).collect(), missing)
 }
 
-/// Not flushed to disk like settings (`fs::replace_file`): the index is large and rebuilt when a
-/// power loss leaves it unreadable (its magic check fails on load).
+/// Publish only after the file contents have reached disk.
 pub(super) fn save(path: &Path, index: &Index) -> io::Result<()> {
     static SAVE_ID: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
@@ -242,8 +260,13 @@ pub(super) fn save(path: &Path, index: &Index) -> io::Result<()> {
         let mut w = io::BufWriter::new(file);
         index.write_to(&mut w)?;
         io::Write::flush(&mut w)?;
+        w.get_ref().sync_all()?;
         drop(w);
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        if let Ok(meta) = std::fs::metadata(path) {
+            log::info!("index cache written: {} bytes", meta.len());
+        }
+        Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

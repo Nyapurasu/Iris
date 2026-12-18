@@ -300,6 +300,11 @@ fn a_hung_unindexed_subfolder_does_not_block_local_results(cx: &mut TestAppConte
     fs.hang(r"C:\h\mnt");
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\h");
     wait_until(cx, &view, "load", loaded(r"C:\h"));
+    // Exercise recursive search explicitly, without a background index.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.global_search = false, cx));
+    });
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("target");
     cx.simulate_keystrokes("enter");
@@ -723,7 +728,13 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\t");
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
-            store.update(|settings| settings.search_default = Scope::Here, cx);
+            store.update(
+                |settings| {
+                    settings.search_default = Scope::Here;
+                    settings.global_search = false;
+                },
+                cx,
+            );
         });
     });
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
@@ -737,7 +748,10 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
             cx,
         )
     });
-    assert!(!global.update(cx, |g, _| g.enabled()), "off by default");
+    assert!(
+        !global.update(cx, |g, _| g.enabled()),
+        "explicitly disabled"
+    );
 
     // This folder, subfolders, whole PC; the query stays.
     cx.dispatch_action(FocusFilter);
@@ -753,21 +767,15 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     view.update(cx, |v, _| assert!(final_hits(v).is_empty()));
     view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
     view.update(cx, |v, _| {
-        assert_eq!(v.scope(), Scope::Computer);
+        assert_eq!(v.scope(), Scope::Subfolders);
         assert_eq!(v.query, "quarterly");
-        assert!(
-            v.search
-                .results
-                .as_ref()
-                .is_none_or(iris_core::SearchResults::index_unavailable),
-            "only the current folder is available while indexing is off"
-        );
+        assert!(final_hits(v).is_empty());
     });
-    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
-    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
-    // Enabled: results appear on their own once the index is built (full paths).
+    assert!(!global.update(cx, |g, _| g.enabled()));
     cx.update(|_, cx| GlobalSearch::enable(cx));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         cx.run_until_parked();
@@ -987,7 +995,7 @@ fn all_search_adds_indexed_sections_after_the_build(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "directory hits during the index build", |v| {
         v.search.results.as_ref().is_some_and(|results| {
-            results.searching
+            !results.searching
                 && results
                     .hits
                     .iter()
@@ -996,6 +1004,10 @@ fn all_search_adds_indexed_sections_after_the_build(cx: &mut TestAppContext) {
         })
     });
     assert!(cx.debug_bounds("search-part-0-title").is_some());
+    assert!(
+        cx.debug_bounds("search-index-footer").is_some(),
+        "index progress remains visible independently of query completion"
+    );
     fs.release_all();
     wait_until(
         cx,
@@ -1145,7 +1157,7 @@ fn omnibox_partitions_all_three_scopes_without_duplicates(cx: &mut TestAppContex
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(
                 |settings| {
-                    settings.global_search = false;
+                    settings.global_search = true;
                     settings.search_default = Scope::Here;
                 },
                 cx,
@@ -1207,6 +1219,109 @@ fn omnibox_partitions_all_three_scopes_without_duplicates(cx: &mut TestAppContex
     ] {
         assert!(cx.debug_bounds(id).is_some(), "{id} drawn");
     }
+}
+
+#[gpui::test]
+fn disabling_search_cancels_preload_and_network_menu_cannot_reenable_it(cx: &mut TestAppContext) {
+    use crate::global_search::{GlobalSearch, Roots, toggle_network};
+    use crate::settings::SettingsStore;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\work", vec![file("report.txt", 1)]);
+    let global = cx.update(|cx| {
+        GlobalSearch::init_with_delay(
+            fs,
+            Arc::new(FakeShell::default()),
+            Roots::Fixed(vec![PathBuf::from(r"C:\work")]),
+            None,
+            Some(Duration::from_secs(3)),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    global.update(cx, |g, _| assert!(g.enabled() && g.slots().is_empty()));
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|s| s.global_search = false, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        toggle_network(PathBuf::from(r"\\server\share"), cx);
+        GlobalSearch::ensure_query_index(cx);
+        GlobalSearch::rebuild_now(cx);
+        assert!(!GlobalSearch::allowed(cx));
+    });
+    cx.executor().advance_clock(Duration::from_secs(65));
+    cx.run_until_parked();
+    global.update(cx, |g, _| assert!(!g.enabled() && g.slots().is_empty()));
+    cx.update(GlobalSearch::enable);
+    cx.run_until_parked();
+    global.update(cx, |g, _| assert!(g.enabled()));
+}
+
+#[gpui::test]
+fn disabling_search_removes_pc_results_and_keeps_recursive_search(cx: &mut TestAppContext) {
+    use crate::global_search::{GlobalSearch, Roots};
+    use crate::settings::SettingsStore;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\work", vec![file("sample-root.txt", 1)]);
+    fs.insert_dir(r"C:\work\sub\deep", vec![file("sample-deep.txt", 1)]);
+    fs.insert_dir(r"C:\other", vec![file("sample-outside.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\work");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\work"));
+    let global = cx.update(|_, cx| {
+        GlobalSearch::init_with_delay(
+            fs,
+            shell,
+            Roots::Fixed(vec![PathBuf::from(r"C:\")]),
+            None,
+            Some(Duration::from_secs(30)),
+            cx,
+        )
+    });
+    global.update(cx, |g, _| {
+        assert!(g.enabled());
+        assert!(g.slots().is_empty());
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(760.)));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("sample");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "query bypasses delay", |v| {
+        v.search
+            .results
+            .as_ref()
+            .is_some_and(|r| !r.searching && r.hits.len() == 3)
+    });
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|s| s.global_search = false, cx));
+    });
+    wait_until(cx, &view, "only the local tree remains", |v| {
+        v.search.results.as_ref().is_some_and(|r| {
+            !r.searching
+                && r.hits.len() == 2
+                && r.hits.iter().any(|h| h.rel.ends_with("sample-deep.txt"))
+                && r.hits.iter().all(|h| !h.rel.contains("outside"))
+        })
+    });
+    assert!(cx.debug_bounds("search-part-2-title").is_none());
+    cx.update(|_, cx| GlobalSearch::rebuild_now(cx));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("sample");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while cx.debug_bounds("search-match-1").is_none() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "unindexed suggestions");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(cx.debug_bounds("search-draft-below").is_some());
+    assert!(cx.debug_bounds("search-draft-computer").is_none());
+    assert!(cx.debug_bounds("search-match-2").is_none());
+    global.update(cx, |g, _| {
+        assert!(!g.enabled());
+        assert!(g.slots().is_empty());
+        assert_eq!(g.total_count(), None);
+    });
 }
 
 #[gpui::test]
@@ -1348,4 +1463,50 @@ fn search_headings_stay_aligned_and_push_off_continuously(cx: &mut TestAppContex
             assert_eq!(cx.debug_bounds(id).unwrap(), original, "scroll {rows} rows");
         }
     }
+}
+
+/// The same query and item count must still refresh after a new volume snapshot.
+#[gpui::test]
+fn drive_search_refreshes_equal_count_and_keeps_nested_cloud_names(cx: &mut TestAppContext) {
+    use crate::global_search::GlobalSearch;
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\",
+        vec![dir("iCloudDrive"), dir("other"), file("weekly-here.txt", 1)],
+    );
+    fs.insert_dir(r"C:\iCloudDrive", vec![dir("Study")]);
+    fs.insert_dir(r"C:\iCloudDrive\Study", vec![file("weekly-old.txt", 1)]);
+    fs.insert_dir(r"C:\other", vec![file("weekly-other.txt", 1)]);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\");
+    wait_until(cx, &view, "drive loaded", loaded(r"C:\"));
+    enable_fake_index(Arc::clone(&fs), cx);
+    cx.dispatch_action(FocusSearch);
+    cx.simulate_input("weekly");
+    cx.simulate_keystrokes("enter");
+    let expected = |v: &Explorer, name: &str| {
+        let mut hits = final_hits(v);
+        hits.sort();
+        hits == [
+            format!(r"iCloudDrive\Study\weekly-{name}.txt"),
+            r"other\weekly-other.txt".to_owned(),
+            "weekly-here.txt".to_owned(),
+        ]
+    };
+    wait_until_ticking(cx, &view, "all drive matches", |v| expected(v, "old"));
+    fs.remove(Path::new(r"C:\iCloudDrive\Study"), "weekly-old.txt");
+    fs.insert_dir(r"C:\iCloudDrive\Study", vec![file("weekly-new.txt", 1)]);
+    cx.update(|_, cx| {
+        GlobalSearch::global(cx).unwrap().read(cx).rebuild();
+    });
+    wait_until_ticking(cx, &view, "new matching name with unchanged count", |v| {
+        expected(v, "new")
+    });
+    let before = fs.read_dir_calls();
+    view.update(cx, |v, cx| {
+        v.set_scope(crate::explorer::scope::Scope::Subfolders, cx);
+    });
+    wait_until_ticking(cx, &view, "indexed descendants", |v| {
+        final_hits(v).len() == 2
+    });
+    assert_eq!(fs.read_dir_calls(), before);
 }

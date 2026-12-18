@@ -29,6 +29,8 @@ mod batch_rename;
 pub(crate) use batch_rename::BatchOptions;
 mod archive;
 pub(crate) use archive::ArchiveFolderState;
+pub(crate) mod ahead;
+mod bin_ask;
 pub(crate) mod checks;
 mod cloud;
 mod columns;
@@ -78,6 +80,7 @@ mod search_dropdown;
 mod search_format_row;
 mod search_parts;
 pub(crate) use preview::popup_preview_column;
+mod list_ime;
 pub(crate) mod search_select;
 mod selection;
 mod selection_totals;
@@ -98,8 +101,9 @@ mod viewopts;
 pub(crate) use dnd::{
     Added, DragPreview, DraggedFiles, DraggingOutside, DropPlace, Look, PendingDragOut,
     PendingDrop, RecycledDrag, RightDrag, ScrollAxis, ShelfDrag, TakesDrops, archive_target,
-    clear_drop_hover, decide_other, edge_scroller, end_list_drag, favorite_leaves_at, hovered_at,
-    list_drag_ended, new_drop_folder, report_nothing, stop_drag, told_highlight,
+    clear_drop_hover, decide_other, edge_scroller, end_list_drag, favorite_leaves_at,
+    forget_shortcuts, hovered_at, list_drag_ended, new_drop_folder, report_nothing, stop_drag,
+    told_highlight,
 };
 #[cfg(test)]
 pub(crate) use dnd::{ListDragStart, decide_for_test, drop_for_test, drop_hover_for_test};
@@ -177,6 +181,7 @@ actions!(
         CursorFirst,
         CursorLast,
         SelectAll,
+        SpacePreview,
         InvertSelection,
         ToggleCursor,
         Escape,
@@ -265,6 +270,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-home", CursorFirst, list),
         KeyBinding::new("ctrl-end", CursorLast, list),
         KeyBinding::new("ctrl-a", SelectAll, list),
+        KeyBinding::new("space", SpacePreview, list),
         KeyBinding::new("ctrl-space", ToggleCursor, list),
         KeyBinding::new("escape", Escape, list),
         KeyBinding::new("enter", OpenSelected, list),
@@ -405,6 +411,11 @@ pub(crate) enum AppEvent {
     /// A copy or move found names taken in its destination and waits for the user to say what to
     /// do about them (`conflicts.rs`, `conflict_dialog.rs`).
     ConflictAsk(Box<conflicts::Ask>),
+    /// Some items of a delete don't fit the Recycle Bin, and it waits for the user to say what to
+    /// do before anything moves (`bin_ask.rs`, `confirm.rs`).
+    BinAsk(Box<bin_ask::Ask>),
+    /// A command of Windows' own menu ended: it may have pinned a folder to Quick Access (#1735).
+    ShellCommandDone,
     /// Status bar message (Ok) or error (Err), already as display text.
     Notice(Result<String, String>),
     /// Open this folder in Iris (e.g. a shortcut to a folder).
@@ -589,9 +600,9 @@ pub(crate) enum ExplorerEvent {
         dir: PathBuf,
         names: Vec<Arc<str>>,
     },
-    /// A copy or move from this pane asks about the names taken where it goes. The question is
-    /// drawn over this pane and the job waits for it, so the workspace brings the pane's tab
-    /// forward if another one is shown (#642).
+    /// A copy or move from this pane asks about the names taken where it goes, or a delete about
+    /// items that don't fit the Recycle Bin. The question is drawn over this pane and the job waits
+    /// for it, so the workspace brings the pane's tab forward if another one is shown (#642).
     ConflictAsked,
     /// Needs a login for this network location (Workspace opens the dialog).
     NetLogin(PathBuf),
@@ -613,6 +624,7 @@ pub(crate) enum ExplorerEvent {
     },
     /// Back, forward or a history jump went to the folder the page covers: the workspace closes
     /// the page.
+    PageBack(NavPage),
     PageHidden {
         kind: NavKind,
     },
@@ -757,6 +769,12 @@ pub(crate) struct Metrics {
     /// The listing the first frame waited for. A listing of another one (the window started on
     /// Home, and a folder was opened minutes later) isn't the start's (#343).
     timed_listing: Option<Gen>,
+    /// When the pane was made, once its window was there.
+    made: Option<Instant>,
+    /// When its first full listing was taken in, to be drawn in the next frame.
+    listed: Option<Instant>,
+    /// Frames drawn so far, up to the one with that listing.
+    pub(crate) frames: u32,
 }
 
 /// How a pane's first frame and first full listing are logged. A window hands its timing to the
@@ -829,6 +847,8 @@ pub(crate) struct Explorer {
     pub(crate) services: Services,
     events_tx: flume::Sender<AppEvent>,
     dir_service: DirService,
+    /// Only a watcher rescan may recover from deletion by going up.
+    watcher_rescan: Option<Gen>,
     /// The search below this folder or across the PC (`search.rs` keeps it).
     pub(crate) search: search::Search,
     pub(crate) model: Option<DirModel>,
@@ -911,6 +931,7 @@ pub(crate) struct Explorer {
     /// The "this PC" query against the index (`scope.rs` keeps it).
     pc_query: scope::PcQuery,
     typeahead: TypeAhead,
+    list_ime: list_ime::ListIme,
     pub(crate) view_mode: ViewMode,
     /// The Icons view's icon size and its zoom (`icons.rs` keeps them).
     pub(crate) icons: icons::IconZoom,
@@ -1182,7 +1203,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Self {
         let (events_tx, dir_service, search, event_loop) =
-            Self::start_services(&services, start_path.is_some(), cx);
+            Self::start_services(&services, start_path.as_deref(), cx);
 
         let path_input = cx.new(|cx| TextInput::new(t!("address.placeholder").to_string(), cx));
         let input_focus = path_input.read(cx).focus_handle(cx);
@@ -1243,6 +1264,7 @@ impl Explorer {
             services,
             events_tx,
             dir_service,
+            watcher_rescan: None,
             search: search::Search::new(search, parts),
             model: None,
             archive_location: None,
@@ -1292,6 +1314,7 @@ impl Explorer {
             similar: similar::Similar::new(),
             pc_query: scope::PcQuery::new(),
             typeahead: TypeAhead::default(),
+            list_ime: list_ime::ListIme::default(),
             // The grid scroll benchmark starts in large icons.
             view_mode: if grid_bench {
                 ViewMode::Icons
@@ -1358,7 +1381,10 @@ impl Explorer {
             bitlocker: bitlocker::BitLockerPrompt::default(),
             last_timing: None,
             started_at,
-            metrics: Metrics::default(),
+            metrics: Metrics {
+                made: Some(Instant::now()),
+                ..Metrics::default()
+            },
             bench,
             loading_task: None,
             delta_merge: None,
@@ -1374,17 +1400,19 @@ impl Explorer {
     /// Starts background services and the foreground task that receives their results.
     fn start_services(
         services: &Services,
-        load_places: bool,
+        start_path: Option<&std::path::Path>,
         cx: &mut Context<Self>,
     ) -> (flume::Sender<AppEvent>, DirService, SearchService, Task<()>) {
         let (events_tx, events_rx) = flume::unbounded::<AppEvent>();
         let io_tx = events_tx.clone();
-        let mut dir_service = DirService::new(
-            Arc::clone(&services.fs),
-            Arc::new(move |event| {
-                let _ = io_tx.send(AppEvent::Io(event));
-            }),
-        );
+        let fs = Arc::clone(&services.fs);
+        let sink: iris_core::service::Sink = Arc::new(move |event| {
+            let _ = io_tx.send(AppEvent::Io(event));
+        });
+        let mut dir_service = match start_path.and_then(|path| ahead::take(path, cx)) {
+            Some(ahead) => ahead.hand_over(fs, sink),
+            None => DirService::new(fs, sink),
+        };
         if let Some(probe) = services.shell.net_probe() {
             dir_service = dir_service.with_probe(probe);
         }
@@ -1403,6 +1431,8 @@ impl Explorer {
         // Background results are handled in order on this foreground task; awaiting doesn't block
         // the UI thread.
         let event_loop = cx.spawn(async move |this, cx| {
+            // First what came before there was a pane, unless its first frame has it already.
+            let _ = this.update(cx, Self::take_ahead);
             while let Ok(event) = events_rx.recv_async().await {
                 if this
                     .update(cx, |this, cx| this.handle_event(event, cx))
@@ -1413,7 +1443,7 @@ impl Explorer {
             }
         });
 
-        if load_places {
+        if start_path.is_some() {
             let shell = Arc::clone(&services.shell);
             let tx = events_tx.clone();
             spawn_thread("places", move || {

@@ -7,6 +7,7 @@ pub(crate) mod folder_handler;
 pub(crate) mod launch_target;
 pub(crate) mod machine_class;
 pub(crate) mod pipe;
+pub(crate) mod placeholders;
 pub(crate) mod uninstall_cleanup;
 pub(crate) use pipe::quit_for_uninstall;
 #[cfg(feature = "plugins")]
@@ -449,9 +450,30 @@ pub(crate) fn show_drop_effect(effect: Option<crate::platform::DropEffect>) {
     gpui_windows::set_drop_effect(effect.map(gpui_drop_effect));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: what the drags from other programs on this thread allow (copy, move, link), when set.
+    static DROP_ALLOWED: std::cell::Cell<Option<[bool; 3]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: the drags from other programs on this thread allow copy, move and link as `allowed`
+/// says, until told otherwise (`None`: as the drag under way says, everything without one).
+#[cfg(test)]
+pub(crate) fn set_drop_allowed(allowed: Option<[bool; 3]>) {
+    DROP_ALLOWED.with(|cell| cell.set(allowed));
+}
+
 /// Whether the source of the drag from another program under way allows `effect`; true when no
 /// such drag is under way.
 pub(crate) fn drop_allows(effect: crate::platform::DropEffect) -> bool {
+    #[cfg(test)]
+    if let Some([copy, moves, link]) = DROP_ALLOWED.with(std::cell::Cell::get) {
+        return match effect {
+            crate::platform::DropEffect::Copy => copy,
+            crate::platform::DropEffect::Move => moves,
+            crate::platform::DropEffect::Link => link,
+        };
+    }
     gpui_windows::drop_allows(gpui_drop_effect(effect))
 }
 
@@ -840,6 +862,10 @@ impl WinShell {
 impl Shell for WinShell {
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
         quick_access::read_pins()
+    }
+
+    fn drives_now(&self) -> Option<Vec<(PathBuf, u32)>> {
+        iris_platform::windows::drives_now()
     }
 
     #[expect(
@@ -2022,8 +2048,8 @@ impl Shell for WinShell {
         // SAFETY: initializes STA on this dedicated background thread; ShellExecuteEx needs COM.
         let com =
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        // Windows 10 treats the Unknown class's openas as a file nobody can open and shows its old
-        // "No program is associated" dialog instead (#239): it gets SHOpenWithDialog, as up to 0.6.
+        // Windows 10 treated the Unknown class's openas as a file nobody can open and showed its
+        // old "No program is associated" dialog instead (#239): it asks OpenWith.exe itself.
         // With no form short enough, both would get the path cut at `MAX_PATH`: the item's own
         // "openas", as File Explorer's "Choose another app" (#712).
         let item = iris_core::path::over_max_path(&long_path::shell_form(path))
@@ -2040,7 +2066,8 @@ impl Shell for WinShell {
                 open_with_dialog(path, owner)
             })
         } else {
-            open_with_dialog(path, owner)
+            use iris_platform::windows::open_with_launcher::Ask;
+            ask_launcher(path, owner, Ask::Open).unwrap_or_else(|| open_with_dialog(path, owner))
         };
         if com.is_ok() {
             // SAFETY: pairs with the successful CoInitializeEx above.
@@ -2156,6 +2183,11 @@ impl Shell for WinShell {
     fn shortcut_target(&self, path: &Path) -> Option<(PathBuf, bool)> {
         debug_assert!(!iris_core::fs::is_ui_thread());
         read_shortcut(path)
+    }
+
+    fn shortcut_record(&self, path: &Path) -> Option<(PathBuf, Option<bool>)> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        read_shortcut_record(path)
     }
 
     fn file_details(&self, path: &Path) -> crate::shell::FileDetails {
@@ -2493,7 +2525,14 @@ impl Shell for WinShell {
         page: u32,
         max: (u32, u32),
     ) -> Result<crate::shell::PdfRender, ShellError> {
-        crate::platform::windows::pdf::render_page(path, page, max).map_err(ShellError::from)
+        crate::platform::windows::pdf::render_page(path, page, max)
+            .map_err(ShellError::from)
+            // What a preview finds out, the thumbnails need not ask again.
+            .inspect_err(|e| {
+                if e.pdf_component_missing() {
+                    crate::thumb_host::note_pdf_missing();
+                }
+            })
     }
 
     fn pdf_thumbnail(
@@ -2858,6 +2897,35 @@ fn set_window_rect(
     true
 }
 
+/// Stacks Iris's windows as `front_to_back` lists them, each right behind the one before it,
+/// without activating any (#1730): restored windows open in their taskbar order, so each new one
+/// came in front of the others.
+pub(crate) fn stack_windows(front_to_back: &[WindowRef]) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    for pair in front_to_back.windows(2) {
+        let above = HWND(pair[0].raw() as *mut _);
+        let hwnd = HWND(pair[1].raw() as *mut _);
+        // SAFETY: a plain Win32 call on Iris's own windows.
+        if let Err(err) = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(above),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            )
+        } {
+            log::warn!("cannot stack the restored windows: {err}");
+            return;
+        }
+    }
+}
+
 /// How long `raise` waits for a minimized window to be restored before it tries to activate it.
 const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
 /// How long `raise` keeps trying to take the foreground, and how far apart. Windows can apply the
@@ -2868,6 +2936,8 @@ const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
 /// is a window Iris can attach to, or none, and the switch is allowed.
 const RAISE_FOR: std::time::Duration = std::time::Duration::from_millis(800);
 const RAISE_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(40);
+/// After how many refused tries (some 80 ms) an open Start is closed.
+const CLOSE_START_AFTER: u32 = 3;
 
 /// Returns whether the window ended up in front. Runs on the `to-front` thread.
 fn raise(hwnd: isize, also: Option<u32>) -> bool {
@@ -2914,8 +2984,45 @@ fn raise(hwnd: isize, also: Option<u32>) -> bool {
             );
             return false;
         }
+        // Start closes by itself in the first tries, or stays (#1824).
+        if tries == CLOSE_START_AFTER {
+            close_start();
+        }
         std::thread::sleep(RAISE_RETRY_AFTER);
     }
+}
+
+/// Closes Start if it is open, as a click on its button does: a folder opened from it at times
+/// leaves it there, and nothing may come in front of it (#1824). Asks Windows whether it is open
+/// first, because the same command opens it. For a thread without COM of its own.
+fn close_start() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{AppVisibility, IAppVisibility};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, PostMessageW, SC_TASKLIST, WM_SYSCOMMAND,
+    };
+    // SAFETY: initializes COM on this short-lived thread, undone below.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    // SAFETY: COM is initialized; a part of Windows, released before CoUninitialize.
+    let open = unsafe { CoCreateInstance(&AppVisibility, None, CLSCTX_INPROC_SERVER) }
+        // SAFETY: a plain call on the object just made.
+        .and_then(|shell: IAppVisibility| unsafe { shell.IsLauncherVisible() })
+        .is_ok_and(windows::core::BOOL::as_bool);
+    if com.is_ok() {
+        // SAFETY: pairs with the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    if !open {
+        return;
+    }
+    // SAFETY: a NUL-terminated literal; the taskbar is asked by a posted message without pointers.
+    let asked = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.and_then(|bar| {
+        let command = WPARAM(usize::try_from(SC_TASKLIST).unwrap_or(0));
+        // SAFETY: as above.
+        unsafe { PostMessageW(Some(bar), WM_SYSCOMMAND, command, LPARAM(0)) }
+    });
+    log::info!("window to front: Start was open, closing it: {asked:?}");
 }
 
 /// A window's class name, for the log ("none" without a window).
@@ -3202,6 +3309,22 @@ fn open_item_as(
     };
     // SAFETY: the verb and the item are valid for the call; owner is Iris's own window.
     unsafe { ShellExecuteExW(&raw mut info) }
+}
+
+/// Windows' own window for `ask` (#1004 #1019 #1865), and how it ended; `None` when it can't be
+/// asked, with nothing shown.
+fn ask_launcher(
+    path: &Path,
+    owner: Option<windows::Win32::Foundation::HWND>,
+    ask: iris_platform::windows::open_with_launcher::Ask,
+) -> Option<windows::core::Result<()>> {
+    match iris_platform::windows::open_with_launcher::Launcher::start() {
+        Ok(launcher) => Some(launcher.show(path, owner, ask)),
+        Err(e) => {
+            log::warn!("OpenWith.exe can't be asked, falling back to SHOpenWithDialog: {e:?}");
+            None
+        }
+    }
 }
 
 /// `SHOpenWithDialog`, "Just once" only (see [`open_as`]). Blocks until the dialog closes;
@@ -3638,11 +3761,20 @@ mod wsl_tests {
 
 /// What the shortcut at `path` points to, and whether that is a folder. Reads the `.lnk` only.
 pub(crate) fn read_shortcut(path: &Path) -> Option<(PathBuf, bool)> {
-    read_shortcut_command(path).map(|(target, folder, _)| (target, folder))
+    read_shortcut_record(path).map(|(target, folder)| (target, folder.unwrap_or(false)))
+}
+
+/// What the shortcut at `path` points to, and whether it recorded that as a folder: `None` when it
+/// has no attributes of its target. Reads the `.lnk` only.
+fn read_shortcut_record(path: &Path) -> Option<(PathBuf, Option<bool>)> {
+    shortcut_info(path).map(|(target, folder, _)| (target, folder))
 }
 
 /// Read arguments as well as the executable so launcher profiles stay distinct.
 pub(crate) fn read_shortcut_command(path: &Path) -> Option<(PathBuf, bool, Option<String>)> {
+    shortcut_info(path).map(|(p, folder, args)| (p, folder.unwrap_or(false), args))
+}
+fn shortcut_info(path: &Path) -> Option<(PathBuf, Option<bool>, Option<String>)> {
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
@@ -3674,7 +3806,8 @@ pub(crate) fn read_shortcut_command(path: &Path) -> Option<(PathBuf, bool, Optio
     });
     Some((
         target,
-        data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        (data.dwFileAttributes != 0)
+            .then_some(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0),
         arguments,
     ))
 }

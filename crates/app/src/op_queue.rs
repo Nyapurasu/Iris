@@ -67,6 +67,7 @@ struct State {
     paused: bool,
     next_ticket: u64,
     targets: std::collections::HashMap<u64, Vec<Lands>>,
+    transfers: std::collections::HashMap<u64, Vec<String>>,
     /// Not started yet, in arrival order.
     waiting: Vec<Waiter>,
     /// Running jobs and their drive keys.
@@ -127,7 +128,16 @@ impl Turn<'_> {
                 None => Lands::Beside(key(&item.source), since),
             })
             .collect();
-        self.queue.state.lock().targets.insert(self.ticket, lands);
+        let paths = settled
+            .items
+            .iter()
+            .flat_map(|item| [Some(item.source.clone()), item.target()])
+            .flatten()
+            .map(|path| key(&path))
+            .collect();
+        let mut state = self.queue.state.lock();
+        state.transfers.insert(self.ticket, paths);
+        state.targets.insert(self.ticket, lands);
     }
 }
 
@@ -135,6 +145,7 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let mut state = self.queue.state.lock();
         state.targets.remove(&self.ticket);
+        state.transfers.remove(&self.ticket);
         state.running.retain(|(t, _)| *t != self.ticket);
         drop(state);
         self.queue.changed.notify_all();
@@ -224,6 +235,13 @@ pub(crate) fn is_being_filled(fs: &dyn iris_core::Fs, path: &Path) -> bool {
             .is_ok_and(|item| item.is_dir_like() && queue().fills(path, item.created))
 }
 
+/// Whether a copy or a move to another volume (in any window) is reading or writing at `place`, a
+/// server or a drive, as far as its paths tell. The thumbnails there wait for it (#1606): they
+/// would be read over the same line.
+pub(crate) fn transfers_at(place: &Path) -> bool {
+    queue().transfers_at(place)
+}
+
 /// Holds (or releases) jobs that haven't started.
 pub(crate) fn set_paused(paused: bool) {
     queue().set_paused(paused);
@@ -289,6 +307,20 @@ pub(crate) fn undo_paths(undo: &crate::shell::Undo) -> Vec<PathBuf> {
 }
 
 impl Queue {
+    /// Whether a transfer is running that reads or writes items at `place`, a server or a drive
+    /// (`\\nas`, `z:`): a copy, or a move to another volume, that isn't paused on its card. Deletes
+    /// and renames are light and don't count.
+    fn transfers_at(&self, place: &Path) -> bool {
+        let place = iris_core::path::key(place);
+        let state = self.state.lock();
+        !state.paused
+            && state
+                .transfers
+                .values()
+                .flatten()
+                .any(|path| iris_core::path::key_within(path, &place))
+    }
+
     /// Whether the folder at `path`, made at `created` (`None`: not known, taken as just now), is
     /// one a running copy or move puts items into: what it makes, a folder around that, or a
     /// folder inside it.

@@ -360,7 +360,16 @@ impl Readahead {
     /// Returns whether it was done. Can take as long as reading the file: call it on a background
     /// thread.
     pub fn run(&self) -> bool {
-        read_ahead(&self.0)
+        self.run_while(|| true)
+    }
+
+    pub(crate) fn run_while(&self, allow: impl Fn() -> bool) -> bool {
+        // Check the entire mapping against the budget before splitting it.
+        worth_reading_ahead(self.0.len() as u64, super::free_memory() as u64)
+            && self
+                .0
+                .chunks(8 * 1024 * 1024)
+                .all(|part| allow() && read_ahead(part))
     }
 }
 

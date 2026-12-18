@@ -40,12 +40,17 @@ fn dropping_desktop_files_on_an_empty_bin_recycles_and_refreshes(cx: &mut TestAp
         PathBuf::from(r"C:\Users\tester\Desktop\note.txt"),
         PathBuf::from(r"D:\docs\note.txt"),
     ];
+    // An empty list also matches the page before its first listing starts.
+    // Don't let that first listing satisfy the refresh assertion below.
+    wait_shell_in(cx, "initial empty bin listing", || {
+        shell.recycle_listings.load(Ordering::Relaxed) > 0
+    });
     external_bin_drop(cx, "recycle-drop-surface", &paths, false);
     assert!(shell.ops().is_empty());
     let before = shell.recycle_listings.load(Ordering::Relaxed);
     external_bin_drop(cx, "recycle-drop-surface", &paths, true);
     wait_shell_in(cx, "bin refresh after drop", || {
-        shell.recycle_listings.load(Ordering::Relaxed) > before
+        !shell.ops().is_empty() && shell.recycle_listings.load(Ordering::Relaxed) > before
     });
     assert_eq!(
         shell.ops(),

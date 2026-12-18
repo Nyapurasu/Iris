@@ -20,7 +20,14 @@
 //! the target therefore get the same question as a copy. It never calls the source itself: a
 //! thread of the drop's own does ([`reader`]), so Cancel works even when the source stops
 //! answering (#456).
+//!
+//! A browser hands over a file a web page drags out (a mail's attachment) differently: it lists
+//! the file on disk (`CF_HDROP`), first, but only once the drop has returned, downloading it
+//! then; beside it, a link's shortcut comes as a virtual file. Such a drop takes the file, as
+//! File Explorer does ([`makes_files_later`]): the source's thread asks for it, which lasts as
+//! long as the download, and the worker copies it into the folder of Iris's own.
 
+use std::cell::Cell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -33,9 +40,9 @@ use windows::Win32::System::Com::StructuredStorage::{
     IStorage, STGFMT_STORAGE, StgCreateStorageEx,
 };
 use windows::Win32::System::Com::{
-    COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, DVASPECT_CONTENT, FORMATETC, IDataObject,
-    IStream, STGC_DEFAULT, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, TYMED, TYMED_HGLOBAL,
-    TYMED_ISTORAGE, TYMED_ISTREAM,
+    COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, DATADIR_GET,
+    DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STGC_DEFAULT, STGM_CREATE, STGM_READWRITE,
+    STGM_SHARE_EXCLUSIVE, TYMED, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
@@ -46,12 +53,13 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::UI::Shell::{
     BHID_DataObject, FD_ACCESSTIME, FD_ATTRIBUTES, FD_CREATETIME, FD_FILESIZE, FD_WRITESTIME,
-    FILEDESCRIPTORA, FILEDESCRIPTORW, IDataObjectAsyncCapability, IShellItemArray,
+    FILEDESCRIPTORA, FILEDESCRIPTORW, HDROP, IDataObjectAsyncCapability, IShellItemArray,
     SHCreateShellItemArrayFromDataObject,
 };
-use windows::core::{AgileReference, HRESULT, Interface as _, PCWSTR, w};
+use windows::core::{AgileReference, BOOL, HRESULT, Interface as _, PCWSTR, w};
 
 use crate::types::OpProgress;
+use crate::windows::fast_copy::{Chunks, copy_one};
 
 use crate::error::PlatformError;
 
@@ -196,6 +204,9 @@ pub struct VirtualDrop {
     items: Vec<Item>,
     format: u16,
     source: Source,
+    /// The source makes files on disk once the drop has returned, taken instead of `items`
+    /// ([`makes_files_later`]).
+    made_later: bool,
 }
 
 /// What [`VirtualDrop::extract`] wrote.
@@ -212,7 +223,30 @@ pub struct Extraction {
 impl VirtualDrop {
     /// Reads the drop. Call on the thread that received it, while it is handled.
     pub fn take(data: &IDataObject) -> Result<Self, PlatformError> {
-        let items = read_descriptor(data).ok_or_else(nothing_offered)?;
+        let described = read_descriptor(data);
+        let format = registered(w!("FileContents"));
+
+        let has_items = described.as_ref().is_some_and(|items| !items.is_empty());
+        if makes_files_later(data, has_items)
+            && let Some(operation) = AsyncOperation::start(data)
+        {
+            log::info!("taking the files the source makes once asked (CF_HDROP)");
+            return match AgileReference::new(data) {
+                Ok(data) => Ok(Self {
+                    items: Vec::new(),
+                    format,
+                    source: Source::Later { data, operation },
+
+                    made_later: true,
+                }),
+                Err(e) => {
+                    log::warn!("can't hand a dropped data object to a worker: {e}");
+                    operation.end(E_FAIL, false);
+                    Err(e.into())
+                }
+            };
+        }
+        let items = described.ok_or_else(nothing_offered)?;
         if items.is_empty() {
             return Err(nothing_offered());
         }
@@ -224,6 +258,7 @@ impl VirtualDrop {
                         items,
                         format,
                         source: Source::Later { data, operation },
+                        made_later: false,
                     });
                 }
                 Err(e) => {
@@ -251,6 +286,7 @@ impl VirtualDrop {
             items,
             format,
             source: Source::Fetched(fetched),
+            made_later: false,
         })
     }
 
@@ -281,6 +317,7 @@ impl VirtualDrop {
             items,
             format,
             source,
+            made_later,
         } = self;
         let known: u64 = items.iter().filter_map(|i| i.size).sum();
         let files = items.iter().filter(|i| !i.is_dir).count() as u64;
@@ -300,9 +337,13 @@ impl VirtualDrop {
                 return writer.out;
             }
         };
-        for (n, item) in items.iter().enumerate() {
-            if !writer.write(&link, n, item) {
-                break;
+        if made_later {
+            writer.copy_made(&link);
+        } else {
+            for (n, item) in items.iter().enumerate() {
+                if !writer.write(&link, n, item) {
+                    break;
+                }
             }
         }
         if later {
@@ -668,6 +709,89 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Copies the files the source makes once the drop has returned ([`makes_files_later`]):
+    /// asks the source's thread for them, which lasts as long as the making (a browser's
+    /// download, whose size isn't known before), then copies each into the stage, counting
+    /// bytes. A source that makes none, or fails to, handed nothing over; a file it made that
+    /// can't be copied is named.
+    fn copy_made(&mut self, link: &Link) {
+        let listed = if link.ask(Ask::List) {
+            link.answer(&self.progress.cancel)
+        } else {
+            Err(reader::gone())
+        };
+        let paths = match listed {
+            Ok(Answer::Listed(Ok(paths))) if !paths.is_empty() => paths,
+            Err(Stop::Cancelled) => {
+                self.out.cancelled = true;
+                return;
+            }
+            other => {
+                let why = match other {
+                    Ok(Answer::Listed(Err(e))) => e.to_string(),
+                    Err(Stop::Failed(e)) => e.to_string(),
+                    _ => "it listed none".to_owned(),
+                };
+                log::warn!("the source of dropped files didn't make them: {why}");
+                self.out.failed = Some(PlatformError::VirtualNone);
+                return;
+            }
+        };
+        let known: u64 = paths.iter().map(PathBuf::as_path).map(bytes_in).sum();
+        self.by_bytes = true;
+        self.progress.bytes_total.store(known, Ordering::Relaxed);
+        self.progress.work_in_bytes.store(true, Ordering::Relaxed);
+        self.progress.work_total.store(known, Ordering::Relaxed);
+        for path in &paths {
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let to = free_name(&self.stage.join(name));
+            match self.copy_tree(path, &to) {
+                Ok(()) => {
+                    self.progress.done.fetch_add(1, Ordering::Relaxed);
+                    self.out.top.push(to);
+                }
+                Err(stop) => {
+                    remove_partial(&to);
+                    match stop {
+                        Stop::Cancelled => {
+                            self.out.cancelled = true;
+                            return;
+                        }
+                        Stop::Failed(error) => {
+                            let name = name.to_string_lossy().into_owned();
+                            log::warn!("can't take dropped {name}: {error}");
+                            if self.out.failed.is_none() {
+                                self.out.failed = Some(PlatformError::VirtualFailed {
+                                    name,
+                                    error: Box::new(error),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Copies the file or folder `from` to `to`, a new name in the stage. Links inside a folder
+    /// are left out: they could lead back up the tree.
+    fn copy_tree(&self, from: &Path, to: &Path) -> Result<(), Stop> {
+        self.check_cancel()?;
+        if !from.is_dir() {
+            return copy_file(from, to, self.progress);
+        }
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_symlink() {
+                self.copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The folder for a relative path, made (with its parents) if needed.
     fn dir(&mut self, parts: &[String]) -> std::io::Result<PathBuf> {
         let Some((last, parent)) = parts.split_last() else {
@@ -722,7 +846,7 @@ impl<'a> Writer<'a> {
         loop {
             match link.answer(&self.progress.cancel)? {
                 Answer::Opened(opened) => return opened.map_err(Stop::from),
-                Answer::Read(_) | Answer::Saved(_) => {}
+                Answer::Read(_) | Answer::Saved(_) | Answer::Listed(_) => {}
             }
         }
     }
@@ -790,7 +914,7 @@ impl<'a> Writer<'a> {
         }
         match link.answer(&self.progress.cancel)? {
             Answer::Saved(saved) => saved.map_err(Stop::from),
-            Answer::Opened(_) | Answer::Read(_) => Err(reader::gone()),
+            Answer::Opened(_) | Answer::Read(_) | Answer::Listed(_) => Err(reader::gone()),
         }
     }
 
@@ -809,6 +933,142 @@ impl<'a> Writer<'a> {
             self.progress.work_done.fetch_add(bytes, Ordering::Relaxed);
         }
     }
+}
+
+/// Whether `data` lists files on disk (`CF_HDROP`) that it only makes once the drop has returned,
+/// and puts them before the virtual files it describes (`described`): then the drop takes them,
+/// as File Explorer does. Sources list their formats best first, and a drop takes the first it
+/// can use (Microsoft's "Handling Shell Data Transfer Scenarios").
+///
+/// A browser offers a file a web page drags out (a mail's attachment) that way: it says it has the
+/// file but hands it over only to a drop that told it it finishes later
+/// (`IDataObjectAsyncCapability`), downloading it then; beside it, a link's shortcut comes as a
+/// virtual file. A source that hands its files over now isn't asked here: those are dropped as
+/// files.
+fn makes_files_later(data: &IDataObject, described: bool) -> bool {
+    let Ok(capability) = data.cast::<IDataObjectAsyncCapability>() else {
+        return false;
+    };
+    // SAFETY: plain call on a live interface.
+    let finishes_later = unsafe { capability.GetAsyncMode() };
+    if !finishes_later.is_ok_and(BOOL::as_bool) {
+        return false;
+    }
+    let ask = query(CF_HDROP.0, -1, TYMED_HGLOBAL);
+    // SAFETY: `ask` lives for the call.
+    if unsafe { data.QueryGetData(&raw const ask) } != S_OK {
+        return false;
+    }
+    // SAFETY: `ask` lives for the call; the medium is released below.
+    if let Ok(mut medium) = unsafe { data.GetData(&raw const ask) } {
+        // SAFETY: releases the medium GetData returned, once.
+        unsafe { ReleaseStgMedium(&raw mut medium) };
+        return false;
+    }
+    !described || files_listed_first(data)
+}
+
+/// Whether `data` lists `CF_HDROP` before its descriptor of virtual files; `false` when it
+/// doesn't list its formats.
+fn files_listed_first(data: &IDataObject) -> bool {
+    let descriptors = [
+        registered(w!("FileGroupDescriptorW")),
+        registered(w!("FileGroupDescriptor")),
+    ];
+    // SAFETY: plain call on a live data object.
+    let Ok(list) = (unsafe { data.EnumFormatEtc(DATADIR_GET.0.cast_unsigned()) }) else {
+        return false;
+    };
+    loop {
+        let mut one = [FORMATETC::default()];
+        let mut got = 0u32;
+        // SAFETY: room for one format and its count.
+        if unsafe { list.Next(&mut one, Some(&raw mut got)) } != S_OK || got == 0 {
+            return false;
+        }
+        let [format] = one;
+        if !format.ptd.is_null() {
+            // SAFETY: the enumerator's copy of a target device is the caller's to free.
+            unsafe { CoTaskMemFree(Some(format.ptd.cast_const().cast())) };
+        }
+        if format.cfFormat == CF_HDROP.0 {
+            return true;
+        }
+        if descriptors.contains(&format.cfFormat) {
+            return false;
+        }
+    }
+}
+
+/// The files `data` lists on disk (`CF_HDROP`), from a source that makes them once asked
+/// ([`makes_files_later`]): the call lasts as long as the making (a download).
+fn listed_files(data: &IDataObject) -> windows::core::Result<Vec<PathBuf>> {
+    let ask = query(CF_HDROP.0, -1, TYMED_HGLOBAL);
+    // SAFETY: `ask` lives for the call; the medium is released below.
+    let mut medium = unsafe { data.GetData(&raw const ask) }?;
+    let paths = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+        // SAFETY: the medium holds an HGLOBAL, as its tymed says.
+        let global = unsafe { medium.u.hGlobal };
+        crate::windows::fileops::clipboard::parse_hdrop(HDROP(global.0))
+    } else {
+        Vec::new()
+    };
+    // SAFETY: releases the medium GetData returned, once.
+    unsafe { ReleaseStgMedium(&raw mut medium) };
+    Ok(paths)
+}
+
+/// The bytes of a file, or of the files in a folder (links inside left out, as they are copied).
+fn bytes_in(path: &Path) -> u64 {
+    if !path.is_dir() {
+        return std::fs::metadata(path).map_or(0, |meta| meta.len());
+    }
+    std::fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink()))
+            .map(|entry| bytes_in(&entry.path()))
+            .sum()
+    })
+}
+
+/// Copies the file `from` to `to`, a new name, with `CopyFile2` as any copy: its alternate
+/// streams go with it (the mark of the web a download carries), its bytes count as they go, and
+/// Cancel stops it, `CopyFile2` removing what it wrote.
+fn copy_file(from: &Path, to: &Path, progress: &OpProgress) -> Result<(), Stop> {
+    let size = std::fs::metadata(from)?.len();
+    let chunks = Chunks {
+        progress,
+        size,
+        sent: Cell::new(0),
+    };
+    let copied = copy_one(
+        &iris_core::path::verbatim(from),
+        &iris_core::path::verbatim(to),
+        size,
+        false,
+        &chunks,
+    );
+    if copied.is_err() && progress.cancel.load(Ordering::Relaxed) {
+        return Err(Stop::Cancelled);
+    }
+    copied?;
+    // Small files report nothing as they go.
+    let left = size.saturating_sub(chunks.sent.get());
+    progress.bytes.fetch_add(left, Ordering::Relaxed);
+    progress.work_done.fetch_add(left, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Removes what a copy that stopped short left at `path`, a new name in the stage.
+fn remove_partial(path: &Path) {
+    // Ignored: gone already (`CopyFile2` removes its half-written copy), or else removed with the
+    // stage.
+    let _ = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
 }
 
 /// `path`, or `name (2).ext`, `name (3).ext`… if it is taken.

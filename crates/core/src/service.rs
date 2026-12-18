@@ -20,7 +20,10 @@
 //! background costs no thread of its own and nothing while its folder doesn't change, and its
 //! list stays current.
 
+mod ahead;
 mod watch_hub;
+
+pub use ahead::ListAhead;
 
 use parking_lot::Mutex;
 use rust_i18n::t;
@@ -40,7 +43,7 @@ use crate::sort::SortSpec;
 pub type Gen = u64;
 
 /// Options for [`DirService::navigate`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListOptions {
     /// Order of the entries in each snapshot.
     pub sort: SortSpec,
@@ -138,6 +141,8 @@ pub struct DirService {
     recheck: Arc<Mutex<Option<flume::Sender<()>>>>,
     /// The current folder's watch, to stop when it is left.
     watch_stop: Arc<Mutex<Option<watch_hub::WatchId>>>,
+    /// The listing this service came with, if it began as a [`ListAhead`].
+    ahead: Mutex<ahead::Ahead>,
     /// How often watch and recheck threads woke up (tests check they don't poll).
     #[cfg(test)]
     wakeups: Arc<std::sync::atomic::AtomicUsize>,
@@ -199,6 +204,12 @@ const OUTCOME_FAILED: u8 = 2;
 const PROBE_GRACE: Duration = Duration::from_millis(1500);
 /// Streaming snapshot interval: slow (network) directories send what they have so far this often.
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(200);
+/// Whether a snapshot is due is asked after each of this many first items, which a slow server may
+/// hand out a few at a time, and then only after every [`CLOCK_EVERY`]th: in a big folder,
+/// reading the clock for every item adds up.
+const CLOCK_ALWAYS: usize = 512;
+/// See [`CLOCK_ALWAYS`].
+const CLOCK_EVERY: usize = 16;
 /// Debounce for coalescing watch events.
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Maximum delay while events keep arriving.
@@ -217,6 +228,7 @@ impl DirService {
             cache: Arc::default(),
             recheck: Arc::default(),
             watch_stop: Arc::default(),
+            ahead: Mutex::default(),
             #[cfg(test)]
             wakeups: Arc::default(),
         }
@@ -243,7 +255,13 @@ impl DirService {
     }
 
     /// Starts listing `path`. Returns the new generation immediately and does no I/O itself.
+    ///
+    /// The first request of a service that began as a [`ListAhead`] goes on with that listing if
+    /// it is the one asked for; [`Self::take_ahead`] then has what it found so far.
     pub fn navigate(&self, path: PathBuf, opts: ListOptions) -> Gen {
+        if self.ahead.lock().claim(&path, &opts) {
+            return self.current_gen();
+        }
         self.navigate_with_shortcuts(path, opts, true)
     }
 
@@ -297,6 +315,19 @@ impl DirService {
             log::error!("failed to spawn listing thread: {err}");
         }
         generation
+    }
+
+    /// What the [`ListAhead`] this service began as has found for the request that went on with it,
+    /// in order; from now on its events go to the sink. Nothing for any other request. Call it
+    /// once after the first [`Self::navigate`], and handle these before anything from the sink.
+    pub fn take_ahead(&self) -> Vec<IoEvent> {
+        let claimed = self.ahead.lock().take_claimed();
+        claimed.map_or_default(|relay| relay.pass_on(Arc::clone(&self.sink)))
+    }
+
+    /// Whether [`Self::take_ahead`] would give the folder's full listing now.
+    pub fn listed_ahead(&self) -> bool {
+        self.ahead.lock().has_listing()
     }
 
     /// Invalidates all current background work (e.g. when closing the window).
@@ -608,11 +639,13 @@ impl Job {
                 hidden_count += 1;
                 continue;
             }
+            make_room(&mut entries);
             entries.push(entry);
 
             // Cached contents already shown: skip partial snapshots (the list would shrink and grow
             // again) and wait for the full listing.
-            if !showed_cache && last_snapshot.elapsed() >= SNAPSHOT_INTERVAL {
+            let look = entries.len() <= CLOCK_ALWAYS || entries.len().is_multiple_of(CLOCK_EVERY);
+            if look && !showed_cache && last_snapshot.elapsed() >= SNAPSHOT_INTERVAL {
                 last_snapshot = Instant::now();
                 crate::collate::prepare(&entries[keyed..]);
                 keyed = entries.len();
@@ -638,6 +671,9 @@ impl Job {
         // A folder shortcut (#744) is opened at its target, not listed.
         if follow_shortcuts && !shares && self.answered_as_folder_shortcut(markers, &path) {
             return;
+        }
+        if entries.len() >= BIG_LIST {
+            entries.shrink_to(entries.len() + ROOM_LEFT);
         }
         let enumerate = start.elapsed();
         let sort_start = Instant::now();
@@ -876,6 +912,24 @@ impl Job {
             // Gone, or now hidden: remove from the list.
             _ => delta.removed.push(name.into()),
         }
+    }
+}
+
+/// From this many entries on, how much room a list has matters: it grows as [`make_room`] says and
+/// gives back what it didn't need.
+const BIG_LIST: usize = 2048;
+/// Room a big list keeps beyond its entries, so that files made later go in without copying it.
+const ROOM_LEFT: usize = 1024;
+
+/// Makes room in `entries` for one more. A big list gets four times the room it has instead of
+/// twice, so it is copied half as often on the way. Room not used yet costs little: the system
+/// gives the memory once it is written to.
+fn make_room(entries: &mut Vec<Entry>) {
+    /// Entries (16 MB of them) a list is given more room for at once; beyond, it doubles.
+    const MOST: usize = 128 * 1024;
+    let len = entries.len();
+    if len >= BIG_LIST && len == entries.capacity() {
+        entries.reserve_exact((len * 3).min(MOST).max(len));
     }
 }
 
@@ -1265,10 +1319,55 @@ mod tests {
         assert_eq!(fs.read_dir_calls(), calls);
     }
 
-    /// Slow directories send partial snapshots instead of making the user wait for the full read.
+    /// The list of a big folder has room for some new files, not for thousands that never come; the
+    /// list stays in memory as long as the folder is open.
+    #[test]
+    fn a_big_list_keeps_little_spare_room() {
+        const ITEMS: usize = 10_000;
+        let fs = FakeFs::new();
+        let dir = PathBuf::from(r"C:\big");
+        fs.insert_many(&dir, ITEMS);
+        let (svc, events) = service(fs);
+        svc.navigate(dir, opts(false));
+        let complete = |e: &IoEvent| matches!(e, IoEvent::Listing { complete: true, .. });
+        assert!(wait_for(&events, Duration::from_secs(5), complete));
+        let room = events.lock().iter().find_map(|e| match e {
+            IoEvent::Listing {
+                complete: true,
+                entries,
+                ..
+            } => Some((entries.len(), entries.capacity())),
+            _ => None,
+        });
+        let (len, capacity) = room.unwrap();
+        assert_eq!(len, ITEMS);
+        assert!(capacity <= len + ROOM_LEFT, "room for {capacity}");
+        assert!(capacity > len, "room for new files");
+    }
+
+    /// A big list grows in bigger steps, up to one of 128 K entries; a small one is left to `Vec`,
+    /// and a huge one doubles.
+    #[test]
+    fn a_growing_list_gets_room_in_bigger_steps() {
+        let entry = Entry::new("a", EntryKind::File, 0, None, 0);
+        for (len, room) in [
+            (1000, 1000),
+            (2048, 8192),
+            (100_000, 231_072),
+            (200_000, 400_000),
+        ] {
+            let mut entries = vec![entry.clone(); len];
+            make_room(&mut entries);
+            assert_eq!(entries.capacity(), room, "{len}");
+        }
+    }
+
+    /// Slow directories send partial snapshots instead of making the user wait for the full read,
+    /// also when they only become slow after many items.
     #[test]
     fn slow_directory_streams_partial_snapshots() {
-        struct SlowIterFs(Arc<FakeFs>);
+        /// Takes 5 ms for each item from this one on.
+        struct SlowIterFs(Arc<FakeFs>, usize);
         impl Fs for SlowIterFs {
             fn read(&self, _: &Path, _: u64) -> std::io::Result<Vec<u8>> {
                 Err(std::io::ErrorKind::Unsupported.into())
@@ -1278,9 +1377,12 @@ mod tests {
             }
 
             fn read_dir(&self, path: &Path) -> std::io::Result<crate::fs::DirIter> {
-                let inner = self.0.read_dir(path)?;
-                Ok(Box::new(inner.inspect(|_| {
-                    std::thread::sleep(Duration::from_millis(5));
+                let (inner, slow_from) = (self.0.read_dir(path)?, self.1);
+                Ok(Box::new(inner.enumerate().map(move |(i, item)| {
+                    if i >= slow_from {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    item
                 })))
             }
             fn stat(&self, path: &Path) -> std::io::Result<Entry> {
@@ -1294,19 +1396,22 @@ mod tests {
                 self.0.watch(path, cb)
             }
         }
-        let fake = FakeFs::new();
-        let dir = PathBuf::from(r"\\slow\share");
-        fake.insert_many(&dir, 100); // ~500ms
-        let (svc, events) = service(Arc::new(SlowIterFs(fake)));
-        svc.navigate(dir, opts(false));
-        assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
-            e,
-            IoEvent::Listing { complete: false, entries, .. } if !entries.is_empty()
-        )));
-        assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
-            e,
-            IoEvent::Listing { complete: true, entries, .. } if entries.len() == 100
-        )));
+        // The slow part takes ~500ms each time.
+        for (count, slow_from) in [(100, 0), (700, 600)] {
+            let fake = FakeFs::new();
+            let dir = PathBuf::from(r"\\slow\share");
+            fake.insert_many(&dir, count);
+            let (svc, events) = service(Arc::new(SlowIterFs(fake, slow_from)));
+            svc.navigate(dir, opts(false));
+            assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
+                e,
+                IoEvent::Listing { complete: false, entries, .. } if entries.len() > slow_from
+            )));
+            assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
+                e,
+                IoEvent::Listing { complete: true, entries, .. } if entries.len() == count
+            )));
+        }
     }
 
     #[test]

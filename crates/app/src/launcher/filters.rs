@@ -18,7 +18,7 @@ impl Row {
             },
             Target::File(p) if self.is_folder() => LauncherExclusion::Folder(p.clone()),
             Target::File(p) => LauncherExclusion::File(p.clone()),
-            Target::Enable => return None,
+            Target::SearchSettings => return None,
         })
     }
 }

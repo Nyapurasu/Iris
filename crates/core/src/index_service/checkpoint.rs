@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use super::{CHECKPOINT_MAGIC, CHECKPOINTS, Shared};
+use super::{CHECKPOINT_MAGIC, CHECKPOINTS, Shared, delta::Writer};
 use crate::index::Overlay;
 use crate::journal::Cursor;
+use std::hash::{Hash, Hasher};
 
 /// A little-endian `u32` from the front of `r`, which then starts after it.
 fn take_u32(r: &mut &[u8]) -> Option<usize> {
@@ -16,7 +17,34 @@ fn take_u32(r: &mut &[u8]) -> Option<usize> {
     Some(u32::from_le_bytes(head.try_into().ok()?) as usize)
 }
 
+const PACKED: &[u8; 8] = b"IRISCK03";
+
+struct Snapshot {
+    positions: Vec<Option<Cursor>>,
+    delta: Overlay,
+    skipped: Vec<String>,
+    attempted: Overlay,
+}
+
 impl Shared {
+    // A build timestamp alone has only second resolution. Bind new frames
+    // to the exact mapped generation as well, including the mount letter.
+    fn base_key(&self, index: &crate::index::Index) -> Option<u64> {
+        if index.heap_bytes() != 0 {
+            return None;
+        }
+        let file = self.cache_file.lock().clone()?;
+        let metadata = std::fs::metadata(&file).ok()?;
+        let mut hash = std::hash::DefaultHasher::new();
+        file.file_name()?.hash(&mut hash);
+        metadata.len().hash(&mut hash);
+        metadata.modified().ok()?.hash(&mut hash);
+        index.built_at().hash(&mut hash);
+        index.roots().hash(&mut hash);
+        index.excluded_hash().hash(&mut hash);
+        Some(hash.finish())
+    }
+
     /// Saves a checkpoint: the latest journal position per root plus changes recorded since the
     /// build. After a reboot the journal has usually overwritten the build-time position; with this
     /// we resume from the latest one instead of rebuilding. Roots without the journal are watched,
@@ -32,7 +60,7 @@ impl Shared {
             return;
         };
         // One at a time: the periodic one and the one at quit write the same files.
-        let _saving = self.saving.lock();
+        let mut writer = self.saving.lock();
         let watched = !self.opts.passive && self.has_unjournaled();
         // Take positions before checking the queue: anything arriving later has a newer position
         // and is replayed on restart, never lost.
@@ -52,7 +80,10 @@ impl Shared {
         } else {
             self.applied.lock().1.clone()
         };
-        let moved = cursors != *self.checkpointed.lock();
+        let through = self.maintenance.lock().through;
+        let moved = cursors != *self.checkpointed.lock()
+            || writer.skipped != self.skipped.lock().seq
+            || writer.attempted != through;
         let last = *self.last_checkpoint.lock();
         let changes = self
             .overlay
@@ -62,7 +93,11 @@ impl Shared {
         let due = if now {
             changes > 0 || moved
         } else {
-            CHECKPOINTS.due(changes, moved, last.map(|(at, _)| at.elapsed()))
+            CHECKPOINTS.adjusted(watched, self.background_busy()).due(
+                changes,
+                moved,
+                last.map(|(at, _)| at.elapsed()),
+            )
         };
         if !due {
             return;
@@ -70,8 +105,100 @@ impl Shared {
         let Some(index) = self.index.read().clone() else {
             return;
         };
+        let Some(base) = self.base_key(&index) else {
+            return;
+        };
+        let Some((bytes, full, seq, skipped_seq, records)) =
+            self.serialize(&index, &cursors, &writer, base, through, last.is_none())
+        else {
+            log::warn!("index checkpoint: unable to encode change batch");
+            return;
+        };
+        let path = checkpoint_path(cache);
+        if self.building.load(Ordering::Acquire)
+            || self.lost_batches.load(Ordering::Acquire) != 0
+            || self
+                .index
+                .read()
+                .as_ref()
+                .is_none_or(|now| !std::sync::Arc::ptr_eq(now, &index))
+        {
+            return;
+        }
+        match writer.write(&path, base, full, &bytes) {
+            Ok(written) => {
+                writer.records = records;
+                writer.seq = seq;
+                writer.attempted = through;
+                writer.skipped = skipped_seq;
+                *self.checkpointed.lock() = cursors;
+                *self.last_checkpoint.lock() = Some((Instant::now(), seq));
+                drop(writer);
+                self.checkpoint_writes.fetch_add(1, Ordering::Relaxed);
+                self.checkpoint_bytes.fetch_add(written, Ordering::Relaxed);
+                log::debug!("index checkpoint: {written} bytes, full={full}, records={records}");
+            }
+            Err(err) => {
+                *writer = Writer::default();
+                drop(writer);
+                log::warn!("failed to save index checkpoint {}: {err}", path.display());
+            }
+        }
+    }
+
+    fn serialize(
+        &self,
+        index: &crate::index::Index,
+        cursors: &[Option<Cursor>],
+        writer: &Writer,
+        base: u64,
+        through: u64,
+        first: bool,
+    ) -> Option<(Vec<u8>, bool, u64, u64, usize)> {
+        let overlay = self.overlay.snapshot();
+        let full = first
+            || writer.compact(base)
+            || overlay.reset_since(writer.seq)
+            || through != writer.attempted
+            // Sequence distance bounds the number of distinct changed paths.
+            // Count them only when this upper bound could trigger compaction.
+            || (writer.consolidate(overlay.len(), usize::try_from(overlay.seq().saturating_sub(writer.seq)).unwrap_or(usize::MAX))
+                && writer.consolidate(overlay.len(), overlay.count_since(writer.seq)));
+        let after = if full { 0 } else { writer.seq };
+        let mut bytes = self.frame_header(index, cursors);
+        let updates = overlay
+            .write_records(&mut bytes, after.max(through), u64::MAX)
+            .ok()?;
+        let skipped_seq = self.append_skipped(&mut bytes, full, writer.skipped);
+        if full && through > 0 && updates < overlay.len() {
+            overlay.write_records(&mut bytes, 0, through).ok()?;
+        }
+        let records = if full {
+            overlay.len()
+        } else {
+            writer.records.saturating_add(updates)
+        };
+        Some((bytes, full, overlay.seq(), skipped_seq, records))
+    }
+
+    fn append_skipped(&self, bytes: &mut Vec<u8>, full: bool, since: u64) -> u64 {
+        let skipped = self.skipped.lock();
+        let folders: Vec<_> = skipped
+            .changed
+            .iter()
+            .filter(|(_, s)| full || **s > since)
+            .collect();
+        bytes.extend_from_slice(&(folders.len() as u32).to_le_bytes());
+        for (key, _) in folders {
+            bytes.extend_from_slice(&(key.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(key.as_bytes());
+        }
+        skipped.seq
+    }
+
+    fn frame_header(&self, index: &crate::index::Index, cursors: &[Option<Cursor>]) -> Vec<u8> {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(PACKED);
         bytes.extend_from_slice(&crate::index::unix_secs(index.built_at()).to_le_bytes());
         // One per root, `None` for one without the journal (and for every one before it follows).
         let roots = self.opts.roots.len();
@@ -86,38 +213,7 @@ impl Shared {
                 None => bytes.extend_from_slice(&[0; 17]),
             }
         }
-        let seq = {
-            let overlay = self.overlay.lock();
-            if overlay.write_to(&mut bytes).is_err() {
-                return;
-            }
-            overlay.seq()
-        };
-        // The skipped folders changed since the index counted them: the journal isn't replayed
-        // from before this position again.
-        {
-            let skipped = self.skipped.lock();
-            bytes.extend_from_slice(&(skipped.changed.len() as u32).to_le_bytes());
-            for key in skipped.changed.keys() {
-                bytes.extend_from_slice(&(key.len() as u32).to_le_bytes());
-                bytes.extend_from_slice(key.as_bytes());
-            }
-        }
-        let path = checkpoint_path(cache);
-        // Not flushed to disk (`fs::replace_file`): checkpoints are frequent, and one cut short by a
-        // power loss fails its magic check on load and is rebuilt.
-        let tmp = path.with_extension("checkpoint.tmp");
-        let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
-        match written {
-            Ok(()) => {
-                *self.checkpointed.lock() = cursors;
-                *self.last_checkpoint.lock() = Some((Instant::now(), seq));
-                self.checkpoint_writes.fetch_add(1, Ordering::Relaxed);
-                self.checkpoint_bytes
-                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            }
-            Err(err) => log::warn!("failed to save index checkpoint {}: {err}", path.display()),
-        }
+        bytes
     }
 
     /// Loads the checkpoint (after the saved index): if it belongs to the same index, puts its
@@ -126,73 +222,134 @@ impl Shared {
         let Some(cache) = &self.opts.cache else {
             return;
         };
-        let Ok(bytes) = std::fs::read(checkpoint_path(cache)) else {
-            return;
-        };
         let Some(index) = self.index.read().clone() else {
             return;
         };
-        let parsed = (|| -> Option<(Vec<Option<Cursor>>, Overlay, Vec<String>)> {
-            let mut r = bytes.as_slice();
-            let mut take = |n: usize| -> Option<&[u8]> {
-                let (head, rest) = r.split_at_checked(n)?;
-                r = rest;
-                Some(head)
+        let Some(base) = self.base_key(&index) else {
+            return;
+        };
+        let mut cursors = Vec::new();
+        let mut overlay = Overlay::default();
+        let mut changes = super::SkippedChanges::default();
+        let mut through = 0;
+        let mut records = 0usize;
+        let started = Instant::now();
+        let Some(mut writer) = Writer::read(&checkpoint_path(cache), base, |raw| {
+            let Some(Snapshot {
+                positions,
+                delta,
+                skipped,
+                attempted,
+            }) = self.parse_frame(raw, &index)
+            else {
+                return false;
             };
-            if take(8)? != CHECKPOINT_MAGIC {
-                return None;
+            records = records
+                .saturating_add(delta.len())
+                .saturating_add(attempted.len());
+            cursors = positions;
+            if !attempted.is_empty() {
+                overlay.replay(attempted);
+                through = overlay.seq();
             }
-            let built = u64::from_le_bytes(take(8)?.try_into().ok()?);
-            if built != crate::index::unix_secs(index.built_at()) {
-                return None;
+            overlay.replay(delta);
+            for key in skipped {
+                changes.seq += 1;
+                changes.changed.insert(key, changes.seq);
             }
-            let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-            if count != self.opts.roots.len() {
-                return None;
-            }
-            let mut cursors = Vec::with_capacity(count);
-            for _ in 0..count {
-                let c = take(17)?;
-                cursors.push((c[0] == 1).then(|| Cursor {
-                    journal: u64::from_le_bytes(c[1..9].try_into().unwrap_or_default()),
-                    usn: i64::from_le_bytes(c[9..17].try_into().unwrap_or_default()),
-                }));
-            }
-            let overlay = Overlay::read_from(&mut r).ok()?;
-            let changed = take_u32(&mut r)?;
-            let mut skipped = Vec::new();
-            for _ in 0..changed {
-                let len = take_u32(&mut r)?;
-                let (key, rest) = r.split_at_checked(len)?;
-                skipped.push(String::from_utf8(key.to_vec()).ok()?);
-                r = rest;
-            }
-            Some((cursors, overlay, skipped))
-        })();
-        match parsed {
-            Some((cursors, overlay, skipped)) => {
-                // How many roots have a position tells a report whether the journal was followed
-                // when it was written (none: the roots were watched).
-                log::info!(
-                    "resuming index from checkpoint ({} changes, journal positions for {} of {} \
-                     roots)",
-                    overlay.len(),
-                    cursors.iter().flatten().count(),
-                    cursors.len()
-                );
-                *self.overlay.lock() = overlay;
-                let mut changes = self.skipped.lock();
-                for key in skipped {
-                    changes.seq += 1;
-                    let seq = changes.seq;
-                    changes.changed.insert(key, seq);
-                }
-                drop(changes);
-                self.checkpointed.lock().clone_from(&cursors);
-                *self.resumed_from.lock() = cursors;
-            }
-            None => log::info!("global search: checkpoint doesn't match index, ignored"),
+            true
+        }) else {
+            return;
+        };
+        log::info!(
+            "resuming index from checkpoint ({} changes, journal positions for {} of {} roots)",
+            overlay.len(),
+            cursors.iter().flatten().count(),
+            cursors.len()
+        );
+        self.maintenance.lock().through = through;
+        writer.attempted = through;
+        writer.records = records;
+        writer.slow = started.elapsed() >= std::time::Duration::from_millis(100);
+        writer.seq = overlay.seq();
+        writer.skipped = changes.seq;
+        *self.last_checkpoint.lock() = Some((Instant::now(), writer.seq));
+        *self.saving.lock() = writer;
+        *self.overlay.lock() = overlay;
+        *self.skipped.lock() = changes;
+        self.checkpointed.lock().clone_from(&cursors);
+        *self.resumed_from.lock() = cursors;
+    }
+
+    fn parse_frame(&self, bytes: &[u8], index: &crate::index::Index) -> Option<Snapshot> {
+        let mut r = bytes;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let (head, rest) = r.split_at_checked(n)?;
+            r = rest;
+            Some(head)
+        };
+        let magic = take(8)?;
+        let packed = magic == PACKED;
+        if !packed && magic != CHECKPOINT_MAGIC {
+            return None;
         }
+        let built = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        if built != crate::index::unix_secs(index.built_at()) {
+            return None;
+        }
+        let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+        if count != self.opts.roots.len() {
+            return None;
+        }
+        let mut cursors = Vec::with_capacity(count);
+        for _ in 0..count {
+            let c = take(17)?;
+            if c[0] > 1 {
+                return None;
+            }
+            cursors.push((c[0] == 1).then(|| Cursor {
+                journal: u64::from_le_bytes(c[1..9].try_into().unwrap_or_default()),
+                usn: i64::from_le_bytes(c[9..17].try_into().unwrap_or_default()),
+            }));
+        }
+        let read = |input: &mut &[u8]| {
+            if packed {
+                Overlay::read_records(input, &self.opts.roots).ok()
+            } else {
+                Overlay::read_from(input).ok()
+            }
+        };
+        let overlay = read(&mut r)?;
+        let changed = take_u32(&mut r)?;
+        let mut skipped = Vec::new();
+        for _ in 0..changed {
+            let len = take_u32(&mut r)?;
+            let (key, rest) = r.split_at_checked(len)?;
+            skipped.push(String::from_utf8(key.to_vec()).ok()?);
+            r = rest;
+        }
+        let attempted = if r.is_empty() {
+            Overlay::default()
+        } else {
+            read(&mut r)?
+        };
+        if !r.is_empty()
+            || !packed
+                && overlay.paths().chain(attempted.paths()).any(|path| {
+                    !self.opts.roots.iter().any(|root| path.starts_with(root))
+                        || path
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                })
+        {
+            return None;
+        }
+        Some(Snapshot {
+            positions: cursors,
+            delta: overlay,
+            skipped,
+            attempted,
+        })
     }
 }
 

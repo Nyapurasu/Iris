@@ -73,6 +73,8 @@ fn builds_from_a_listing_with_the_same_rules_and_walks_the_rest() {
             r"C:\Users",
             r"C:\Users\me",
             r"C:\Users\me\OneDrive-placeholder",
+            // The MFT already supplied this name without opening the placeholder.
+            r"C:\Users\me\OneDrive-placeholder\cloud.txt",
             r"C:\Users\me\link",
             r"C:\Users\me\proj",
             r"C:\Users\me\proj\Cargo.toml",
@@ -400,19 +402,19 @@ fn partial_copies_wait_for_the_walk_to_grow() {
         index.push(root, &format!("f{i}"), 0, 1, 0);
     }
     let mut last = None;
-    index.publish_partial(&progress, &mut last);
+    index.publish_partial(&progress, &mut last, 0);
     assert_eq!(progress.partial.lock().as_ref().map(|p| p.len()), Some(101));
     for i in 0..10 {
         index.push(root, &format!("g{i}"), 0, 1, 0);
     }
     std::thread::sleep(Duration::from_millis(30));
-    index.publish_partial(&progress, &mut last);
+    index.publish_partial(&progress, &mut last, 0);
     assert_eq!(progress.partial.lock().as_ref().map(|p| p.len()), Some(101));
     for i in 0..20 {
         index.push(root, &format!("h{i}"), 0, 1, 0);
     }
     std::thread::sleep(Duration::from_millis(30));
-    index.publish_partial(&progress, &mut last);
+    index.publish_partial(&progress, &mut last, 0);
     assert_eq!(progress.partial.lock().as_ref().map(|p| p.len()), Some(131));
 }
 
@@ -916,4 +918,34 @@ fn a_hard_disk_is_walked_one_folder_at_a_time_depth_first() {
     let shared = build(&[]);
     assert_eq!(all_paths(&on_drives), all_paths(&shared));
     assert_eq!(all_paths(&on_drives).len(), 19);
+}
+
+#[test]
+fn partial_copy_honours_memory_budget_and_retains_last_good_snapshot() {
+    let fs = crate::fake::FakeFs::new();
+    fs.insert_many(r"C:\", 1000);
+    let progress = BuildProgress::default();
+    let index = Index::build(
+        fs.as_ref(),
+        &[PathBuf::from(r"C:\")],
+        1,
+        &AtomicBool::new(false),
+        &progress,
+        &|| {},
+        false,
+    );
+    progress.want_partial.store(true, Ordering::Relaxed);
+    progress
+        .memory_budget
+        .store(index.size_bytes(), Ordering::Relaxed);
+    index.publish_partial(&progress, &mut None, 0);
+    assert!(progress.partial.lock().is_none());
+    progress.memory_budget.store(0, Ordering::Relaxed);
+    index.publish_partial(&progress, &mut None, 0);
+    let old = progress.partial.lock().clone().unwrap();
+    progress
+        .memory_budget
+        .store(index.size_bytes(), Ordering::Relaxed);
+    index.publish_partial(&progress, &mut None, 0);
+    assert!(Arc::ptr_eq(&old, progress.partial.lock().as_ref().unwrap()));
 }

@@ -104,7 +104,7 @@ impl DraftWorkers {
             && self.listed_key == listed_key
     }
 
-    fn run(&mut self, query: &Query) {
+    fn run(&mut self, query: &Query, indexed: bool) {
         if self.here_gen == 0 {
             self.here_gen =
                 self.here
@@ -113,10 +113,21 @@ impl DraftWorkers {
         } else {
             self.here_gen = self.here.set_parsed(query.clone());
         }
+        if indexed && query.content_needle().is_none() {
+            if self.below_gen != 0 {
+                self.below.stop();
+                self.below_gen = 0;
+            }
+            return;
+        }
         if self.below_gen == 0 {
-            self.below_gen =
+            self.below_gen = if indexed {
                 self.below
-                    .start_parsed(self.root.clone(), self.show_hidden, query.clone());
+                    .start_parsed(self.root.clone(), self.show_hidden, query.clone())
+            } else {
+                self.below
+                    .start_recursive_below(self.root.clone(), self.show_hidden, query.clone())
+            };
             self.below.set_result_limit(LIMIT);
         } else {
             self.below_gen = self.below.set_parsed(query.clone());
@@ -139,6 +150,7 @@ pub(super) struct DraftSearch {
     root: Option<PathBuf>,
     pub(super) pending: [bool; 3],
     computer: Option<Task<()>>,
+    refresh_due: bool,
     watch: Option<Subscription>,
     sections: [Vec<DraftHit>; 3],
     pub(super) hits: Arc<Vec<DraftHit>>,
@@ -200,11 +212,12 @@ impl Explorer {
             query: query.clone(),
             virtual_page,
             root: root.clone(),
-            pending: [root.is_some(), root.is_some(), true],
+            pending: [root.is_some(), root.is_some(), GlobalSearch::allowed(cx)],
             sections: std::array::from_fn(|_| Vec::new()),
             hits: Arc::default(),
             task: None,
             computer: None,
+            refresh_due: false,
             watch: None,
         });
         if query.trim().is_empty() {
@@ -214,6 +227,7 @@ impl Explorer {
             cx.notify();
             return;
         }
+        self.delay_search_hint(cx);
         if let Some(root) = root {
             let task = cx.spawn(async move |this, cx| {
                 if !cfg!(test) {
@@ -252,7 +266,7 @@ impl Explorer {
                         view.top_row.draft_workers = Some(workers);
                     }
                     if let Some(workers) = view.top_row.draft_workers.as_mut() {
-                        workers.run(&parsed);
+                        workers.run(&parsed, GlobalSearch::allowed(cx));
                     }
                 });
             });
@@ -262,25 +276,57 @@ impl Explorer {
         } else {
             self.top_row.draft_workers = None;
         }
-        GlobalSearch::ensure_query_index(cx);
-        if let Some(index) = GlobalSearch::global(cx) {
-            let watch = cx.observe(&index, |this, _, cx| this.run_draft_computer(cx));
-            if let Some(draft) = self.top_row.draft.as_mut() {
-                draft.watch = Some(watch);
-            }
-        }
+        self.watch_draft_index(cx);
         self.run_draft_computer(cx);
         cx.notify();
     }
 
+    fn watch_draft_index(&mut self, cx: &mut Context<Self>) {
+        GlobalSearch::ensure_query_index(cx);
+        if let Some(index) = GlobalSearch::global(cx) {
+            let active = GlobalSearch::allowed(cx);
+            let mut version = (index.read(cx).revision, index.read(cx).results_version);
+            let watch = cx.observe(&index, move |this, idx, cx| {
+                let next = (idx.read(cx).revision, idx.read(cx).results_version);
+                if version == next && active == GlobalSearch::allowed(cx) {
+                    return;
+                }
+                let same_config = version.0 == next.0 && active == GlobalSearch::allowed(cx);
+                version = next;
+                if same_config
+                    && let Some(draft) = this.top_row.draft.as_mut()
+                    && draft.computer.is_some()
+                {
+                    draft.refresh_due = true;
+                    return;
+                }
+                if active == GlobalSearch::allowed(cx) {
+                    this.run_draft_computer(cx);
+                } else if let Some(draft) = this.top_row.draft.as_ref() {
+                    let (query, page) = (draft.query.clone(), draft.virtual_page);
+                    this.top_row.draft_workers = None;
+                    this.stage_search(query, page, cx);
+                }
+            });
+            if let Some(draft) = self.top_row.draft.as_mut() {
+                draft.watch = Some(watch);
+            }
+        }
+    }
+
     fn run_draft_computer(&mut self, cx: &mut Context<Self>) {
+        if !GlobalSearch::allowed(cx) {
+            return;
+        }
         let Some(draft) = self.top_row.draft.as_ref() else {
             return;
         };
         let input = iris_core::index_query::without_content(&draft.query);
         let exclude = draft.root.clone();
         let generation = self.top_row.draft_generation;
-        let building = GlobalSearch::global(cx).is_some() && !Self::computer_ready(cx);
+        let hidden = self.display.show_hidden;
+        let indexed_below =
+            exclude.is_some() && !iris_core::index_query::has_content_term(&draft.query);
         let task = if input.trim().is_empty() {
             None
         } else {
@@ -293,22 +339,55 @@ impl Explorer {
                 let search = this
                     .update(cx, |_, cx| {
                         GlobalSearch::global(cx).and_then(|index| {
-                            index
-                                .read(cx)
-                                .search_other_locations(input, LIMIT, exclude, cx)
+                            index.read(cx).search_area(
+                                input,
+                                LIMIT,
+                                false,
+                                crate::global_search::SearchArea {
+                                    folder: exclude,
+                                    show_hidden: hidden,
+                                    below_only: false,
+                                },
+                                cx,
+                            )
                         })
                     })
                     .ok()
                     .flatten();
-                let Some(search) = search else { return };
-                let hits = local_hits(&super::scope::to_results(search.await, 0), 2);
+                let mut found = if let Some(search) = search {
+                    search.await
+                } else {
+                    crate::global_search::Found::default()
+                };
+                let below = found
+                    .below
+                    .take()
+                    .map_or_default(|f| local_hits(&super::scope::to_results(*f, 0), 1));
+                let hits = local_hits(&super::scope::to_results(found, 0), 2);
                 let _ = this.update(cx, |this, cx| {
-                    this.publish_draft(generation, 2, hits, !Self::computer_ready(cx), cx);
+                    if indexed_below {
+                        this.publish_draft(generation, 1, below, false, cx);
+                    }
+                    this.publish_draft(generation, 2, hits, false, cx);
+                    if this.top_row.draft_generation == generation
+                        && let Some(draft) = this.top_row.draft.as_mut()
+                    {
+                        draft.computer = None;
+                        if draft.refresh_due {
+                            this.run_draft_computer(cx);
+                        }
+                    }
                 });
             }))
         };
         if let Some(draft) = self.top_row.draft.as_mut() {
-            draft.pending[2] = task.is_some() && building;
+            if task.is_none() {
+                draft.pending[2] = false;
+                if indexed_below {
+                    draft.pending[1] = false;
+                }
+            }
+            draft.refresh_due = false;
             draft.computer = task;
         }
     }

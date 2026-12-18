@@ -34,7 +34,7 @@ fn open_tabs(ws: &Entity<Workspace>, cx: &mut VisualTestContext, paths: &[&str])
 }
 
 /// Splits the active tab and sends the right pane to `right`; returns both panes.
-fn split_to(
+pub(super) fn split_to(
     ws: &Entity<Workspace>,
     cx: &mut VisualTestContext,
     right: &str,
@@ -339,7 +339,7 @@ fn new_tab_follows_the_last_vertical_tab(cx: &mut TestAppContext) {
         (settings.left() - more_locations.left()).abs() <= gpui::px(1.),
         "Settings aligns with More locations: settings={settings:?}, more={more_locations:?}"
     );
-    assert!(workspace.top() >= plus.bottom());
+    assert_eq!(workspace.top() - plus.bottom(), crate::theme::h_row_side());
     assert!(
         workspace.bottom() <= capsules.top() + gpui::px(0.5),
         "Workspaces sits above the disk capsules: {workspace:?} vs {capsules:?}"
@@ -598,9 +598,298 @@ fn the_tabs_show_the_workspace_name(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), None, "deleted");
     assert!(cx.debug_bounds("tabs-workspace").is_none());
 }
+#[gpui::test]
+fn workspace_label_and_preview_follow_changes_without_jumping(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\w", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\w"));
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+    });
+    settle(cx);
+    crate::motion::force_for_test(true);
+    let tick = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        settle(cx);
+    };
+    let button = |cx: &mut VisualTestContext| cx.debug_bounds("open-workspaces").unwrap();
+    let small = button(cx).size.width;
+    cx.dispatch_action(OpenWorkspaces);
+    settle(cx);
+    save_workspace_as(cx, "Workspace One");
+    settle(cx);
+    tick(cx, 50);
+    let partial = button(cx).size.width;
+    tick(cx, 220);
+    let full = button(cx).size.width;
+    assert!(small < partial && partial < full);
+    cx.update(|_, cx| {
+        WorkspaceStore::global(cx).update(cx, |s, cx| s.update(|w| w.take("Workspace One"), cx));
+    });
+    settle(cx);
+    tick(cx, 50);
+    let shrinking = button(cx).size.width;
+    assert!(small < shrinking && shrinking < full);
+    assert!(cx.debug_bounds("tabs-workspace").is_some());
+    tick(cx, 220);
+    assert_eq!(button(cx).size.width, small);
+    assert!(cx.debug_bounds("tabs-workspace").is_none());
+    for name in ["One", "Two"] {
+        cx.dispatch_action(OpenWorkspaces);
+        settle(cx);
+        save_workspace_as(cx, name);
+        settle(cx);
+        tick(cx, 240);
+    }
+    let hover = |cx: &mut VisualTestContext, id| {
+        let pos = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(pos, None, Modifiers::none());
+        settle(cx);
+    };
+    hover(cx, "open-workspaces");
+    tick(cx, 380);
+    tick(cx, 180);
+    let menu = cx.debug_bounds("workspace-quick").unwrap();
+    hover(cx, "ws-row-0");
+    tick(cx, 170);
+    let preview = |cx: &mut VisualTestContext| cx.debug_bounds("workspace-preview").unwrap();
+    let entering = preview(cx);
+    tick(cx, 240);
+    let top = preview(cx);
+    assert_eq!(top.top(), menu.top());
+    assert_ne!(entering.left(), top.left());
+    hover(cx, "ws-row-1");
+    assert_eq!(preview(cx), top);
+    tick(cx, 55);
+    let moving = preview(cx);
+    assert!(moving.top() > top.top());
+    hover(cx, "ws-row-0");
+    assert_eq!(preview(cx), moving);
+    tick(cx, 240);
+    assert_eq!(preview(cx), top);
+    crate::motion::force_for_test(false);
+}
 
-/// Deleting a saved workspace in the panel can be undone: the panel closes, so the toast that
-/// says so is in reach, and its Undo puts the workspace back in its place.
+#[gpui::test]
+fn workspace_switcher_animates_in_and_out(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\w", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\w"));
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+    });
+    settle(cx);
+    crate::motion::force_for_test(true);
+    let button = cx.debug_bounds("open-workspaces").unwrap();
+    cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(365));
+    settle(cx);
+    let entering = cx.debug_bounds("workspace-quick").unwrap();
+    cx.executor().advance_clock(Duration::from_millis(180));
+    settle(cx);
+    let open = cx.debug_bounds("workspace-quick").unwrap();
+    assert!(open.top() > entering.top());
+    cx.simulate_mouse_move(point(px(4.), px(4.)), None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(210));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(45));
+    settle(cx);
+    assert!(cx.debug_bounds("workspace-quick").unwrap().top() < open.top());
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert!(cx.debug_bounds("workspace-quick").is_none());
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn workspace_quick_lists_scroll_independently(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\w", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\w"));
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+    });
+    let mut tab = ws.update(cx, |ws, cx| ws.session_snapshot(cx).tabs.remove(0));
+    tab.panes.push(r"C:\second".into());
+    cx.update(|_, cx| {
+        WorkspaceStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |w| {
+                    for i in 0..12 {
+                        w.save(&format!("Test {i}"), vec![tab.clone(); 12], 0)
+                            .unwrap();
+                    }
+                },
+                cx,
+            );
+        });
+    });
+    settle(cx);
+    let button = cx.debug_bounds("open-workspaces").unwrap();
+    assert_eq!(button.size.width, button.size.height);
+    cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(380));
+    settle(cx);
+    let row = cx.debug_bounds("ws-row-0").unwrap();
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(180));
+    settle(cx);
+    assert!(cx.debug_bounds("workspace-preview-pane-0-1").is_some());
+    for (list, item) in [
+        ("workspace-preview-scroll", "workspace-preview-tab-3"),
+        ("workspaces-list", "ws-row-3"),
+    ] {
+        let bounds = cx.debug_bounds(list).unwrap();
+        assert!(bounds.size.height < row.size.height * 9.);
+        let before = cx.debug_bounds(item).unwrap().top();
+        let position = bounds.center();
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        settle(cx);
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            ..ScrollEvent::default()
+        });
+        settle(cx);
+        assert!(cx.debug_bounds(item).unwrap().top() < before, "{list}");
+        if list == "workspace-preview-scroll" {
+            cx.executor().advance_clock(Duration::from_millis(250));
+            settle(cx);
+            assert!(cx.debug_bounds("workspace-preview").is_some());
+            assert_eq!(cx.debug_bounds("ws-row-0"), Some(row));
+        }
+    }
+}
+
+#[gpui::test]
+fn workspace_hover_switcher_follows_the_button_in_both_layouts(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+    use gpui::Modifiers;
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\w", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\w"));
+    for name in ["One", "Two"] {
+        cx.dispatch_action(OpenWorkspaces);
+        settle(cx);
+        save_workspace_as(cx, name);
+    }
+    let mut size = None;
+    for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
+        change(cx, move |st| {
+            st.tab_layout = layout;
+        });
+        settle(cx);
+        let button = cx.debug_bounds("open-workspaces").unwrap();
+        let label = cx.debug_bounds("tabs-workspace").unwrap();
+        assert!(button.contains(&label.center()));
+        if let Some(previous) = size {
+            assert_eq!(button.size, previous);
+        }
+        size = Some(button.size);
+        let focus = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_mouse_move(label.center(), None, Modifiers::none());
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(240));
+        settle(cx);
+        assert!(cx.debug_bounds("workspace-quick").is_none());
+        cx.executor().advance_clock(Duration::from_millis(140));
+        settle(cx);
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focus);
+        let menu = cx.debug_bounds("workspace-quick").expect("hover list");
+        if layout == TabLayout::Horizontal {
+            assert!(menu.top() >= button.bottom(), "{menu:?} {button:?}");
+            assert!(cx.debug_bounds("ws-update-0").unwrap().left() > button.right());
+        } else {
+            assert!(menu.left() >= button.right(), "{menu:?} {button:?}");
+        }
+        for action in ["ws-update-0", "ws-rename-0", "ws-delete-0"] {
+            assert!(menu.contains(&cx.debug_bounds(action).unwrap().center()));
+        }
+        let row = cx.debug_bounds("ws-row-0").unwrap().center();
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(250));
+        settle(cx);
+        assert!(cx.debug_bounds("workspace-quick").is_some());
+        let preview = cx.debug_bounds("workspace-preview").expect("preview");
+        assert_eq!(preview.top(), menu.top());
+        assert!(preview.right() <= menu.left() || preview.left() >= menu.right());
+        assert!(cx.debug_bounds("workspace-preview-pane-0-0").is_some());
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(4.), gpui::px(4.)),
+            None,
+            Modifiers::none(),
+        );
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(250));
+        settle(cx);
+        assert!(cx.debug_bounds("workspace-quick").is_none());
+        cx.simulate_click(label.center(), Modifiers::none());
+        settle(cx);
+        assert!(workspaces_panel_shown(cx));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn workspace_quick_actions_keep_the_menu_until_a_workspace_is_chosen(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\w", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\w"));
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+    });
+    for name in ["One", "Two"] {
+        cx.dispatch_action(OpenWorkspaces);
+        settle(cx);
+        save_workspace_as(cx, name);
+    }
+    let hover = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds("open-workspaces").unwrap().center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(380));
+        settle(cx);
+        assert!(cx.debug_bounds("workspace-quick").is_some());
+    };
+    hover(cx);
+    click_row_button(cx, "ws-rename-0");
+    save_workspace_as(cx, "Renamed");
+    settle(cx);
+    assert!(cx.debug_bounds("workspace-quick").is_some());
+    click_row_button(cx, "ws-delete-1");
+    settle(cx);
+    assert!(cx.debug_bounds("workspace-undo").is_some());
+    let row = cx.debug_bounds("ws-row-0").unwrap().center();
+    cx.simulate_click(row, gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(shown_workspace(cx).as_deref(), Some("Renamed"));
+    assert!(cx.debug_bounds("workspace-quick").is_none());
+    hover(cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("workspace-quick").is_none());
+}
+
+/// Deleting keeps the panel open and restores removed entries in reverse order.
 #[gpui::test]
 fn a_deleted_workspace_comes_back_with_undo(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -633,12 +922,20 @@ fn a_deleted_workspace_comes_back_with_undo(cx: &mut TestAppContext) {
     // Two is the second row.
     click_row_button(cx, "ws-delete-1");
     assert_eq!(names(cx), ["One", "Three"]);
-    assert!(!workspaces_panel_shown(cx), "the panel closes");
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    assert!(workspaces_panel_shown(cx));
+    click_row_button(cx, "ws-delete-1");
+    assert_eq!(names(cx), ["One"]);
+    assert!(workspaces_panel_shown(cx));
     let undo = cx
-        .debug_bounds("toast-notice-action-0")
-        .expect("the toast offers Undo")
+        .debug_bounds("workspace-undo")
+        .expect("inline undo")
+        .center();
+    cx.simulate_click(undo, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(names(cx), ["One", "Three"]);
+    let undo = cx
+        .debug_bounds("workspace-undo")
+        .expect("previous undo")
         .center();
     cx.simulate_click(undo, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -1923,6 +2220,50 @@ fn back_to_a_page_from_the_other_side_of_a_split_shows_it_there(cx: &mut TestApp
         names.first().and_then(|n| n.split(" | ").next()),
         Some(&*t!("home.title")),
         "{names:?}"
+    );
+}
+
+/// Home opened in one side of a split tab takes only that side: the folder in the other side is
+/// still drawn beside it (#1031). It used to cover the whole tab.
+#[gpui::test]
+fn home_in_a_split_tab_takes_only_its_side(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\a", r"C:\b"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    cx.simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    let (left, right) = split_to(&ws, cx, r"C:\b");
+    left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    cx.run_until_parked();
+
+    open_home(cx, false);
+    cx.run_until_parked();
+    // The split tab is named after both sides ("Home | b"): the left one shows Home.
+    let names = tab_names(cx);
+    assert_eq!(
+        names.first().and_then(|n| n.split(" | ").next()),
+        Some(&*t!("home.title")),
+        "{names:?}"
+    );
+    let list = cx
+        .debug_bounds("file-list")
+        .expect("the right side's folder is drawn");
+    assert!(
+        list.origin.x > gpui::px(850.),
+        "the folder drawn is the right side's: {list:?}"
+    );
+
+    // Home from the other side opens there too: the Home the left side shows is in this tab
+    // already, so going to it did nothing (#1031).
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
+    cx.run_until_parked();
+    open_home(cx, false);
+    cx.run_until_parked();
+    let home = t!("home.title").into_owned();
+    assert_eq!(
+        tab_names(cx).first().cloned(),
+        Some(format!("{home} | {home}")),
+        "both sides show Home"
     );
 }
 
@@ -3738,6 +4079,29 @@ fn a_page_over_a_pinned_tab_opens_folders_beside_it(cx: &mut TestAppContext) {
     });
 }
 
+/// Home from a pinned tab opens in a new tab, as any other place does from there; the pinned tab
+/// keeps showing its folder (#1558).
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn home_from_a_pinned_tab_opens_in_a_new_tab(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\p"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\p");
+    let pinned = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &pinned, "p", loaded(r"C:\p"));
+    ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
+    cx.run_until_parked();
+
+    open_home(cx, false);
+    cx.run_until_parked();
+    assert_eq!(tab_count(&ws, cx), 2, "Home has a tab of its own");
+    assert_eq!(active(&ws, cx), 1);
+    assert_eq!(shown_page(cx), Some(t!("home.title").into_owned()));
+    ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(shown_page(cx), None, "the pinned tab shows its folder");
+    assert_eq!(at(&pinned, cx), Some(p(r"C:\p")));
+}
+
 /// Up from a pinned tab opens the parent in a new tab with the folder it came from selected.
 #[gpui::test]
 fn up_from_a_pinned_tab_selects_where_it_came_from(cx: &mut TestAppContext) {
@@ -4537,41 +4901,39 @@ fn the_active_tab_highlight_travels_to_the_new_tab(cx: &mut TestAppContext) {
     );
 }
 
-/// #574: the sidebar's Home row lines up with the first row beside it, under the title row they
-/// share: the pane's row of buttons with tabs in the sidebar, the address field with tabs on top.
+/// Switching layouts moves the sidebar below the full-width address row.
 #[gpui::test]
-fn the_home_row_lines_up_with_the_row_beside_it(cx: &mut TestAppContext) {
+fn horizontal_address_row_sits_above_home_after_switching_layouts(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\a", 1);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "load", loaded(r"C:\a"));
-    settle(cx);
-    let middle = |cx: &mut VisualTestContext, selector: &'static str| {
-        cx.debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} drawn"))
-            .center()
-            .y
-    };
-    let (home, row) = (middle(cx, "open-home"), middle(cx, "pane-row"));
-    assert!(
-        (home - row).abs() < gpui::px(0.5),
-        "tabs in the sidebar: Home at {home:?}, the pane's row at {row:?}"
-    );
-
-    cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(
-                |st| st.tab_layout = crate::settings::TabLayout::Horizontal,
-                cx,
-            );
-        });
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Vertical;
     });
     settle(cx);
-    let (home, address) = (middle(cx, "open-home"), middle(cx, "path-bar"));
-    assert!(
-        (home - address).abs() < gpui::px(0.5),
-        "tabs on top: Home at {home:?}, the address field at {address:?}"
+    assert!(cx.debug_bounds("address-row").is_none());
+    assert_eq!(
+        cx.debug_bounds("sidebar-column").unwrap().top(),
+        cx.debug_bounds("title-row").unwrap().top()
+    );
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+    });
+    settle(cx);
+    let row = cx.debug_bounds("address-row").unwrap();
+    assert_eq!(
+        cx.debug_bounds("sidebar-column").unwrap().top(),
+        row.bottom()
+    );
+    assert_eq!(
+        cx.debug_bounds("open-home").unwrap().center().y,
+        row.bottom() + crate::theme::h_ctx() / 2.
+    );
+    assert_eq!(
+        cx.debug_bounds("path-bar").unwrap().center().y,
+        row.center().y
     );
 }
 

@@ -12,14 +12,16 @@ use crate::explorer::Services;
 use crate::global_search::GlobalSearch;
 use crate::open_request::{answer_taken_over, open_fresh};
 use crate::{
-    explorer, media, paths, platform, remote_shell, settings, theme, update, update_route,
-    workspace,
+    child_hosts, explorer, media, paths, platform, remote_shell, settings, theme, update,
+    update_route, workspace,
 };
 
 /// Drives removed, locked or dismounted from outside Iris: watchers on them were already closed
 /// on the notification thread (`platform/src/windows/devnotify.rs`); here every window moves its tabs off the drive.
 /// A drive plugged in or pulled out also has every sidebar read its drives again.
-pub(crate) fn follow_drive_removals(cx: &mut App, remotes: Arc<iris_remote::Remotes>) {
+pub(crate) fn follow_drive_removals(cx: &mut App, services: &crate::Services) {
+    let remotes = Arc::clone(&services.remotes);
+    let shell = Arc::clone(&services.shell);
     let events = platform::sys::watch_drives();
     // Phones already connected (#292); later ones arrive as `Phones` below.
     remote_shell::refresh_phones(Arc::clone(&remotes), cx);
@@ -27,19 +29,23 @@ pub(crate) fn follow_drive_removals(cx: &mut App, remotes: Arc<iris_remote::Remo
         while let Ok(event) = events.recv_async().await {
             match event {
                 platform::DriveEvent::Leaving(drive) => {
-                    cx.update(|cx| workspace::leave_drive_everywhere(&drive, cx));
-                }
-                platform::DriveEvent::Changed => {
-                    cx.update(workspace::reload_places_everywhere);
                     cx.update(|cx| {
                         if let Some(global) = GlobalSearch::global(cx) {
-                            global.read(cx).drives_changed();
+                            global.update(cx, |g, cx| g.leave(&drive, cx));
                         }
+                        workspace::leave_drive_everywhere(&drive, cx);
                     });
+                }
+                platform::DriveEvent::Changed => cx.update(|cx| {
+                    drives_changed(cx);
+                    crate::drive_check::noticed(&shell, cx);
+                }),
+                platform::DriveEvent::Dismounted => {
+                    cx.update(|cx| crate::drive_check::dismounted(&shell, cx));
                 }
                 platform::DriveEvent::Phones => {
                     let remotes = Arc::clone(&remotes);
-                    cx.update(|cx| remote_shell::refresh_phones(remotes, cx));
+                    cx.update(|cx| remote_shell::phones_changed(remotes, cx));
                 }
                 platform::DriveEvent::Renamed { from, to } => {
                     cx.update(|cx| workspace::follow_rename_everywhere(&from, &to, cx));
@@ -48,6 +54,20 @@ pub(crate) fn follow_drive_removals(cx: &mut App, remotes: Arc<iris_remote::Remo
         }
     })
     .detach();
+}
+
+/// A drive came or went: what lists drives, or keeps something for each, reads them again.
+pub(crate) fn drives_changed(cx: &mut App) {
+    // Unix: thumbnails go by mount point, read again. Windows: by drive letter, each asked again
+    // (#1380).
+    #[cfg(not(windows))]
+    media::MediaStore::mounts_changed(cx);
+    #[cfg(windows)]
+    media::MediaStore::drives_changed(cx);
+    workspace::reload_places_everywhere(cx);
+    if let Some(global) = GlobalSearch::global(cx) {
+        global.update(cx, GlobalSearch::drives_changed);
+    }
 }
 
 /// "Start at Windows sign-in": when on, put a shortcut in the Startup folder pointing at the
@@ -354,6 +374,22 @@ pub(crate) fn follow_jump_list(store: &gpui::Entity<settings::SettingsStore>, cx
         let _ = tx.send(lists);
     })
     .detach();
+}
+
+/// "Remember folders you visit" (#977) goes for what the menu hosts learn as well: while it is off,
+/// the kinds of items right-clicked last aren't written down (`shell_host/learned.rs`).
+pub(crate) fn follow_menu_learning(store: &gpui::Entity<settings::SettingsStore>, cx: &mut App) {
+    let mut applied: Option<bool> = None;
+    let mut apply = move |store: &settings::SettingsStore| {
+        // Before settings load the values are defaults.
+        let keep = store.settings.remember_folder_views;
+        if store.loaded && applied.replace(keep) != Some(keep) {
+            child_hosts::keep_menu_kinds(keep);
+        }
+    };
+    apply(store.read(cx));
+    cx.observe(store, move |store, cx| apply(store.read(cx)))
+        .detach();
 }
 
 /// "Language" setting: switch when loaded or changed and redraw all windows (input placeholders

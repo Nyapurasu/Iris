@@ -56,6 +56,7 @@ mod build;
 mod merge;
 mod overlay;
 mod persist;
+mod records;
 mod search;
 mod sizes;
 mod storage;
@@ -568,9 +569,37 @@ pub struct Index {
     children: Option<Children>,
 }
 
+/// Paces ordinary directory enumeration on a single managed volume.
+pub trait VolumePacer: std::fmt::Debug + Send + Sync {
+    /// Wait for a slot, returning promptly when detached.
+    fn wait(&self, cancel: &std::sync::atomic::AtomicBool);
+    /// Small folders can share a slot. A full enumeration batch always takes its own.
+    fn wait_folder(&self, cancel: &std::sync::atomic::AtomicBool) {
+        self.wait(cancel);
+    }
+    /// A recent load sample or file transfer advises postponing optional work.
+    fn busy(&self) -> bool {
+        false
+    }
+    /// Optional read-ahead can be suppressed independently of ordinary searches.
+    fn prefetch(&self) -> bool {
+        !self.busy()
+    }
+    /// An unplug or a letter reassignment during enumeration invalidates the new snapshot.
+    fn still_mounted(&self) -> bool {
+        true
+    }
+}
+
 /// Build progress: items listed so far.
 #[derive(Default, Debug)]
 pub struct BuildProgress {
+    /// Only for managed local volumes. Never affects folder browsing.
+    pub volume: Option<Arc<dyn VolumePacer>>,
+    /// 1..=4 rotates verification of otherwise reusable NTFS leaves. Zero disables sampling.
+    pub verify_lane: AtomicUsize,
+    /// Directories we couldn't enumerate in the current pass.
+    pub unavailable: AtomicUsize,
     /// Items listed so far; updated from the walker threads.
     pub scanned: AtomicUsize,
     /// Items and name bytes of the index this build replaces (0 for a first build). Memory for
@@ -584,7 +613,7 @@ pub struct BuildProgress {
     /// Set by the caller when there's no index to search yet: the walk then puts a copy of what
     /// it has so far in `partial` every few seconds.
     pub want_partial: AtomicBool,
-    /// What the walk has so far (see `want_partial`); emptied when it ends.
+    /// Kept until publication of the complete index, or until the build fails.
     pub partial: parking_lot::Mutex<Option<Arc<Index>>>,
     /// Bytes the build may hold at most (0: no limit), set before it starts ([`build_budget`]):
     /// past it the build stops, so a rebuild can't take the whole system's memory (#1242).
@@ -647,7 +676,7 @@ fn budget_from(free: usize, replaced: usize) -> usize {
 
 /// Memory free now: the smaller of free physical memory and what can still be committed. 0 where
 /// it can't be read.
-fn free_memory() -> usize {
+pub(crate) fn free_memory() -> usize {
     #[cfg(windows)]
     {
         use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -873,6 +902,34 @@ impl Index {
         Some(id)
     }
 
+    /// Descendants store leaf names. Only remount a cache verified by volume identity.
+    pub(crate) fn remount(&mut self, root: &Path) -> Option<()> {
+        let [old] = self.roots.as_slice() else {
+            return None;
+        };
+        let node = self.nodes.first()?;
+        if node.parent() != NO_PARENT
+            || self.name(node) != old.to_str()?
+            || !old.is_absolute()
+            || old.parent().is_some()
+            || !root.is_absolute()
+            || root.parent().is_some()
+        {
+            return None;
+        }
+        let at = u32::try_from(self.names.len()).ok()?;
+        push_name(
+            &mut self.names,
+            &mut self.name_marks,
+            &mut self.name_count,
+            root.to_str()?,
+            self.spelling,
+        );
+        self.nodes.owned()[0].name = at;
+        root.clone_into(&mut self.roots[0]);
+        Some(())
+    }
+
     /// Full path of item `id`.
     pub fn path_of(&self, id: u32) -> PathBuf {
         let mut parts = Vec::new();
@@ -905,7 +962,22 @@ pub struct Seen {
     pub modified: u64,
 }
 
+// Two spare bits in the checkpoint attribute field preserve traversal
+// information for newly discovered directories. Strip them from public results.
+const SEEN_LINK: u8 = 16;
+const SEEN_PRUNED: u8 = 32;
+
 impl Seen {
+    pub(crate) const fn blocked(self) -> bool {
+        self.is_dir
+            && (self.attrs & (SEEN_LINK | SEEN_PRUNED) != 0
+                || (self.hidden && attrs_of(self.attrs) & ATTR_SYSTEM != 0))
+    }
+
+    const fn attributes(self) -> u8 {
+        self.attrs & 15
+    }
+
     /// Captures the fields the index needs from a stat result.
     pub fn of(entry: &Entry) -> Self {
         let is_dir = entry.is_dir_like();
@@ -913,7 +985,14 @@ impl Seen {
             is_dir,
             hidden: entry.is_hidden(),
             cloud: cloud_file(entry),
-            attrs: attr_byte(entry.attributes),
+            attrs: attr_byte(entry.attributes)
+                | if matches!(entry.kind, EntryKind::Link { .. }) {
+                    SEEN_LINK
+                } else if is_dir && !index_descends(entry) {
+                    SEEN_PRUNED
+                } else {
+                    0
+                },
             size: if is_dir { 0 } else { entry.size },
             modified: entry.modified.map_or(0, unix_secs),
         }
@@ -928,10 +1007,14 @@ impl Seen {
 #[derive(Clone, Default, Debug)]
 pub struct Overlay {
     /// Paths that exist (added or modified).
-    added: HashMap<PathBuf, (Seen, u64)>,
+    added: indexmap::IndexMap<PathBuf, (Seen, u64)>,
+    /// Dense filename masks or, for large overlays, their bit-sliced equivalent.
+    masks: std::sync::OnceLock<overlay::Masks>,
     /// Paths that are gone (a removed folder removes everything under it).
     removed: HashMap<PathBuf, u64>,
     seq: u64,
+    // A deletion of a record (as opposed to a file) invalidates incremental serialization.
+    reset_at: u64,
 }
 
 /// Letter-case-insensitive name comparison (NTFS names are case-insensitive).
@@ -974,6 +1057,20 @@ pub fn descends_into(entry: &Entry) -> bool {
         && !is_skipped_dir(&entry.sort_key)
         && !entry.is_cloud_placeholder()
         && (!entry.is_hidden() || !entry.is_system())
+}
+
+/// Only the name index can ask a sync provider for directory metadata.
+/// A directory enumeration may populate names. Do not enter name-surrogates,
+/// legacy offline storage, or placeholders recalled merely by opening them.
+pub(crate) fn index_descends(entry: &Entry) -> bool {
+    const CLOUD_DATA: u32 = 0x0040_0000;
+    const REPARSE: u32 = 0x400;
+    const ON_OPEN: u32 = 0x0004_0000;
+    descends_into(entry)
+        || (entry.kind == EntryKind::Dir
+            && entry.attributes & (CLOUD_DATA | REPARSE | ON_OPEN) == (CLOUD_DATA | REPARSE)
+            && !is_skipped_dir(&entry.sort_key)
+            && !(entry.is_hidden() && entry.is_system()))
 }
 
 /// Whether a watched path is recorded: inside the indexed roots and not in a skipped system

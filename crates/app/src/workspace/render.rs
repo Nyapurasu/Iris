@@ -181,26 +181,11 @@ impl Render for Workspace {
         {
             window.request_animation_frame();
         }
-        // Mica needs a cutout across the caption as well as the file pane.
-        // Acrylic instead samples the tabs underneath the floating panel.
-        let rail = theme::rail_w();
-        let covered = peek_width
-            .filter(|_| !theme::acrylic())
-            .or_else(|| {
-                props
-                    .dock_visual
-                    .map(|(width, floating)| rail + (width - rail) * floating)
-            })
-            .unwrap_or(rail)
-            .max(rail);
         props.peek_width = peek_width;
         self.sidebar.update(cx, |s, cx| s.set_props(props, cx));
         let mut caption = self.render_caption(horizontal, window, cx);
-        // The tab strip shares the toggle's fixed origin, independent of the
-        // moving sidebar and of any clipping applied to the pane below it.
         let strip = if horizontal { caption.take() } else { None };
-        // Left column: title row (window drag area) and sidebar, or the column of icons it
-        // collapses to. The sidebar draws itself, as a view of its own.
+        // The horizontal header stays fixed while the columns below it resize.
         let left = div()
             .id("sidebar-column")
             .debug_selector(|| "sidebar-column".to_owned())
@@ -247,24 +232,11 @@ impl Render for Workspace {
                 .into_any_element();
             (toolbar, content)
         });
-        let (caption, page) = match virtual_page {
-            Some((toolbar, page)) if horizontal => (
-                caption,
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(toolbar)
-                        .child(page)
-                        .into_any_element(),
-                ),
-            ),
+        let (mut caption, page) = match virtual_page {
             Some((toolbar, page)) => (Some(toolbar), Some(page)),
             None => (caption, None),
         };
+        let header = horizontal.then(|| self.render_address_row(caption.take(), window, cx));
         let content = page.unwrap_or_else(|| {
             self.hand_start_clock(start_clock, cx);
             self.render_panes(window, cx)
@@ -275,9 +247,6 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(horizontal, |column| {
-                column.child(div().h(theme::h_tab_bar()).flex_none())
-            })
             .children(caption)
             .child(content)
             .into_any_element();
@@ -326,28 +295,6 @@ impl Render for Workspace {
             .when(!narrow, |d| d.child(left))
             .child(content)
             .when(!narrow, |d| d.children(self.render_sidebar_edge(cx)))
-            .when_some(strip, |body, strip| {
-                // Clip the covered portion without reflowing the tabs.
-                body.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(covered)
-                        .right_0()
-                        .h(theme::h_tab_bar())
-                        .overflow_hidden()
-                        .occlude()
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left(rail - covered)
-                                .right_0()
-                                .h_full()
-                                .child(strip),
-                        ),
-                )
-            })
             .when(drawer, |d| {
                 d.child(
                     div()
@@ -617,6 +564,8 @@ impl Render for Workspace {
                     window.refresh();
                 }
             })
+            .children(strip)
+            .children(header)
             .child(body)
             .children(tab_preview)
             .children(self.comparison_notice(cx))
@@ -630,7 +579,7 @@ impl Render for Workspace {
                         .occlude()
                         .absolute()
                         .top(theme::h_tab_bar() + theme::s_4())
-                        .left(self.visible_sidebar_width(cx) + theme::s_8())
+                        .left(theme::s_8())
                         .w(theme::sidebar_full_width() - theme::s_16())
                         .rounded(theme::r_8())
                         .bg(theme::overlay())
@@ -969,6 +918,10 @@ impl Workspace {
     }
 
     pub(super) fn caption_tools_width(&self, window: &Window, cx: &App) -> gpui::Pixels {
+        if self.tabs_horizontal(cx) {
+            return (window.viewport_size().width - theme::rail_w() - theme::paper_gap())
+                .max(px(0.));
+        }
         let controls = theme::h_ctl() * 3. + theme::s_2() * 2. + theme::s_8();
         let toggle = if self.narrow_fused_sidebar() {
             theme::h_ctl()
@@ -983,12 +936,73 @@ impl Workspace {
             .max(px(0.))
     }
 
-    pub(super) fn page_toolbar_width(&self, window: &Window, cx: &App) -> gpui::Pixels {
-        if self.tabs_horizontal(cx) {
-            window.viewport_size().width - self.visible_sidebar_width(cx) - theme::paper_gap()
+    fn render_window_tools(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.tabs[self.active].is_split() {
+            self.render_split_caption_toolbars(window, cx)
+        } else if let Some((exit, t)) = self.active_split_exit(self.tabs[self.active].id, cx) {
+            let (serial, side, caption_bar_width, caption_half, view) = (
+                exit.serial,
+                exit.side,
+                exit.caption_bar_width,
+                exit.caption_half,
+                exit.view.clone(),
+            );
+            self.render_split_exit_caption_toolbars(
+                serial,
+                side,
+                caption_bar_width,
+                caption_half,
+                view,
+                t,
+                window,
+                cx,
+            )
         } else {
-            self.caption_tools_width(window, cx)
+            self.split_caption.clear();
+            let width = self.caption_tools_width(window, cx);
+            self.active_view().clone().update(cx, |view, cx| {
+                view.render_caption_toolbar(width, window, cx)
+            })
         }
+    }
+
+    fn render_address_row(
+        &self,
+        toolbar: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let toggle = Self::sidebar_toggle(
+            cx.entity().downgrade(),
+            Self::sidebar_collapsed(cx),
+            self.sidebar.read(cx).peek.is_open(),
+        );
+        let tools = toolbar.unwrap_or_else(|| {
+            div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .pr(theme::paper_gap())
+                .child(self.render_window_tools(window, cx))
+                .into_any_element()
+        });
+        div()
+            .id("address-row")
+            .debug_selector(|| "address-row".to_owned())
+            .h(theme::h_ctx())
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w(theme::rail_w())
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .child(toggle),
+            )
+            .child(div().flex_1().min_w_0().child(tools))
     }
 
     pub(super) fn page_toolbar(
@@ -1033,38 +1047,10 @@ impl Workspace {
             .w_full()
             .min_w_0();
         if horizontal {
-            self.split_caption.clear();
-            caption = caption.child(self.render_tab_strip(cx));
+            caption = caption.child(self.render_tab_strip(window, cx));
         } else {
             caption = caption.children(self.narrow_sidebar_trigger(cx));
-            caption = if self.tabs[self.active].is_split() {
-                caption.child(self.render_split_caption_toolbars(window, cx))
-            } else if let Some((exit, t)) = self.active_split_exit(self.tabs[self.active].id, cx) {
-                let (serial, side, caption_bar_width, caption_half, view) = (
-                    exit.serial,
-                    exit.side,
-                    exit.caption_bar_width,
-                    exit.caption_half,
-                    exit.view.clone(),
-                );
-                caption.child(self.render_split_exit_caption_toolbars(
-                    serial,
-                    side,
-                    caption_bar_width,
-                    caption_half,
-                    view,
-                    t,
-                    window,
-                    cx,
-                ))
-            } else {
-                self.split_caption.clear();
-                let tools_width = self.caption_tools_width(window, cx);
-                let tools = self.active_view().clone().update(cx, |view, cx| {
-                    view.render_caption_toolbar(tools_width, window, cx)
-                });
-                caption.child(tools)
-            };
+            caption = caption.child(self.render_window_tools(window, cx));
         }
         Some(
             caption
@@ -1312,7 +1298,7 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "the strip's layout, read top to bottom"
     )]
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The active tab's highlight travels to the new one when it changes (#605).
         let active = self.tabs.get(self.active).map(|t| t.id);
         self.sidebar.read(cx).tabs_glide.target(active.as_ref());
@@ -1326,38 +1312,24 @@ impl Workspace {
                 TabSlot::Leaving { .. } => None,
             })
             .collect();
-        let workspace_label = self.workspace_label(cx);
-        let label_shown = workspace_label.is_some();
         let strip_w = {
             let measured = self.strip.outer_width.get();
             if measured > px(0.) {
                 measured
             } else {
-                (self.last_viewport_width
-                    - theme::rail_w()
-                    - theme::scaled_px(72.)
-                    - theme::h_ctl() * 3.)
-                    .max(px(0.))
+                (self.last_viewport_width - theme::scaled_px(72.) - theme::h_ctl() * 3.).max(px(0.))
             }
         };
-        let label_w = if label_shown {
-            self.strip.workspace_label_width.get()
-        } else {
-            px(0.)
-        };
-        // Non-tab chrome in `tab-strip` (excluding scroll buttons so overflow does not oscillate):
-        // pr(s_8) + new-tab(h_ctl) + drag-min(s_4) + workspaces(h_ctl_xs) + 3 gaps(s_4),
-        // plus workspace_label + gap when shown. Leave 0.5 px slack to avoid rounding overflow.
-        let chrome = theme::s_8()
-            + theme::h_ctl()
-            + theme::s_4()
-            + theme::h_ctl_xs()
-            + theme::s_4() * 3.
-            + if label_shown {
-                label_w + theme::s_4()
-            } else {
-                px(0.)
-            };
+        let name = self.shown_workspace_name(cx);
+        let label = self
+            .strip
+            .workspace_label
+            .borrow_mut()
+            .frame(name.as_deref(), window, cx);
+        let button_w = label.width;
+        let inset = theme::horizontal_caption_inset();
+        let chrome =
+            inset + theme::s_8() + theme::h_ctl() + theme::s_4() + button_w + theme::s_4() * 3.;
         let budget = (strip_w - chrome - px(0.5)).max(px(0.));
         let max_w = theme::scaled_px(tabstrip::TAB_MAX_W);
         let min_w = theme::scaled_px(tabstrip::TAB_MIN_W);
@@ -1522,7 +1494,8 @@ impl Workspace {
             .h(theme::h_tab_bar())
             // Leave slightly more room above the tab controls while keeping the native
             // caption buttons in the full-height, flush window-control area beside them.
-            .pt(theme::horizontal_caption_inset())
+            .pt(inset)
+            .pl(inset)
             .pr(theme::s_8())
             .flex_1()
             .min_w_0()
@@ -1576,30 +1549,7 @@ impl Workspace {
                     .min_w(theme::s_4())
                     .h_full(),
             )
-            // The saved workspace this window shows, muted before its button (#269).
-            .children(workspace_label.map(|label| {
-                let width_cell = std::rc::Rc::clone(&self.strip.workspace_label_width);
-                let drawn = width_cell.get();
-                div()
-                    .relative()
-                    .flex_none()
-                    .max_w(crate::theme::scaled_px(160.))
-                    .child(label)
-                    .child(
-                        gpui::canvas(
-                            move |bounds, window, _| {
-                                if (bounds.size.width - drawn).abs() > px(0.5) {
-                                    width_cell.set(bounds.size.width);
-                                    window.on_next_frame(|window, _| window.refresh());
-                                }
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-            }))
-            .child(Self::workspaces_button(cx.entity().downgrade()))
+            .child(super::saved::quick::button(cx.entity().downgrade(), name, false, Some(label)))
             // After the tabs, so it reads their layout of this frame.
             .child(self.strip_watch(edges, indices))
             .child(drag_area("strip-top-edge", cx).absolute().top_0().left_0().right_0().h(theme::s_2()))

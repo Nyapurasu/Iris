@@ -43,7 +43,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::dirsize::Usage;
 use crate::fs::Fs;
-use crate::index::{BuildProgress, BuildRules, Index, Overlay, SKIPPED_CLUSTER};
+#[cfg(test)]
+use crate::index::Overlay;
+use crate::index::{BuildProgress, BuildRules, Index, SKIPPED_CLUSTER};
 use crate::journal::{Cursor, Journal};
 use left_out::LeftOut;
 use search::Narrows;
@@ -51,14 +53,17 @@ use search::Narrows;
 mod cache;
 mod changes;
 mod checkpoint;
+mod delta;
 mod folders;
 mod hot_folders;
 mod journal;
 mod left_out;
+mod maintenance;
 pub use hot_folders::FolderActivity;
 mod rebuild;
 mod schedule;
 mod search;
+mod snapshot;
 pub use jiff::civil::Weekday;
 use schedule::{ScanClock, awake_time};
 pub use schedule::{ScanSchedule, UpdatePolicy};
@@ -278,6 +283,8 @@ pub enum Rebuild {
     WatchOverflow,
     /// This many changes recorded since the build.
     OverlayFull(usize),
+    /// A previously excluded folder has been explicitly restored.
+    Restored,
     /// This many changes arrived at once (e.g. replaying a long absence).
     TooManyChanges(usize),
     /// A folder moved in holds more than this many items.
@@ -304,6 +311,7 @@ impl std::fmt::Display for Rebuild {
             Self::JournalGap => f.write_str("journal gap"),
             Self::WatchOverflow => f.write_str("folder watch lost events"),
             Self::OverlayFull(n) => write!(f, "{n} changes since the last build"),
+            Self::Restored => f.write_str("folders restored"),
             Self::TooManyChanges(n) => write!(f, "{n} changes at once"),
             Self::LargeMoveIn(n) => write!(f, "moved-in folder with over {n} items"),
             Self::Requested => f.write_str("requested"),
@@ -325,7 +333,10 @@ struct Shared {
     /// Build rules (from `opts`).
     rules: BuildRules,
     index: RwLock<Option<Arc<Index>>>,
-    overlay: Mutex<Overlay>,
+    overlay: snapshot::Store,
+    queries: AtomicUsize,
+    verifications: AtomicUsize,
+    unavailable: AtomicUsize,
     progress: BuildProgress,
     building: AtomicBool,
     stopped: AtomicBool,
@@ -347,7 +358,8 @@ struct Shared {
     /// When the last checkpoint was written in this run and the overlay sequence it covered.
     last_checkpoint: Mutex<Option<(Instant, u64)>>,
     /// Held while a checkpoint is written ([`Shared::save_checkpoint`]).
-    saving: Mutex<()>,
+    saving: Mutex<delta::Writer>,
+    maintenance: Mutex<maintenance::Policy>,
     /// Checkpoints written and their total bytes (to keep SSD writes in check; tests read them).
     checkpoint_writes: std::sync::atomic::AtomicU64,
     checkpoint_bytes: std::sync::atomic::AtomicU64,
@@ -380,6 +392,9 @@ struct Shared {
     pending: Mutex<Vec<(PathBuf, bool)>>,
     last_scan: Mutex<Option<SystemTime>>,
     draining: AtomicBool,
+    /// Lost batches not yet covered by a successful walk. Never checkpoint
+    /// a journal position past discarded work, even while the walk is deferred.
+    lost_batches: AtomicUsize,
     watchers: Mutex<Vec<Box<dyn Send>>>,
     /// Whether each root uses the journal (same order as `opts.roots`).
     journaled: Mutex<Vec<bool>>,
@@ -473,11 +488,22 @@ impl IndexService {
     }
 
     /// Apply new settings. A compatible previous snapshot avoids a disk walk when the scope changes.
-    #[expect(clippy::too_many_lines, reason = "startup and periodic work in order")]
     pub fn start_with_previous(
         fs: Arc<dyn Fs>,
         opts: IndexOptions,
         previous: Option<Arc<Self>>,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_paced(fs, opts, previous, None, on_change)
+    }
+
+    /// Start one volume with an independent cache keyed by verified volume identity.
+    #[expect(clippy::too_many_lines, reason = "startup and periodic work in order")]
+    pub fn start_paced(
+        fs: Arc<dyn Fs>,
+        opts: IndexOptions,
+        previous: Option<Arc<Self>>,
+        volume: Option<Arc<dyn crate::index::VolumePacer>>,
         on_change: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let schedule_changed = previous
@@ -489,8 +515,14 @@ impl IndexService {
             opts,
             last_scan: Mutex::new(None),
             index: RwLock::new(None),
-            overlay: Mutex::new(Overlay::default()),
-            progress: BuildProgress::default(),
+            overlay: snapshot::Store::default(),
+            queries: AtomicUsize::new(0),
+            verifications: AtomicUsize::new(0),
+            unavailable: AtomicUsize::new(0),
+            progress: BuildProgress {
+                volume,
+                ..BuildProgress::default()
+            },
             building: AtomicBool::new(true),
             stopped: AtomicBool::new(false),
             deferred: AtomicBool::new(false),
@@ -500,7 +532,8 @@ impl IndexService {
             checkpointed: Mutex::new(Vec::new()),
             resumed_from: Mutex::new(Vec::new()),
             last_checkpoint: Mutex::new(None),
-            saving: Mutex::new(()),
+            saving: Mutex::default(),
+            maintenance: Mutex::default(),
             checkpoint_writes: std::sync::atomic::AtomicU64::new(0),
             checkpoint_bytes: std::sync::atomic::AtomicU64::new(0),
             no_index: Mutex::new(Rebuild::NoIndex),
@@ -517,6 +550,7 @@ impl IndexService {
             cargo_targets: Mutex::new(std::collections::HashMap::new()),
             pending: Mutex::new(Vec::new()),
             draining: AtomicBool::new(false),
+            lost_batches: AtomicUsize::new(0),
             watchers: Mutex::new(Vec::new()),
             journaled: Mutex::new(Vec::new()),
             followers: Mutex::new(Vec::new()),
@@ -545,8 +579,7 @@ impl IndexService {
                     .as_ref()
                     .and_then(|previous| shared.adopt_snapshot(&previous.shared));
                 drop(previous);
-                if restored.is_none() {
-                    shared.load_cache();
+                if restored.is_none() && shared.load_cache() {
                     shared.load_checkpoint();
                 }
                 if shared.stopped.load(Ordering::Acquire) {
@@ -556,6 +589,12 @@ impl IndexService {
                     shared.building.store(false, Ordering::Release);
                     (shared.on_change)();
                     return;
+                }
+                // Reject blocked records immediately. Resolving and statting
+                // missing ancestors can wait until the index is serving queries.
+                let mut repair_pending = !shared.overlay.lock().is_empty();
+                if repair_pending {
+                    shared.inspect_overlay(false);
                 }
                 let mut clock = ScanClock::new(
                     shared.opts.update,
@@ -576,7 +615,7 @@ impl IndexService {
                     match resume {
                         Start::Build(reason) => shared.build(reason),
                         _ if back => shared.build(Rebuild::RootReadable),
-                        _ if due => shared.build(Rebuild::Planned),
+                        _ if due && shared.has_unjournaled() => shared.build(Rebuild::Planned),
                         // Journal available and the saved position still connects: replay changes from
                         // while we were closed, no rewalk.
                         Start::Resume(cursors)
@@ -593,8 +632,10 @@ impl IndexService {
                         // Cheap to rewalk (only changed folders): catch up on what changed while Iris
                         // was closed, so the index is current again.
                         Start::NoJournal
-                            if shared.opts.incremental
-                                && shared.opts.refresh_after.is_some()
+                            if (shared.opts.incremental && shared.opts.refresh_after.is_some()
+                                || (restored.is_none()
+                                    && shared.progress.volume.is_some()
+                                    && shared.opts.update.schedule != ScanSchedule::Never))
                                 && shared.index.read().is_some() =>
                         {
                             shared.build(Rebuild::Resumed);
@@ -608,12 +649,26 @@ impl IndexService {
                     if let Some(restored) = restored.filter(|paths| !paths.is_empty()) {
                         shared.restore_directories(restored);
                     }
-                } else if due {
-                    shared.build(Rebuild::Planned);
-                } else if shared.opts.update.schedule != ScanSchedule::Never
-                    && shared.index.read().is_none()
-                {
-                    shared.build(shared.stale_reason());
+                } else if shared.opts.update.schedule != ScanSchedule::Never {
+                    // Scheduled-only mode also catches up when a volume first comes online.
+                    // Reconfiguring an existing snapshot need not trigger a fresh walk.
+                    match shared.choose_sources() {
+                        Start::Build(reason) => shared.build(reason),
+                        Start::Resume(_) => shared.build(Rebuild::Planned),
+                        Start::NoJournal if shared.index.read().is_none() => {
+                            shared.build(shared.stale_reason());
+                        }
+                        Start::NoJournal if due => shared.build(Rebuild::Planned),
+                        Start::NoJournal
+                            if restored.is_none() && shared.progress.volume.is_some() =>
+                        {
+                            shared.build(Rebuild::Resumed);
+                        }
+                        Start::NoJournal => {
+                            shared.building.store(false, Ordering::Release);
+                            (shared.on_change)();
+                        }
+                    }
                 } else {
                     shared.building.store(false, Ordering::Release);
                     (shared.on_change)();
@@ -637,6 +692,11 @@ impl IndexService {
                     if since_checkpoint >= CHECKPOINT_EVERY {
                         since_checkpoint = Duration::ZERO;
                         shared.save_checkpoint(false);
+                        if !shared.building.load(Ordering::Acquire)
+                            && !shared.deferred.load(Ordering::Acquire)
+                        {
+                            shared.request_merge_if_due();
+                        }
                     }
                     if shared.deferred.load(Ordering::Relaxed) && (shared.opts.can_build)() {
                         let reason = shared.deferred_reason.lock().unwrap_or(Rebuild::Stale);
@@ -647,6 +707,19 @@ impl IndexService {
                     let ready = !shared.building.load(Ordering::Acquire)
                         && !shared.deferred.load(Ordering::Acquire)
                         && shared.scheduled.lock().is_none();
+                    if repair_pending
+                        && ready
+                        && !shared.background_busy()
+                        && (shared.opts.can_build)()
+                        && shared
+                            .progress
+                            .volume
+                            .as_ref()
+                            .is_none_or(|v| v.still_mounted())
+                    {
+                        repair_pending = false;
+                        shared.check_overlay();
+                    }
                     let awake_now = awake_time();
                     let gap = awake_now
                         .zip(awake_at)
@@ -677,6 +750,34 @@ impl IndexService {
     pub fn note_rename(&self, paths: [PathBuf; 2]) {
         self.shared
             .enqueue(paths.into_iter().map(|path| (path, false)), false);
+    }
+
+    /// Incomplete or unreadable listings in the last completed walk this session.
+    pub fn unavailable_folders(&self) -> usize {
+        self.shared.unavailable.load(Ordering::Acquire)
+    }
+
+    /// A cache has been successfully opened or saved and mapped for this service.
+    pub fn has_mapped_cache(&self) -> bool {
+        self.shared.cache_file.lock().is_some()
+    }
+
+    /// A cheap query stamp. Raw scan counters do not change the searchable contents.
+    pub fn searchable_version(&self) -> (usize, u64, usize) {
+        let published = self.shared.index.read();
+        let index = published.as_ref().map_or(0, |i| Arc::as_ptr(i) as usize);
+        let partial = if index == 0 {
+            self.shared
+                .progress
+                .partial
+                .lock()
+                .as_ref()
+                .map_or(0, |i| i.len())
+        } else {
+            0
+        };
+        drop(published);
+        (index, self.shared.overlay.version(), partial)
     }
 
     /// Current status for display; cheap, fine on the UI thread.
@@ -761,8 +862,7 @@ impl IndexService {
 
 /// When to write a checkpoint.
 ///
-/// Every checkpoint rewrites all changes since the build (a few MB on a busy disk), so they are
-/// spaced out. A restart replays the journal from the saved position anyway, so an older one
+/// Space out durable appends and occasional compactions. A restart replays the journal from the saved position anyway, so an older one
 /// only means a few more records to replay, never lost changes; only if the journal wrapped past
 /// it would a restart rebuild, and a journal holds far more than `max_age` of changes.
 struct CheckpointPolicy {
@@ -781,6 +881,19 @@ impl CheckpointPolicy {
         max_age: Duration::from_mins(10),
         position_age: Duration::from_mins(30),
     };
+
+    /// Only journaled changes can be replayed reliably after a crash.
+    fn adjusted(self, watched: bool, busy: bool) -> Self {
+        if busy && !watched {
+            Self {
+                records: self.records * 2,
+                max_age: self.max_age * 2,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
 
     /// Whether to write one now. `changes`: records since the last one; `moved`: the journal
     /// position moved; `age`: time since the last one this run (`None`: none yet, so the

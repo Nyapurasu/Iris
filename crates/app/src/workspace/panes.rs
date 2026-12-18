@@ -117,6 +117,7 @@ impl Workspace {
             .preview_motion
             .factor_at(cx.background_executor().now(), active.display.preview_pane);
         let shared = if split
+            && !self.home_open()
             && !has_archive
             && (active.display.preview_pane || active.preview_motion.is_closing())
         {
@@ -133,6 +134,12 @@ impl Workspace {
         };
         let shared = shared.filter(|_| active.display.preview_pane || preview_factor > 0.);
         let reserve = shared.map_or(px(0.), |s| s.reserve() * preview_factor);
+        let home = |i: usize| {
+            self.pages
+                .homes
+                .iter()
+                .any(|p| p.owner.view == tab.panes[i].view.entity_id())
+        };
         let paths: Vec<Option<PathBuf>> = tab
             .panes
             .iter()
@@ -144,8 +151,7 @@ impl Workspace {
             })
             .collect();
         let last = tab.panes.len() - 1;
-        let toolbar_at_top = !self.tabs_horizontal(cx)
-            && (split || !self.page_shown() || self.layout_editor.is_some());
+        let toolbar_at_top = split || !self.page_shown() || self.layout_editor.is_some();
         let exit_share = if split {
             0.
         } else {
@@ -163,7 +169,7 @@ impl Workspace {
                 toolbar_at_top,
                 split,
                 active: i == tab.active_pane,
-                peer: if split {
+                peer: if split && !home(1 - i.min(1)) {
                     paths[1 - i.min(1)].clone()
                 } else {
                     None
@@ -201,7 +207,7 @@ impl Workspace {
     }
 
     /// The tab's panes stay mounted in the same place for either caption layout.
-    pub(super) fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_panes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
@@ -236,7 +242,7 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "renders single, split, or split-exit ghost panes with splitter handle"
     )]
-    fn render_pane_area(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pane_area(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[self.active];
         if !tab.is_split() {
             if let Some((exit, t)) = self.active_split_exit(tab.id, cx) {
@@ -352,11 +358,7 @@ impl Workspace {
             Some(
                 div()
                     .absolute()
-                    .top(if self.tabs_horizontal(cx) {
-                        theme::h_ctx()
-                    } else {
-                        px(0.)
-                    })
+                    .top_0()
                     .bottom(gap)
                     .right(gap)
                     .w(shared.width * preview_factor)
@@ -425,24 +427,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = &tab.panes[index].view;
-        if !self.tabs_horizontal(cx) {
-            let Some(page) = self.render_archive_pane_body(view, width, cx) else {
-                return view.clone().into_any_element();
-            };
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .min_w_0()
-                .capture_any_mouse_down(cx.listener(move |ws, _: &MouseDownEvent, window, cx| {
-                    if ws.tabs[ws.active].active_pane != index {
-                        ws.activate_pane(ws.active, index, window, cx);
-                    }
-                }))
-                .child(page)
-                .into_any_element();
-        }
-        let Some((toolbar, page)) = self.render_archive_pane(view, width, cx) else {
+        let Some(page) = self
+            .home_side(view, cx)
+            .or_else(|| self.render_archive_pane_body(view, width, cx))
+        else {
             return view.clone().into_any_element();
         };
         div()
@@ -455,7 +443,6 @@ impl Workspace {
                     ws.activate_pane(ws.active, index, window, cx);
                 }
             }))
-            .child(toolbar)
             .child(page)
             .into_any_element()
     }

@@ -3,6 +3,53 @@ use gpui::TestAppContext;
 use iris_core::{Entry, EntryKind, fake::FakeFs};
 
 #[gpui::test]
+fn search_off_preserves_launcher_sources_and_enter_does_not_enable_index(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::text_input::bind_keys(cx);
+        bind_keys(cx);
+    });
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let catalog = cx.new(|_| Catalog {
+            apps: vec![Row {
+                label: "MyApp".into(),
+                file: None,
+                detail: "App".into(),
+                target: Target::App("demo".into()),
+            }],
+            ..Default::default()
+        });
+        Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
+    });
+    cx.simulate_input("MyApp");
+    cx.run_until_parked();
+    let cad = cx.debug_bounds("format-option-0").unwrap().center();
+    cx.simulate_click(cad, gpui::Modifiers::none());
+    view.update(cx, |v, _| assert!(v.formats_active()));
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|s| s.global_search = false, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("launcher-file-formats").is_none());
+    view.update(cx, |v, _| {
+        assert!(v.formats.is_empty() && v.files.is_empty());
+        assert!(v.rows.iter().any(|r| matches!(r.target, Target::App(_))));
+    });
+    cx.simulate_input("zzznotfound");
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.rows[v.selected].target == Target::SearchSettings);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, cx| {
+        let s = &SettingsStore::global(cx).read(cx).settings;
+        assert!(!s.global_search && s.launcher_results.files);
+        GlobalSearch::enable(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("launcher-file-formats").is_some());
+}
+
+#[gpui::test]
 fn launcher_offers_the_industry_formats_as_unselected_shortcuts(cx: &mut TestAppContext) {
     use crate::search_formats::Industry;
     use iris_core::index_query::{FileFormat, SoftwareFormat};
@@ -1028,14 +1075,14 @@ fn all_launcher_system_items_resolve_to_windows_system_icons() {
     }
 
     let enable_row = Row {
-        label: "Enable file search".into(),
+        label: "Open search settings".into(),
         detail: String::new(),
         file: None,
-        target: Target::Enable,
+        target: Target::SearchSettings,
     };
     assert!(
         !visuals::media_keys_for_row(&enable_row, false, 32, None, false, |_| true).is_empty(),
-        "Target::Enable must resolve to a Windows system icon"
+        "Target::SearchSettings must resolve to a Windows system icon"
     );
 }
 
@@ -1238,7 +1285,7 @@ fn launcher_confirmation_requires_a_fresh_press_and_focuses_confirm(cx: &mut Tes
                     Arc::new(Row {
                         label: "Test".into(),
                         detail: String::new(),
-                        target: Target::Enable,
+                        target: Target::SearchSettings,
                         file: None,
                     }),
                     w,
@@ -1360,4 +1407,90 @@ fn launcher_query_pin_moves_item_to_top_and_unpins_cleanly(cx: &mut TestAppConte
         }),
         None
     );
+}
+
+/// A second index may become searchable while the first one is already showing
+/// hits. No new keystroke, focus change or directory walk should be necessary.
+#[gpui::test]
+fn launcher_adds_a_late_index_to_the_current_query(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        crate::text_input::bind_keys(cx);
+        bind_keys(cx);
+    });
+    let fs = FakeFs::new();
+    let net = PathBuf::from(r"\\nas\team");
+    let item = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
+    fs.insert_dir(r"C:\docs", vec![item("weekly-local.txt")]);
+    fs.insert_dir(&net, vec![item("weekly-network.txt")]);
+    fs.hang(&net);
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| {
+                    s.global_search = true;
+                    s.search_network_auto = false;
+                    s.search_network = vec![net.clone()];
+                },
+                cx,
+            );
+        });
+        GlobalSearch::init(
+            Arc::clone(&fs) as Arc<dyn iris_core::Fs>,
+            Arc::new(crate::platform::SystemShell),
+            crate::global_search::Roots::Fixed(vec![PathBuf::from(r"C:\docs")]),
+            None,
+            cx,
+        );
+    });
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let catalog = cx.new(|_| Catalog {
+            refreshed: Some(Instant::now()),
+            ..Default::default()
+        });
+        Launcher::new(catalog, Arc::new(crate::platform::SystemShell), None, w, cx)
+    });
+    cx.simulate_input("weekly");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    for count in [1, 2] {
+        loop {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(100));
+            if view.update(cx, |v, _| v.files.len() == count && v.status.is_empty()) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing launcher results at step {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if count == 1 {
+            assert!(view.update(cx, |v, _| {
+                v.rows.iter().any(|r| r.label == "weekly-local.txt")
+            }));
+            // Revisions during the debounce must not restart its timer.
+            // Keep the local result visible until the network result arrives.
+            let (global, before) = view.update(cx, |v, cx| {
+                v.load_files("weekly".to_owned(), cx);
+                (GlobalSearch::global(cx).unwrap(), v.index_ready.unwrap())
+            });
+            for _ in 0..5 {
+                global.update(cx, |g, cx| {
+                    g.results_version = g.results_version.wrapping_add(1);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                view.update(cx, |v, _| {
+                    assert!(v.job.is_some());
+                    assert_eq!(v.index_ready, Some(before));
+                    assert_eq!(v.files.len(), 1);
+                });
+            }
+            fs.release_all();
+        }
+    }
+    assert!(view.update(cx, |v, _| {
+        v.rows.iter().any(|r| r.label == "weekly-network.txt")
+    }));
 }

@@ -317,8 +317,9 @@ fn search_results_record_nothing(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\proj", vec![dir("docs"), file("notes.txt", 1)]);
     fs.insert_dir(r"C:\proj\docs", vec![file("report.md", 1)]);
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\proj");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\proj");
     wait_until(cx, &view, "load", loaded(r"C:\proj"));
+    super::search::enable_fake_index(fs, cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
     cx.simulate_keystrokes("enter");

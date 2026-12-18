@@ -134,57 +134,137 @@ fn service_desc(cx: &App) -> Cow<'static, str> {
 /// Above this many indexed items, suggest adding only frequently used subfolders.
 const LARGE_NETWORK_INDEX: usize = 1_000_000;
 
+pub(super) struct DeleteIndexesAsk {
+    focus: gpui::FocusHandle,
+    revision: u64,
+}
+
+impl SettingsPanel {
+    pub(super) fn close_delete_indexes(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.focus.clone();
+        crate::components::DialogSlot::dismiss(
+            self,
+            |this| &mut this.delete_indexes,
+            Some((&focus, window)),
+            cx,
+        );
+    }
+
+    pub(super) fn delete_indexes_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        use crate::components::{Button, Dialog, DialogButtons};
+        self.delete_indexes
+            .render(|ask, _| {
+                let panel = cx.weak_entity();
+                let revision = ask.revision;
+                let cancel =
+                    Button::new("delete-indexes-cancel", t!("confirm.cancel").into_owned())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.close_delete_indexes(window, cx);
+                        }));
+                let confirm = Button::new(
+                    "delete-indexes-confirm",
+                    t!("settings.delete_indexes").into_owned(),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if this
+                        .delete_indexes
+                        .as_ref()
+                        .is_none_or(|ask| ask.revision != revision)
+                    {
+                        return;
+                    }
+                    this.close_delete_indexes(window, cx);
+                    if let Some(global) = crate::global_search::GlobalSearch::global(cx) {
+                        global.update(cx, |g, cx| g.delete_indexes(revision, cx));
+                    }
+                }));
+                Some(
+                    Dialog::new(
+                        "delete-indexes-dialog",
+                        t!("settings.delete_indexes_title").into_owned(),
+                    )
+                    .debug_selector(|| "delete-indexes-dialog".to_owned())
+                    .message(t!("settings.delete_indexes_desc").into_owned())
+                    .focus_scope(&ask.focus)
+                    .on_cancel(move |window, cx| {
+                        let _ = panel.update(cx, |this, cx| this.close_delete_indexes(window, cx));
+                    })
+                    .on_dismiss(cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.close_delete_indexes(window, cx);
+                    }))
+                    .buttons(DialogButtons::new(cancel, confirm).danger(true)),
+                )
+            })
+            .map(IntoElement::into_any_element)
+    }
+}
+
+fn search_service_options(on: bool, cx: &Context<SettingsPanel>) -> AnyElement {
+    use crate::global_search::{GlobalSearch, PurgeStatus};
+    let global = GlobalSearch::global(cx);
+    let status = global
+        .as_ref()
+        .map_or(PurgeStatus::Idle, |g| g.read(cx).purge_status);
+    let toggle = if status == PurgeStatus::Running {
+        crate::components::Switch::new("global-search", on)
+            .disabled(true)
+            .into_any_element()
+    } else {
+        switch("global-search", on, |st| {
+            st.global_search = !st.global_search;
+        })
+    };
+    let mut controls = div().flex().items_center().gap(theme::s_8());
+    if !on {
+        let revision = global.as_ref().map_or(0, |g| g.read(cx).revision);
+        let control = match status {
+            PurgeStatus::Running => div()
+                .child(t!("settings.deleting_indexes").into_owned())
+                .into_any_element(),
+            PurgeStatus::Done => div()
+                .child(t!("settings.deleted_indexes").into_owned())
+                .into_any_element(),
+            PurgeStatus::Idle | PurgeStatus::Failed => text_button(
+                "delete-search-indexes",
+                t!("settings.delete_indexes"),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    this.delete_indexes
+                        .show(DeleteIndexesAsk { focus, revision });
+                    cx.notify();
+                }),
+            ),
+        };
+        controls = controls.child(control);
+    }
+    let description = if status == PurgeStatus::Failed {
+        t!("settings.delete_indexes_failed")
+    } else {
+        t!("settings.search_service_desc")
+    };
+    group(
+        None,
+        vec![card(
+            Icon::Search,
+            t!("settings.search_service_enabled"),
+            Some(description),
+            controls.child(toggle).into_any_element(),
+        )],
+    )
+}
+
 /// Settings › Search. Configure spelling before enabling the whole-PC index.
 fn search_page(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElement> {
     let s = p.s;
     let ui = p.ui;
     let on = s.global_search;
-    let main = group(
-        None,
-        vec![card(
-            Icon::Search,
-            t!("settings.index_at_startup"),
-            Some(t!("settings.index_at_startup_desc")),
-            switch("global-search", on, |st| {
-                st.global_search = !st.global_search;
-            }),
-        )],
-    );
-    let phonetics = vec![
-        nested(
-            card(
-                Icon::Globe,
-                t!("settings.search_pinyin"),
-                Some(t!("settings.search_pinyin_desc")),
-                switch("search-pinyin", s.pinyin_matching, |st| {
-                    st.pinyin_matching = !st.pinyin_matching;
-                }),
-            ),
-            if s.pinyin_matching {
-                vec![spelling_row(s, ui)]
-            } else {
-                super::search::forget(&t!("settings.search_spelling"));
-                Vec::new()
-            },
-        ),
-        card(
-            Icon::Globe,
-            t!("settings.search_japanese"),
-            Some(t!("settings.search_japanese_desc")),
-            switch("search-japanese", s.japanese_matching, |st| {
-                st.japanese_matching = !st.japanese_matching;
-            }),
-        ),
-        card(
-            Icon::Globe,
-            t!("settings.search_korean"),
-            Some(t!("settings.search_korean_desc")),
-            switch("search-korean", s.korean_matching, |st| {
-                st.korean_matching = !st.korean_matching;
-            }),
-        ),
-    ];
-    let phonetics = group(Some(t!("settings.search_phonetics")), phonetics);
+    let main = search_service_options(on, cx);
+    let phonetics = phonetic_options(s, ui);
     let index = group(
         Some(t!("settings.search_index")),
         vec![
@@ -221,16 +301,68 @@ fn search_page(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElement>
         Some(t!("settings.search_network_desc")),
         network_search_rows(s, cx),
     );
+    let dependent = |key, content| {
+        super::SearchSection {
+            key,
+            on,
+            collapse: false,
+            content,
+        }
+        .into_any_element()
+    };
     let mut out = vec![
         main,
-        needs(on, index),
+        dependent("search-section-0", index),
         phonetics,
-        index_updates(p, cx),
-        frequent_folders(s, cx),
-        excluded_folders(s),
+        dependent("search-section-1", index_updates(p, cx)),
+        dependent("search-section-2", drive_settings(p, cx)),
+        dependent("search-section-3", frequent_folders(s, cx)),
+        dependent("search-section-4", excluded_folders(s)),
     ];
-    out.extend([ranking, scope, needs(on, network)]);
+    out.extend([
+        ranking,
+        dependent("search-section-5", scope),
+        dependent("search-section-6", network),
+    ]);
     out
+}
+
+fn phonetic_options(s: &Settings, ui: &Ui) -> AnyElement {
+    let phonetics = vec![
+        nested(
+            card(
+                Icon::Globe,
+                t!("settings.search_pinyin"),
+                Some(t!("settings.search_pinyin_desc")),
+                switch("search-pinyin", s.pinyin_matching, |st| {
+                    st.pinyin_matching = !st.pinyin_matching;
+                }),
+            ),
+            if s.pinyin_matching {
+                vec![spelling_row(s, ui)]
+            } else {
+                super::search::forget(&t!("settings.search_spelling"));
+                Vec::new()
+            },
+        ),
+        card(
+            Icon::Globe,
+            t!("settings.search_japanese"),
+            Some(t!("settings.search_japanese_desc")),
+            switch("search-japanese", s.japanese_matching, |st| {
+                st.japanese_matching = !st.japanese_matching;
+            }),
+        ),
+        card(
+            Icon::Globe,
+            t!("settings.search_korean"),
+            Some(t!("settings.search_korean_desc")),
+            switch("search-korean", s.korean_matching, |st| {
+                st.korean_matching = !st.korean_matching;
+            }),
+        ),
+    ];
+    group(Some(t!("settings.search_phonetics")), phonetics)
 }
 
 fn day_label(day: IndexDay) -> Cow<'static, str> {
@@ -246,8 +378,29 @@ fn day_label(day: IndexDay) -> Cow<'static, str> {
     }
 }
 
+impl IndexUpdates {
+    pub(in crate::workspace) fn choices() -> [(IndexScheduleMode, Cow<'static, str>); 4] {
+        [
+            (IndexScheduleMode::Automatic, t!("settings.index_automatic")),
+            (IndexScheduleMode::Calendar, t!("settings.index_calendar")),
+            (IndexScheduleMode::Interval, t!("settings.index_scheduled")),
+            (IndexScheduleMode::Never, t!("settings.index_never")),
+        ]
+    }
+
+    pub(in crate::workspace) fn description(self) -> Cow<'static, str> {
+        match self.schedule {
+            IndexScheduleMode::Automatic => t!("settings.index_automatic_desc"),
+            IndexScheduleMode::Never if self.realtime => t!("settings.index_monitor_only"),
+            IndexScheduleMode::Never => t!("settings.index_manual_desc"),
+            _ => t!("settings.index_policy_desc"),
+        }
+    }
+}
+
 fn index_summary(options: IndexUpdates) -> Cow<'static, str> {
     let scheduled = match options.schedule {
+        IndexScheduleMode::Automatic => t!("settings.index_automatic"),
         IndexScheduleMode::Calendar => t!(
             "settings.index_calendar_summary",
             day = day_label(options.day),
@@ -361,7 +514,7 @@ fn schedule_details(p: &Page<'_>, cx: &App) -> Vec<AnyElement> {
                 ),
             ]
         }
-        IndexScheduleMode::Never => Vec::new(),
+        IndexScheduleMode::Never | IndexScheduleMode::Automatic => Vec::new(),
     }
 }
 
@@ -433,7 +586,10 @@ fn index_updates(p: &Page<'_>, cx: &App) -> AnyElement {
         }),
     );
     let mut schedule_children = schedule_details(p, cx);
-    if options.schedule == IndexScheduleMode::Never {
+    if matches!(
+        options.schedule,
+        IndexScheduleMode::Never | IndexScheduleMode::Automatic
+    ) {
         super::search::forget(&t!("settings.index_catch_up"));
     } else {
         schedule_children.push(nested_row(
@@ -449,14 +605,10 @@ fn index_updates(p: &Page<'_>, cx: &App) -> AnyElement {
         card(
             Icon::Calendar,
             t!("settings.index_policy"),
-            Some(t!("settings.index_policy_desc")),
+            Some(options.description()),
             choice(
                 "index-update-policy",
-                &[
-                    (IndexScheduleMode::Calendar, t!("settings.index_calendar")),
-                    (IndexScheduleMode::Interval, t!("settings.index_scheduled")),
-                    (IndexScheduleMode::Never, t!("settings.index_never")),
-                ],
+                &IndexUpdates::choices(),
                 options.schedule,
                 |s, value| s.search_index_updates.schedule = value,
                 p.ui,
@@ -468,6 +620,209 @@ fn index_updates(p: &Page<'_>, cx: &App) -> AnyElement {
         Some(t!("settings.index_policy_group")),
         vec![monitor, schedule, index_state_row(options, cx)],
     )
+}
+
+fn drive_settings(p: &Page<'_>, cx: &App) -> AnyElement {
+    use crate::settings::IndexSpeed;
+    let v = &p.s.volume_index;
+    let mut rows = vec![
+        card(
+            Icon::Bolt,
+            t!("settings.index_speed"),
+            Some(t!("settings.index_hint")),
+            choice(
+                "volume-speed",
+                &[
+                    (IndexSpeed::Auto, t!("settings.index_auto")),
+                    (IndexSpeed::Quiet, t!("settings.index_quiet")),
+                    (IndexSpeed::Fast, t!("settings.index_fast")),
+                ],
+                v.speed,
+                |s, speed| s.volume_index.speed = speed,
+                p.ui,
+            ),
+        ),
+        card(
+            Icon::Drive,
+            t!("settings.index_external"),
+            None,
+            switch("volume-external", v.external, |s| {
+                s.volume_index.external = !s.volume_index.external;
+            }),
+        ),
+        card(
+            Icon::Drive,
+            t!("settings.index_removable"),
+            None,
+            switch("volume-removable", v.removable, |s| {
+                s.volume_index.removable = !s.volume_index.removable;
+            }),
+        ),
+        card(
+            Icon::Calendar,
+            t!("settings.index_keep"),
+            None,
+            choice(
+                "volume-days",
+                &[
+                    (0, t!("onboarding.off")),
+                    (7, t!("settings.index_days", n = 7)),
+                    (30, t!("settings.index_days", n = 30)),
+                    (90, t!("settings.index_days", n = 90)),
+                ],
+                v.keep_days,
+                |s, days| s.volume_index.keep_days = days,
+                p.ui,
+            ),
+        ),
+    ];
+    if v.keep_days > 0 {
+        rows.push(card(
+            Icon::Drive,
+            t!("settings.index_show_offline"),
+            None,
+            switch("volume-show-offline", v.show_offline, |st| {
+                st.volume_index.show_offline = !st.volume_index.show_offline;
+            }),
+        ));
+    }
+    volume_rows(&mut rows, cx);
+    for (i, id) in v.excluded.iter().enumerate() {
+        let target = id.clone();
+        rows.push(network_row(
+            ("volume-restore", i),
+            Icon::Drive,
+            std::path::Path::new(id),
+            None,
+            true,
+            t!("settings.search_network_readd").into_owned(),
+            move |st| st.volume_index.excluded.retain(|s| s != &target),
+        ));
+    }
+    group(Some(t!("settings.index_drives")), rows)
+}
+
+fn volume_rows(rows: &mut Vec<AnyElement>, cx: &App) {
+    if let Some(g) = crate::global_search::GlobalSearch::global(cx) {
+        let global = g.read(cx);
+        for (i, slot) in global.slots().iter().enumerate() {
+            if slot.id.is_empty() {
+                continue;
+            }
+            let service = std::sync::Arc::downgrade(&slot.service);
+            let status = slot.service.status();
+            let detail = status
+                .scanning
+                .map(|count| t!("settings.index_scanning", count = count))
+                .or_else(|| status.count.map(|n| t!("settings.index_items", n = n)));
+            let unavailable = slot.service.unavailable_folders();
+            let detail = if unavailable > 0 && !status.busy {
+                Some(t!(
+                    "settings.index_incomplete_dirs",
+                    n = status.count.unwrap_or_default(),
+                    unavailable = unavailable
+                ))
+            } else {
+                detail
+            };
+            let id = slot.id.clone();
+            let target = id.clone();
+            let controls = div()
+                .flex()
+                .gap(theme::s_4())
+                .child(
+                    crate::components::Button::new(
+                        ("volume-rebuild", i),
+                        t!("settings.index_update_now").into_owned(),
+                    )
+                    .in_row()
+                    .key_stop()
+                    .disabled(status.busy)
+                    .on_click(move |_, _, _| {
+                        if let Some(s) = service.upgrade() {
+                            s.rebuild();
+                        }
+                    }),
+                )
+                .child(volume_pause(i, id, false))
+                .child(
+                    crate::components::Button::new(
+                        ("volume-exclude", i),
+                        t!("launcher.exclude").into_owned(),
+                    )
+                    .in_row()
+                    .key_stop()
+                    .on_click(move |_, _, cx| {
+                        set(cx, |st| st.volume_index.excluded.push(target.clone()));
+                    }),
+                );
+            rows.push(card(
+                Icon::Drive,
+                slot.root.display().to_string(),
+                detail,
+                controls.into_any_element(),
+            ));
+        }
+        for (i, id) in global.paused.iter().enumerate() {
+            rows.push(card(
+                Icon::Drive,
+                id.clone(),
+                None,
+                volume_pause(i, id.clone(), true),
+            ));
+        }
+        for (i, entry) in global.offline().iter().enumerate() {
+            let id = entry.id.clone();
+            rows.push(card(
+                Icon::Drive,
+                id.clone(),
+                Some(t!(
+                    "settings.index_offline",
+                    n = entry.days,
+                    mb = entry.bytes.div_ceil(1024 * 1024)
+                )),
+                crate::components::Button::new(
+                    ("volume-clear", i),
+                    t!("settings.index_clear_cache").into_owned(),
+                )
+                .in_row()
+                .key_stop()
+                .on_click(move |_, _, cx| {
+                    if let Some(g) = crate::global_search::GlobalSearch::global(cx) {
+                        g.update(cx, |g, cx| g.clear_offline(&id, cx));
+                    }
+                })
+                .into_any_element(),
+            ));
+        }
+    }
+}
+
+fn volume_pause(i: usize, id: String, paused: bool) -> AnyElement {
+    let title = if paused {
+        t!("settings.index_resume")
+    } else {
+        t!("settings.index_pause")
+    };
+    crate::components::Button::new(
+        (
+            if paused {
+                "volume-resume"
+            } else {
+                "volume-pause"
+            },
+            i,
+        ),
+        title.into_owned(),
+    )
+    .in_row()
+    .key_stop()
+    .on_click(move |_, _, cx| {
+        if let Some(g) = crate::global_search::GlobalSearch::global(cx) {
+            g.update(cx, |g, cx| g.pause_volume(&id, cx));
+        }
+    })
+    .into_any_element()
 }
 
 fn index_state_row(options: IndexUpdates, cx: &App) -> AnyElement {

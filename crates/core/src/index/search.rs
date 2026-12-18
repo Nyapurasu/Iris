@@ -47,6 +47,7 @@ pub struct Search<'a> {
 }
 
 /// Output of [`Index::search`].
+#[derive(Default)]
 pub struct SearchResult {
     /// Best hits, highest score first, at most `limit`.
     pub hits: Vec<IndexHit>,
@@ -116,12 +117,19 @@ impl Index {
 
     /// Search while excluding descendants of `outside`, before choosing the top hits.
     pub fn search_outside(&self, s: &Search, outside: Option<&std::path::Path>) -> SearchResult {
-        let empty = SearchResult {
-            hits: Vec::new(),
-            matched: None,
-            total: 0,
-            cancelled: false,
-        };
+        self.search_sections(s, outside, None, &mut SearchResult::default())
+    }
+
+    // A single scan serves two independent top-k lists. The directory's
+    // immediate children are supplied by the visible listing.
+    pub(crate) fn search_sections(
+        &self,
+        s: &Search,
+        outside: Option<&Path>,
+        changes: Option<&super::Overlay>,
+        below: &mut SearchResult,
+    ) -> SearchResult {
+        let empty = SearchResult::default();
         let query = s.query;
         if query.is_empty() || self.nodes.is_empty() {
             return empty;
@@ -141,6 +149,7 @@ impl Index {
         };
         let total = s.within.map_or(self.nodes.len(), <[u32]>::len);
         let threads = s.threads.max(1).min(total.div_ceil(CHUNK).max(1));
+        let shadow = changes.filter(|o| !o.is_empty()).map(Shadow::new);
         let matching = Matching {
             directory: directory.as_ref(),
             pattern: pattern.as_ref(),
@@ -150,6 +159,7 @@ impl Index {
             needle: (!name_part.is_empty()).then(|| Needle::new(name_part)),
             keep,
             names: None,
+            changes: shadow.as_ref(),
             excluded_ancestor: outside.and_then(|path| {
                 let uncanceled = AtomicBool::new(false);
                 self.resolve(path, s.cancel.unwrap_or(&uncanceled))
@@ -183,10 +193,13 @@ impl Index {
                 ..empty
             };
         }
+        let mut local = Vec::new();
         let mut candidates = Vec::new();
         let mut matched = s.collect_matched.then(Vec::new);
         let mut match_count = 0;
         for chunk in results {
+            below.total += chunk.below_count;
+            local.extend(chunk.below.into_iter().map(|Reverse(rank)| rank));
             candidates.extend(chunk.top);
             match_count += chunk.count;
             if let Some(m) = matched.as_mut() {
@@ -198,6 +211,15 @@ impl Index {
             m.sort_unstable();
         }
         candidates.sort_unstable_by(|a, b| b.cmp(a));
+        if !local.is_empty() {
+            local.sort_unstable_by(|a, b| b.cmp(a));
+            below.hits = self.finish(
+                local,
+                pattern.as_ref(),
+                exact.as_ref().filter(|e| e.dir.is_some()),
+                s.limit,
+            );
+        }
         let hits = self.finish(
             candidates,
             pattern.as_ref(),
@@ -275,6 +297,7 @@ impl Index {
         // Each column (owned or mapped) resolved to a plain slice once per chunk, not per item.
         let (nodes, mtimes, sizes) = (&*self.nodes, &*self.mtimes, self.sizes());
         let names: &str = &self.names;
+        let mut parent_removed = (NO_PARENT, false);
         for (step, k) in range.enumerate() {
             if step.trailing_zeros() >= 8 && s.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return;
@@ -341,33 +364,75 @@ impl Index {
             if excluded {
                 continue;
             }
-            if let Some(excluded) = m.excluded_ancestor {
-                let mut parent = node.parent();
-                while parent != NO_PARENT && parent > excluded {
-                    parent = nodes[parent as usize].parent();
-                }
-                if parent == excluded {
-                    continue;
-                }
+            if m.excluded_ancestor == Some(node.parent()) {
+                continue;
             }
+            let below = m
+                .excluded_ancestor
+                .is_some_and(|ancestor| self.under_folder(node.parent(), ancestor));
             if m.directory
                 .is_some_and(|directory| !self.matches_directory(directory, node.parent(), work))
             {
                 continue;
             }
-            out.count += 1;
-            let rank = Rank::new(score, len, id);
-            // Heap full and worse than the last: leave the heap alone (most matches stop here).
-            if work.top.len() >= m.keep {
-                match work.top.peek() {
-                    Some(Reverse(last)) if rank > *last => {
-                        work.top.pop();
-                    }
-                    _ => continue,
-                }
+            if m.changes.is_some_and(|delta| {
+                delta.hides(self, id, &mut parent_removed, out.count + out.below_count)
+            }) {
+                continue;
             }
-            work.top.push(Reverse(rank));
+            let top = if below {
+                out.below_count += 1;
+                &mut out.below
+            } else {
+                out.count += 1;
+                &mut work.top
+            };
+            let rank = Rank::new(score, len, id);
+            if top.len() < m.keep {
+                top.push(Reverse(rank));
+            } else if let Some(mut last) = top.peek_mut()
+                && rank > last.0
+            {
+                *last = Reverse(rank);
+            }
         }
+    }
+
+    pub(crate) fn ranked_stat(
+        &self,
+        path: &Path,
+        changes: &super::Overlay,
+    ) -> Option<crate::rank::Stat> {
+        if changes.is_removed(path) {
+            return None;
+        }
+        if let Some(info) = changes.seen(path) {
+            return Some(crate::rank::Stat {
+                is_dir: info.is_dir,
+                hidden: info.hidden,
+                size: info.size,
+                modified: to_system_time(u32::try_from(info.modified).unwrap_or(u32::MAX)),
+            });
+        }
+        self.children.as_ref()?;
+        let id = self.resolve(path, &AtomicBool::new(false))? as usize;
+        let flags = self.nodes[id].flags();
+        Some(crate::rank::Stat {
+            is_dir: flags & FLAG_DIR != 0,
+            hidden: flags & FLAG_HIDDEN != 0,
+            size: self.size(id),
+            modified: to_system_time(self.mtimes[id]),
+        })
+    }
+
+    fn under_folder(&self, mut parent: u32, ancestor: u32) -> bool {
+        if let Some(table) = &self.children {
+            return table.contains(ancestor, parent);
+        }
+        while parent != NO_PARENT && parent > ancestor {
+            parent = self.nodes[parent as usize].parent();
+        }
+        parent == ancestor
     }
 
     fn matches_directory(&self, directory: &Pattern, parent: u32, work: &mut Work) -> bool {
@@ -549,9 +614,74 @@ impl Index {
     }
 }
 
+/// Names are only a negative filter. Two directories can have identical
+/// children. Check removed ancestors once per run of siblings in a chunk.
+struct Shadow<'a> {
+    changes: &'a super::Overlay,
+    names: std::sync::OnceLock<std::collections::HashSet<&'a str>>,
+    single: Option<&'a str>,
+}
+impl<'a> Shadow<'a> {
+    fn new(changes: &'a super::Overlay) -> Self {
+        Self {
+            changes,
+            names: std::sync::OnceLock::new(),
+            single: if changes.len() == 1 {
+                changes
+                    .paths()
+                    .next()
+                    .and_then(Path::file_name)
+                    .and_then(std::ffi::OsStr::to_str)
+            } else {
+                None
+            },
+        }
+    }
+
+    fn hides(&self, index: &Index, id: u32, parent_removed: &mut (u32, bool), hits: usize) -> bool {
+        let node = &index.nodes[id as usize];
+        let parent = node.parent();
+        if !self.changes.removed.is_empty() {
+            if parent_removed.0 != parent {
+                *parent_removed = (
+                    parent,
+                    parent != NO_PARENT && self.changes.is_removed(&index.path_of(parent)),
+                );
+            }
+            if parent_removed.1 {
+                return true;
+            }
+        }
+        // A rare query should not build a name set for a large overlay.
+        if parent != NO_PARENT && (hits >= 64 || self.changes.len() <= 256) {
+            let name = index.name(node);
+            let possible = self.single.map_or_else(
+                || {
+                    self.names
+                        .get_or_init(|| {
+                            self.changes
+                                .paths()
+                                .filter_map(Path::file_name)
+                                .filter_map(std::ffi::OsStr::to_str)
+                                .collect()
+                        })
+                        .contains(name)
+                },
+                |one| one == name,
+            );
+            if !possible {
+                return false;
+            }
+        }
+        let path = index.path_of(id);
+        self.changes.added.contains_key(&path) || self.changes.removed.contains_key(&path)
+    }
+}
+
 /// Matching state shared by a query.
 #[derive(Clone, Copy)]
 struct Matching<'a> {
+    changes: Option<&'a Shadow<'a>>,
     excluded_ancestor: Option<u32>,
     directory: Option<&'a Pattern>,
     pattern: Option<&'a Pattern>,
@@ -743,6 +873,8 @@ impl Work {
 /// One thread's result: top (score, id) pairs and all matching ids.
 #[derive(Default)]
 struct Chunk {
+    below_count: usize,
+    below: BinaryHeap<Reverse<Rank>>,
     count: usize,
     top: Vec<Rank>,
     ids: Vec<u32>,
@@ -796,6 +928,20 @@ impl Needle {
             }
         }
         Self { need, non_ascii }
+    }
+
+    pub(super) fn matching_bits(self, bits: &[u64]) -> u64 {
+        let unicode = bits[MASK_NON_ASCII.trailing_zeros() as usize];
+        if self.non_ascii {
+            return unicode;
+        }
+        let mut possible = u64::MAX;
+        let mut required = self.need;
+        while required != 0 && possible != 0 {
+            possible &= bits[required.trailing_zeros() as usize];
+            required &= required - 1;
+        }
+        possible | unicode
     }
 
     pub(super) const fn may_match(self, mask: u32) -> bool {

@@ -213,7 +213,7 @@ pub(super) fn media_keys_for_row(
             Vec::new()
         }
         Target::System(_) => sys_res("imageres.dll", -109),
-        Target::Enable => sys_res("shell32.dll", -23),
+        Target::SearchSettings => sys_res("shell32.dll", -23),
         Target::File(p) if !row.is_folder() => {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
             let mut keys = vec![];
@@ -267,7 +267,7 @@ impl Row {
                 ),
             Target::App(_) => t!("launcher.app").into_owned(),
             Target::System(_) => t!("launcher.system").into_owned(),
-            Target::Enable => t!("launcher.settings").into_owned(),
+            Target::SearchSettings => t!("launcher.settings").into_owned(),
         }
     }
     pub(super) fn fallback(&self, edge: gpui::Pixels) -> gpui::AnyElement {

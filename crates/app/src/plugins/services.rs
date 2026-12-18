@@ -312,6 +312,7 @@ fn search(
         respond_error(plugin, id, "invalid_search", cx);
         return;
     }
+    GlobalSearch::ensure_query_index(cx);
     let status = index_status(cx);
     if status != "ready" {
         respond(plugin, id, json!({ "status": status }), cx);
@@ -648,6 +649,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|cx| {
             let store = SettingsStore::init(None, cx);
+            store.update(cx, |s, cx| s.update(|s| s.global_search = false, cx));
             let fs = iris_core::fake::FakeFs::new();
             fs.insert_dir(r"C:\", vec![]);
             GlobalSearch::init(

@@ -163,23 +163,28 @@ impl Explorer {
                     }),
                     job.fraction(),
                     job.queued(),
+                    job.asks(),
                 )
             });
-        if let Some((detail, fraction, queued)) = job.filter(|_| !cancelling) {
+        if let Some((detail, fraction, queued, asks)) = job.filter(|_| !cancelling) {
             let cancel = Arc::clone(progress);
             return toast(
                 "toast-ops",
                 crate::op_center::op_icon(verb),
                 detail,
                 Tone::Normal,
-                fraction.map_or(
-                    if queued {
-                        Progress::Fraction(0.)
-                    } else {
-                        Progress::Indeterminate
-                    },
-                    Progress::Fraction,
-                ),
+                if asks {
+                    Progress::Waiting
+                } else {
+                    fraction.map_or(
+                        if queued {
+                            Progress::Fraction(0.)
+                        } else {
+                            Progress::Indeterminate
+                        },
+                        Progress::Fraction,
+                    )
+                },
                 vec![(
                     t!("toast.cancel"),
                     Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -645,6 +650,8 @@ impl ToastStack {
 #[derive(Clone, Copy)]
 pub(crate) enum Progress {
     None,
+    /// Waits for the user's answer, with nothing done yet: an empty track
+    Waiting,
     /// Unknown remaining time: draw a fixed-length segment
     Indeterminate,
     Fraction(f32),
@@ -994,6 +1001,7 @@ fn toast_body(
         .children(
             match progress {
                 Progress::None => None,
+                Progress::Waiting => Some((0., None)),
                 Progress::Indeterminate => Some((0.3, None)),
                 Progress::Fraction(f) => Some((f, Some(f))),
             }
@@ -1011,6 +1019,7 @@ fn toast_body(
                             .h_full()
                             .rounded(theme::R_FULL)
                             .bg(theme::signal())
+                            .debug_selector(|| "toast-bar".to_owned())
                             .w(gpui::relative(fraction)),
                     )
             }),

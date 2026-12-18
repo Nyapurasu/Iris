@@ -418,6 +418,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         [],
         crate::explorer::InvertSelection
     ),
+    command!("quick_look", LIST, ["space"], crate::explorer::SpacePreview),
     command!("select_all", LIST, ["ctrl-a"], crate::explorer::SelectAll),
     command!("open_in_split", LIST, [], crate::explorer::OpenInSplit),
     command!(

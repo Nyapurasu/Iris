@@ -25,11 +25,11 @@ pub(crate) use crate::platform::disc::DiscMedia;
 #[cfg(test)]
 pub(crate) use crate::platform::types::Holder;
 pub(crate) use crate::platform::types::{
-    Access, ClipboardFiles, CloudItem, CloudItems, CloudScan, DragImage, DragImageRequest,
-    DragOffers, FileDetails, FileOp, FolderVisit, Found, ItemFailure, Landing, NetConnect,
-    OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack, RecycleIds,
-    RecycledItem, Seen, SettledOp, ShellMenu, ShellMenuEntry, ShellNewAction, ShellNewItem, Undo,
-    VolumeInfo, WindowRef, tidy_separators,
+    Access, BinAnswer, BinQuestion, ClipboardFiles, CloudItem, CloudItems, CloudScan, DragImage,
+    DragImageRequest, DragOffers, FileDetails, FileOp, FolderVisit, Found, ItemFailure, Landing,
+    NetConnect, OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack,
+    RecycleIds, RecycledItem, Seen, SettledOp, ShellMenu, ShellMenuEntry, ShellNewAction,
+    ShellNewItem, Undo, VolumeInfo, WindowRef, tidy_separators,
 };
 
 /// The system window GPUI draws `window` in, where the platform has one.
@@ -804,6 +804,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
     }
     /// Known folders and drive letters. Background thread; must not probe network drives.
     fn load_places(&self) -> Vec<Place>;
+    /// The drives there are now, each with its kind as the system numbers it, to see whether one
+    /// came or went (`drive_check.rs`): what the system has noted about them, no drive is read.
+    /// `None` when that isn't known, or where the system always says when one does (Linux).
+    /// Background thread.
+    fn drives_now(&self) -> Option<Vec<(PathBuf, u32)>> {
+        None
+    }
     /// Requeries (free, total) bytes for these drives (sidebar usage bars). Only asks for volume info, reads no files;
     /// drives that fail are omitted. Background thread.
     fn disk_spaces(&self, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
@@ -1393,6 +1400,12 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = path;
         None
     }
+    /// [`Self::shortcut_target`], with `None` where the shortcut didn't record whether its target is a folder.
+    /// Background thread.
+    fn shortcut_record(&self, path: &Path) -> Option<(PathBuf, Option<bool>)> {
+        self.shortcut_target(path)
+            .map(|(target, folder)| (target, Some(folder)))
+    }
     /// Cloud files "Always keep on this device" / "Free up space", recursive for folders. The sync client does the
     /// actual download or eviction. Background thread.
     fn set_cloud_pin(&self, paths: &[PathBuf], pin: CloudPin) -> Result<(), ShellError> {
@@ -1693,4 +1706,12 @@ pub(crate) fn shortcut_path_named(
         n += 1;
     }
     path
+}
+
+impl ShellError {
+    /// Windows has no PDF component (a slimmed-down one answers "Class not registered" when
+    /// asked for it): no PDF can be drawn, whatever the file (#1729).
+    pub(crate) fn pdf_component_missing(&self) -> bool {
+        matches!(self, Self::Os(e) if e.is_class_not_registered())
+    }
 }

@@ -465,7 +465,13 @@ fn search_settings_need_search_this_pc(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settings_category(cx, &t!("settings.search"));
     cx.run_until_parked();
-    assert!(!settings(cx).global_search, "off by default");
+    assert!(settings(cx).global_search, "enabled by default");
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.global_search = false, cx));
+    });
+    cx.run_until_parked();
+    assert!(!settings(cx).global_search);
     let click_switch = |cx: &mut VisualTestContext| {
         let bounds = cx
             .debug_bounds("search-skip-build")
@@ -497,7 +503,13 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settings_category(cx, &t!("settings.search"));
     cx.run_until_parked();
-    assert!(!settings(cx).global_search, "off by default");
+    assert!(settings(cx).global_search, "enabled by default");
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.global_search = false, cx));
+    });
+    cx.run_until_parked();
+    assert!(!settings(cx).global_search);
     let page = |cx: &mut VisualTestContext| {
         read_settings(&ws, cx, |p, _| p.scroll_for_test())
             .expect("settings should be open")
@@ -527,7 +539,11 @@ fn frequent_folders_are_ranked_and_excluded_only_on_click(cx: &mut TestAppContex
     use crate::settings::SettingsStore;
     let root = Path::new(r"C:\indexed");
     let fs = FakeFs::new();
-    fs.insert_dir(root, vec![dir("busy"), dir("other"), dir("boundary")]);
+    // A directory entry alone leaves read_dir returning NotFound. Complete
+    // the initial scan of accessible folders before emitting live events.
+    for name in ["busy", "other", "boundary"] {
+        fs.insert_dir(root.join(name), vec![]);
+    }
     fs.insert_dir(r"C:\view", vec![]);
     let shell = Arc::new(FakeShell::default());
     let (ws, cx) = setup_workspace_with(
@@ -548,8 +564,9 @@ fn frequent_folders_are_ranked_and_excluded_only_on_click(cx: &mut TestAppContex
         SettingsStore::global(cx)
             .update(cx, |store, cx| store.update(|s| s.global_search = true, cx));
     });
-    wait_until(cx, &view, "live index watcher", |_| {
+    wait_until_app(cx, &view, "published index and live watcher", |_, cx| {
         fs.watcher_count(root) > 0
+            && GlobalSearch::global(cx).is_some_and(|g| g.read(cx).status.count.is_some())
     });
     fs.emit_changed(root, &[r"boundary\file"; 200]);
     fs.emit_changed(root, &[r"busy\file"; 207]);

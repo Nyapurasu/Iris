@@ -610,3 +610,36 @@ fn sanitize_component(part: &str) -> String {
     }
     s
 }
+
+/// How much of the start of a file [`kind_by_head`] wants: the `ustar` mark of a tar is at 257.
+pub const HEAD_LEN: usize = 512;
+
+/// The format the first bytes of a file say it is, if they say one: the magic of gzip, xz, bzip2,
+/// zstd, zip, 7z and RAR, or the `ustar` mark of a tar. A tar from before that mark (or a format
+/// with no magic) says nothing, and the name decides ([`archive_kind`]).
+pub fn kind_by_head(head: &[u8]) -> Option<ArchiveKind> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    if starts(&[0x1f, 0x8b, 0x08]) {
+        Some(ArchiveKind::TarGz)
+    } else if starts(&[0xfd, b'7', b'z', b'X', b'Z', 0]) {
+        Some(ArchiveKind::TarXz)
+    } else if starts(b"BZh")
+        && head
+            .get(3)
+            .is_some_and(|level| (b'1'..=b'9').contains(level))
+    {
+        Some(ArchiveKind::TarBz2)
+    } else if starts(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        Some(ArchiveKind::TarZst)
+    } else if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") || starts(b"PK\x07\x08") {
+        Some(ArchiveKind::Zip)
+    } else if starts(&[b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c]) {
+        Some(ArchiveKind::SevenZip)
+    } else if starts(b"Rar!\x1a\x07") {
+        Some(ArchiveKind::Rar)
+    } else if head.get(257..262) == Some(b"ustar".as_slice()) {
+        Some(ArchiveKind::Tar)
+    } else {
+        None
+    }
+}

@@ -36,7 +36,7 @@ use super::search_parts::Partition;
 use super::{Explorer, ExplorerEvent};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::global_search::{Found, GlobalSearch};
+use crate::global_search::{Found, GlobalSearch, SearchArea};
 use crate::keynav::KeyStop as _;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
@@ -253,6 +253,14 @@ impl Scope {
 /// Convert index hits to search results: empty root, full path in `rel` (`root.join(rel)` is the
 /// path). Similar hits, when looked for, come after the exact ones (#396).
 pub(super) fn to_results(found: Found, generation: iris_core::service::Gen) -> SearchResults {
+    relative_results(found, generation, PathBuf::new())
+}
+
+pub(super) fn relative_results(
+    found: Found,
+    generation: iris_core::Gen,
+    root: PathBuf,
+) -> SearchResults {
     let similar = found.similar.as_ref().map_or(0, Vec::len);
     let count = found.total.max(similar);
     let hits: Vec<Arc<SearchHit>> = found
@@ -270,7 +278,13 @@ pub(super) fn to_results(found: Found, generation: iris_core::service::Gen) -> S
                 EntryKind::File
             };
             Arc::new(SearchHit {
-                rel: Arc::from(hit.path.to_string_lossy().as_ref()),
+                rel: Arc::from(
+                    hit.path
+                        .strip_prefix(&root)
+                        .unwrap_or(&hit.path)
+                        .to_string_lossy()
+                        .as_ref(),
+                ),
                 entry: Entry::new(
                     name.as_str(),
                     kind,
@@ -284,7 +298,7 @@ pub(super) fn to_results(found: Found, generation: iris_core::service::Gen) -> S
         .collect();
     SearchResults {
         generation,
-        root: PathBuf::new(),
+        root,
         matched: u32::try_from(count).unwrap_or(u32::MAX),
         hits: Arc::new(hits),
         scanned: 0,
@@ -292,7 +306,7 @@ pub(super) fn to_results(found: Found, generation: iris_core::service::Gen) -> S
         searching: false,
         truncated: false,
         contents: false,
-        index_scope: iris_core::search::IndexScope::Requested,
+        index_scope: iris_core::search::IndexScope::for_fallback(found.uncovered),
         read: 0,
         similar,
     }
@@ -303,10 +317,12 @@ pub(super) fn to_results(found: Found, generation: iris_core::service::Gen) -> S
 /// module reads or changes it; others cancel the query in flight.
 pub(super) struct PcQuery {
     serial: u64,
+    revision: u64,
+    version: u64,
+    offline_task: Option<gpui::Task<()>>,
+    pub(super) offline: Vec<String>,
     task: Option<gpui::Task<()>>,
-    count: Option<usize>,
     ready: bool,
-    pub(super) fallback: bool,
     watch: Option<gpui::Subscription>,
 }
 
@@ -318,10 +334,12 @@ impl PcQuery {
     pub(super) const fn new() -> Self {
         Self {
             serial: 0,
+            revision: 0,
+            version: 0,
+            offline_task: None,
+            offline: Vec::new(),
             task: None,
-            count: None,
             ready: false,
-            fallback: false,
             watch: None,
         }
     }
@@ -329,7 +347,8 @@ impl PcQuery {
     /// Drops the query in flight, so its results never land.
     pub(super) fn cancel(&mut self) {
         self.serial += 1;
-        self.fallback = false;
+        self.offline.clear();
+        self.offline_task = None;
         self.task = None;
     }
 }
@@ -365,6 +384,11 @@ impl Explorer {
         if self.top_row.draft.is_some() {
             return;
         }
+        let scope = if scope == Scope::Computer && !GlobalSearch::allowed(cx) {
+            Scope::Subfolders
+        } else {
+            scope
+        };
         let waited = self.search.waiting.take();
         if scope != Scope::Here && !self.search.mode && self.nothing_to_search() {
             self.search.waiting = Some(scope);
@@ -708,94 +732,101 @@ impl Explorer {
     /// Query "this PC" in the background and swap in results when they arrive (dropped if the text
     /// or scope changed meanwhile). Old results stay until then to avoid flicker.
     pub(crate) fn run_global(&mut self, cx: &mut Context<Self>) {
-        if self.pc_query.fallback {
-            self.search.service.stop();
-        }
-        let root = (!self.search.parts.active && !iq::has_content_term(&self.query))
-            .then(|| self.current_path().map(std::path::Path::to_path_buf))
-            .flatten();
-        self.watch_global(cx);
-        let ready = Self::computer_ready(cx);
-        if let Some(root) = root.filter(|_| !self.nothing_to_search()) {
-            if !ready {
-                self.pc_query.cancel();
-                self.pc_query.ready = false;
-                self.pc_query.count =
-                    GlobalSearch::global(cx).and_then(|g| g.read(cx).total_count());
-                self.search_pc_here(root, cx);
-                return;
+        if !GlobalSearch::allowed(cx) {
+            self.pc_query.cancel();
+            if !self.search.parts.active {
+                self.set_scope(Scope::Subfolders, cx);
             }
-            if let Some(coverage) = GlobalSearch::global(cx)
-                .and_then(|g| g.read(cx).covers_local_folder(root.clone(), cx))
-            {
-                self.pc_query.cancel();
-                self.pc_query.ready = ready;
-                self.pc_query.count =
-                    GlobalSearch::global(cx).and_then(|g| g.read(cx).total_count());
-                let serial = self.pc_query.serial;
-                self.pc_query.task = Some(cx.spawn(async move |this, cx| {
-                    let covered = coverage.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.pc_query.serial == serial && this.active_scope() == Scope::Computer
-                        {
-                            if covered {
-                                this.query_index(cx);
-                            } else {
-                                this.search_pc_here(root, cx);
-                            }
-                        }
-                    });
-                }));
-                return;
-            }
+            return;
         }
+        GlobalSearch::ensure_query_index(cx);
         self.query_index(cx);
     }
 
-    fn search_pc_here(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.pc_query.fallback = true;
-        self.search
-            .service
-            .start_direct(root, self.display.show_hidden, self.search_query());
-        cx.notify();
+    fn lookup_offline(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.pc_query.offline.clear();
+        self.pc_query.offline_task = None;
+        if self.active_scope() != Scope::Computer || self.search.parts.active {
+            return;
+        }
+        let Some(lookup) =
+            GlobalSearch::global(cx).and_then(|g| g.read(cx).offline_search(query.to_owned()))
+        else {
+            return;
+        };
+        let serial = self.pc_query.serial;
+        self.pc_query.offline_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(320))
+                .await;
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _guard = crate::global_search::CancelOnDrop(std::sync::Arc::clone(&cancel));
+            let names = cx
+                .background_executor()
+                .spawn(async move { lookup.run(&cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if serial == this.pc_query.serial {
+                    this.pc_query.offline = names;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
-    fn query_index(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn indexed_subfolders(&self, cx: &App) -> bool {
+        self.active_scope() == Scope::Subfolders
+            && GlobalSearch::allowed(cx)
+            && GlobalSearch::global(cx).is_some()
+            && !iq::has_content_term(&self.query)
+    }
+
+    pub(super) fn query_index(&mut self, cx: &mut Context<Self>) {
         self.watch_global(cx);
-        if self.pc_query.fallback {
-            self.search.service.stop();
-            self.pc_query.fallback = false;
-        }
+        let scope = self.active_scope();
+        let below = self
+            .indexed_subfolders(cx)
+            .then(|| self.search.root.as_ref().map(|(path, _)| path.clone()))
+            .flatten();
         self.pc_query.serial += 1;
         let serial = self.pc_query.serial;
         // The index has names only: `content:` is left out (the result area says so).
         let query = iq::without_content(&self.query).trim().to_string();
+        self.lookup_offline(&query, cx);
         let search = GlobalSearch::global(cx).and_then(|g| {
             let g = g.read(cx);
-            self.pc_query.count = g.total_count();
+            self.pc_query.revision = g.revision;
+            self.pc_query.version = g.results_version;
             self.pc_query.ready = Self::computer_ready(cx);
             if query.is_empty() || !g.enabled() {
-                None
-            } else if self.search.parts.active {
-                g.search_other_locations(
-                    query.clone(),
-                    self.search.parts.computer_limit(),
-                    self.search.parts.excluded_root(),
-                    cx,
-                )
-            } else {
-                // Similar names (#396) only once asked for, or when none match as typed.
-                g.search(query.clone(), MAX_COMPUTER_HITS, self.similar_opened(), cx)
+                return None;
             }
+            let (folder, limit) = if self.search.parts.active {
+                (
+                    self.search.parts.excluded_root(),
+                    self.search.parts.computer_limit(),
+                )
+            } else if let Some(root) = &below {
+                (Some(root.clone()), iris_core::search::MAX_HITS)
+            } else {
+                (None, MAX_COMPUTER_HITS)
+            };
+            g.search_area(
+                query.clone(),
+                limit,
+                !self.search.parts.active && self.similar_opened(),
+                SearchArea {
+                    folder,
+                    show_hidden: self.display.show_hidden,
+                    below_only: below.is_some(),
+                },
+                cx,
+            )
         });
         if self.search.parts.active {
             // A content-only query has no work for the name index. Waiting for
             // it would leave the combined result busy with no completion event.
-            self.combined_computer_pending(
-                search.is_some()
-                    || (!query.is_empty() && Self::computer_enabled(cx) && !self.pc_query.ready),
-                cx,
-            );
+            self.combined_computer_pending(search.is_some(), cx);
         }
         let Some(search) = search else {
             self.pc_query.task = None;
@@ -808,24 +839,37 @@ impl Explorer {
             return;
         };
         self.pc_query.task = Some(cx.spawn(async move |this, cx| {
-            let found = search.await;
+            let mut found = search.await;
             let _ = this.update(cx, |this, cx| {
-                if this.pc_query.serial != serial
-                    || !matches!(this.active_scope(), Scope::Computer | Scope::All)
-                {
+                if this.pc_query.serial != serial || this.active_scope() != scope {
                     return;
                 }
-                if this.search.parts.active {
-                    let mut results = to_results(found, this.search.service.current_gen());
-                    results.searching = Self::computer_enabled(cx) && !Self::computer_ready(cx);
+                this.pc_query.task = None;
+                if let Some(root) = below {
+                    let results = relative_results(found, this.search.service.current_gen(), root);
+                    let results = this.without_gone(results);
+                    let results = this.arrange_results(results);
+                    this.show_search_results(results);
+                } else if this.search.parts.active {
+                    if let Some(below) = found.below.take() {
+                        this.indexed_below(*below);
+                    }
+                    let results = to_results(found, this.search.service.current_gen());
                     this.search_part_result(Partition::Computer, results, cx);
-                    return;
+                } else {
+                    let results =
+                        this.without_gone(to_results(found, this.search.service.current_gen()));
+                    let results = this.arrange_results(results);
+                    this.show_search_results(results);
                 }
-                let results =
-                    this.without_gone(to_results(found, this.search.service.current_gen()));
-                let results = this.arrange_results(results);
-                this.show_search_results(results);
                 cx.notify();
+                // Apply the completed result first. Many live revisions while
+                // it was running are satisfied by one query of the latest view.
+                if GlobalSearch::global(cx)
+                    .is_some_and(|g| g.read(cx).results_version != this.pc_query.version)
+                {
+                    this.query_index(cx);
+                }
             });
         }));
     }
@@ -846,15 +890,34 @@ impl Explorer {
             ) {
                 return;
             }
-            let count = global.read(cx).total_count();
+            let updated = global.read(cx).results_version != this.pc_query.version;
             let ready = Self::computer_ready(cx);
-            if this.active_scope() == Scope::Subfolders && ready != this.pc_query.ready {
+            let changed = global.read(cx).revision != this.pc_query.revision;
+            if !changed && this.pc_query.task.is_some() {
+                cx.notify();
+                return;
+            }
+            if changed {
+                this.pc_query.revision = global.read(cx).revision;
+                this.pc_query.cancel();
+                this.search.results = None;
+                this.reset_search_pick();
+            }
+            if changed && this.search.parts.active {
+                this.search.parts.invalidate_walk();
+                this.run_combined_search(cx);
+            } else if !changed
+                && updated
+                && this.indexed_subfolders(cx)
+                && !this.nothing_to_search()
+            {
+                this.query_index(cx);
+            } else if this.active_scope() == Scope::Subfolders
+                && (changed || ready != this.pc_query.ready)
+            {
                 this.search.root = None;
                 this.update_search(cx);
-            } else if this.search.parts.active
-                || (this.active_scope() != Scope::Subfolders
-                    && (ready != this.pc_query.ready || (ready && count != this.pc_query.count)))
-            {
+            } else if this.active_scope() != Scope::Subfolders && (changed || updated) {
                 this.run_global(cx);
             }
             cx.notify();
@@ -870,7 +933,7 @@ impl Explorer {
     }
 
     pub(super) fn index_fallback(&self, cx: &App) -> bool {
-        if iris_core::index_query::has_content_term(&self.query) {
+        if !GlobalSearch::allowed(cx) || iris_core::index_query::has_content_term(&self.query) {
             return false;
         }
         matches!(
@@ -935,7 +998,9 @@ impl Explorer {
     }
 
     pub(super) fn address_search_scope_label(&self, cx: &App) -> Cow<'static, str> {
-        if !self.index_fallback(cx) {
+        if !GlobalSearch::allowed(cx) && matches!(self.scope(), Scope::Computer | Scope::All) {
+            Scope::Subfolders.label()
+        } else if !self.index_fallback(cx) {
             self.scope().label()
         } else if index_incomplete(cx) {
             t!("address.index_building")
@@ -991,9 +1056,6 @@ impl Explorer {
     /// Placeholder for "this PC" when there's nothing to list yet (off, no text, still indexing);
     /// `None` once there are results.
     pub(super) fn computer_placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.pc_query.fallback {
-            return None;
-        }
         if !Self::computer_enabled(cx) {
             return Some(Self::computer_off_state(cx));
         }
@@ -1105,6 +1167,13 @@ impl Explorer {
             ],
             Scope::Computer | Scope::All => return None,
         };
+        let targets = if GlobalSearch::allowed(cx) {
+            targets
+        } else if self.scope() == Scope::Here {
+            &targets[..1]
+        } else {
+            return None;
+        };
         let mut row = div().mt(theme::s_8()).flex().gap(theme::s_8());
         for (target, id, label) in targets {
             let target = *target;
@@ -1211,7 +1280,12 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = self.scope();
+        let current =
+            if !GlobalSearch::allowed(cx) && matches!(self.scope(), Scope::Computer | Scope::All) {
+                Scope::Subfolders
+            } else {
+                self.scope()
+            };
         let keyboard = self.panel.focus.is_focused(window);
         let rows = self.panel_rows(cx);
         // The keyboard position, while the panel has focus and no menu is open.
@@ -1368,7 +1442,7 @@ impl Explorer {
 fn index_incomplete(cx: &App) -> bool {
     GlobalSearch::global(cx).is_some_and(|g| {
         let g = g.read(cx);
-        g.enabled() && g.status.count.is_none()
+        g.preparing() || (g.enabled() && g.status.count.is_none())
     })
 }
 

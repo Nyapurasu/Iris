@@ -33,8 +33,7 @@ use crate::keynav::KeyStop as _;
 use crate::onboarding::{Connect, Item, Source, Takeover};
 use crate::search_formats::{self, Industry};
 use crate::settings::{
-    Density, IndexScheduleMode, IndexUpdates, LauncherResults, Material, Settings, SettingsStore,
-    TabLayout,
+    Density, IndexUpdates, LauncherResults, Material, Settings, SettingsStore, TabLayout,
 };
 use crate::theme;
 use iris_core::index_query::{FileFormat, with_file_formats};
@@ -156,7 +155,7 @@ pub(crate) struct Guide {
     rail_glide: crate::motion::Glide<usize>,
     rail_bounds: ScrollHandle,
     /// The index startup preference, if changed on the Search step.
-    index_at_startup: Option<bool>,
+    search_service_enabled: Option<bool>,
     /// Staged index update preferences on the Search & indexing step.
     index_updates: Option<IndexUpdates>,
     search_industry: Option<Industry>,
@@ -356,7 +355,7 @@ impl Workspace {
     fn guide_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (
             step,
-            index_at_startup,
+            search_service_enabled,
             index_updates,
             industry,
             custom_formats,
@@ -367,7 +366,7 @@ impl Workspace {
             g.completed[g.step.index()] = true;
             (
                 g.step,
-                g.index_at_startup.take_if(|_| g.step == Step::Search),
+                g.search_service_enabled.take_if(|_| g.step == Step::Search),
                 g.index_updates.take_if(|_| g.step == Step::Search),
                 g.search_industry.take_if(|_| g.step == Step::Search),
                 g.search_custom_formats.take_if(|_| g.step == Step::Search),
@@ -378,13 +377,13 @@ impl Workspace {
         match step {
             Step::Layout | Step::Look => {}
             Step::Search => {
-                if index_at_startup.is_some()
+                if search_service_enabled.is_some()
                     || index_updates.is_some()
                     || industry.is_some()
                     || custom_formats.is_some()
                 {
                     set(cx, |s| {
-                        if let Some(on) = index_at_startup {
+                        if let Some(on) = search_service_enabled {
                             s.global_search = on;
                         }
                         if let Some(updates) = index_updates {
@@ -607,6 +606,7 @@ fn welcome_dialog(
         .child(
             div()
                 .id("welcome-body")
+                .debug_selector(|| "welcome-body".to_owned())
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -1465,44 +1465,13 @@ fn layout_editor_preview() -> AnyElement {
 fn search_step(window: &Window, cx: &Context<Workspace>) -> AnyElement {
     let on = cx
         .try_global::<Guide>()
-        .and_then(|g| g.index_at_startup)
+        .and_then(|g| g.search_service_enabled)
         .unwrap_or_else(|| current(cx).is_some_and(|s| s.global_search));
     let updates = index_updates_now(cx);
-    let (wide, width, _) = dialog_dimensions(window);
-    let custom = selected_industry(cx) == Industry::Custom;
-    let split = !custom && wide && width >= theme::scaled_px(800.);
     div()
         .flex()
         .flex_col()
-        .gap(theme::s_12())
-        .when(custom, |d| d.child(search_industry_box(window, cx)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(theme::s_8())
-                .p(theme::s_12())
-                .rounded(theme::r_8())
-                .border_1()
-                .border_color(theme::line())
-                .bg(theme::surface())
-                .child(
-                    svg()
-                        .path(Icon::Search.path())
-                        .size(theme::icon())
-                        .text_color(theme::signal())
-                        .flex_none(),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(t!("onboarding.search_example").into_owned()),
-                )
-                .child(crate::components::Keycap::new(
-                    t!("onboarding.search_shortcut").into_owned(),
-                )),
-        )
+        .gap(theme::s_8())
         .child(option_box(
             div()
                 .flex()
@@ -1510,10 +1479,10 @@ fn search_step(window: &Window, cx: &Context<Workspace>) -> AnyElement {
                 .gap(theme::s_4())
                 .child(super::report_page::check_row(
                     "welcome-search-index",
-                    t!("settings.index_at_startup"),
+                    t!("settings.search_service_enabled"),
                     on,
                     move |cx| {
-                        guide(cx).index_at_startup = Some(!on);
+                        guide(cx).search_service_enabled = Some(!on);
                         cx.refresh_windows();
                     },
                 ))
@@ -1525,26 +1494,13 @@ fn search_step(window: &Window, cx: &Context<Workspace>) -> AnyElement {
                         .child(t!("onboarding.search_index_hint").into_owned()),
                 ),
         ))
-        .child(
-            div()
-                .flex()
-                .when(!split, gpui::Styled::flex_col)
-                .items_start()
-                .gap(theme::s_12())
-                .when(!custom, |d| {
-                    d.child(search_industry_box(window, cx).min_w_0().when_else(
-                        split,
-                        gpui::Styled::flex_1,
-                        gpui::Styled::w_full,
-                    ))
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .when_else(split, gpui::Styled::flex_1, gpui::Styled::w_full)
-                        .child(search_index_updates_box(window, cx, on, updates)),
-                ),
-        )
+        .child(panel::SearchSection {
+            key: "welcome-search-updates",
+            on,
+            collapse: true,
+            content: search_index_updates_box(window, cx, updates),
+        })
+        .child(search_industry_box(window, cx))
         .into_any_element()
 }
 
@@ -1620,22 +1576,14 @@ fn search_industry_box(window: &Window, cx: &Context<Workspace>) -> gpui::Div {
             .search_custom_formats
             .clone()
             .unwrap_or_else(|| search_formats::custom_presets(cx));
-        let row = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(theme::s_4())
-            .child(
-                div()
-                    .text_color(theme::text_muted())
-                    .child(t!("onboarding.custom_format_hint").into_owned()),
-            )
-            .child(search_formats::custom_chooser(
+        let row = div().relative().flex().flex_col().gap(theme::s_4()).child(
+            search_formats::custom_chooser(
                 &g.industry_format_bar,
                 &selected,
                 cx,
                 change_welcome_formats,
-            ));
+            ),
+        );
         if crate::motion::enabled() {
             row.with_animation(
                 ("industry-custom", g.industry_revision),
@@ -1655,23 +1603,54 @@ fn search_industry_box(window: &Window, cx: &Context<Workspace>) -> gpui::Div {
             .text_size(theme::fs_12())
             .child(
                 div()
-                    .font_weight(theme::FW_STRONG)
-                    .child(t!("onboarding.search_industry").into_owned()),
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(theme::FW_STRONG)
+                            .child(t!("onboarding.search_industry").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme::text_muted())
+                            .child(t!("onboarding.search_industry_hint").into_owned()),
+                    ),
             )
             .child(
                 div()
-                    .text_color(theme::text_muted())
-                    .child(t!("onboarding.search_industry_hint").into_owned()),
-            )
-            .child(panel::radio_group_with(
-                "welcome-search-industry",
-                t!("onboarding.search_industry"),
-                &focus,
-                on_pick,
-                at,
-                choices,
-            ))
-            .children(format_choices),
+                    .flex()
+                    .gap(theme::s_8())
+                    .items_start()
+                    .when(window.viewport_size().width < theme::scaled_px(560.), |d| {
+                        d.flex_col()
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(panel::radio_group_with(
+                                "welcome-search-industry",
+                                t!("onboarding.search_industry"),
+                                &focus,
+                                on_pick,
+                                at,
+                                choices,
+                            ))
+                            .when(industry == Industry::Custom, |d| {
+                                d.child(
+                                    div()
+                                        .mt(theme::s_8())
+                                        .text_color(theme::text_muted())
+                                        .child(t!("onboarding.custom_format_hint").into_owned()),
+                                )
+                            }),
+                    )
+                    .child(div().min_w_0().flex_1().children(format_choices)),
+            ),
     )
 }
 
@@ -1709,23 +1688,11 @@ fn change_welcome_formats(
     cx.refresh_windows();
 }
 
-/// Staged index update options: real-time USN monitoring and scheduled rescan cadence.
-fn search_index_updates_box(
-    window: &Window,
-    cx: &App,
-    index_on: bool,
-    updates: IndexUpdates,
-) -> AnyElement {
-    let modes = [
-        IndexScheduleMode::Calendar,
-        IndexScheduleMode::Interval,
-        IndexScheduleMode::Never,
-    ];
-    let labels = [
-        t!("settings.index_calendar"),
-        t!("settings.index_scheduled"),
-        t!("settings.index_never"),
-    ];
+/// Staged index updates. Keep the variable-height hint below the choices to avoid moving them.
+fn search_index_updates_box(window: &Window, cx: &App, updates: IndexUpdates) -> AnyElement {
+    let choices = IndexUpdates::choices();
+    let modes = choices.each_ref().map(|(mode, _)| *mode);
+    let labels = choices.map(|(_, label)| label);
     let (focus, (focused, keys)) = held(Group::IndexSchedule, window, cx);
     let on_pick = picks(&modes, |mode, cx| {
         change_index_updates(cx, |u| u.schedule = mode);
@@ -1758,41 +1725,33 @@ fn search_index_updates_box(
         div()
             .flex()
             .flex_col()
-            .gap(theme::s_8())
-            .when(!index_on, |d| d.opacity(0.55))
+            .gap(theme::s_6())
             .child(
                 div()
-                    .text_size(theme::fs_12())
-                    .font_weight(theme::FW_STRONG)
-                    .text_color(theme::text_muted())
-                    .child(t!("settings.index_policy_group").into_owned()),
-            )
-            .child(super::report_page::check_row(
-                "welcome-index-monitor",
-                t!("settings.index_monitor"),
-                updates.realtime,
-                |cx| change_index_updates(cx, |u| u.realtime = !u.realtime),
-            ))
-            .child(
-                div()
-                    .pl(theme::icon() + theme::s_8())
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_muted())
-                    .child(t!("settings.index_monitor_desc").into_owned()),
-            )
-            .child(
-                div()
-                    .pt(theme::s_4())
                     .flex()
-                    .flex_col()
-                    .gap(theme::s_6())
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme::s_4())
                     .child(
                         div()
                             .text_size(theme::fs_12())
-                            .text_color(theme::text_muted())
+                            .font_weight(theme::FW_STRONG)
                             .child(t!("settings.index_policy").into_owned()),
                     )
-                    .child(schedule_group),
+                    .child(super::report_page::check_row(
+                        "welcome-index-monitor",
+                        t!("settings.index_monitor"),
+                        updates.realtime,
+                        |cx| change_index_updates(cx, |u| u.realtime = !u.realtime),
+                    )),
+            )
+            .child(schedule_group)
+            .child(
+                div()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(updates.description().into_owned()),
             ),
     )
     .into_any_element()
@@ -1817,8 +1776,9 @@ fn schedule_choice_item(
             gpui::StatefulInteractiveElement::aria_active_descendant,
         )
         .w_full()
-        .px(theme::s_12())
-        .py(theme::s_8())
+        .px(theme::s_6())
+        .py(theme::s_4())
+        .text_center()
         .rounded(theme::r_8())
         .border_2()
         .when(selected, |d| {
@@ -1837,7 +1797,7 @@ fn schedule_choice_item(
     let room = px(4.);
     div()
         .flex_1()
-        .min_w(theme::scaled_px(136.))
+        .min_w(theme::scaled_px(98.))
         .relative()
         .child(item)
         .when(ring, |d| {
@@ -1918,7 +1878,7 @@ fn launcher_step(cx: &App) -> AnyElement {
                         .child(t!("launcher.english_input_hint").into_owned()),
                 ),
         ))
-        .child(launcher_sources_box(on, results))
+        .child(launcher_sources_box(on, results, settings.global_search))
         .into_any_element()
 }
 
@@ -2013,7 +1973,7 @@ fn launcher_preview_banner(enabled: bool, shortcut: &str) -> AnyElement {
 }
 
 /// Interactive 2x2 grid letting first-time users choose which result types appear in the Launcher.
-fn launcher_sources_box(enabled: bool, results: LauncherResults) -> AnyElement {
+fn launcher_sources_box(enabled: bool, results: LauncherResults, search: bool) -> AnyElement {
     let row = |a: AnyElement, b: AnyElement| div().flex().gap(theme::s_8()).child(a).child(b);
     option_box(
         div()
@@ -2033,8 +1993,14 @@ fn launcher_sources_box(enabled: bool, results: LauncherResults) -> AnyElement {
                     "welcome-launcher-src-files",
                     Icon::FileExt,
                     t!("settings.files").into_owned(),
-                    t!("launcher.file_hint").into_owned(),
-                    results.files,
+                    if search {
+                        t!("launcher.file_hint")
+                    } else {
+                        t!("launcher.search_required")
+                    }
+                    .into_owned(),
+                    search && results.files,
+                    search,
                     |cx| change_launcher_results(cx, |r| r.files = !r.files),
                 ),
                 launcher_source_item(
@@ -2043,6 +2009,7 @@ fn launcher_sources_box(enabled: bool, results: LauncherResults) -> AnyElement {
                     t!("launcher.app").into_owned(),
                     t!("launcher.shortcut").into_owned(),
                     results.apps,
+                    true,
                     |cx| change_launcher_results(cx, |r| r.apps = !r.apps),
                 ),
             ))
@@ -2053,6 +2020,7 @@ fn launcher_sources_box(enabled: bool, results: LauncherResults) -> AnyElement {
                     t!("launcher.settings").into_owned(),
                     t!("launcher.tools_hint").into_owned(),
                     results.settings,
+                    true,
                     |cx| change_launcher_results(cx, |r| r.settings = !r.settings),
                 ),
                 launcher_source_item(
@@ -2061,6 +2029,7 @@ fn launcher_sources_box(enabled: bool, results: LauncherResults) -> AnyElement {
                     t!("launcher.actions").into_owned(),
                     t!("launcher.action_hint").into_owned(),
                     results.actions,
+                    true,
                     |cx| change_launcher_results(cx, |r| r.actions = !r.actions),
                 ),
             )),
@@ -2075,6 +2044,7 @@ fn launcher_source_item(
     title: String,
     desc: String,
     active: bool,
+    available: bool,
     on_toggle: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
     let spoken = title.clone();
@@ -2093,11 +2063,13 @@ fn launcher_source_item(
                 .border_color(theme::signal_line())
         })
         .when(!active, |d| {
-            d.bg(theme::surface())
-                .border_color(theme::line())
+            d.bg(theme::surface()).border_color(theme::line())
+        })
+        .when(available, |d| {
+            d.cursor_pointer()
                 .hover(|s| s.border_color(theme::line_strong()))
         })
-        .cursor_pointer()
+        .when(!available, |d| d.opacity(0.6).cursor_default())
         .flex()
         .items_start()
         .gap(theme::s_8())
@@ -2131,11 +2103,11 @@ fn launcher_source_item(
                     div()
                         .text_size(theme::fs_11())
                         .text_color(theme::text_muted())
-                        .truncate()
+                        .when(available, gpui::Styled::truncate)
                         .child(desc),
                 ),
         )
-        .on_click(move |_, _, cx| on_toggle(cx))
+        .when(available, |d| d.on_click(move |_, _, cx| on_toggle(cx)))
         .into_any_element()
 }
 

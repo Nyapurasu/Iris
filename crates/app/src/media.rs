@@ -1040,6 +1040,17 @@ pub(crate) enum PluginCache {
     Image(Arc<RenderImage>),
 }
 
+#[derive(Default)]
+struct NetworkTimers {
+    /// The network lane held something back for a turn or a copy ([`NetLane`]): it is looked at
+    /// again in a while.
+    waits: bool,
+    /// A look at the lane is on its way, soon after a read ended or after a wait ([`NET_SOON`],
+    /// [`NET_POLL`]).
+    soon: bool,
+    poll: bool,
+}
+
 pub(crate) struct MediaStore {
     services: Services,
     /// Decoded images; a `None` means loading failed (not retried until the file changes).
@@ -1057,6 +1068,7 @@ pub(crate) struct MediaStore {
     handler_probe: Loader<String>,
     thumbnail_handlers: HashMap<String, bool>,
     folder_preview_changes: HashMap<PathBuf, SystemTime>,
+    network: NetworkTimers,
     /// Compressed thumbnails were decoded on the UI thread this frame (eviction is due after it).
     decoded_in_frame: bool,
     sync_decode_elapsed: Duration,
@@ -1347,7 +1359,205 @@ fn recolored(image: &RenderImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
+/// The network lane (#1606): what is read over the line for thumbnails goes through it, so a share
+/// shows its pictures without slowing the list, a copy, other folders or another server.
+///
+/// - One read at a time per server (or mapped drive: its place), and two for all of them, so the
+///   three threads that read pictures always have one left for the local disks, and a server that
+///   doesn't answer holds one of the two, not all.
+/// - Only what the views want now: what scrolled away is let go before it starts, as everywhere,
+///   and a read that was started can't be called back, so the next one waits for it.
+/// - Nothing while Iris copies from or to the place ([`crate::op_queue::transfers_at`]): the copy
+///   has the line. Looked at again every [`NET_POLL`].
+/// - Not the files above [`NET_MAX_SOURCE`] (videos and audio files aside, where Windows reads a
+///   few places of the file, and a host process ends the attempt after a while), and not the
+///   icons of programs and shortcuts, which are read from each file (shortcuts from what they
+///   point at too): they keep the type's icon, as with thumbnails off.
+const NET_PER_PLACE: usize = 1;
+/// See [`NET_PER_PLACE`].
+const NET_TOTAL: usize = 2;
+/// The biggest picture or document thumbnailed from a network location: reading it whole is the
+/// cost (a thumbnail of a JPEG without a preview in its EXIF block, a PNG, a document, all of it).
+pub(crate) const NET_MAX_SOURCE: u64 = 16 << 20;
+/// How long after a read over the network ends the next is looked for: the loader marks the file
+/// done a moment after it sends it.
+const NET_SOON: Duration = Duration::from_millis(15);
+/// How often what the lane holds back is looked at again while it waits for a copy.
+const NET_POLL: Duration = Duration::from_millis(500);
+
+/// Whether a file `size` bytes long with the extension `ext` is too big to be thumbnailed over the
+/// network ([`NET_MAX_SOURCE`]).
+fn over_network_limit(ext: &str, size: u64) -> bool {
+    size > NET_MAX_SOURCE
+        && !matches!(
+            iris_core::filetype::kind_for_extension(ext),
+            FileKind::Video | FileKind::Audio
+        )
+}
+
+/// Whether making `key` reads a file (a thumbnail, a frame, a page, a program's own icon), which
+/// is what the network lane carries: not the icons of a type, which no file is read for, nor a
+/// folder's pictures, a phone's, an online-only file's or a photo's EXIF preview, none of which
+/// are made on a network location.
+fn reads_a_file(key: &MediaKey) -> bool {
+    match key.kind {
+        MediaKind::Thumbnail
+        | MediaKind::Pdf
+        | MediaKind::ShellThumbnail
+        | MediaKind::RegisteredThumbnail
+        | MediaKind::FolderPreview => true,
+        MediaKind::SystemIcon => key.type_icon_extension().is_none(),
+        _ => false,
+    }
+}
+
+/// `\\server` for a path on a share, which is how the network lane names the server, and what a
+/// running copy's items are within ([`crate::op_queue::transfers_at`]); the path itself for any
+/// other.
+fn server_root(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _) => {
+                let mut root = std::ffi::OsString::from(r"\\");
+                root.push(server);
+                PathBuf::from(root)
+            }
+            _ => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+/// What the network lane has let through while one set of wanted keys is looked through
+/// ([`MediaStore::net_holds`]).
+#[derive(Default)]
+struct NetLane {
+    /// The keys under way now on a network location.
+    running: HashSet<MediaKey>,
+    /// By place: how many are under way or let through, and whether a copy is running there.
+    places: HashMap<PathBuf, (usize, bool)>,
+    /// All places together.
+    total: usize,
+    /// The last folder asked about and its place: wanted keys come folder by folder.
+    last: Option<(PathBuf, Option<PathBuf>)>,
+}
+
+impl NetLane {
+    /// How many are under way or let through at `place`, and whether a copy is running there
+    /// (asked of the queue once per place).
+    fn place(&mut self, place: &Path) -> &mut (usize, bool) {
+        self.places
+            .entry(place.to_path_buf())
+            .or_insert_with(|| (0, crate::op_queue::transfers_at(place)))
+    }
+}
+
 impl MediaStore {
+    /// The place on the network `path` is at, if it is: `\\server` for a share, the drive root or
+    /// mount point for a volume found not to be a local disk. `None` for local disks, and for a
+    /// volume not probed yet (a redraw follows once it is).
+    fn network_place(&mut self, path: &Path) -> Option<PathBuf> {
+        let dir = path.parent().unwrap_or(path);
+        let volume = drive_root(dir);
+        if !self.known_remote(dir) {
+            return None;
+        }
+        Some(volume.unwrap_or_else(|| server_root(dir)))
+    }
+
+    /// What the loaders are reading on the network now, for the lane to count ([`NetLane`]).
+    fn net_lane(&mut self) -> NetLane {
+        let under_way: Vec<MediaKey> = [
+            self.thumbs.in_flight(),
+            self.videos.in_flight(),
+            self.pdfs.in_flight(),
+            self.icons.in_flight(),
+        ]
+        .concat();
+        let mut lane = NetLane::default();
+        for key in under_way.into_iter().filter(reads_a_file) {
+            if let Some(place) = self.network_place(&key.path) {
+                lane.place(&place).0 += 1;
+                lane.total += 1;
+                lane.running.insert(key);
+            }
+        }
+        lane
+    }
+
+    /// Whether the network lane holds `key` back now (#1606, see [`NET_PER_PLACE`]): it is on the
+    /// network, and it is one the lane never carries, or a copy is running there, or the place or
+    /// all of them have a read under way already. One under way itself is let be. What is held
+    /// for a turn or a copy is looked at again soon ([`NetworkTimers::waits`]).
+    fn net_holds(&mut self, key: &MediaKey, lane: &mut NetLane) -> bool {
+        if !reads_a_file(key) {
+            return false;
+        }
+        // The wanted keys come folder by folder.
+        let dir = key.path.parent().unwrap_or(&key.path);
+        let cached = lane
+            .last
+            .as_ref()
+            .filter(|(last, _)| last == dir)
+            .map(|(_, place)| place.clone());
+        let place = if let Some(place) = cached {
+            place
+        } else {
+            let place = self.network_place(&key.path);
+            lane.last = Some((dir.to_path_buf(), place.clone()));
+            place
+        };
+        let Some(place) = place else {
+            return false;
+        };
+        let ext = key
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map_or_else(String::new, str::to_ascii_lowercase);
+        if key.kind == MediaKind::SystemIcon || over_network_limit(&ext, key.size) {
+            return true;
+        }
+        if lane.running.contains(key) {
+            return false;
+        }
+        let (used, copying) = *lane.place(&place);
+        if copying || used >= NET_PER_PLACE || lane.total >= NET_TOTAL {
+            self.network.waits = true;
+            return true;
+        }
+        lane.place(&place).0 += 1;
+        lane.total += 1;
+        false
+    }
+
+    /// Looks at the lane again after `wait` (once at a time of each sort): what it held back for a
+    /// turn or a copy may go now. `soon`: a read just ended.
+    fn net_recheck(&mut self, wait: Duration, soon: bool, cx: &mut Context<Self>) {
+        let pending = if soon {
+            &mut self.network.soon
+        } else {
+            &mut self.network.poll
+        };
+        if std::mem::replace(pending, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                if soon {
+                    this.network.soon = false;
+                } else {
+                    this.network.poll = false;
+                }
+                this.resend = true;
+                this.open_frame(cx);
+            });
+        })
+        .detach();
+    }
+
     fn cache(&self, key: &MediaKey) -> &Decoded<MediaKey, Arc<RenderImage>> {
         match key.kind {
             MediaKind::WindowsIcon {
@@ -1395,6 +1605,15 @@ impl MediaStore {
     }
 
     /// Get the global media cache, creating it on first use.
+    pub(crate) fn drives_changed(cx: &mut App) {
+        if let Some(g) = cx.try_global::<GlobalMedia>() {
+            g.0.clone().update(cx, |store, cx| {
+                store.local_disk.clear();
+                store.local_pending.clear();
+                cx.notify();
+            });
+        }
+    }
     pub(crate) fn global(services: &Services, cx: &mut App) -> Entity<Self> {
         if let Some(g) = cx.try_global::<GlobalMedia>() {
             return g.0.clone();
@@ -1593,6 +1812,7 @@ impl MediaStore {
             handler_probe,
             thumbnail_handlers: HashMap::new(),
             folder_preview_changes: HashMap::new(),
+            network: NetworkTimers::default(),
             decoded_in_frame: false,
             sync_decode_elapsed: Duration::ZERO,
             resend: false,
@@ -1649,7 +1869,7 @@ impl MediaStore {
                 MediaEvent::Unavailable(_) => {}
                 _ => notify = true,
             }
-            self.process_event(event);
+            self.process_event(event, cx);
         }
         if loaded_any {
             self.evict(cx);
@@ -1659,10 +1879,14 @@ impl MediaStore {
         }
     }
 
-    fn process_event(&mut self, event: MediaEvent) {
+    fn process_event(&mut self, event: MediaEvent, cx: &mut Context<Self>) {
         match event {
             MediaEvent::CloudMiss(_) => unreachable!("handled by handle_batch"),
             MediaEvent::Loaded(key, thumb) => {
+                // A read over the network ended: the lane may let the next one through.
+                if reads_a_file(&key) && self.network_place(&key.path).is_some() {
+                    self.net_recheck(NET_SOON, true, cx);
+                }
                 // Tell the queue the result was taken (it's redone only if evicted and requested
                 // again).
                 match key.kind {
@@ -2084,9 +2308,14 @@ impl MediaStore {
         if changed || decoded {
             self.evict(cx);
         }
+        // Held back for a turn on the network or a copy: looked at again.
+        if std::mem::take(&mut self.network.waits) {
+            self.net_recheck(NET_POLL, false, cx);
+        }
     }
 
     fn apply_wanted(&mut self) {
+        let mut lane = self.net_lane();
         let keys = self.pins.wanted();
         let mut clouds = Vec::new();
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
@@ -2094,7 +2323,7 @@ impl MediaStore {
         let mut extensions = Vec::new();
         let mut seen = HashSet::new();
         for key in &keys {
-            if self.cache(key).contains(key) {
+            if self.cache(key).contains(key) || self.net_holds(key, &mut lane) {
                 continue;
             }
             if let MediaKind::WindowsIcon { source, .. } = key.kind

@@ -218,7 +218,11 @@ impl Explorer {
         Some(SearchPreview {
             icons: self.dropdown_icons(&draft.hits, window, cx),
             hits: std::sync::Arc::clone(&draft.hits),
-            pending: draft.pending,
+            pending: if self.search.hint_delay.is_some() {
+                [false; 3]
+            } else {
+                draft.pending
+            },
             virtual_page: draft.virtual_page,
             selected: self.dropdown_index(),
             scroll: self.top_row.dropdown.scroll.clone(),
@@ -233,7 +237,20 @@ impl Explorer {
     ) -> AnyElement {
         let len = draft.hits.len();
         let width = width.min(window.viewport_size().width - theme::s_16());
-        let parts = if draft.virtual_page {
+        let parts = if !crate::global_search::GlobalSearch::allowed(cx) {
+            if draft.virtual_page {
+                return div()
+                    .w(width)
+                    .p(theme::s_12())
+                    .occlude()
+                    .bg(theme::surface())
+                    .rounded(theme::r_8())
+                    .text_color(theme::text_muted())
+                    .child(rust_i18n::t!("search.folder_required").into_owned())
+                    .into_any_element();
+            }
+            &Partition::ALL[..2]
+        } else if draft.virtual_page {
             &Partition::ALL[2..]
         } else {
             &Partition::ALL[..]

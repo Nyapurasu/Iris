@@ -119,8 +119,8 @@ struct Row {
     admin: Option<crate::op_center::AdminAsk>,
     /// A job that failed on several items: the list of every one, and whether it is open.
     failures: Option<crate::shell::FailureList>,
-    /// Waiting in the queue.
-    queued: bool,
+    /// Waiting in the queue, or for the user's answer: nothing is done yet.
+    waits: bool,
 }
 
 /// The progress center's dropdown: whether it is open and its fade out once dismissed. Only
@@ -220,7 +220,7 @@ impl Explorer {
                     .clone()
                     .filter(|a| a.asks() || !job.progress.approved.load(Ordering::Relaxed)),
                 failures: job.failures.clone(),
-                queued: job.queued(),
+                waits: job.queued() || job.asks(),
             })
             .collect();
         let running: Vec<&Row> = rows
@@ -567,10 +567,11 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
                             .rounded(theme::R_FULL)
                             .bg(theme::line())
                             .overflow_hidden()
-                            // Queued: an empty track, nothing is happening yet.
-                            .when(!row.queued, |d| {
+                            // Queued or asking: an empty track, nothing is happening yet.
+                            .when(!row.waits, |d| {
                                 d.child(
                                     div()
+                                        .debug_selector(move || format!("op-{job}-bar"))
                                         .h_full()
                                         .rounded(theme::R_FULL)
                                         .bg(theme::signal())

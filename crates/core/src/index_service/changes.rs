@@ -13,7 +13,7 @@ use super::{
     spawn,
 };
 use crate::fs::WatchEvent;
-use crate::index::{RootFailure, Seen, descends_into, is_indexable};
+use crate::index::{RootFailure, Seen, index_descends, is_indexable};
 use crate::journal::Cursor;
 use crate::path::{PathMove, path_move, same};
 
@@ -157,7 +157,7 @@ impl Shared {
 
     /// The folder the index skips that `path` is inside (a build folder, an exclusion), whose
     /// changes aren't recorded.
-    fn skipped_folder_of(&self, path: &Path) -> Option<PathBuf> {
+    pub(super) fn skipped_folder_of(&self, path: &Path) -> Option<PathBuf> {
         self.build_dir_of(path)
             .or_else(|| self.rules.excluded_folder_of(path).map(Path::to_path_buf))
     }
@@ -174,53 +174,31 @@ impl Shared {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
-        let roots = &self.opts.roots;
-        let activity = self.opts.folder_activity.as_deref().filter(|_| live);
-        let mut counts = HashMap::<PathBuf, u64>::new();
-        let mut skipped: Vec<PathBuf> = Vec::new();
-        let queued: Vec<(PathBuf, bool)> = paths
-            .filter(|(p, _)| {
-                if !is_indexable(roots, p) {
-                    return false;
-                }
-                let Some(folder) = self.skipped_folder_of(p) else {
-                    if activity.is_some()
-                        && let Some(parent) = p.parent()
-                    {
-                        if let Some(n) = counts.get_mut(parent) {
-                            *n += 1;
-                        } else {
-                            counts.insert(parent.to_owned(), 1);
-                        }
-                    }
-                    return true;
-                };
-                // A build marks the same folder thousands of times in a row.
-                if skipped.last() != Some(&folder) {
-                    skipped.push(folder);
-                }
-                false
-            })
-            .collect();
+        let queued = self.filter_changes(paths, live);
+        if queued.is_empty() {
+            return;
+        }
         let too_many = {
             let mut pending = self.pending.lock();
             pending.extend(queued);
+            if pending.len() > OVERLAY_MAX {
+                pending.sort_unstable();
+                pending.dedup_by(|a, b| {
+                    if a.0 != b.0 {
+                        return false;
+                    }
+                    b.1 |= a.1;
+                    true
+                });
+            }
             // Too many at once (e.g. replaying a long absence): a rebuild is faster.
             let too_many = (pending.len() > OVERLAY_MAX).then_some(pending.len());
             if too_many.is_some() {
+                self.lost_batches.fetch_add(1, Ordering::Release);
                 pending.clear();
             }
             too_many
         };
-        if let Some(activity) = activity {
-            activity.record(counts);
-        }
-        if !skipped.is_empty() {
-            let mut changes = self.skipped.lock();
-            for folder in &skipped {
-                changes.mark(folder);
-            }
-        }
         if let Some(count) = too_many {
             self.request_build(Rebuild::TooManyChanges(count));
             return;
@@ -233,6 +211,77 @@ impl Shared {
                 }
             });
         }
+    }
+
+    pub(super) fn filter_changes(
+        &self,
+        paths: impl Iterator<Item = (PathBuf, bool)>,
+        live: bool,
+    ) -> Vec<(PathBuf, bool)> {
+        let roots = &self.opts.roots;
+        let activity = self.opts.folder_activity.as_deref().filter(|_| live);
+        let mut counts = HashMap::<PathBuf, u64>::new();
+        let mut skipped = HashSet::new();
+        let index = self.index.read().clone();
+        let mut parents = HashMap::new();
+        let paths: Vec<_> = paths.collect();
+        let touched: HashSet<_> = paths.iter().map(|(p, _)| p.as_path()).collect();
+        let queued: Vec<(PathBuf, bool)> = paths
+            .iter()
+            .filter(|(p, _)| {
+                if !is_indexable(roots, p) {
+                    return false;
+                }
+                let Some(parent) = p.parent() else {
+                    return false;
+                };
+                // Exclusions may match the item itself; never share that result
+                // with its siblings when only the parent is the same.
+                if let Some(folder) = self.rules.excluded_folder_of(p) {
+                    skipped.insert(folder.to_owned());
+                    return false;
+                }
+                let blocked = parents.entry(parent).or_insert_with(|| {
+                    if let Some(folder) = self.build_dir_of(p) {
+                        skipped.insert(folder);
+                        return true;
+                    }
+                    index.as_ref().is_some_and(|index| {
+                        let overlay = self.overlay.lock();
+                        parent.ancestors().any(|dir| {
+                            !touched.contains(dir)
+                                && overlay
+                                    .seen(dir)
+                                    .map_or_else(|| index.blocked_folder(dir), Seen::blocked)
+                        })
+                    })
+                });
+                if !*blocked {
+                    if activity.is_some()
+                        && let Some(parent) = p.parent()
+                    {
+                        if let Some(n) = counts.get_mut(parent) {
+                            *n += 1;
+                        } else {
+                            counts.insert(parent.to_owned(), 1);
+                        }
+                    }
+                    return true;
+                }
+                false
+            })
+            .cloned()
+            .collect();
+        if let Some(activity) = activity {
+            activity.record(counts);
+        }
+        if !skipped.is_empty() {
+            let mut changes = self.skipped.lock();
+            for folder in &skipped {
+                changes.mark(folder);
+            }
+        }
+        queued
     }
 
     /// Restoring rules needs a committed snapshot so visible queries refresh and the restored
@@ -276,14 +325,14 @@ impl Shared {
             self.overlay
                 .lock()
                 .record(path.clone(), Some(Seen::of(&entry)));
-            if descends_into(&entry) && !self.record_tree(&path, &mut dirs, &mut listed) {
+            if index_descends(&entry) && !self.record_tree(&path, &mut dirs, &mut listed) {
                 self.request_build(Rebuild::LargeMoveIn(MOVED_IN_MAX));
                 return;
             }
         }
         let recorded = self.overlay.lock().len();
         if recorded > 0 {
-            self.request_build(Rebuild::OverlayFull(recorded));
+            self.request_build(Rebuild::Restored);
         }
     }
 
@@ -292,7 +341,7 @@ impl Shared {
         loop {
             std::thread::sleep(SETTLE);
             let positions = self.positions_before_taking();
-            let mut paths = std::mem::take(&mut *self.pending.lock());
+            let paths = std::mem::take(&mut *self.pending.lock());
             if paths.is_empty() {
                 self.applied_up_to(positions);
                 self.draining.store(false, Ordering::Release);
@@ -302,63 +351,89 @@ impl Shared {
                 }
                 continue;
             }
-            paths.sort_unstable();
-            // One record per path; if any was a move-in it counts as one (after sorting, true comes
-            // last).
-            paths.dedup_by(|later, earlier| {
-                let same = later.0 == earlier.0;
-                if same {
-                    earlier.1 |= later.1;
-                }
-                same
-            });
-            // Folders that changed: the old contents of a folder replaced at the same path aren't
-            // reported (their records name a parent that's gone), so these are compared with the
-            // index once the batch is in.
-            let mut dirs: Vec<PathBuf> = Vec::new();
-            // What the folders walked just now hold (lowercase names), so they aren't listed again.
-            let mut listed: HashMap<PathBuf, HashSet<String>> = HashMap::new();
-            for (path, moved_in) in paths {
-                if self.stopped.load(Ordering::Relaxed) {
-                    return;
-                }
-                let entry = match self.fs.stat(&path) {
-                    Ok(entry) => entry,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        self.overlay.lock().record(path, None);
-                        continue;
-                    }
-                    // Access denied etc.: unknown, don't record.
-                    Err(_) => continue,
-                };
-                // Found under another spelling (the case changed, or a short 8.3 name): nothing is
-                // left under this one, and the item is recorded under the name it has (#310).
-                let path = match self.fs.listed_name(&path) {
-                    Some(listed) => {
-                        self.overlay.lock().record(path.clone(), None);
-                        path.with_file_name(listed)
-                    }
-                    None => path,
-                };
-                let walk = moved_in && descends_into(&entry);
-                self.overlay
-                    .lock()
-                    .record(path.clone(), Some(Seen::of(&entry)));
-                if descends_into(&entry) {
-                    dirs.push(path.clone());
-                }
-                if walk && !self.record_tree(&path, &mut dirs, &mut listed) {
-                    self.request_build(Rebuild::LargeMoveIn(MOVED_IN_MAX));
-                }
+            let before = self.overlay.lock().seq();
+            if let Err(reason) = self.apply_paths(paths) {
+                self.lost_batches.fetch_add(1, Ordering::Release);
+                self.request_build(reason);
+                continue;
             }
-            self.forget_what_is_gone(&dirs, &listed);
             self.applied_up_to(positions);
-            self.drop_needless_removals();
-            let recorded = self.overlay.lock().len();
-            if recorded > OVERLAY_MAX {
-                self.request_build(Rebuild::OverlayFull(recorded));
+            if before != self.overlay.lock().seq() {
+                (self.on_change)();
+            }
+            self.request_merge_if_due();
+        }
+    }
+
+    // A one-shot replay uses the same rename, deletion and moved-tree handling as live
+    // notifications, but commits its cursor only after the whole batch has been applied.
+    pub(super) fn apply_paths(&self, mut paths: Vec<(PathBuf, bool)>) -> Result<(), Rebuild> {
+        paths.sort_unstable();
+        // One record per path; if any was a move-in it counts as one (after sorting, true comes
+        // last).
+        paths.dedup_by(|later, earlier| {
+            let same = later.0 == earlier.0;
+            if same {
+                earlier.1 |= later.1;
+            }
+            same
+        });
+        // Folders that changed: the old contents of a folder replaced at the same path aren't
+        // reported (their records name a parent that's gone), so these are compared with the
+        // index once the batch is in.
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        // What the folders walked just now hold (lowercase names), so they aren't listed again.
+        let mut listed: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        let mut closed = HashSet::new();
+        let index = self.index.read().clone();
+        for (path, moved_in) in paths {
+            // A parent may have changed into a junction in this very batch.
+            if !closed.is_empty() && path.ancestors().skip(1).any(|p| closed.contains(p)) {
+                continue;
+            }
+            if self.stopped.load(Ordering::Relaxed) {
+                return Err(Rebuild::JournalGap);
+            }
+            let entry = match self.fs.stat(&path) {
+                Ok(entry) => entry,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    self.overlay.lock().record(path, None);
+                    continue;
+                }
+                // Access denied etc.: unknown, don't record.
+                Err(_) => continue,
+            };
+            // Found under another spelling (the case changed, or a short 8.3 name): nothing is
+            // left under this one, and the item is recorded under the name it has (#310).
+            let path = match self.fs.listed_name(&path) {
+                Some(listed) => {
+                    self.overlay.lock().record(path.clone(), None);
+                    path.with_file_name(listed)
+                }
+                None => path,
+            };
+            if entry.is_dir_like() && !index_descends(&entry) {
+                closed.insert(path.clone());
+            }
+            let walk = index_descends(&entry)
+                && (moved_in
+                    || self.overlay.lock().seen(&path).map_or_else(
+                        || index.as_ref().is_some_and(|i| i.blocked_folder(&path)),
+                        Seen::blocked,
+                    ));
+            self.overlay
+                .lock()
+                .record(path.clone(), Some(Seen::of(&entry)));
+            if index_descends(&entry) {
+                dirs.push(path.clone());
+            }
+            if walk && !self.record_tree(&path, &mut dirs, &mut listed) {
+                return Err(Rebuild::LargeMoveIn(MOVED_IN_MAX));
             }
         }
+        self.forget_what_is_gone(&dirs, &listed);
+        self.drop_needless_removals();
+        Ok(())
     }
 
     /// The journal positions just before the drain takes the queue, with the
@@ -475,10 +550,11 @@ impl Shared {
                     return false;
                 }
                 let path = dir.join(&*entry.name);
-                if self.skipped_folder_of(&path).is_some() {
+                if !is_indexable(&self.opts.roots, &path) || self.skipped_folder_of(&path).is_some()
+                {
                     continue;
                 }
-                if descends_into(&entry) {
+                if index_descends(&entry) {
                     stack.push(path.clone());
                     dirs.push(path.clone());
                 }

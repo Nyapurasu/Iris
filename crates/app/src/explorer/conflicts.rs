@@ -611,29 +611,42 @@ pub(crate) fn settle_with_user(
         return Ok(settle(&scan, &choices));
     }
     let (reply, answer) = flume::bounded(1);
-    progress.asking.store(true, Ordering::Relaxed);
-    let sent = ask.send(AppEvent::ConflictAsk(Box::new(Ask {
+    let question = AppEvent::ConflictAsk(Box::new(Ask {
         scan: Arc::clone(&scan),
         progress: Arc::clone(progress),
         reply,
-    })));
-    let choices = if sent.is_err() {
-        // The tab is gone: nobody can answer.
+    }));
+    let choices = ask_user(ask, question, &answer, progress)
+        .flatten()
+        .ok_or(OpOutcome::Cancelled)?;
+    Ok(settle(&scan, &choices))
+}
+
+/// Puts a job's `question` to the user, through `ask`, and waits for what comes back on `answer`;
+/// the job's card says so meanwhile. Asked in another window when the tab is gone. `None` when the
+/// job was cancelled in the operation center, the dialog went away unanswered, or nobody is left
+/// to ask. Background thread.
+pub(super) fn ask_user<T>(
+    ask: &flume::Sender<AppEvent>,
+    question: AppEvent,
+    answer: &flume::Receiver<T>,
+    progress: &OpProgress,
+) -> Option<T> {
+    progress.asking.store(true, Ordering::Relaxed);
+    let answer = if ask.send(question).is_err() {
         None
     } else {
         loop {
             match answer.recv_timeout(ANSWER_POLL) {
-                Ok(choices) => break choices,
+                Ok(value) => break Some(value),
                 Err(flume::RecvTimeoutError::Timeout)
                     if !progress.cancel.load(Ordering::Relaxed) => {}
-                // Cancelled in the operation center, or the dialog went away unanswered.
                 Err(_) => break None,
             }
         }
     };
     progress.asking.store(false, Ordering::Relaxed);
-    let choices = choices.ok_or(OpOutcome::Cancelled)?;
-    Ok(settle(&scan, &choices))
+    answer
 }
 
 #[cfg(test)]

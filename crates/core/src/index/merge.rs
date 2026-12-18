@@ -17,6 +17,8 @@ pub struct Merged {
     pub index: Index,
     /// Recorded paths whose folder isn't in the index; they stay overlay records.
     pub unplaced: Vec<PathBuf>,
+    /// Nodes actually added, removed or modified (excluding redundant notifications).
+    pub(crate) changed: usize,
 }
 
 impl Index {
@@ -47,6 +49,7 @@ impl Index {
             .iter()
             .map(|r| MergeTrie::new(r, overlay))
             .collect();
+        let mut changed = 0usize;
         let added = overlay.added.len();
         let mut out = Self {
             roots: self.roots.clone(),
@@ -111,15 +114,36 @@ impl Index {
             if let Some((r, c)) = here.filter(|&(_, c)| c != 0) {
                 let t = &tries[r].nodes[c];
                 match &t.seen {
-                    None if t.removed => continue,
+                    None if t.removed => {
+                        changed += 1;
+                        continue;
+                    }
                     None => {}
                     Some(seen) => {
                         let was_dir = flags & FLAG_DIR != 0;
-                        flags = seen_flags(seen, flags);
+                        flags = seen_flags(seen);
+                        if seen.is_dir
+                            && (rules.excludes(&t.path)
+                                || (rules.skip_build_dirs
+                                    && (is_named_build_dir(&name.to_lowercase())
+                                        || (name.eq_ignore_ascii_case("target")
+                                            && node.flags() & FLAG_PRUNED != 0))))
+                        {
+                            flags |= FLAG_PRUNED;
+                        }
                         size = seen.size;
                         mtime = u32::try_from(seen.modified).unwrap_or(u32::MAX);
-                        attrs = seen.attrs;
-                        drop_children = was_dir && !seen.is_dir;
+                        attrs = seen.attributes();
+                        drop_children =
+                            was_dir && flags & (FLAG_DIR | FLAG_LINK | FLAG_PRUNED) != FLAG_DIR;
+                        if flags != node.flags()
+                            || size != self.size(i)
+                            || mtime != self.mtimes[i]
+                            || attrs != self.attrs[i]
+                            || t.name != name
+                        {
+                            changed += 1;
+                        }
                         if t.name != name {
                             // Renamed in letter case only.
                             if t.name.len() > NAME_MAX {
@@ -190,7 +214,7 @@ impl Index {
                     }
                     continue;
                 }
-                let mut flags = seen_flags(seen, 0);
+                let mut flags = seen_flags(seen);
                 let lower = t.name.to_lowercase();
                 if seen.is_dir
                     && (is_skipped_dir(&lower)
@@ -200,31 +224,37 @@ impl Index {
                     flags |= FLAG_PRUNED;
                 }
                 let mtime = u32::try_from(seen.modified).unwrap_or(u32::MAX);
-                let Some(new) = out.push_item(parent, &t.name, flags, seen.size, mtime, seen.attrs)
+                let Some(new) =
+                    out.push_item(parent, &t.name, flags, seen.size, mtime, seen.attributes())
                 else {
                     unplaced.push(t.path.clone());
                     continue;
                 };
                 placed[r][c] = new;
+                changed += 1;
             }
         }
         Some(Merged {
             index: out,
             unplaced,
+            changed,
         })
     }
 }
 
-/// Index flags for a stat result; the link mark carries over from `old`, and so does the pruned
-/// mark of a folder that stays one. A file's cloud mark comes from the stat.
-const fn seen_flags(seen: &Seen, old: u8) -> u8 {
-    let mut flags = old & FLAG_LINK;
+/// Stat results describe the current item, including replacement of a link by a directory.
+const fn seen_flags(seen: &Seen) -> u8 {
+    let mut flags = if seen.attrs & super::SEEN_LINK != 0 {
+        FLAG_LINK
+    } else {
+        0
+    };
     if seen.is_dir {
         flags |= FLAG_DIR;
-        if old & FLAG_DIR != 0 {
-            flags |= old & FLAG_PRUNED;
+        if seen.blocked() && flags & FLAG_LINK == 0 {
+            flags |= FLAG_PRUNED;
         }
-    } else if seen.cloud && old & FLAG_LINK == 0 {
+    } else if seen.cloud && flags & FLAG_LINK == 0 {
         flags |= FLAG_CLOUD;
     }
     if seen.hidden {

@@ -28,11 +28,14 @@ pub(super) struct Children {
     kids: Vec<u32>,
     /// The roots' nodes.
     roots: Vec<u32>,
+    blocked: HashSet<String>,
+    // DFS entry and exclusive exit, indexed only by nonempty folder slot.
+    intervals: Vec<(u32, u32)>,
 }
 
 impl Children {
     /// The table for `nodes` (parents before children): three passes over them.
-    fn of(nodes: &[Node]) -> Self {
+    pub(super) fn of(nodes: &[Node]) -> Self {
         let words = nodes.len().div_ceil(64);
         let mut parents = vec![0u64; words];
         let mut roots = Vec::new();
@@ -56,6 +59,8 @@ impl Children {
             starts: Vec::new(),
             kids: Vec::new(),
             roots,
+            blocked: HashSet::new(),
+            intervals: Vec::new(),
         };
         let folders = total as usize;
         let mut starts = vec![0u32; folders + 1];
@@ -77,7 +82,37 @@ impl Children {
         }
         table.starts = starts;
         table.kids = kids;
+        table.intervals = vec![(0, 0); folders];
+        let mut next_id = 0;
+        for &root in &table.roots {
+            let mut stack = vec![(root, false)];
+            while let Some((id, exit)) = stack.pop() {
+                let Some(slot) = table.slot(id) else { continue };
+                if exit {
+                    table.intervals[slot].1 = next_id;
+                } else {
+                    table.intervals[slot].0 = next_id;
+                    next_id += 1;
+                    stack.push((id, true));
+                    for &child in table.of_folder(id) {
+                        if nodes[child as usize].flags() & FLAG_DIR != 0
+                            && table.slot(child).is_some()
+                        {
+                            stack.push((child, false));
+                        }
+                    }
+                }
+            }
+        }
         table
+    }
+
+    pub(super) fn contains(&self, folder: u32, parent: u32) -> bool {
+        let (Some(root), Some(child)) = (self.slot(folder), self.slot(parent)) else {
+            return false;
+        };
+        let (start, end) = self.intervals[root];
+        (start..end).contains(&self.intervals[child].0)
     }
 
     /// Where folder `id` is among the folders with children, if it has any.
@@ -90,7 +125,7 @@ impl Children {
     }
 
     /// The children of node `id` (none for a file or an empty folder).
-    fn of_folder(&self, id: u32) -> &[u32] {
+    pub(super) fn of_folder(&self, id: u32) -> &[u32] {
         let Some(slot) = self.slot(id) else {
             return &[];
         };
@@ -226,7 +261,7 @@ impl Below {
                     u32::try_from(seen.modified).unwrap_or(u32::MAX),
                     seen.hidden,
                     seen.cloud,
-                    seen.attrs,
+                    seen.attributes(),
                 )
             }
             None => (
@@ -300,7 +335,7 @@ impl Below {
                 mtime,
                 seen.hidden,
                 seen.cloud,
-                seen.attrs,
+                seen.attributes(),
             );
             if found(&rel, entry).is_break() {
                 return None;
@@ -316,7 +351,21 @@ impl Index {
     /// complete and before sharing it, on a background thread (the index service does when it
     /// installs one): three passes over the nodes.
     pub fn index_children(&mut self) {
-        self.children = Some(Children::of(&self.nodes));
+        let mut children = Children::of(&self.nodes);
+        for (id, node) in self.nodes.iter().enumerate() {
+            if node.flags() & FLAG_DIR != 0 && node.flags() & (FLAG_PRUNED | FLAG_LINK) != 0 {
+                children
+                    .blocked
+                    .insert(crate::path::key(&self.path_of(id as u32)));
+            }
+        }
+        self.children = Some(children);
+    }
+
+    pub(crate) fn blocked_folder(&self, path: &Path) -> bool {
+        self.children
+            .as_ref()
+            .is_some_and(|c| !c.blocked.is_empty() && c.blocked.contains(&crate::path::key(path)))
     }
 
     /// Whether [`Self::index_children`] ran.
@@ -407,6 +456,24 @@ impl Index {
             }
         }
         below.fresh(cancel, found)
+    }
+
+    /// Includes links and cloud placeholders, even though resolve would
+    /// refuse to descend into them. On uncertainty keep the invalidation.
+    pub(crate) fn contains_item(&self, path: &Path, cancel: &AtomicBool) -> bool {
+        let (Some(children), Some(dir), Some(name)) =
+            (&self.children, path.parent(), path.file_name())
+        else {
+            return true;
+        };
+        let Some(id) = self.resolve(dir, cancel) else {
+            return true;
+        };
+        let name = name.to_string_lossy();
+        children
+            .of_folder(id)
+            .iter()
+            .any(|&child| eq_ignore_case(self.name(&self.nodes[child as usize]), &name))
     }
 
     /// Node of `dir` (any letter case), if the index has its contents. With the children table it

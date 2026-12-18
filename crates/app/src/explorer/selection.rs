@@ -721,7 +721,15 @@ impl Explorer {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
         let sort = self.sort;
+        let volumes = crate::global_search::VolumeGuard::capture(cx);
         spawn_thread("shell-open", move || {
+            if let Err(error) = volumes.check(std::slice::from_ref(&path)) {
+                let _ = tx.send(AppEvent::OpenFailed {
+                    path,
+                    error: error.into(),
+                });
+                return;
+            }
             if allow_archive && crate::archive_tools::can_browse(&path) {
                 let _ = tx.send(AppEvent::OpenArchive(path));
                 return;
@@ -765,7 +773,15 @@ impl Explorer {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         let sort = self.sort;
+        let volumes = crate::global_search::VolumeGuard::capture(cx);
         spawn_thread("shell-open", move || {
+            if let Err(error) = volumes.check(&files) {
+                let _ = tx.send(AppEvent::OpenFailed {
+                    path: files[0].clone(),
+                    error: error.into(),
+                });
+                return;
+            }
             for (path, error) in shell.open_many(&files, Some(sort)) {
                 let _ = tx.send(AppEvent::OpenFailed { path, error });
             }
@@ -1167,6 +1183,10 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
+        if text == " " && (event.is_held || window.key_event_is_held()) {
+            cx.stop_propagation();
+            return;
+        }
         if text == " " && self.search.mode && self.similar_focused() {
             self.toggle_similar(cx);
             cx.stop_propagation();
@@ -1177,6 +1197,31 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
+        self.type_ahead(text, cx);
+    }
+
+    pub(super) fn space_command(
+        &mut self,
+        _: &super::SpacePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.key_event_is_held()
+            || self.confirm_dialog.is_open()
+            || self.batch_rename.is_some()
+        {
+            return;
+        }
+        if self.search.mode && self.similar_focused() {
+            self.toggle_similar(cx);
+        } else if self.typeahead.is_typing(Instant::now()) {
+            self.type_ahead(" ", cx);
+        } else {
+            self.space_preview(cx);
+        }
+    }
+
+    pub(super) fn type_ahead(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.search.mode || self.is_filtering() || self.quick_look.open {
             return;
         }

@@ -4,6 +4,81 @@ use super::*;
 use crate::fake::FakeFs;
 use crate::fs::Fs;
 
+#[test]
+fn index_overlay_cached_candidates_match_linear_checks_and_track_mutations() {
+    use crate::index::search::{Needle, char_mask};
+    let mut changes = Overlay::default();
+    let seen = Seen::of(&file("report"));
+    for n in 0..20_031 {
+        let word = ["alpha", "Résumé", "报告", "office", "один", "tree"][n % 6];
+        changes.record(format!(r"C:\logs\{word}-{n}.txt").into(), Some(seen));
+        if n != 2_019 && n != 20_030 {
+            continue;
+        }
+        for term in ["alpha", "of 5", "报告", "один", "zz", "!tree", "4", "é"] {
+            let needle = Needle::new(term);
+            let want: Vec<_> = changes
+                .added
+                .keys()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    needle
+                        .may_match(char_mask(&p.file_name().unwrap().to_string_lossy()))
+                        .then_some(i)
+                })
+                .collect();
+            let got: Vec<_> = changes.candidates(Some(needle)).collect();
+            assert_eq!(got, want, "{term}");
+        }
+    }
+    changes.record(r"C:\logs\alpha-0.txt".into(), None);
+    changes.record(r"C:\logs\extraordinary.txt".into(), Some(seen));
+    let query = q("extraordinary");
+    let hits = changes.apply(vec![], &query, 1, true);
+    assert_eq!(hits[0].path, Path::new(r"C:\logs\extraordinary.txt"));
+    assert!(!hits[0].highlights.is_empty());
+    assert!(changes.apply(vec![], &query, 0, true).is_empty());
+    let hits = changes.apply(vec![], &q("alpha"), 3, true);
+    assert_eq!(hits.len(), 3);
+    assert!(
+        hits.iter()
+            .all(|h| h.path != Path::new(r"C:\logs\alpha-0.txt"))
+    );
+}
+
+#[test]
+fn index_packed_records_validate_prefixes_ranges_flags_and_truncation() {
+    let roots = [PathBuf::from(r"C:\")];
+    let path = Path::new(r"C:\文档\report.txt");
+    let mut changes = Overlay::default();
+    let seen = Seen {
+        hidden: true,
+        cloud: true,
+        attrs: 63,
+        ..Seen::of(&file("x"))
+    };
+    changes.record(roots[0].clone(), Some(Seen::of(&dir("root"))));
+    let seq = changes.seq();
+    changes.record(path.to_owned(), Some(seen));
+    changes.record(r"C:\文档\obsolete".into(), None);
+    let mut data = Vec::new();
+    assert_eq!(changes.write_records(&mut data, seq, u64::MAX).unwrap(), 2);
+    let restored = Overlay::read_records(&mut data.as_slice(), &roots).unwrap();
+    assert_eq!(restored.seen(path), Some(seen));
+    assert!(restored.is_removed(Path::new(r"C:\文档\obsolete")));
+    assert!(restored.seen(&roots[0]).is_none());
+    for end in 0..data.len() {
+        assert!(Overlay::read_records(&mut &data[..end], &roots).is_err());
+    }
+    assert!(Overlay::read_records(&mut data.as_slice(), &[PathBuf::from(r"D:\")]).is_err());
+    data[8] = 1;
+    assert!(Overlay::read_records(&mut data.as_slice(), &roots).is_err());
+    data.clear();
+    changes.write_records(&mut data, 0, seq).unwrap();
+    let root = Overlay::read_records(&mut data.as_slice(), &roots).unwrap();
+    assert!(root.seen(&roots[0]).unwrap().is_dir);
+}
+
 /// Records folded into the index are dropped with the room they took.
 #[test]
 fn a_pruned_overlay_gives_its_room_back() {

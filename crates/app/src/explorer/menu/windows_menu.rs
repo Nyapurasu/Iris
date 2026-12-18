@@ -313,6 +313,15 @@ impl ContextMenu {
                     && let Some(row) = coming_row(key, ix)
                 {
                     found.push(row);
+                } else if whole_in && let Some(mut row) = coming_row(key, usize::MAX) {
+                    // Keep the position so late shell replies never shift a target
+                    // under the pointer. A missing command cannot be invoked.
+                    match &mut row {
+                        MenuEntry::Item(item) => item.enabled = false,
+                        MenuEntry::Submenu { enabled, .. } => *enabled = false,
+                        _ => {}
+                    }
+                    found.push(row);
                 }
             }
         }
@@ -614,12 +623,19 @@ impl Explorer {
         let tx = self.events_tx.clone();
         let owner = self.owner;
         spawn_thread("shell-command", move || {
-            if let Err(e) = shell.invoke_shell_menu(session, id, client, owner) {
+            let ran = shell.invoke_shell_menu(session, id, client, owner);
+            if let Err(e) = ran {
                 let _ = tx.send(AppEvent::Notice(Err(t!(
                     "error.system_menu_failed",
                     error = e
                 )
                 .into_owned())));
+            } else {
+                // "Pin to Quick Access" is one of these commands (#1735): read the pins now
+                // and once more a moment later, not only when the window is activated.
+                let _ = tx.send(AppEvent::ShellCommandDone);
+                std::thread::sleep(crate::quick_access::AFTER_COMMAND_AGAIN);
+                let _ = tx.send(AppEvent::ShellCommandDone);
             }
         });
     }
@@ -1059,35 +1075,7 @@ impl Explorer {
 /// key still matches for other files.
 pub(crate) fn pin_key(path: &[&str]) -> String {
     path.iter()
-        .map(|label| {
-            let mut out = String::with_capacity(label.len());
-            let mut closing: Option<char> = None;
-            for c in label.chars() {
-                match closing {
-                    Some(end) if c == end => {
-                        out.push(c);
-                        closing = None;
-                    }
-                    Some(_) => {}
-                    None => {
-                        out.push(c);
-                        let end = match c {
-                            '"' => Some('"'),
-                            '“' => Some('”'),
-                            // CJK corner brackets, used in localized labels on zh/ja systems.
-                            '「' => Some('」'),
-                            '『' => Some('』'),
-                            _ => None,
-                        };
-                        if end.is_some() {
-                            out.push('…');
-                            closing = end;
-                        }
-                    }
-                }
-            }
-            out.trim().to_string()
-        })
+        .map(|label| crate::menu_names::without_quoted(label))
         .collect::<Vec<_>>()
         .join(" › ")
 }

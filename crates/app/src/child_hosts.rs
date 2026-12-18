@@ -57,3 +57,10 @@ pub(crate) fn prewarm_shell_host() {
             let _ = crate::platform::sys::blocked_extensions();
         });
 }
+
+/// Whether the kinds of items right-clicked last may be kept for the next start, when the menu
+/// process warms up with them.
+#[cfg(windows)]
+pub(crate) fn keep_menu_kinds(keep: bool) {
+    shell_host::keep_kinds(keep);
+}

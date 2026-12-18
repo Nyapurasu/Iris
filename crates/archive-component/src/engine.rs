@@ -90,6 +90,7 @@ pub fn extract(
         path: archive.to_path_buf(),
         source,
     })?;
+    let kind = kind_of_file(&mut file, archive, kind)?;
     match kind {
         ArchiveKind::Zip => {
             if let Some(parts) = open_volumes(archive, volumes::Volumes::zip(archive, &mut file))? {
@@ -763,13 +764,15 @@ pub fn list_path_with_password(
         listing.split = true;
         return Ok(listing);
     }
-    if kind.needs_path() {
-        return system::list(kind, path, max, decode_legacy);
-    }
     let mut file = File::open(path).map_err(|source| ArchiveError::Open {
         path: path.to_path_buf(),
         source,
     })?;
+    let kind = kind_of_file(&mut file, path, kind)?;
+    if kind.needs_path() {
+        drop(file);
+        return system::list(kind, path, max, decode_legacy);
+    }
     if kind == ArchiveKind::SevenZip {
         return sevenz::list(BufReader::new(file), max, decode_legacy, password);
     }
@@ -851,12 +854,18 @@ fn list_tar(
         ..ArchiveListing::default()
     };
     for entry in entries {
+        let entry = entry.map_err(|source| ArchiveError::CorruptTar { source })?;
+        // Hide links and special files that cannot be extracted, just as
+        // the system reader does. They do not consume the preview budget.
+        let is_dir = match entry.header().entry_type() {
+            tar::EntryType::Directory => true,
+            tar::EntryType::Regular | tar::EntryType::Continuous => false,
+            _ => continue,
+        };
         if listing.is_full(max) {
             listing.complete = false;
             break;
         }
-        let entry = entry.map_err(|source| ArchiveError::CorruptTar { source })?;
-        let is_dir = entry.header().entry_type() == tar::EntryType::Directory;
         let item = ArchiveItem {
             path: display_name(&entry.path_bytes(), decode_legacy),
             size: entry.header().size().unwrap_or(0),
@@ -1418,6 +1427,38 @@ impl<R: Read> Read for CountingReader<R> {
         self.read.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
     }
+}
+
+/// The format of the open archive `file` (at `path`): what its first bytes say, else `by_name`.
+/// This is the one place the format of a file that is read is decided. One read of up to
+/// [`HEAD_LEN`] bytes of a file that is about to be read anyway; `file` is rewound to the start.
+/// The volumes of a split set (`x.7z.001`) keep their name's format: the set is named for it.
+fn kind_of_file(
+    file: &mut File,
+    path: &Path,
+    by_name: ArchiveKind,
+) -> Result<ArchiveKind, ArchiveError> {
+    use io::Seek as _;
+    use iris_core::archive::{HEAD_LEN, kind_by_head};
+    if matches!(by_name, ArchiveKind::SplitZip | ArchiveKind::SplitSevenZip) {
+        return Ok(by_name);
+    }
+    let mut head = [0_u8; HEAD_LEN];
+    let mut len = 0;
+    while len < HEAD_LEN {
+        match file.read(&mut head[len..]) {
+            Ok(0) => break,
+            Ok(read) => len += read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // The open that follows reports what is wrong with the file.
+            Err(_) => break,
+        }
+    }
+    file.rewind().map_err(|source| ArchiveError::Open {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(kind_by_head(&head[..len]).unwrap_or(by_name))
 }
 
 #[cfg(test)]
@@ -2155,6 +2196,28 @@ mod tests {
         assert_eq!(summary.files, 20);
         assert!(dest.join("docs").join("file_7.txt").exists());
 
+        let disguised = sb.0.join("backup.tar");
+        fs::copy(&tgz, &disguised).unwrap();
+        let items = list_path(ArchiveKind::Tar, &disguised, 100, &fake_big5).unwrap();
+        assert!(items.complete);
+        assert_eq!(items.items.len(), 20);
+        let out = sb.0.join("disguised");
+        assert_eq!(
+            extract(
+                &disguised,
+                &out,
+                ArchiveKind::Tar,
+                &opts(&cancel, &progress)
+            )
+            .unwrap()
+            .files,
+            20
+        );
+        assert_eq!(
+            fs::read(out.join("docs/file_19.txt")).unwrap(),
+            vec![b'x'; 10_000]
+        );
+
         // Cancel at the third file.
         let cancel = AtomicBool::new(false);
         let progress = |p: ExtractProgress| {
@@ -2748,7 +2811,21 @@ mod tests {
         // of the DLL is tested without needing an xz writer here (real xz is tested below).
         let path = sb.0.join("名前.tar.xz");
         sample_pax_tar(&path, 3);
-        let listing = list_path(ArchiveKind::TarXz, &path, 100, &fake_big5).unwrap();
+        let listing = libarchive::list(api, ArchiveKind::TarXz, &path, 100, &fake_big5).unwrap();
+        // The public entry point recognizes the uncompressed tar behind
+        // the .xz suffix. Both readers must expose the same members.
+        let detected = list_path(ArchiveKind::TarXz, &path, 100, &fake_big5).unwrap();
+        assert!(detected.complete);
+        assert!(
+            detected
+                .items
+                .iter()
+                .map(|item| (&item.path, item.is_dir, item.size))
+                .eq(listing
+                    .items
+                    .iter()
+                    .map(|item| (&item.path, item.is_dir, item.size)))
+        );
         let names: Vec<&str> = listing.items.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(
             names,
@@ -2879,12 +2956,11 @@ mod tests {
                 Item::File("keep.txt", b"from archive"),
             ],
         );
-        let listing = bsdtar::list(&tar, ArchiveKind::TarXz, &path, 100, &fake_big5).unwrap();
+        let listing = bsdtar::list(&tar, ArchiveKind::TarXz, &path, 4, &fake_big5).unwrap();
         let names: Vec<&str> = listing.items.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(
-            names,
-            ["dir", "dir/a.txt", "../evil.txt", "link", "keep.txt"]
-        );
+        // The skipped link must not use one of the four preview slots.
+        assert_eq!(names, ["dir", "dir/a.txt", "../evil.txt", "keep.txt"]);
+        assert!(listing.complete);
 
         let dest = sb.0.join("out");
         fs::create_dir_all(&dest).unwrap();

@@ -24,9 +24,9 @@ use crate::workspace::{TooltipBelowExt as _, Workspace};
 const HOVER_MORE_FOLD: u8 = 1;
 const HOVER_MORE_AREA: u8 = 2;
 const MORE_LOCATIONS_OPEN_DELAY: Duration = Duration::from_millis(120);
-const MORE_LOCATIONS_CLOSE_DELAY: Duration = Duration::from_millis(240);
+const MORE_LOCATIONS_CLOSE_DELAY: Duration = Duration::from_millis(80);
 const MORE_LOCATIONS_GROW_DURATION: Duration = Duration::from_millis(280);
-const MORE_LOCATIONS_SHRINK_DURATION: Duration = Duration::from_millis(220);
+const MORE_LOCATIONS_SHRINK_DURATION: Duration = Duration::from_millis(160);
 
 fn watch_tab_scroll(
     scroll: ScrollHandle,
@@ -92,6 +92,27 @@ fn watch_places_bounds(
 }
 
 impl Sidebar {
+    /// Both the expanded list and the icon rail use the same animated row geometry.
+    pub(in crate::workspace) fn vertical_slot_metrics(&self, slot: &TabSlot) -> (Pixels, f32) {
+        match slot {
+            TabSlot::Live { index, amount } => (
+                Self::vertical_tab_height(&self.props.tabs.rows[*index]),
+                *amount,
+            ),
+            TabSlot::Leaving { tab, amount } => {
+                let row = theme::h_row_side();
+                let height = if tab.split {
+                    row + theme::s_8()
+                } else if tab.pinned {
+                    theme::h_row_tight().min(row)
+                } else {
+                    row
+                };
+                (height, *amount)
+            }
+        }
+    }
+
     pub(in crate::workspace) fn render_fused_sidebar(
         &self,
         window: &Window,
@@ -103,6 +124,7 @@ impl Sidebar {
             self.reveal_row(row);
         }
         let keys_here = self.keys.focused.get();
+        let (tabs, tabs_height) = self.fused_tabs(cx);
         div()
             .id("fusion-sidebar")
             .debug_selector(|| "fusion-sidebar".to_owned())
@@ -126,18 +148,21 @@ impl Sidebar {
             .min_h_0()
             .px(theme::s_8())
             .gap(theme::s_4())
-            .child(self.fused_tabs(cx))
-            .child(self.fused_locations(window, cx))
+            .child(tabs)
+            .child(self.fused_locations(window, tabs_height, cx))
             .into_any_element()
     }
 
-    fn fused_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn fused_tabs(&self, cx: &mut Context<Self>) -> (AnyElement, Pixels) {
         let tabs = &self.props.tabs;
         let active = tabs.rows.get(tabs.active).map(|tab| tab.id);
         self.tabs_glide.target(active.as_ref());
         let base = self.fusion_tabs.clone();
-        let rows = self.fused_tab_viewport(base.clone(), cx);
-        div()
+        let (rows, tabs_height) = self.fused_tab_viewport(base.clone(), cx);
+        // Leave one ordinary tab below New Tab, including the parent column's gap.
+        // Flex shrinks this viewport first when the locations block reaches the footer.
+        let max_height = tabs_height + theme::h_row_side() * 2. - theme::s_4();
+        let list = div()
             .id("tab-list")
             .debug_selector(|| "fusion-tab-list".to_owned())
             .a11y(
@@ -148,7 +173,8 @@ impl Sidebar {
             .flex()
             .flex_col()
             .min_h_0()
-            .flex_1()
+            .flex_initial()
+            .h(max_height)
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Right,
@@ -169,7 +195,8 @@ impl Sidebar {
                 cx,
             ))
             .child(crate::scrollbar::scrollbar(base, Rc::clone(&self.tabs_bar)))
-            .into_any_element()
+            .into_any_element();
+        (list, max_height)
     }
 
     #[expect(
@@ -180,28 +207,16 @@ impl Sidebar {
         &self,
         base: ScrollHandle,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> (gpui::Stateful<gpui::Div>, Pixels) {
         let tabs = &self.props.tabs;
         let row_height = theme::h_row_side() + theme::s_8();
         let viewport = base.bounds().size.height;
         let bars: Vec<Pixels> = tabs
             .slots
             .iter()
-            .map(|slot| match slot {
-                TabSlot::Live { index, amount } => {
-                    (Self::vertical_tab_height(&tabs.rows[*index]) + theme::s_4()) * *amount
-                }
-                TabSlot::Leaving { tab, amount } => {
-                    let row = theme::h_row_side();
-                    let closed = if tab.split {
-                        row + theme::s_8()
-                    } else if tab.pinned {
-                        theme::h_row_tight().min(row)
-                    } else {
-                        row
-                    };
-                    (closed + theme::s_4()) * *amount
-                }
+            .map(|slot| {
+                let (height, amount) = self.vertical_slot_metrics(slot);
+                (height + theme::s_4()) * amount
             })
             .collect();
         let total_h: Pixels = bars.iter().copied().fold(px(0.), |acc, h| acc + h);
@@ -274,7 +289,7 @@ impl Sidebar {
                     .into_any_element(),
             );
         }
-        div()
+        let rows = div()
             .id("fusion-tab-rows")
             .absolute()
             .inset_0()
@@ -294,10 +309,16 @@ impl Sidebar {
                 offset,
                 viewport,
                 reveal,
-            ))
+            ));
+        (rows, total_h)
     }
 
-    fn fused_locations(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn fused_locations(
+        &self,
+        window: &Window,
+        tabs_height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let pins = self.favorites(cx);
         let places: Vec<_> = self
@@ -330,11 +351,21 @@ impl Sidebar {
             .collect::<Vec<_>>();
         let (peek_h, expanded_h, max_places_h) = self.more_locations_heights(window, cx);
         self.more_locations.max_places_h.set(Some(max_places_h));
+        // The tabs and tree share a fixed budget. Restore the height left by the
+        // natural tab list, otherwise flex clamps the animation before it finishes.
+        let resting_h = if !self.more_locations.open && self.more_locations.is_animating(cx) {
+            let budget = self.fusion_tabs.bounds().size.height + self.more_locations.drawn_h.get();
+            (budget - tabs_height).clamp(peek_h, expanded_h)
+        } else {
+            peek_h
+        };
         div()
             .id("fused-locations")
             .a11y(gpui::Role::Group, t!("sidebar.disks_locations"))
             .relative()
+            // Give surplus height to the locations tree before folding it for more tabs.
             .flex_none()
+            .flex_grow_1()
             .flex()
             .flex_col()
             .gap(theme::s_4())
@@ -355,7 +386,7 @@ impl Sidebar {
                     .children(capsules),
             )
             .child(super::sections::section_rule("more-locations"))
-            .child(self.render_more_locations(&shown, peek_h, expanded_h, cx))
+            .child(self.render_more_locations(&shown, resting_h, expanded_h, cx))
             .into_any_element()
     }
 
@@ -404,6 +435,7 @@ impl Sidebar {
         self.more_locations.open = false;
         self.more_locations.hover_mask = 0;
         self.more_locations.from_h = px(0.);
+        self.more_locations.closing_scroll.set(None);
         self.more_locations.anim_started = None;
         self.more_locations.anim_until = None;
         self.more_locations.peek_open_pos = None;
@@ -422,14 +454,23 @@ impl Sidebar {
     ) -> AnyElement {
         let interactive = self.more_locations_interactive(cx);
         let open = interactive && self.more_locations.open;
+        let height = self.locations_base_height(open, interactive, peek_h, expanded_h, cx);
         let area_bounds = Rc::clone(&self.more_locations.area_bounds);
+        let drawn_h = Rc::clone(&self.more_locations.drawn_h);
+        let folded = !open
+            && drawn_h.get() + px(0.5) < expanded_h
+            && (drawn_h.get() <= peek_h + px(0.5) || self.places_scroll.max_offset().y > px(0.5));
+        if !folded {
+            self.more_locations.fold_bounds.set(Bounds::default());
+        }
         let container = div()
             .id("more-locations")
             .debug_selector(|| "more-locations".to_owned())
             .a11y(gpui::Role::Region, t!("sidebar.more_locations"))
-            .aria_expanded(open)
+            .aria_expanded(!folded)
             .relative()
             .flex_none()
+            .flex_grow_1()
             .w_full()
             .overflow_hidden()
             .flex()
@@ -438,7 +479,7 @@ impl Sidebar {
                 d.on_hover(cx.listener(|this, &hovered, window, cx| {
                     this.set_more_locations_area_hover(hovered, window, cx);
                 }))
-                .when(!open, |d| {
+                .when(folded, |d| {
                     d.on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
                         if e.delta.pixel_delta(theme::h_row_side()).y < px(0.) {
                             this.open_more_locations(cx);
@@ -453,17 +494,18 @@ impl Sidebar {
                         }
                     }))
                 })
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            area_bounds.set(bounds);
-                        },
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
             })
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        drawn_h.set(bounds.size.height);
+                        area_bounds.set(bounds);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 div()
                     .flex_1()
@@ -480,44 +522,54 @@ impl Sidebar {
                 self.places_scroll.bounds().size.height,
                 self.places_scroll.max_offset().y.max(px(0.)),
             ))
-            .when(!open, |d| {
+            .when(folded, |d| {
                 d.child(self.more_locations_fold_zone(interactive, cx))
             });
 
-        let target_h = if open { expanded_h } else { peek_h };
-        let h = if let Some(start) = self.more_locations.anim_started
-            && interactive
-            && crate::motion::enabled()
-        {
-            let from_h = if self.more_locations.from_h > px(0.) {
-                self.more_locations.from_h
-            } else if open {
-                peek_h
-            } else {
-                expanded_h
-            };
-            let duration = if open {
-                MORE_LOCATIONS_GROW_DURATION
-            } else {
-                MORE_LOCATIONS_SHRINK_DURATION
-            };
-            let p = crate::motion::progress(
-                cx.background_executor()
-                    .now()
-                    .saturating_duration_since(start),
-                duration,
-            );
-            if p < 1. {
-                self.frame_wanted.set(true);
-                from_h + (target_h - from_h) * crate::motion::ease_out_soft(p)
-            } else {
-                target_h
-            }
+        container.h(height).into_any_element()
+    }
+
+    // Flex adds any space left below the tabs to this animated minimum.
+    fn locations_base_height(
+        &self,
+        open: bool,
+        interactive: bool,
+        peek_h: Pixels,
+        expanded_h: Pixels,
+        cx: &App,
+    ) -> Pixels {
+        let state = &self.more_locations;
+        let target = if open { expanded_h } else { peek_h };
+        let duration = if open {
+            MORE_LOCATIONS_GROW_DURATION
         } else {
-            target_h
+            MORE_LOCATIONS_SHRINK_DURATION
         };
-        self.more_locations.drawn_h.set(h);
-        container.h(h).into_any_element()
+        let p = state
+            .anim_started
+            .filter(|_| interactive)
+            .map_or(1., |start| {
+                crate::motion::progress(
+                    cx.background_executor()
+                        .now()
+                        .saturating_duration_since(start),
+                    duration,
+                )
+            });
+        // Respond immediately after the hover grace period, then decelerate.
+        let eased = crate::motion::ease_out_soft(p);
+        if let Some(y) = state.closing_scroll.get() {
+            self.places_scroll
+                .set_offset(point(px(0.), y * (1. - eased)));
+            if p >= 1. {
+                state.closing_scroll.set(None);
+            }
+        }
+        if p >= 1. || state.from_h <= px(0.) {
+            return target;
+        }
+        self.frame_wanted.set(true);
+        state.from_h + (target - state.from_h) * eased
     }
 
     fn more_locations_fold_zone(&self, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -589,6 +641,7 @@ impl Sidebar {
         self.more_locations.hover_mask &= !HOVER_MORE_FOLD;
         self.more_locations.peek_open_pos = None;
         if !self.more_locations.open {
+            self.more_locations.closing_scroll.set(None);
             self.more_locations.open = true;
             self.more_locations.from_h = self.more_locations.drawn_h.get();
             if crate::motion::enabled() {
@@ -613,8 +666,11 @@ impl Sidebar {
             self.more_locations.close_task = None;
             self.more_locations.drag_task = None;
             self.more_locations.hover_mask = 0;
-            self.places_scroll.set_offset(point(px(0.), px(0.)));
             if std::mem::replace(&mut self.more_locations.open, false) {
+                let scroll = crate::media::clamped_scroll_offset(&self.places_scroll).y;
+                self.more_locations
+                    .closing_scroll
+                    .set((scroll != px(0.)).then_some(scroll));
                 let now = cx.background_executor().now();
                 self.more_locations.from_h = self.more_locations.drawn_h.get();
                 self.more_locations.anim_started = Some(now);

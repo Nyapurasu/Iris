@@ -16548,16 +16548,16 @@ onboarding.search_title:
   ru: "Поиск и индексация"
   ko: "검색 및 색인"
 onboarding.search_industry:
-  en: "Industry presets"
-  zh-TW: "行業預設"
-  zh-CN: "行业预设"
-  de: "Branchenvorgaben"
-  es: "Formatos por sector"
-  pt-BR: "Predefinições por área"
-  ja: "業種別プリセット"
-  fr: "Préréglages par métier"
-  ru: "Наборы по отраслям"
-  ko: "분야별 프리셋"
+  en: "File filters"
+  zh-CN: "文件筛选"
+  zh-TW: "檔案篩選"
+  ja: "ファイルフィルター"
+  de: "Dateifilter"
+  es: "Filtros de archivos"
+  pt-BR: "Filtros de arquivos"
+  fr: "Filtres de fichiers"
+  ru: "Фильтры файлов"
+  ko: "파일 필터"
 onboarding.search_industry_hint:
   en: "Choose which file formats to offer in Search and Launcher."
   zh-TW: "選擇搜尋與啟動台提供的常用檔案格式。"
@@ -16702,16 +16702,16 @@ onboarding.search_shortcut:
   ru: "Ctrl+L"
   ko: "Ctrl+L"
 onboarding.search_index_hint:
-  en: "Recommended for faster filename searches in subfolders and across indexed drives. Turn this on to prepare the index in the background instead of waiting for your first search"
-  zh-CN: "建议开启，让子文件夹和已纳入索引的磁盘搜索更快。Iris 会在后台提前准备索引，减少首次搜索的等待"
-  zh-TW: "建議開啟，讓子資料夾和已納入索引的磁碟搜尋更快。Iris 會在背景提前準備索引，減少第一次搜尋的等待"
-  ja: "サブフォルダーやインデックス対象ドライブのファイル名をすばやく検索するには、オンをおすすめします。初回検索を待たずにバックグラウンドでインデックスを準備します"
-  de: "Empfohlen für eine schnellere Dateinamensuche in Unterordnern und auf indizierten Laufwerken. Mit dieser Option bereitet Iris den Index vor der ersten Suche im Hintergrund vor"
-  es: "Recomendado para buscar nombres de archivo más rápido en subcarpetas y unidades indexadas. Actívalo para preparar el índice en segundo plano antes de la primera búsqueda"
-  pt-BR: "Recomendado para buscar nomes de arquivos mais rápido em subpastas e unidades indexadas. Ative para preparar o índice em segundo plano antes da primeira pesquisa"
-  fr: "Recommandé pour accélérer la recherche par nom de fichier dans les sous-dossiers et sur les lecteurs indexés. Activez cette option pour préparer l'index en arrière-plan au lieu d'attendre votre première recherche"
-  ru: "Рекомендуется для быстрого поиска по имени файла в подпапках и на индексируемых дисках. Включите, чтобы подготовить индекс в фоне и не ждать при первом поиске"
-  ko: "하위 폴더와 색인된 드라이브에서 파일 이름을 더 빠르게 검색합니다 · 첫 검색 전에 백그라운드에서 색인을 준비하려면 켜세요"
+  en: "On by default. Iris prepares the index in the background for fast PC-wide searches. Turn it off to search only the current folder and subfolders without an index."
+  zh-CN: "默认开启。Iris 会在后台智能加载索引，支持快速搜索整台电脑。关闭后不建立或更新索引，只搜索当前文件夹及其所有子文件夹。"
+  zh-TW: "預設開啟。Iris 會在背景智慧載入索引，讓您快速搜尋整台電腦。關閉後不建立或更新索引，僅搜尋目前資料夾及其所有子資料夾。"
+  ja: "オンにするとバックグラウンドでインデックスを読み込み、更新して PC 全体を検索できます。オフにすると、インデックスを使わず現在のフォルダーとサブフォルダーのみを検索します。"
+  de: "Für die PC-weite Suche wird der Index im Hintergrund geladen und aktualisiert. Sonst werden nur der aktuelle Ordner und seine Unterordner ohne Index durchsucht."
+  es: "Carga y actualiza el índice en segundo plano para buscar en todo el equipo. Si se desactiva, solo se buscan archivos en la carpeta actual y sus subcarpetas sin índice."
+  pt-BR: "Carrega e atualiza o índice em segundo plano para pesquisar neste computador. Se desativado, pesquisa apenas na pasta atual e nas subpastas sem índice."
+  fr: "Charger et actualiser l’index en arrière-plan pour rechercher sur ce PC. Si désactivé, seuls le dossier actuel et ses sous-dossiers sont parcourus sans index."
+  ru: "Индекс загружается и обновляется в фоне для поиска по всему компьютеру. При отключении поиск идёт без индекса только в текущей папке и её подпапках."
+  ko: "백그라운드에서 색인을 불러오고 업데이트하여 PC 전체를 검색합니다. 끄면 색인 없이 현재 폴더와 하위 폴더만 검색합니다."
 onboarding.launcher_desc:
   en: "Open apps and find files or commands without leaving your keyboard"
   zh-CN: "用键盘快速打开应用、查找文件或运行命令"
@@ -20636,17 +20636,17 @@ launcher.pyjj:
   ru: "Pinyin Jiajia"
   ko: "병음 자자"
 
-launcher.enable:
-  de: Indizierte Dateisuche aktivieren
-  es: Activar la búsqueda de archivos indexados
-  pt-BR: Ativar pesquisa de arquivos indexados
-  ja: インデックスによるファイル検索を有効にする
-  en: Enable indexed file search
-  zh-CN: 启用文件索引搜索
-  zh-TW: 啟用檔案索引搜尋
-  fr: "Activer la recherche de fichiers indexée"
-  ru: "Включить индексированный поиск файлов"
-  ko: "색인 파일 검색 사용"
+launcher.search_required:
+  en: "File search requires Iris Search Service"
+  zh-CN: "文件搜索需要开启 Iris 搜索服务"
+  zh-TW: "檔案搜尋需要開啟 Iris 搜尋服務"
+  ja: "ファイル検索には Iris 検索サービスが必要です"
+  de: "Die Dateisuche erfordert den Iris-Suchdienst"
+  es: "La búsqueda de archivos requiere el servicio de búsqueda de Iris"
+  pt-BR: "A pesquisa de arquivos requer o serviço de pesquisa do Iris"
+  fr: "La recherche de fichiers nécessite le service de recherche Iris"
+  ru: "Для поиска файлов нужна служба поиска Iris"
+  ko: "파일 검색에는 Iris 검색 서비스가 필요합니다"
 
 launcher.building:
   de: Dateiindex wird vorbereitet…
@@ -21068,16 +21068,16 @@ address.index_off:
   ru: "Эта папка (индекс отключён)"
   ko: "이 폴더 (색인 꺼짐)"
 address.index_building:
-  en: This folder (index building)
-  zh-TW: 目前資料夾（正在建立索引）
-  zh-CN: 当前文件夹（索引构建中）
-  de: Dieser Ordner (Index wird erstellt)
-  es: Esta carpeta (creando índice)
-  pt-BR: Esta pasta (criando índice)
-  ja: 現在のフォルダー（インデックスを作成中）
-  fr: "Ce dossier (indexation en cours)"
-  ru: "Эта папка (индекс строится)"
-  ko: "이 폴더 (색인 준비 중)"
+  en: Indexing…
+  zh-TW: 正在建立索引…
+  zh-CN: 正在建立索引…
+  de: Indizierung läuft…
+  es: Creando índice…
+  pt-BR: Criando índice…
+  ja: インデックス作成中…
+  fr: Indexation en cours…
+  ru: Идёт индексация…
+  ko: 색인 생성 중…
 address.index_uncovered:
   en: This folder (outside index coverage)
   zh-TW: 目前資料夾（不在索引範圍內）
@@ -21211,39 +21211,51 @@ scope.index_enable_for_more:
   ru: "Включите индексацию для поиска в подпапках и на всём ПК."
   ko: "하위 폴더와 이 PC를 검색하려면 색인을 켜세요"
 scope.index_outside_coverage:
-  en: This folder isn't indexed. Showing results from this folder only.
-  zh-TW: 此資料夾不在索引範圍內。僅顯示目前資料夾的結果。
-  zh-CN: 此文件夹不在索引范围内。仅显示当前文件夹的结果。
-  de: Dieser Ordner ist nicht indiziert. Es werden nur Ergebnisse aus diesem Ordner angezeigt.
-  es: Esta carpeta no está indexada. Solo se muestran resultados de esta carpeta.
-  pt-BR: Esta pasta não está indexada. São exibidos apenas resultados desta pasta.
-  ja: このフォルダーはインデックスの対象外です。このフォルダー内の結果のみ表示しています。
-  fr: "Ce dossier n'est pas indexé. Affichage des résultats de ce dossier uniquement."
-  ru: "Эта папка не индексируется. Показаны результаты только из неё."
-  ko: "이 폴더는 색인에 없습니다 · 현재 폴더의 결과만 표시합니다"
+  en: This folder isn’t covered by the current index. Subfolder results may be incomplete.
+  zh-TW: 目前的索引未涵蓋此資料夾，子資料夾結果可能不完整。
+  zh-CN: 当前索引未覆盖此文件夹，子文件夹结果可能不完整。
+  de: Dieser Ordner ist nicht im aktuellen Index. Ergebnisse aus Unterordnern können fehlen.
+  es: El índice actual no cubre esta carpeta. Pueden faltar resultados de subcarpetas.
+  pt-BR: O índice atual não cobre esta pasta. Alguns resultados de subpastas podem estar ausentes.
+  ja: 現在のインデックスにこのフォルダーは含まれません。サブフォルダーの結果が不完全な場合があります。
+  fr: Ce dossier est absent de l’index actuel. Les résultats des sous-dossiers peuvent être incomplets.
+  ru: Этой папки нет в текущем индексе. Результаты из подпапок могут быть неполными.
+  ko: 현재 색인에 이 폴더가 없습니다. 하위 폴더 결과가 일부 누락될 수 있습니다.
 
-settings.index_at_startup:
-  en: "Prepare the file index at startup"
-  zh-CN: "启动时准备文件索引"
-  zh-TW: "啟動時準備檔案索引"
-  ja: "起動時にファイルインデックスを準備"
-  de: "Dateiindex beim Start vorbereiten"
-  es: "Preparar el índice al iniciar"
-  pt-BR: "Preparar o índice ao iniciar"
-  fr: "Préparer l'index de fichiers au démarrage"
-  ru: "Подготавливать индекс файлов при запуске"
-  ko: "시작할 때 파일 색인 준비"
-settings.index_at_startup_desc:
-  en: "Load the file index when Iris starts · With this off, a file search or Update now opens it on demand"
-  zh-CN: "Iris 启动时加载文件索引 · 关闭后，文件搜索或「立即更新索引」会按需加载"
-  zh-TW: "Iris 啟動時載入檔案索引 · 關閉後，檔案搜尋或「立即更新索引」會按需載入"
-  ja: "Iris の起動時にファイルインデックスを読み込みます · オフの場合は、ファイル検索時または手動更新時に読み込みます"
-  de: "Lädt den Dateiindex beim Start von Iris · Andernfalls öffnet ihn eine Dateisuche oder eine manuelle Aktualisierung bei Bedarf"
-  es: "Carga el índice al iniciar Iris · Si está desactivado, se carga al buscar archivos o al actualizarlo manualmente"
-  pt-BR: "Carrega o índice ao iniciar o Iris · Se desativado, o índice é carregado ao pesquisar arquivos ou ao executar uma atualização manual"
-  fr: "Charger l'index de fichiers au démarrage d'Iris · Lorsque cette option est désactivée, une recherche ou « Mettre à jour maintenant » le charge à la demande"
-  ru: "Загружать индекс файлов при запуске Iris · Если отключено, индекс открывается по запросу при поиске или нажатии «Обновить индекс сейчас»"
-  ko: "Iris가 시작될 때 파일 색인을 불러옵니다 · 끄면 파일을 검색하거나 지금 업데이트를 선택할 때 불러옵니다"
+settings.search_service_enabled:
+  en: "Use Iris Search Service"
+  zh-CN: "使用 Iris 搜索服务"
+  zh-TW: "使用 Iris 搜尋服務"
+  ja: "Iris 検索サービスを使用"
+  de: "Iris-Suchdienst verwenden"
+  es: "Usar el servicio de búsqueda de Iris"
+  pt-BR: "Usar o serviço de pesquisa do Iris"
+  fr: "Utiliser le service de recherche Iris"
+  ru: "Использовать службу поиска Iris"
+  ko: "Iris 검색 서비스 사용"
+settings.search_service_desc:
+  en: "Load and update the index in the background to search this PC. When off, search only the current folder and its subfolders without an index."
+  zh-CN: "开启后智能加载并更新索引，可搜索整台电脑。关闭后不使用索引，仅逐层搜索当前文件夹及其子文件夹。"
+  zh-TW: "開啟後智慧載入並更新索引，可搜尋整台電腦。關閉後不使用索引，僅逐層搜尋目前資料夾及其子資料夾。"
+  ja: "オンにするとバックグラウンドでインデックスを読み込み、更新して PC 全体を検索できます。オフにすると、インデックスを使わず現在のフォルダーとサブフォルダーのみを検索します。"
+  de: "Für die PC-weite Suche wird der Index im Hintergrund geladen und aktualisiert. Sonst werden nur der aktuelle Ordner und seine Unterordner ohne Index durchsucht."
+  es: "Carga y actualiza el índice en segundo plano para buscar en todo el equipo. Si se desactiva, solo se buscan archivos en la carpeta actual y sus subcarpetas sin índice."
+  pt-BR: "Carrega e atualiza o índice em segundo plano para pesquisar neste computador. Se desativado, pesquisa apenas na pasta atual e nas subpastas sem índice."
+  fr: "Charger et actualiser l’index en arrière-plan pour rechercher sur ce PC. Si désactivé, seuls le dossier actuel et ses sous-dossiers sont parcourus sans index."
+  ru: "Индекс загружается и обновляется в фоне для поиска по всему компьютеру. При отключении поиск идёт без индекса только в текущей папке и её подпапках."
+  ko: "백그라운드에서 색인을 불러오고 업데이트하여 PC 전체를 검색합니다. 끄면 색인 없이 현재 폴더와 하위 폴더만 검색합니다."
+
+search.folder_required:
+  en: "Open a folder to search it and its subfolders, or enable Iris Search Service to search this PC."
+  zh-CN: "请打开文件夹搜索其中的文件和子文件夹，或开启 Iris 搜索服务以搜索整台电脑。"
+  zh-TW: "請開啟資料夾以搜尋其中的檔案和子資料夾，或開啟 Iris 搜尋服務以搜尋整台電腦。"
+  ja: "フォルダーを開いて検索するか、Iris 検索サービスを有効にして PC 全体を検索してください。"
+  de: "Öffne einen Ordner zur Suche oder aktiviere den Iris-Suchdienst für die PC-weite Suche."
+  es: "Abre una carpeta para buscar o activa el servicio de búsqueda de Iris para buscar en todo el equipo."
+  pt-BR: "Abra uma pasta para pesquisar ou ative o serviço de pesquisa do Iris para pesquisar no computador."
+  fr: "Ouvrez un dossier ou activez le service de recherche Iris pour rechercher sur tout le PC."
+  ru: "Откройте папку для поиска или включите службу поиска Iris для поиска по всему компьютеру."
+  ko: "폴더를 열어 검색하거나 Iris 검색 서비스를 켜서 PC 전체를 검색하세요."
 settings.search_files_from_settings:
   en: "Search files for “%{query}”"
   zh-CN: "搜索匹配「%{query}」的文件"
@@ -21330,28 +21342,28 @@ settings.index_policy_group:
   ko: "색인 업데이트"
 
 settings.index_policy:
-  en: "Scheduled scans"
-  zh-CN: "定时扫描"
-  zh-TW: "定時掃描"
-  ja: "定期スキャン"
-  de: "Geplante Scans"
-  es: "Análisis programados"
-  pt-BR: "Verificações agendadas"
-  fr: "Analyses planifiées"
-  ru: "Сканирование по расписанию"
-  ko: "예약 검사"
+  en: "Scheduled updates"
+  zh-CN: "定时更新"
+  zh-TW: "排程更新"
+  ja: "定期更新"
+  de: "Geplante Aktualisierungen"
+  es: "Actualizaciones programadas"
+  pt-BR: "Atualizações agendadas"
+  fr: "Mises à jour planifiées"
+  ru: "Обновление по расписанию"
+  ko: "예약 업데이트"
 
 settings.index_policy_desc:
-  en: "Scan the indexed locations on a schedule while the index is active"
-  zh-CN: "索引处于活动状态时，按计划扫描已纳入索引的位置"
-  zh-TW: "索引處於使用中時，按排程掃描納入索引的位置"
-  ja: "インデックスが有効な間、対象の場所を予定に沿ってスキャンします"
-  de: "Scannt die indizierten Speicherorte nach Zeitplan, solange der Index aktiv ist"
-  es: "Analiza las ubicaciones indexadas según la programación mientras el índice está activo"
-  pt-BR: "Verifica os locais indexados conforme o agendamento enquanto o índice está ativo"
-  fr: "Analyser les emplacements indexés selon une planification tant que l'index est actif"
-  ru: "Сканировать индексируемые расположения по расписанию, пока индекс активен"
-  ko: "색인이 활성화된 동안 일정에 따라 색인 위치를 검사합니다"
+  en: "Update local drives at startup, on reconnect and on schedule. Use the change journal when available."
+  zh-CN: "启动、重新接入磁盘及计划时间到达时更新本地索引，优先使用变更日志"
+  zh-TW: "啟動、重新連接磁碟及排程時間到達時更新本機索引，優先使用變更日誌"
+  ja: "起動時、再接続時、指定日時にローカルドライブを更新し、可能な場合は変更ジャーナルを使用します"
+  de: "Lokale Laufwerke beim Start, beim erneuten Verbinden und nach Zeitplan aktualisieren. Wenn möglich das Änderungsjournal verwenden."
+  es: "Actualiza los discos locales al iniciar, al reconectarlos y según la programación. Usa el diario de cambios si está disponible."
+  pt-BR: "Atualiza discos locais ao iniciar, ao reconectar e conforme o agendamento. Usa o diário de alterações quando disponível."
+  fr: "Actualiser les disques locaux au démarrage, à la reconnexion et selon la planification. Utiliser le journal des modifications si possible."
+  ru: "Обновлять локальные диски при запуске, повторном подключении и по расписанию. По возможности использовать журнал изменений."
+  ko: "시작 시, 다시 연결할 때, 예약 시간에 로컬 드라이브를 업데이트하고 가능한 경우 변경 일지를 사용합니다"
 
 settings.index_scheduled:
   en: "At a fixed interval"
@@ -21522,16 +21534,16 @@ settings.index_waiting:
   ko: "색인 업데이트에 필요한 시스템 리소스를 기다리는 중"
 
 settings.index_update_now:
-  en: "Update index now"
-  zh-CN: "立即更新索引"
-  zh-TW: "立即更新索引"
-  ja: "今すぐインデックスを更新"
-  de: "Index jetzt aktualisieren"
-  es: "Actualizar el índice ahora"
-  pt-BR: "Atualizar o índice agora"
-  fr: "Mettre à jour l'index maintenant"
-  ru: "Обновить индекс сейчас"
-  ko: "지금 색인 업데이트"
+  en: "Rebuild index"
+  zh-CN: "重建索引"
+  zh-TW: "重建索引"
+  ja: "インデックスを再構築"
+  de: "Index neu erstellen"
+  es: "Reconstruir índice"
+  pt-BR: "Recriar índice"
+  fr: "Reconstruire l’index"
+  ru: "Перестроить индекс"
+  ko: "색인 다시 빌드"
 
 settings.index_exclusions:
   en: "Folders excluded from the index"
@@ -21641,6 +21653,330 @@ settings.index_monitor_desc:
   ru: "Применять изменения файловой системы инкрементально во время работы Iris"
   ko: "Iris가 실행 중일 때 파일 시스템 변경 사항을 색인에 반영합니다"
 
+settings.index_clear_cache:
+  en: "Clear index"
+  zh-CN: "清除索引"
+  zh-TW: "清除索引"
+  ja: "索引を消去"
+  de: "Index löschen"
+  es: "Borrar índice"
+  pt-BR: "Limpar índice"
+  fr: "Effacer l’index"
+  ru: "Очистить индекс"
+  ko: "색인 지우기"
+
+settings.delete_indexes:
+  en: "Delete indexes"
+  zh-CN: "删除索引"
+  zh-TW: "刪除索引"
+  ja: "インデックスを削除"
+  de: "Indizes löschen"
+  es: "Eliminar índices"
+  pt-BR: "Excluir índices"
+  fr: "Supprimer les index"
+  ru: "Удалить индексы"
+  ko: "색인 삭제"
+
+settings.delete_indexes_title:
+  en: "Delete Iris search indexes?"
+  zh-CN: "删除 Iris 搜索索引？"
+  zh-TW: "刪除 Iris 搜尋索引？"
+  ja: "Iris の検索インデックスを削除しますか？"
+  de: "Iris-Suchindizes löschen?"
+  es: "¿Eliminar los índices de búsqueda de Iris?"
+  pt-BR: "Excluir índices de pesquisa do Iris?"
+  fr: "Supprimer les index de recherche Iris ?"
+  ru: "Удалить поисковые индексы Iris?"
+  ko: "Iris 검색 색인을 삭제할까요?"
+
+settings.delete_indexes_desc:
+  en: "Only Iris’s cached indexes for local drives, offline devices and network shares will be deleted. Windows Search, your files and settings are unaffected. Iris rebuilds the indexes when you turn search back on."
+  zh-CN: "仅删除 Iris 为本地磁盘、离线设备和网络共享保存的索引缓存。不会影响 Windows 搜索索引、原文件或设置。重新开启 Iris 搜索服务后会重建索引。"
+  zh-TW: "僅刪除 Iris 為本機磁碟、離線裝置和網路共用儲存的索引快取。不影響 Windows 搜尋索引、原始檔案或設定。重新啟用 Iris 搜尋服務後會重建索引。"
+  ja: "Iris が保存したローカル、オフライン、ネットワーク共有の索引のみを削除します。Windows 検索の索引、ファイル、設定は保持されます。検索を再び有効にすると再構築されます。"
+  de: "Nur die von Iris gespeicherten Indizes für lokale Laufwerke, Offlinegeräte und Netzwerkfreigaben werden gelöscht. Windows-Suchindex, Dateien und Einstellungen bleiben erhalten. Iris erstellt die Indizes beim Aktivieren neu."
+  es: "Solo se borrarán los índices de Iris de discos locales, dispositivos sin conexión y recursos compartidos. El índice de Windows, los archivos y los ajustes se conservarán. Iris reconstruirá los índices al reactivar la búsqueda."
+  pt-BR: "Somente os índices do Iris de discos locais, dispositivos offline e compartilhamentos de rede serão excluídos. O índice do Windows, os arquivos e as configurações serão mantidos. O Iris recriará os índices ao reativar a pesquisa."
+  fr: "Seuls les index Iris des disques locaux, appareils hors ligne et partages réseau seront supprimés. L’index Windows, les fichiers et les paramètres seront conservés. Iris recréera les index à la réactivation de la recherche."
+  ru: "Будут удалены только индексы Iris для локальных дисков, отключённых устройств и сетевых папок. Индекс Windows, файлы и настройки сохранятся. При включении поиска Iris создаст индексы заново."
+  ko: "Iris가 저장한 로컬 드라이브, 오프라인 장치 및 네트워크 공유의 색인만 삭제합니다. Windows 검색 색인, 파일 및 설정은 유지됩니다. 검색을 다시 켜면 Iris가 색인을 다시 만듭니다."
+
+settings.deleting_indexes:
+  en: "Deleting indexes…"
+  zh-CN: "正在删除索引…"
+  zh-TW: "正在刪除索引…"
+  ja: "削除中…"
+  de: "Indizes werden gelöscht…"
+  es: "Eliminando índices…"
+  pt-BR: "Excluindo índices…"
+  fr: "Suppression des index…"
+  ru: "Удаление индексов…"
+  ko: "색인 삭제 중…"
+
+settings.deleted_indexes:
+  en: "Indexes deleted"
+  zh-CN: "索引已删除"
+  zh-TW: "索引已刪除"
+  ja: "削除しました"
+  de: "Indizes gelöscht"
+  es: "Índices eliminados"
+  pt-BR: "Índices excluídos"
+  fr: "Index supprimés"
+  ru: "Индексы удалены"
+  ko: "색인 삭제됨"
+
+settings.delete_indexes_failed:
+  en: "Could not delete all indexes. Try again later."
+  zh-CN: "未能删除全部索引，请稍后重试。"
+  zh-TW: "無法刪除所有索引，請稍後再試。"
+  ja: "一部の索引を削除できません。後でもう一度お試しください。"
+  de: "Nicht alle Indizes gelöscht. Bitte später erneut versuchen."
+  es: "No se pudieron eliminar todos los índices. Inténtalo más tarde."
+  pt-BR: "Não foi possível excluir todos os índices. Tente novamente mais tarde."
+  fr: "Certains index n’ont pas pu être supprimés. Réessayez plus tard."
+  ru: "Не удалось удалить все индексы. Повторите позже."
+  ko: "모든 색인을 삭제하지 못했습니다. 나중에 다시 시도하세요."
+
+settings.index_show_offline:
+  en: "Show offline file names (read-only)"
+  zh-CN: "显示离线文件名（只读）"
+  zh-TW: "顯示離線檔名（唯讀）"
+  ja: "オフラインのファイル名を表示（読み取り専用）"
+  de: "Offline-Dateinamen anzeigen (schreibgeschützt)"
+  es: "Mostrar nombres sin conexión (solo lectura)"
+  pt-BR: "Mostrar nomes offline (somente leitura)"
+  fr: "Afficher les noms hors ligne (lecture seule)"
+  ru: "Показывать имена офлайн (только чтение)"
+  ko: "오프라인 파일 이름 표시(읽기 전용)"
+
+settings.index_cached:
+  en: "Offline · Read only"
+  zh-CN: "离线 · 只读"
+  zh-TW: "離線 · 唯讀"
+  ja: "オフライン・読み取り専用"
+  de: "Offline · Schreibgeschützt"
+  es: "Sin conexión · Solo lectura"
+  pt-BR: "Offline · Somente leitura"
+  fr: "Hors ligne · Lecture seule"
+  ru: "Офлайн · Только чтение"
+  ko: "오프라인 · 읽기 전용"
+
+settings.index_automatic:
+  en: "Automatic (recommended)"
+  zh-CN: "自动（推荐）"
+  zh-TW: "自動（建議）"
+  ja: "自動（推奨）"
+  de: "Automatisch (empfohlen)"
+  es: "Automático (recomendado)"
+  pt-BR: "Automático (recomendado)"
+  fr: "Automatique (recommandé)"
+  ru: "Автоматически (рекомендуется)"
+  ko: "자동(권장)"
+
+settings.index_automatic_desc:
+  en: "Check local drives at startup, on reconnect and every 24 hours. Use the change journal when available."
+  zh-CN: "启动、重新接入磁盘及每隔 24 小时检查本地索引，优先通过变更日志更新"
+  zh-TW: "啟動、重新連接磁碟及每隔 24 小時檢查本機索引，優先透過變更日誌更新"
+  ja: "起動時、再接続時、24 時間ごとにローカルドライブを確認し、可能な場合は変更ジャーナルを使用します"
+  de: "Lokale Laufwerke beim Start, beim erneuten Verbinden und alle 24 Stunden prüfen. Wenn möglich das Änderungsjournal verwenden."
+  es: "Comprueba los discos locales al iniciar, al reconectarlos y cada 24 horas. Usa el diario de cambios si está disponible."
+  pt-BR: "Verifica discos locais ao iniciar, ao reconectar e a cada 24 horas. Usa o diário de alterações quando disponível."
+  fr: "Vérifier les disques locaux au démarrage, à la reconnexion et toutes les 24 h. Utiliser le journal des modifications si possible."
+  ru: "Проверять локальные диски при запуске, повторном подключении и каждые 24 часа. По возможности использовать журнал изменений."
+  ko: "시작 시, 다시 연결할 때, 24시간마다 로컬 드라이브를 확인하고 가능한 경우 변경 일지를 사용합니다"
+
+settings.index_manual_desc:
+  en: "Automatic updates are off. Rebuild the index manually to include changes."
+  zh-CN: "自动更新已关闭。请手动重建索引以同步文件变化"
+  zh-TW: "自動更新已關閉。請手動重建索引以同步檔案變更"
+  ja: "自動更新はオフです。変更を反映するには手動でインデックスを再構築します"
+  de: "Automatische Updates sind aus. Index manuell neu erstellen, um Änderungen zu übernehmen."
+  es: "Actualizaciones automáticas desactivadas. Reconstruye el índice manualmente para incluir los cambios."
+  pt-BR: "Atualizações automáticas desativadas. Recrie o índice manualmente para incluir alterações."
+  fr: "Mises à jour automatiques désactivées. Reconstruisez l’index manuellement pour inclure les modifications."
+  ru: "Автообновление отключено. Перестройте индекс вручную, чтобы учесть изменения."
+  ko: "자동 업데이트가 꺼져 있습니다. 변경 사항을 반영하려면 수동으로 색인을 다시 빌드하세요"
+
+settings.index_speed:
+  en: "Indexing performance"
+  zh-CN: "索引性能"
+  zh-TW: "索引效能"
+  ja: "索引の速度"
+  de: "Indizierungsleistung"
+  es: "Velocidad de indexación"
+  pt-BR: "Desempenho da indexação"
+  fr: "Vitesse d’indexation"
+  ru: "Скорость индексации"
+  ko: "색인 성능"
+
+settings.index_auto:
+  en: "Automatic"
+  zh-CN: "自动"
+  zh-TW: "自動"
+  ja: "自動"
+  de: "Automatisch"
+  es: "Automática"
+  pt-BR: "Automático"
+  fr: "Automatique"
+  ru: "Авто"
+  ko: "자동"
+
+settings.index_quiet:
+  en: "Low load"
+  zh-CN: "低负载"
+  zh-TW: "低負載"
+  ja: "低負荷"
+  de: "Geringe Last"
+  es: "Carga baja"
+  pt-BR: "Carga baixa"
+  fr: "Charge réduite"
+  ru: "Низкая нагрузка"
+  ko: "낮은 부하"
+
+settings.index_fast:
+  en: "High performance"
+  zh-CN: "高性能"
+  zh-TW: "高效能"
+  ja: "高性能"
+  de: "Hohe Leistung"
+  es: "Alto rendimiento"
+  pt-BR: "Alto desempenho"
+  fr: "Performances élevées"
+  ru: "Высокая производительность"
+  ko: "고성능"
+
+settings.index_external:
+  en: "Index external drives"
+  zh-CN: "索引移动硬盘"
+  zh-TW: "索引外接硬碟"
+  ja: "外付けドライブを索引化"
+  de: "Externe Laufwerke indizieren"
+  es: "Indexar discos externos"
+  pt-BR: "Indexar discos externos"
+  fr: "Indexer les disques externes"
+  ru: "Индексировать внешние диски"
+  ko: "외장 드라이브 색인"
+
+settings.index_removable:
+  en: "Index USB sticks and memory cards"
+  zh-CN: "索引 U 盘和存储卡"
+  zh-TW: "索引隨身碟和記憶卡"
+  ja: "USB メモリとメモリカードを索引化"
+  de: "USB-Sticks und Speicherkarten indizieren"
+  es: "Indexar memorias USB y tarjetas"
+  pt-BR: "Indexar pendrives e cartões"
+  fr: "Indexer les clés USB et cartes"
+  ru: "Индексировать флешки и карты памяти"
+  ko: "USB 메모리 및 메모리 카드 색인"
+
+settings.index_keep:
+  en: "Keep offline drive indexes"
+  zh-CN: "保留离线设备索引"
+  zh-TW: "保留離線裝置索引"
+  ja: "オフラインの索引を保持"
+  de: "Offline-Indizes behalten"
+  es: "Conservar índices sin conexión"
+  pt-BR: "Manter índices offline"
+  fr: "Conserver les index hors ligne"
+  ru: "Хранить индексы отключённых дисков"
+  ko: "오프라인 색인 유지"
+
+settings.index_days:
+  en: "%{n} days"
+  zh-CN: "%{n} 天"
+  zh-TW: "%{n} 天"
+  ja: "%{n} 日"
+  de: "%{n} Tage"
+  es: "%{n} días"
+  pt-BR: "%{n} dias"
+  fr: "%{n} jours"
+  ru: "%{n} дн."
+  ko: "%{n}일"
+
+settings.index_offline:
+  en: "Offline for %{n} days · %{mb} MiB"
+  zh-CN: "已离线 %{n} 天 · %{mb} MiB"
+  zh-TW: "已離線 %{n} 天 · %{mb} MiB"
+  ja: "オフライン %{n} 日 · %{mb} MiB"
+  de: "Seit %{n} Tagen offline · %{mb} MiB"
+  es: "Sin conexión %{n} días · %{mb} MiB"
+  pt-BR: "Offline há %{n} dias · %{mb} MiB"
+  fr: "Hors ligne %{n} jours · %{mb} MiB"
+  ru: "Отключён %{n} дн. · %{mb} МиБ"
+  ko: "오프라인 %{n}일 · %{mb} MiB"
+
+settings.index_drives:
+  en: "Drive indexes"
+  zh-CN: "磁盘索引管理"
+  zh-TW: "磁碟索引管理"
+  ja: "ドライブの索引"
+  de: "Laufwerksindizes"
+  es: "Índices de unidades"
+  pt-BR: "Índices de unidades"
+  fr: "Index des disques"
+  ru: "Индексы дисков"
+  ko: "드라이브 색인"
+
+settings.index_pause:
+  en: "Pause"
+  zh-CN: "暂停"
+  zh-TW: "暫停"
+  ja: "一時停止"
+  de: "Pausieren"
+  es: "Pausar"
+  pt-BR: "Pausar"
+  fr: "Pause"
+  ru: "Приостановить"
+  ko: "일시 중지"
+
+settings.index_resume:
+  en: "Resume"
+  zh-CN: "继续"
+  zh-TW: "繼續"
+  ja: "再開"
+  de: "Fortsetzen"
+  es: "Reanudar"
+  pt-BR: "Retomar"
+  fr: "Reprendre"
+  ru: "Продолжить"
+  ko: "다시 시작"
+
+settings.index_incomplete_dirs:
+  en: "%{n} items · %{unavailable} folders could not be fully listed"
+  zh-CN: "%{n} 项 · 有 %{unavailable} 个文件夹未能完整读取"
+  zh-TW: "%{n} 項 · 有 %{unavailable} 個資料夾未能完整讀取"
+  ja: "%{n} 件 · %{unavailable} 個のフォルダーを完全に読み取れませんでした"
+  de: "%{n} Einträge · %{unavailable} Ordner nicht vollständig gelesen"
+  es: "%{n} elementos · %{unavailable} carpetas sin leer por completo"
+  pt-BR: "%{n} itens · %{unavailable} pastas com leitura incompleta"
+  fr: "%{n} éléments · %{unavailable} dossiers partiellement lus"
+  ru: "%{n} объектов · Не удалось полностью прочитать папки (%{unavailable})"
+  ko: "%{n}개 항목 · 폴더 %{unavailable}개를 완전히 읽지 못했습니다"
+
+settings.index_items:
+  en: "%{n} items"
+  zh-CN: "%{n} 项"
+  zh-TW: "%{n} 項"
+  ja: "%{n} 件"
+  de: "%{n} Einträge"
+  es: "%{n} elementos"
+  pt-BR: "%{n} itens"
+  fr: "%{n} éléments"
+  ru: "%{n} объектов"
+  ko: "%{n}개 항목"
+
+settings.index_hint:
+  en: "Controls folder scanning when the change journal is unavailable. Auto slows down when the disk is busy."
+  zh-CN: "无法使用变更日志时，按此速度扫描目录。自动模式会在磁盘繁忙时降低扫描速度"
+  zh-TW: "無法使用變更日誌時，依此速度掃描資料夾。自動模式會在磁碟忙碌時降低掃描速度"
+  ja: "変更ジャーナルが使えない場合のスキャン速度です。自動ではディスクがビジーのときに減速します"
+  de: "Scangeschwindigkeit ohne Änderungsjournal. Im Automatikmodus wird bei hoher Datenträgerlast langsamer gescannt."
+  es: "Velocidad de análisis sin diario de cambios. El modo automático reduce la velocidad si el disco está ocupado."
+  pt-BR: "Velocidade da verificação sem diário de alterações. O modo automático reduz a velocidade quando o disco está ocupado."
+  fr: "Vitesse d’analyse sans journal des modifications. Le mode automatique ralentit l’analyse si le disque est occupé."
+  ru: "Скорость сканирования без журнала изменений. В автоматическом режиме скорость снижается при нагрузке на диск."
+  ko: "변경 일지를 사용할 수 없을 때의 폴더 검사 속도입니다. 자동 모드에서는 디스크가 바쁠 때 속도를 낮춥니다"
+
 settings.index_calendar:
   en: "On a day and time"
   zh-CN: "按日期与时间"
@@ -21666,28 +22002,28 @@ settings.index_calendar_summary:
   ko: "%{day} %{time}"
 
 settings.index_catch_up:
-  en: "Run missed scans"
-  zh-CN: "补扫错过的计划"
-  zh-TW: "補掃錯過的排程"
-  ja: "逃したスキャンを実行"
-  de: "Verpasste Scans nachholen"
-  es: "Ejecutar análisis omitidos"
-  pt-BR: "Executar verificações perdidas"
-  fr: "Exécuter les analyses manquées"
-  ru: "Выполнять пропущенные сканирования"
-  ko: "놓친 검사 실행"
+  en: "Run missed updates"
+  zh-CN: "补上错过的更新"
+  zh-TW: "補上錯過的更新"
+  ja: "未実行の更新を行う"
+  de: "Verpasste Aktualisierungen nachholen"
+  es: "Ejecutar actualizaciones omitidas"
+  pt-BR: "Executar atualizações perdidas"
+  fr: "Rattraper les mises à jour manquées"
+  ru: "Выполнять пропущенные обновления"
+  ko: "놓친 업데이트 실행"
 
 settings.index_catch_up_desc:
-  en: "Run one scan after starting or waking if a scheduled scan was missed"
-  zh-CN: "启动或唤醒时，若错过了计划，则补扫一次"
-  zh-TW: "啟動或喚醒時，若錯過排程，則補掃一次"
-  ja: "起動時や復帰時に、実行できなかった予定のスキャンを 1 回行います"
-  de: "Holt nach dem Start oder Aufwachen einen verpassten geplanten Scan einmal nach"
-  es: "Ejecuta un análisis al iniciar o reanudar si se omitió uno programado"
-  pt-BR: "Faz uma verificação ao iniciar ou retomar se uma verificação agendada foi perdida"
-  fr: "Lancer une analyse au démarrage ou à la sortie de veille si une analyse planifiée a été manquée"
-  ru: "Выполнить одно сканирование после запуска или выхода из сна, если плановое сканирование было пропущено"
-  ko: "예약 검사를 놓친 경우 시작하거나 절전 모드에서 깨어날 때 한 번 검사합니다"
+  en: "Run one missed update at startup or on wake"
+  zh-CN: "启动或唤醒时，若错过计划则补更一次"
+  zh-TW: "啟動或喚醒時，若錯過排程則補更新一次"
+  ja: "起動時またはスリープ解除時に未実行の更新を 1 回行います"
+  de: "Beim Start oder Aufwachen eine verpasste Aktualisierung nachholen"
+  es: "Ejecuta una actualización pendiente al iniciar o reactivar"
+  pt-BR: "Executa uma atualização pendente ao iniciar ou despertar"
+  fr: "Rattraper une mise à jour au démarrage ou à la sortie de veille"
+  ru: "Выполнить одно пропущенное обновление при запуске или выходе из сна"
+  ko: "시작하거나 절전 모드에서 깨어나면 놓친 업데이트를 한 번 실행합니다"
 
 settings.index_daily:
   en: "Every day"
@@ -21906,16 +22242,16 @@ settings.index_monitor_with_schedule:
   ko: "실시간 감시 + %{schedule}"
 
 settings.index_never:
-  en: "Never schedule scans"
-  zh-CN: "从不自动扫描"
-  zh-TW: "從不自動掃描"
-  ja: "定期スキャンなし"
-  de: "Keine geplanten Scans"
-  es: "Sin análisis programados"
-  pt-BR: "Sem verificações agendadas"
-  fr: "Ne jamais planifier d'analyses"
-  ru: "Никогда не планировать сканирование"
-  ko: "검사 예약 안 함"
+  en: "No scheduled updates"
+  zh-CN: "从不定时更新"
+  zh-TW: "不排程更新"
+  ja: "定期更新なし"
+  de: "Kein Zeitplan"
+  es: "Sin actualizaciones programadas"
+  pt-BR: "Sem atualizações agendadas"
+  fr: "Sans mise à jour planifiée"
+  ru: "Без расписания"
+  ko: "예약 업데이트 안 함"
 
 settings.index_preparing:
   en: "Preparing an index update…"
@@ -25667,3 +26003,133 @@ fail.transfer_busy:
   fr: "Transfert en cours. Réessayez une fois le transfert terminé."
   pt-BR: "Este item está em transferência. Tente novamente após a conclusão."
   ru: "Элемент ещё передаётся. Повторите после завершения передачи."
+
+confirm.bin_some_title:
+  en: "Some items don't fit in the Recycle Bin"
+  zh-TW: "有些項目放不進資源回收筒"
+  zh-CN: "有些项目放不进回收站"
+  de: "Einige Elemente passen nicht in den Papierkorb"
+  es: "Algunos elementos no caben en la Papelera de reciclaje"
+  pt-BR: "Alguns itens não cabem na Lixeira"
+  ja: "一部の項目がごみ箱に入りません"
+  ru: "Некоторые элементы не помещаются в корзину"
+  fr: "Certains éléments ne tiennent pas dans la Corbeille"
+  ko: "일부 항목이 휴지통에 들어가지 않습니다"
+  th: "บางรายการใส่ในถังรีไซเคิลไม่ได้"
+
+confirm.bin_some_one:
+  en: "1 of the %{total} items doesn't fit, so it can only be deleted permanently. This can't be undone."
+  zh-TW: "%{total} 個項目中有 %{count} 個放不下，只能永久刪除，無法復原。"
+  zh-CN: "%{total} 个项目中有 %{count} 个放不下，只能永久删除，无法恢复。"
+  de: "1 von %{total} Elementen passt nicht hinein und kann nur endgültig gelöscht werden. Dies kann nicht rückgängig gemacht werden."
+  es: "1 de los %{total} elementos no cabe, por lo que solo se puede eliminar permanentemente. Esta acción no se puede deshacer."
+  pt-BR: "1 dos %{total} itens não cabe, então só pode ser excluído permanentemente. Isso não pode ser desfeito."
+  ja: "%{total} 個の項目のうち %{count} 個は入らないため、完全に削除するしかありません。この操作は元に戻せません。"
+  ru: "Не помещается 1 элемент из %{total}, поэтому его можно только удалить окончательно. Это нельзя отменить."
+  fr: "1 des %{total} éléments ne tient pas ; il ne peut être supprimé que définitivement. Cette action est irréversible."
+  ko: "항목 %{total}개 중 %{count}개가 들어가지 않아 영구적으로만 삭제할 수 있습니다. 이 작업은 되돌릴 수 없습니다."
+  th: "%{count} จาก %{total} รายการใส่ไม่ได้ จึงลบได้แบบถาวรเท่านั้น ไม่สามารถเลิกทำได้"
+
+confirm.bin_some_other:
+  en: "%{count} of the %{total} items don't fit, so they can only be deleted permanently. This can't be undone."
+  zh-TW: "%{total} 個項目中有 %{count} 個放不下，只能永久刪除，無法復原。"
+  zh-CN: "%{total} 个项目中有 %{count} 个放不下，只能永久删除，无法恢复。"
+  de: "%{count} von %{total} Elementen passen nicht hinein und können nur endgültig gelöscht werden. Dies kann nicht rückgängig gemacht werden."
+  es: "%{count} de los %{total} elementos no caben, por lo que solo se pueden eliminar permanentemente. Esta acción no se puede deshacer."
+  pt-BR: "%{count} dos %{total} itens não cabem, então só podem ser excluídos permanentemente. Isso não pode ser desfeito."
+  ja: "%{total} 個の項目のうち %{count} 個は入らないため、完全に削除するしかありません。この操作は元に戻せません。"
+  ru: "Не помещаются элементы (%{count} из %{total}), поэтому их можно только удалить окончательно. Это нельзя отменить."
+  fr: "%{count} des %{total} éléments ne tiennent pas ; ils ne peuvent être supprimés que définitivement. Cette action est irréversible."
+  ko: "항목 %{total}개 중 %{count}개가 들어가지 않아 영구적으로만 삭제할 수 있습니다. 이 작업은 되돌릴 수 없습니다."
+  th: "%{count} จาก %{total} รายการใส่ไม่ได้ จึงลบได้แบบถาวรเท่านั้น ไม่สามารถเลิกทำได้"
+
+confirm.bin_none:
+  en: "None of the %{count} items fit in the Recycle Bin, so they can only be deleted permanently. This can't be undone."
+  zh-TW: "%{count} 個項目都放不進資源回收筒，只能永久刪除，無法復原。"
+  zh-CN: "%{count} 个项目都放不进回收站，只能永久删除，无法恢复。"
+  de: "Keines der %{count} Elemente passt in den Papierkorb. Sie können nur endgültig gelöscht werden. Dies kann nicht rückgängig gemacht werden."
+  es: "Ninguno de los %{count} elementos cabe en la Papelera de reciclaje, por lo que solo se pueden eliminar permanentemente. Esta acción no se puede deshacer."
+  pt-BR: "Nenhum dos %{count} itens cabe na Lixeira, então só podem ser excluídos permanentemente. Isso não pode ser desfeito."
+  ja: "%{count} 個の項目はどれもごみ箱に入らないため、完全に削除するしかありません。この操作は元に戻せません。"
+  ru: "Ни один из элементов (%{count}) не помещается в корзину, поэтому их можно только удалить окончательно. Это нельзя отменить."
+  fr: "Aucun des %{count} éléments ne tient dans la Corbeille ; ils ne peuvent être supprimés que définitivement. Cette action est irréversible."
+  ko: "항목 %{count}개가 모두 휴지통에 들어가지 않아 영구적으로만 삭제할 수 있습니다. 이 작업은 되돌릴 수 없습니다."
+  th: "ทั้ง %{count} รายการใส่ในถังรีไซเคิลไม่ได้ จึงลบได้แบบถาวรเท่านั้น ไม่สามารถเลิกทำได้"
+
+confirm.bin_fitting:
+  en: "Delete only what fits"
+  zh-TW: "只刪放得下的"
+  zh-CN: "只删放得下的"
+  de: "Nur Passendes löschen"
+  es: "Eliminar solo lo que cabe"
+  pt-BR: "Excluir só o que cabe"
+  ja: "入るものだけ削除"
+  ru: "Удалить только то, что помещается"
+  fr: "Supprimer seulement ce qui tient"
+  ko: "들어가는 항목만 삭제"
+  th: "ลบเฉพาะที่ใส่ได้"
+
+confirm.bin_all:
+  en: "Delete all"
+  zh-TW: "全部刪除"
+  zh-CN: "全部删除"
+  de: "Alle löschen"
+  es: "Eliminar todo"
+  pt-BR: "Excluir tudo"
+  ja: "すべて削除"
+  ru: "Удалить все"
+  fr: "Tout supprimer"
+  ko: "모두 삭제"
+  th: "ลบทั้งหมด"
+
+dnd.reading_shortcut:
+  en: "Reading the shortcut…"
+  zh-TW: "正在讀取捷徑…"
+  zh-CN: "正在读取快捷方式…"
+  de: "Verknüpfung wird gelesen…"
+  es: "Leyendo el acceso directo…"
+  pt-BR: "Lendo o atalho…"
+  ja: "ショートカットを読み取り中…"
+  ru: "Чтение ярлыка…"
+  fr: "Lecture du raccourci…"
+  ko: "바로 가기를 읽는 중…"
+  th: "กำลังอ่านทางลัด…"
+
+error.shortcut_folder_gone:
+  en: The folder this shortcut leads to is gone
+  zh-TW: "這個捷徑指向的資料夾已經不在了"
+  zh-CN: 此快捷方式指向的文件夹已不存在
+  de: Der Ordner, auf den diese Verknüpfung verweist, ist nicht mehr vorhanden
+  es: La carpeta a la que lleva este acceso directo ya no existe
+  pt-BR: A pasta para a qual este atalho aponta não existe mais
+  ja: このショートカットが指すフォルダーはもうありません
+  ru: "Папки, на которую указывает этот ярлык, больше нет"
+  fr: "Le dossier vers lequel pointe ce raccourci n'existe plus"
+  ko: "이 바로 가기가 가리키는 폴더가 더 이상 없습니다"
+  th: "โฟลเดอร์ที่ทางลัดนี้ชี้ไปไม่มีอยู่แล้ว"
+
+preview.pdf_missing:
+  en: "This PC's Windows has no PDF preview component"
+  zh-TW: "這台電腦的 Windows 沒有 PDF 預覽元件"
+  zh-CN: "这台电脑的 Windows 没有 PDF 预览组件"
+  de: "Windows auf diesem PC hat keine Komponente für die PDF-Vorschau"
+  es: "Windows en este equipo no tiene el componente de vista previa de PDF"
+  pt-BR: "O Windows deste computador não tem o componente de visualização de PDF"
+  ja: "この PC の Windows には PDF プレビューのコンポーネントがありません"
+  ru: "В Windows на этом компьютере нет компонента просмотра PDF"
+  fr: "Windows sur ce PC n'a pas le composant d'aperçu des PDF"
+  ko: "이 PC의 Windows에는 PDF 미리 보기 구성 요소가 없습니다"
+  th: "Windows ของพีซีเครื่องนี้ไม่มีส่วนประกอบสำหรับแสดงตัวอย่าง PDF"
+
+cmd.quick_look:
+  en: "Quick Look"
+  zh-CN: "快速预览"
+  zh-TW: "快速預覽"
+  ko: "빠른 미리 보기"
+  ja: "クイックプレビュー"
+  de: "Schnellvorschau"
+  es: "Vista rápida"
+  fr: "Aperçu rapide"
+  pt-BR: "Visualização rápida"
+  ru: "Быстрый просмотр"
+  th: "ดูตัวอย่างด่วน"

@@ -64,7 +64,7 @@ pub(crate) fn system_item_checkboxes() -> bool {
 pub(crate) use super::windows::windows_front_to_back;
 #[cfg(windows)]
 pub(crate) use super::windows::{
-    bring_to_front, current_desktop_filter, move_window, restore_window,
+    bring_to_front, current_desktop_filter, move_window, restore_window, stack_windows,
 };
 #[cfg(windows)]
 pub(crate) use gpui_windows::set_copydata_handler as serve_window_requests;
@@ -90,7 +90,7 @@ pub(crate) use super::windows::{connection_metered, shutting_down};
 
 // Drives
 #[cfg(windows)]
-pub(crate) use super::windows::eject::seeks as drive_seeks;
+pub(crate) use super::windows::eject::{index_disk_times, index_volume, seeks as drive_seeks};
 #[cfg(windows)]
 pub(crate) use super::windows::{dos_device, fixed_drive_roots, network_drive_roots};
 // Whether a path is on the network (a UNC path or a mapped drive), without network access
@@ -114,6 +114,12 @@ pub(crate) use iris_platform::windows::shell_new::reserve_target as reserve_shel
 // the one being handled on
 #[cfg(windows)]
 pub(crate) use super::windows::{drop_for_shell, is_shell_drop};
+// A program's placeholder folders let go on a folder: copied through the shell's copy engine before
+// the drop returns, for the program's copy hook to see where (#699)
+#[cfg(not(windows))]
+pub(crate) use super::port::sys::copy_placeholders;
+#[cfg(windows)]
+pub(crate) use super::windows::placeholders::copy_placeholders;
 // The menu host's side of a drop for the shell: dropping the marshaled data object on the folder
 #[cfg(windows)]
 pub(crate) use super::windows::shell_drop::drop_on_folder as drop_marshaled_on_folder;
@@ -136,6 +142,12 @@ pub(crate) use super::windows::{drop_allows, show_drop_effect};
 pub(crate) use super::windows::dropped_with_right_button;
 #[cfg(all(windows, test))]
 pub(crate) use super::windows::set_right_button_drop;
+// Tests: what the drag from another program allows (copy, move, link)
+#[cfg(all(windows, test))]
+pub(crate) use super::windows::set_drop_allowed;
+// Tests: the copies of a program's placeholder folders through the shell, recorded instead of made
+#[cfg(all(windows, test))]
+pub(crate) use super::windows::placeholders::{record_placeholder_copies, take_placeholder_copies};
 // Tests: what the cursor of a drag from another program last showed
 #[cfg(all(windows, test))]
 pub(crate) use super::windows::take_shown_drop_effect;

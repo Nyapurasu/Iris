@@ -546,6 +546,7 @@ impl Workspace {
             let own_key =
                 (MENU_KEYS.contains(&key) || letter) && !event.keystroke.modifiers.modified();
             let _ = weak.update(cx, |this, cx| {
+                this.workspace_key(key, cx);
                 if own_key && this.menu_has_keys(window) {
                     return;
                 }
@@ -574,6 +575,8 @@ impl Workspace {
             if let Some(favorites) = crate::home::FileFavorites::existing(cx) {
                 favorites.update(cx, crate::home::FileFavorites::refresh);
             }
+            // A drive may have come or gone without a notice (#1782).
+            crate::drive_check::check(&this.services.shell, cx);
             // A folder pinned to Quick Access in File Explorer shows up in the favorites (#45).
             let places = this.active_view().read(cx).places.to_vec();
             crate::quick_access::refresh(&this.services.shell, places, cx);
@@ -669,7 +672,7 @@ impl Workspace {
             _settings: settings,
             _sidebar_events: sidebar_events,
             nav: nav::NavState::default(),
-            session: session_save::SessionSave::new(bounds),
+            session: session_save::SessionSave::new(bounds, cx),
             look_seen: theme::look(),
             start_clock: StartClock::for_window(started_at),
         };

@@ -523,6 +523,25 @@ mod tests {
         );
     }
 
+    /// Text that starts with digits is found as typed like any other: whatever the case of the
+    /// letters after them, and at the very end of a name (#1364). As the exact searches match it.
+    #[test]
+    fn digits_before_letters_match_in_any_case() {
+        let found = |text: &str, name: &str| {
+            let pattern = Pattern::parse(
+                &crate::index_query::exact_text(text),
+                CaseMatching::Ignore,
+                Normalization::Smart,
+            );
+            name_matches(&pattern, name, &mut Matcher::default(), &mut Vec::new())
+        };
+        assert!(found("1080p", "Film 1080p.mkv"), "the same case");
+        assert!(found("1080p", "Film 1080P.mkv"), "a capital in the name");
+        assert!(found("480p", "Show 480p"), "the end of the name");
+        assert!(found("11a", "1-111a.txt"), "the digits start one later");
+        assert!(!found("1080p", "Film 1080.p.mkv"));
+    }
+
     /// A Scoop cache file is found by the product's name as typed, capitals and all.
     #[test]
     fn a_term_with_capitals_finds_a_lowercase_name() {

@@ -180,6 +180,8 @@ impl Workspace {
     ) {
         use iris_core::takeover::Target;
         match target {
+            // With nothing to select the folder may be in already (`Self::list_in_first_frame`);
+            // with something it is still on its way.
             Target::Folder(_) => {
                 self.active_view()
                     .update(cx, |explorer, _| explorer.select_on_arrival(select));
@@ -248,14 +250,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Home in another tab is gone to; Home in the other side of this split tab isn't: going
+        // there changed nothing, and this side is the one Home was asked for (#1031).
         let existing = self
             .home_here()
-            .or_else(|| self.pages.homes.first())
+            .or_else(|| {
+                self.pages
+                    .homes
+                    .iter()
+                    .find(|p| self.tab_of(&p.owner) != Some(self.active))
+            })
             .map(|p| p.owner.clone());
         if self.go_to_page(existing.as_ref(), window, cx) {
             return;
         }
-        self.open_home_fresh(new_tab, start, window, cx);
+        // A pinned tab keeps its folder: Home gets a tab of its own, as a folder does (#1558).
+        let new_tab = new_tab || self.active_keeps_folder(cx);
+        self.open_home_fresh(new_tab, start || new_tab, window, cx);
     }
 
     /// Shows Home in a new tab or the active one, whether or not another tab shows it.
@@ -291,6 +302,8 @@ impl Workspace {
     /// history is the caller's: this only draws the page.
     pub(super) fn show_home(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let shell = Arc::clone(&self.services.shell);
+        // Its drives are those read last: one may have gone since without a notice (#1782).
+        crate::drive_check::check(&shell, cx);
         let places = Arc::clone(&self.active_view().read(cx).places);
         let shares = SettingsStore::global(cx)
             .read(cx)
@@ -321,11 +334,12 @@ impl Workspace {
 
     fn on_home_event(
         &mut self,
-        _: &Entity<HomePage>,
+        home: &Entity<HomePage>,
         event: &HomeEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.activate_home_side(home, window, cx);
         // Right click on a card or a recent file: its menu, Home stays.
         match event {
             HomeEvent::PlaceMenu { path, position } => {
@@ -673,62 +687,107 @@ impl Workspace {
             )
             .into_any_element()
         };
-        let width = self.page_toolbar_width(window, cx);
+        let width = self.caption_tools_width(window, cx);
         let path_row = view.update(cx, |e, cx| {
             e.render_page_toolbar(width, focus, None, Some(refresh), window, cx)
         });
         let top_bar = self.page_toolbar(path_row, window, cx);
+        let body = if self.tabs[self.active].is_split() {
+            self.render_panes(window, cx)
+        } else {
+            Self::home_body(page, &view, cx)
+        };
+        Some((top_bar, body))
+    }
+
+    fn activate_home_side(
+        &mut self,
+        home: &Entity<HomePage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self
+            .pages
+            .homes
+            .iter()
+            .find(|p| p.view == *home)
+            .map(|p| p.owner.view)
+        else {
+            return;
+        };
+        let tab = &self.tabs[self.active];
+        let pane = tab.panes.iter().position(|p| p.view.entity_id() == owner);
+        if let Some(pane) = pane.filter(|&p| p != tab.active_pane) {
+            self.activate_pane(self.active, pane, window, cx);
+        }
+    }
+
+    pub(super) fn home_side(
+        &self,
+        view: &Entity<crate::explorer::Explorer>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self
+            .pages
+            .homes
+            .iter()
+            .find(|p| p.owner.view == view.entity_id())?;
+        Some(Self::home_body(page, view, cx))
+    }
+
+    fn home_body(
+        page: &HomeView,
+        view: &Entity<crate::explorer::Explorer>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let toasts = view.update(cx, crate::explorer::Explorer::render_toast_stack);
-        Some((
-            top_bar,
-            div()
-                .id("home-page")
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                        use super::sidebar::SidebarAction;
-                        use crate::settings::HomeSection;
-                        let store = SettingsStore::global(cx);
-                        let settings = &store.read(cx).settings;
-                        let items = [
-                            (t!("sidebar.favorites"), HomeSection::Folders),
-                            (t!("home.recent_tab"), HomeSection::Recent),
-                            (t!("home.favorite_files"), HomeSection::Files),
-                        ]
-                        .into_iter()
-                        .map(|(label, section)| {
-                            (
-                                label.into_owned().into(),
-                                SidebarAction::ShowHomeSection(section, section.shown(settings)),
-                            )
-                        })
-                        .collect();
-                        this.open_sidebar_menu(e.position, items, cx);
-                    }),
-                )
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .debug_selector(|| "home-paper".to_owned())
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .mr(theme::paper_gap())
-                        .mb(theme::paper_gap())
-                        .rounded(theme::r_paper())
-                        .bg(theme::paper())
-                        .shadow(theme::elev_2())
-                        .overflow_hidden()
-                        .child(div().flex().flex_1().min_h_0().child(page.view.clone()))
-                        .children(toasts),
-                )
-                .into_any_element(),
-        ))
+        div()
+            .id(("home-page", view.entity_id()))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                    use super::sidebar::SidebarAction;
+                    use crate::settings::HomeSection;
+                    let store = SettingsStore::global(cx);
+                    let settings = &store.read(cx).settings;
+                    let items = [
+                        (t!("sidebar.favorites"), HomeSection::Folders),
+                        (t!("home.recent_tab"), HomeSection::Recent),
+                        (t!("home.favorite_files"), HomeSection::Files),
+                    ]
+                    .into_iter()
+                    .map(|(label, section)| {
+                        (
+                            label.into_owned().into(),
+                            SidebarAction::ShowHomeSection(section, section.shown(settings)),
+                        )
+                    })
+                    .collect();
+                    this.open_sidebar_menu(e.position, items, cx);
+                }),
+            )
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .debug_selector(|| "home-paper".to_owned())
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(theme::paper_gap())
+                    .mb(theme::paper_gap())
+                    .rounded(theme::r_paper())
+                    .bg(theme::paper())
+                    .shadow(theme::elev_2())
+                    .overflow_hidden()
+                    .child(div().flex().flex_1().min_h_0().child(page.view.clone()))
+                    .children(toasts),
+            )
+            .into_any_element()
     }
 }

@@ -184,6 +184,7 @@ pub(crate) struct Properties {
     /// The search index, which answers a folder's space at once when it follows its drive live
     /// (`IndexService::usage_below`); otherwise the folder is walked.
     index: Option<Arc<iris_core::index_service::IndexService>>,
+    volumes: crate::global_search::VolumeGuard,
     /// How long reading each drive's file table took before (`Settings::mft_list`).
     table_times: std::collections::BTreeMap<String, crate::settings::TableTime>,
     focus: FocusHandle,
@@ -326,12 +327,11 @@ impl Properties {
         subscriptions.extend(crate::redraw::follow(crate::redraw::Stores::SETTINGS, cx));
         let this = Self {
             services,
-            index: crate::global_search::GlobalSearch::local_service(cx),
-            table_times: crate::settings::SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .mft_list
-                .clone(),
+            volumes: crate::global_search::VolumeGuard::capture(cx),
+            index: targets
+                .first()
+                .and_then(|(path, _)| crate::global_search::GlobalSearch::local_service(cx, path)),
+            table_times: SettingsStore::global(cx).read(cx).settings.mft_list.clone(),
             focus,
             targets,
             recycled,

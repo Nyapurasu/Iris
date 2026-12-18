@@ -13,6 +13,10 @@
 //! thread. For files dragged in from another program, the keys come from the drag (that program
 //! has the keyboard meanwhile), and what the program allows is kept to (#609).
 //!
+//! A shortcut is the folder it leads to (#1786), which only reading it tells: `dnd/shortcut.rs`
+//! finds that out while the drag is over it, and a drop that comes first waits for the answer
+//! ([`wait_for_shortcut`]).
+//!
 //! Dragging with the right button works like Explorer's: the drop asks whether to move, copy or
 //! create shortcuts. GPUI only starts drags for the left button, so once the right button has moved
 //! far enough the press is replayed to GPUI as a left press and move (see
@@ -50,6 +54,9 @@ use super::drop_policy::{
 };
 use super::{Explorer, kind_icon, spawn_thread};
 
+mod shortcut;
+pub(crate) use shortcut::forget as forget_shortcuts;
+use shortcut::{Lead, is_shortcut};
 mod hold;
 use crate::media::MediaKey;
 use crate::recycle_bin::RecycleBin;
@@ -805,7 +812,11 @@ const fn op_icon(op: Op) -> Icon {
         Op::AddToShelf => Icon::Shelf,
         Op::OpenWith => Icon::OpenWith,
         Op::AddFavorite | Op::MoveFavorite => Icon::Pin,
-        Op::Nothing | Op::KeepFavorite | Op::RemoveFavorite | Op::HandOut { .. } => Icon::Folder,
+        Op::Nothing
+        | Op::WaitForShortcut
+        | Op::KeepFavorite
+        | Op::RemoveFavorite
+        | Op::HandOut { .. } => Icon::Folder,
     }
 }
 
@@ -827,7 +838,7 @@ pub(crate) struct HoveredPlace {
     /// The place's [`DropPlace::item`].
     pub(crate) item: Option<(u32, usize)>,
     pub(crate) zone: Zone,
-    /// The folder it shows.
+    /// The folder it shows, or that its shortcut leads to; the program it is.
     pub(crate) dest: Option<PathBuf>,
     pub(crate) decision: DropDecision,
 }
@@ -940,12 +951,16 @@ pub(crate) fn drop_hover_for_test(cx: &App) -> bool {
     cx.has_global::<DropHover>()
 }
 
+/// What a place answers a drag over it: the part of it the pointer is in, the policy's answer, and
+/// the folder (or program) that is about.
+type Answer<'a> = (Zone, DropDecision, Option<&'a Path>);
+
 /// Records `place`'s answer for the move of `e`, if the pointer is in it and it is the smallest
 /// place so far. For a drag from another program, the cursor shows what the smallest place under
 /// the pointer answered (none: nothing takes the drop there).
 fn report<T: 'static>(
     place: &DropPlace,
-    answer: Option<(Zone, DropDecision)>,
+    answer: Option<Answer<'_>>,
     e: &DragMoveEvent<T>,
     cx: &mut App,
 ) {
@@ -957,7 +972,7 @@ fn report<T: 'static>(
             place: None,
         };
     }
-    if let Some((zone, decision)) = answer
+    if let Some((zone, decision, dest)) = answer
         && e.bounds.contains(&pos)
     {
         let area = f32::from(e.bounds.size.width) * f32::from(e.bounds.size.height);
@@ -967,7 +982,7 @@ fn report<T: 'static>(
                 key: place.key.clone(),
                 item: place.item,
                 zone,
-                dest: place.dest.as_deref().map(Path::to_path_buf),
+                dest: dest.map(Path::to_path_buf),
                 decision,
             });
         }
@@ -1091,8 +1106,9 @@ fn into_itself(sources: &[PathBuf], dest: &Path) -> bool {
 }
 
 /// Whether an item named `name` (not a folder) opens files dropped on it, as File Explorer has
-/// a program, a batch script or a shortcut do (#458): the drop policy's [`Target::Program`]. Not
-/// a PowerShell script, which File Explorer doesn't run on a drop either.
+/// a program, a batch script or a shortcut do (#458): the drop policy's [`Target::Program`]
+/// (unless the shortcut leads to a folder, which only reading it tells). Not a PowerShell script,
+/// which File Explorer doesn't run on a drop either.
 pub(crate) fn runs_dropped_files(name: &str) -> bool {
     Path::new(name)
         .extension()
@@ -1107,10 +1123,7 @@ pub(crate) fn runs_dropped_files(name: &str) -> bool {
 /// The name the drag card gives the program at `path`: a shortcut's without `.lnk`, as File
 /// Explorer shows it.
 fn program_name(path: &Path) -> String {
-    let shortcut = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-    let name = if shortcut {
+    let name = if is_shortcut(path) {
         path.file_stem()
     } else {
         path.file_name()
@@ -1156,9 +1169,42 @@ pub(crate) struct FileDrag {
     /// The items, when they are dragged out of the Recycle Bin (`paths` are where they sit in
     /// it).
     recycled: Option<RecycledItems>,
+    /// It was let go already, and is carried out later than that.
+    waited: Option<Waited>,
+}
+
+/// How a drop was let go that waited for where a shortcut leads ([`wait_for_shortcut`]), and what
+/// had to be taken from its program before it returned.
+struct Waited {
+    modifiers: Modifiers,
+    button: Button,
+    at: Point<Pixels>,
+    /// The paths are Iris's own hold on files a program extracted for the drop
+    /// ([`hold_temp_drop`]).
+    held: bool,
+    virtual_files: Option<crate::platform::VirtualDrop>,
 }
 
 impl FileDrag {
+    /// The keys held with it: now, or as it was let go.
+    fn modifiers(&self, window: &Window) -> Modifiers {
+        self.waited
+            .as_ref()
+            .map_or_else(|| window.modifiers(), |w| w.modifiers)
+    }
+
+    /// What drags it, or dragged it until it was let go.
+    fn button(&self, cx: &App) -> Button {
+        self.waited
+            .as_ref()
+            .map_or_else(|| drag_button(self.source, cx), |w| w.button)
+    }
+
+    /// Whether `path` is one of the dragged items.
+    fn carries(&self, path: &Path) -> bool {
+        self.paths.iter().any(|p| p.as_path() == path)
+    }
+
     /// The file drag `value` is (files from a list or the shelf, or from another program), if it
     /// is one.
     pub(crate) fn of(value: &dyn Any, cx: &App) -> Option<Self> {
@@ -1188,6 +1234,7 @@ impl FileDrag {
                 in_temp: false,
                 allowed: Allowed::ALL,
                 recycled: Some(recycled),
+                waited: None,
             });
         }
         let folders = |all: bool| if all { Folders::All } else { Folders::NotAll };
@@ -1215,6 +1262,7 @@ impl FileDrag {
             in_temp: false,
             allowed: Allowed::ALL,
             recycled: None,
+            waited: None,
         })
     }
 
@@ -1247,6 +1295,7 @@ impl FileDrag {
             },
             paths: Arc::new(list.to_vec()),
             recycled: None,
+            waited: None,
         }
     }
 
@@ -1281,8 +1330,8 @@ impl FileDrag {
             target,
             zone,
             dest,
-            keys: Keys::from(window.modifiers()),
-            button: drag_button(self.source, cx),
+            keys: Keys::from(self.modifiers(window)),
+            button: self.button(cx),
             drag_default: drag_default(cx),
         })
     }
@@ -1378,6 +1427,9 @@ pub(crate) struct DropPlace {
     /// stays a favorite). Not over a list's blank space: see [`Self::not_for_favorites`].
     for_favorites: bool,
     on_add: Option<AddFn>,
+    /// It is this shortcut: the folder it leads to, if it does, and `target` and `dest` only if
+    /// not ([`Self::seen`]).
+    shortcut: Option<Rc<Path>>,
 }
 
 impl DropPlace {
@@ -1398,15 +1450,41 @@ impl DropPlace {
     }
 
     /// A program, batch script or shortcut at `program` in a list, which opens files dropped on
-    /// it ([`Target::Program`], #458); the drops run in `tab`.
+    /// it ([`Target::Program`], #458), or the folder the shortcut leads to; the drops run in `tab`.
     pub(crate) fn program(program: impl Into<Rc<Path>>, tab: crate::spring::Target) -> Self {
         let program: Rc<Path> = program.into();
         let key = format!("Program:{}", program.display()).into();
         Self {
+            shortcut: shortcut::is_readable(&program).then(|| Rc::clone(&program)),
             dest: Some(program),
             key,
             ..Self::new(Target::Program, tab)
         }
+    }
+
+    /// The item at `path` where programs take no drops (search results, the columns left of the
+    /// current one), if it is a shortcut: the folder it leads to, and otherwise `behind`, the
+    /// folder of the list it is in (nothing, if `None`).
+    pub(crate) fn shortcut(
+        path: &Path,
+        behind: Option<&Path>,
+        tab: crate::spring::Target,
+    ) -> Option<Self> {
+        if !shortcut::is_readable(path) {
+            return None;
+        }
+        let target = if behind.is_some() {
+            Target::Folder(policy::Role::ListBackground)
+        } else {
+            Target::Nothing
+        };
+        Some(Self {
+            dest: behind.map(Rc::from),
+            key: format!("Shortcut:{}", path.display()).into(),
+            for_favorites: false,
+            shortcut: Some(Rc::from(path)),
+            ..Self::new(target, tab)
+        })
     }
 
     /// A place that is `target` (not a folder), acting in `tab`.
@@ -1424,6 +1502,7 @@ impl DropPlace {
             favorites_tree: false,
             for_favorites: true,
             on_add: None,
+            shortcut: None,
         }
     }
 
@@ -1442,6 +1521,7 @@ impl DropPlace {
             favorites_tree: false,
             for_favorites: false,
             on_add: None,
+            shortcut: None,
         }
     }
 
@@ -1527,15 +1607,34 @@ impl DropPlace {
             .map_or(Zone::Middle, |p| p.zone)
     }
 
+    /// What it is to `drag` now, and the folder or program that is: itself, or for a shortcut
+    /// where it leads, as far as that is known.
+    fn seen(&self, drag: &FileDrag, cx: &App) -> (Target, Option<Rc<Path>>) {
+        match &self.shortcut {
+            // Let go on itself, or with others on one of them, a shortcut would go into the folder
+            // it leads to: it stays, and isn't read.
+            Some(link) if !drag.carries(link) => self.led(shortcut::known(link, cx)),
+            _ => (self.target, self.dest.clone()),
+        }
+    }
+
+    /// What its shortcut makes it, leading to `lead` (`None`: not known yet).
+    fn led(&self, lead: Option<&Lead>) -> (Target, Option<Rc<Path>>) {
+        match lead {
+            None => (Target::UnreadShortcut, None),
+            Some(Lead::Folder(folder)) => (
+                Target::Folder(policy::Role::ListRow),
+                Some(Rc::from(folder.as_path())),
+            ),
+            Some(Lead::Elsewhere) => (self.target, self.dest.clone()),
+            Some(Lead::Gone) => (Target::BrokenShortcut, None),
+        }
+    }
+
     /// The policy's answer for `drag` over this place, now.
     fn decide(&self, drag: &FileDrag, window: &Window, cx: &App) -> DropDecision {
-        drag.decide(
-            self.target,
-            self.zone(window, cx),
-            self.dest.as_deref(),
-            window,
-            cx,
-        )
+        let (target, dest) = self.seen(drag, cx);
+        drag.decide(target, self.zone(window, cx), dest.as_deref(), window, cx)
     }
 
     /// What its countdown does when the policy's `action` ends it.
@@ -1692,7 +1791,7 @@ pub(crate) trait TakesDrops: InteractiveElement + Sized {
                 }
                 let zone = pin.zone_at(e.bounds, e.event.position);
                 let decision = decide_other(Source::Favorite, pin.target, zone);
-                report(&pin, Some((zone, decision)), e, cx);
+                report(&pin, Some((zone, decision, pin.dest.as_deref())), e, cx);
             },
         )
         .on_drop(move |dragged: &DraggedFiles, window, cx| {
@@ -1772,9 +1871,9 @@ fn passed<T: 'static>(
 }
 
 /// A file drag moved over the window: `place` answers for it, and its countdown runs while the
-/// policy says the place springs.
+/// policy says the place springs. Over a shortcut for the first time, it is read.
 fn moved<T: 'static>(
-    place: &DropPlace,
+    place: &Rc<DropPlace>,
     drag: Option<FileDrag>,
     e: &DragMoveEvent<T>,
     window: &mut Window,
@@ -1785,11 +1884,22 @@ fn moved<T: 'static>(
     };
     let pos = e.event.position;
     let zone = place.zone_at(e.bounds, pos);
-    let decision = drag.decide(place.target, zone, place.dest.as_deref(), window, cx);
-    report(place, Some((zone, decision)), e, cx);
+    let (target, dest) = place.seen(&drag, cx);
+    let decision = drag.decide(target, zone, dest.as_deref(), window, cx);
+    report(place, Some((zone, decision, dest.as_deref())), e, cx);
     let Some(tab) = &place.tab else {
         return;
     };
+    if target == Target::UnreadShortcut
+        && let Some(link) = &place.shortcut
+        && let Some(view) = tab.view(cx)
+    {
+        let services = view.read(cx).services.clone();
+        let over = Rc::clone(place);
+        shortcut::find(link, &services, window, cx, move |window, cx| {
+            shortcut_read(&over, &drag, window, cx);
+        });
+    }
     if let Some(spring) = decision.spring {
         debug_assert_eq!(spring.delay, crate::spring::SPRING_DELAY, "one delay");
     }
@@ -1807,19 +1917,142 @@ fn moved<T: 'static>(
     }
 }
 
+/// It is known where the shortcut `place` leads: if `drag` still rests on it, the card says so
+/// without waiting for the next move. (The cursor of another program's drag follows as Windows
+/// asks again, which it does while the pointer rests.)
+fn shortcut_read(place: &DropPlace, drag: &FileDrag, window: &mut Window, cx: &mut App) {
+    let rests = cx.has_active_drag()
+        && hovered_at(window.mouse_position(), cx).is_some_and(|p| p.key == place.key);
+    if rests {
+        let (target, dest) = place.seen(drag, cx);
+        let decision = drag.decide(target, Zone::Middle, dest.as_deref(), window, cx);
+        if let Some(hovered) = &mut cx.default_global::<DropHover>().place {
+            hovered.decision = decision;
+            hovered.dest = dest.as_deref().map(Path::to_path_buf);
+        }
+    }
+    window.refresh();
+}
+
+/// `drag` let go on the shortcut `place` before it is known where that leads: what its program
+/// gives only while the drop is handled is taken now, and the rest of the drop follows once the
+/// shortcut is read ([`let_go_on_read`]). Nothing else waits for it.
+fn wait_for_shortcut(
+    place: &Rc<DropPlace>,
+    mut drag: FileDrag,
+    runner: Entity<Explorer>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(link) = &place.shortcut else {
+        return;
+    };
+    let mut waited = Waited {
+        modifiers: window.modifiers(),
+        button: drag_button(drag.source, cx),
+        at: window.mouse_position(),
+        held: false,
+        virtual_files: None,
+    };
+    log::info!(
+        "drop {} items ({:?}) on {}, not read yet",
+        drag.paths.len(),
+        drag.source,
+        link.display(),
+    );
+    finish_drop(cx);
+    match drag.source {
+        Source::Virtual => match crate::platform::sys::take_virtual_drop() {
+            Some(Ok(files)) => waited.virtual_files = Some(files),
+            Some(Err(error)) => {
+                say_error(&runner, error.to_string(), cx);
+                return;
+            }
+            None => return,
+        },
+        Source::External => {
+            let (paths, held) = hold_temp_drop(drag.paths.as_ref().clone());
+            drag.paths = Arc::new(paths);
+            waited.held = held;
+        }
+        Source::Files
+        | Source::Shelf
+        | Source::Shell
+        | Source::Recycled
+        | Source::Favorite
+        | Source::Tab { .. } => {}
+    }
+    drag.waited = Some(waited);
+    let services = runner.read(cx).services.clone();
+    let answers = shortcut::read(link, &services);
+    let place = Rc::clone(place);
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(lead) = answers.recv_async().await else {
+                return;
+            };
+            let _ = cx.update(|window, cx| {
+                let_go_on_read(&place, drag, &lead, &runner, window, cx);
+            });
+        })
+        .detach();
+}
+
+/// Carries out `drag`, which waited for where the shortcut `place` leads ([`wait_for_shortcut`]),
+/// now that it is `lead`. Nothing shows any more that a shortcut takes no drop, so that is said.
+fn let_go_on_read(
+    place: &DropPlace,
+    drag: FileDrag,
+    lead: &Lead,
+    runner: &Entity<Explorer>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (target, dest) = place.led(Some(lead));
+    let decision = drag.decide(target, Zone::Middle, dest.as_deref(), window, cx);
+    if decision.accepts {
+        let dest = dest.as_deref().map(Path::to_path_buf);
+        let shown = place.tab.as_ref().and_then(|tab| tab.shown(cx));
+        apply(drag, decision, dest, runner, shown.as_ref(), window, cx);
+        return;
+    }
+    log::info!("the drop did nothing: {target:?}");
+    // A folder the items are in already, or one of them, takes none without a word, as ever.
+    if !matches!(target, Target::Folder(_))
+        && let Some(label) = decision.label
+    {
+        let key = label.key();
+        say_error(runner, t!(key).into_owned(), cx);
+    }
+}
+
+/// Shows `error` in the tab `runner`.
+fn say_error(runner: &Entity<Explorer>, error: String, cx: &mut App) {
+    runner.update(cx, |e, cx| {
+        e.error = Some(error);
+        cx.notify();
+    });
+}
+
 /// A file drag let go on `place`: asks the policy once more, with the keys held now, and does
 /// what it says. `runner` is the tab whose list carries out file operations; `shelf_items` what
 /// joins the shelf, read only if the drop adds to it.
 fn dropped(
-    place: &DropPlace,
+    place: &Rc<DropPlace>,
     drag: FileDrag,
     runner: Option<Entity<Explorer>>,
     shelf_items: ShelfItems,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let decision = place.decide(&drag, window, cx);
+    let (target, dest) = place.seen(&drag, cx);
+    let decision = drag.decide(target, place.zone(window, cx), dest.as_deref(), window, cx);
     match (decision.op, place.on_add.as_ref()) {
+        (Op::WaitForShortcut, _) => {
+            if let Some(runner) = runner {
+                wait_for_shortcut(place, drag, runner, window, cx);
+            }
+        }
         (Op::AddToShelf, Some(add)) => {
             finish_drop(cx);
             let items = shelf_items(cx);
@@ -1843,7 +2076,7 @@ fn dropped(
         (Op::AddToShelf | Op::AddFavorite, None) => {}
         _ => {
             if let Some(runner) = runner {
-                let dest = place.dest.as_deref().map(Path::to_path_buf);
+                let dest = dest.as_deref().map(Path::to_path_buf);
                 let shown = place.tab.as_ref().and_then(|tab| tab.shown(cx));
                 apply(drag, decision, dest, &runner, shown.as_ref(), window, cx);
             }
@@ -2210,24 +2443,30 @@ pub(crate) fn apply(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let modifiers = window.modifiers();
+    let modifiers = drag.modifiers(window);
     log::info!(
-        "drop {} items ({:?}) on {} (right {}, Alt {}, Ctrl {}, Shift {}): {:?}",
+        "drop {} items ({:?}) on {} (right {}, Alt {}, Ctrl {}, Shift {}; {:?}): {:?}",
         drag.paths.len(),
         drag.source,
         dest.as_deref()
             .map_or_else(|| "the Recycle Bin".to_owned(), |d| d.display().to_string()),
-        drag_button(drag.source, cx) == Button::Right,
+        drag.button(cx) == Button::Right,
         modifiers.alt,
         modifiers.control,
         modifiers.shift,
+        drag.allowed,
         decision.op,
     );
-    finish_drop(cx);
+    // One that waited was done with as it was let go; a drag since then is none of its business.
+    if drag.waited.is_none() {
+        finish_drop(cx);
+    }
     let FileDrag {
         source,
         paths,
         recycled,
+        allowed,
+        waited,
         ..
     } = drag;
     if source == Source::Recycled {
@@ -2241,10 +2480,25 @@ pub(crate) fn apply(
         return;
     }
     let paths = Arc::unwrap_or_clone(paths);
+    // A program's placeholder folders go through the shell's copy, at once (#699).
+    if source == Source::External
+        && let Some(dest) = dest.as_deref()
+        && may_be_placeholders(decision.op, allowed, dest)
+        && let Some(result) = crate::platform::sys::copy_placeholders(&paths, dest)
+    {
+        if let Err(error) = result {
+            log::warn!("placeholder drop into {}: {error}", dest.display());
+            runner.update(cx, |e, cx| {
+                e.error = Some(error.to_string());
+                cx.notify();
+            });
+        }
+        return;
+    }
     match decision.op {
         Op::Transfer(transfer) => {
             if let Some(dest) = dest {
-                transfer_into(source, paths, dest, transfer, runner, cx);
+                transfer_into((source, waited), paths, dest, transfer, runner, cx);
             }
         }
         Op::Shell(transfer) => {
@@ -2254,7 +2508,8 @@ pub(crate) fn apply(
         }
         Op::Ask { default, offers } => {
             let asker = shown.unwrap_or(runner);
-            ask(source, paths, dest, (default, offers), asker, window, cx);
+            let from = (source, waited);
+            ask(from, paths, dest, (default, offers), asker, window, cx);
         }
         Op::Recycle | Op::DeletePermanently => {
             let recycle = decision.op == Op::Recycle;
@@ -2275,6 +2530,7 @@ pub(crate) fn apply(
             }
         }
         Op::Nothing
+        | Op::WaitForShortcut
         | Op::AddToShelf
         | Op::AddFavorite
         | Op::MoveFavorite
@@ -2284,9 +2540,21 @@ pub(crate) fn apply(
     }
 }
 
-/// Moves, copies or makes shortcuts to `paths` in `dest`.
+/// Whether a drop from another program doing `op` on `dest` may be of that program's placeholder
+/// folders (#699, `platform/windows/placeholders.rs`), which only the files themselves can tell: a
+/// transfer, or one the menu would ask about (the program can't wait for an answer), into a folder
+/// the shell has, from a program that lets no shortcuts be made to what it drags. File Explorer and
+/// the desktop always do, so their drops are never looked at.
+fn may_be_placeholders(op: Op, allowed: Allowed, dest: &Path) -> bool {
+    matches!(op, Op::Transfer(_) | Op::Ask { .. })
+        && !allowed.links
+        && matches!(dest_kind(dest), DestKind::Local | DestKind::Unc)
+}
+
+/// Moves, copies or makes shortcuts to `paths` in `dest`. `source` comes with what a drop that
+/// waited took with it.
 fn transfer_into(
-    source: Source,
+    (source, waited): (Source, Option<Waited>),
     paths: Vec<PathBuf>,
     dest: PathBuf,
     transfer: Transfer,
@@ -2294,11 +2562,9 @@ fn transfer_into(
     cx: &mut App,
 ) {
     match source {
-        Source::Virtual => drop_virtual_into(dest, runner, cx),
+        Source::Virtual => drop_virtual_into(dest, waited, runner, cx),
         Source::External => {
-            // Files a program extracted to the temp folder for this drop are gone once it
-            // returns: Iris holds them, and moves its own copies in.
-            let (paths, held) = hold_temp_drop(paths);
+            let (paths, held) = hold_dropped(paths, waited.as_ref());
             if transfer == Transfer::Link && !held {
                 runner.update(cx, |e, cx| e.create_shortcuts(paths, dest, cx));
             } else {
@@ -2324,10 +2590,32 @@ fn transfer_into(
     }
 }
 
+/// Files a program extracted to the temp folder for this drop are gone once it returns: Iris holds
+/// them, and moves its own copies in. Whether it does, with the paths to take them from. A drop
+/// that waited holds them already.
+fn hold_dropped(paths: Vec<PathBuf>, waited: Option<&Waited>) -> (Vec<PathBuf>, bool) {
+    if waited.is_some_and(|w| w.held) {
+        (paths, true)
+    } else {
+        hold_temp_drop(paths)
+    }
+}
+
+/// The virtual files of a drop: read from their program now, while the drop is handled, or as it
+/// was let go by one that waited.
+fn dropped_virtual_files(
+    waited: Option<Waited>,
+) -> Option<Result<crate::platform::VirtualDrop, crate::shell::ShellError>> {
+    match waited {
+        Some(waited) => waited.virtual_files.map(Ok),
+        None => crate::platform::sys::take_virtual_drop(),
+    }
+}
+
 /// Asks with the drop menu what to do, offering what the policy said. The menu opens in `runner`,
-/// which then carries out the answer.
+/// which then carries out the answer. `source` comes with what a drop that waited took with it.
 fn ask(
-    source: Source,
+    (source, waited): (Source, Option<Waited>),
     paths: Vec<PathBuf>,
     dest: Option<PathBuf>,
     (default, offers): (Choice, Offers),
@@ -2335,12 +2623,13 @@ fn ask(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let at = window.mouse_position();
+    let at = waited
+        .as_ref()
+        .map_or_else(|| window.mouse_position(), |w| w.at);
     let pending = match source {
         Source::Virtual => {
-            // Read now, while the drop is handled; written out once the menu has its answer.
-            let (Some(dest), Some(taken)) = (dest, crate::platform::sys::take_virtual_drop())
-            else {
+            // Written out once the menu has its answer.
+            let (Some(dest), Some(taken)) = (dest, dropped_virtual_files(waited)) else {
                 return;
             };
             match taken {
@@ -2349,10 +2638,7 @@ fn ask(
                     ..PendingDrop::paths(Vec::new(), Some(dest))
                 },
                 Err(error) => {
-                    runner.update(cx, |e, cx| {
-                        e.error = Some(error.to_string());
-                        cx.notify();
-                    });
+                    say_error(runner, error.to_string(), cx);
                     return;
                 }
             }
@@ -2367,7 +2653,7 @@ fn ask(
             return;
         }
         Source::External => {
-            let (sources, held) = hold_temp_drop(paths);
+            let (sources, held) = hold_dropped(paths, waited.as_ref());
             PendingDrop {
                 held,
                 ..PendingDrop::paths(sources, dest)
@@ -2384,18 +2670,18 @@ fn ask(
     });
 }
 
-/// Virtual files (#206): read from the source now, while the drop is handled, then copied in
-/// the background.
-fn drop_virtual_into(dest: PathBuf, target: &Entity<Explorer>, cx: &mut App) {
-    let Some(taken) = crate::platform::sys::take_virtual_drop() else {
-        return;
-    };
-    match taken {
-        Ok(drop) => target.update(cx, |e, cx| e.drop_virtual_files(drop, dest, cx)),
-        Err(error) => target.update(cx, |e, cx| {
-            e.error = Some(error.to_string());
-            cx.notify();
-        }),
+/// Virtual files (#206): read from the source while the drop is handled, then copied in the
+/// background.
+fn drop_virtual_into(
+    dest: PathBuf,
+    waited: Option<Waited>,
+    target: &Entity<Explorer>,
+    cx: &mut App,
+) {
+    match dropped_virtual_files(waited) {
+        Some(Ok(drop)) => target.update(cx, |e, cx| e.drop_virtual_files(drop, dest, cx)),
+        Some(Err(error)) => say_error(target, error.to_string(), cx),
+        None => {}
     }
 }
 

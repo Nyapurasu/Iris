@@ -560,21 +560,34 @@ impl Explorer {
     }
 }
 
-fn zip_stem_for(path: &std::path::Path, is_dir: bool) -> String {
-    let stem = if is_dir {
+/// An item's name without its extension; a folder's name is whole.
+fn stem_of(path: &std::path::Path, is_dir: bool) -> Option<&std::ffi::OsStr> {
+    if is_dir {
         path.file_name()
     } else {
         path.file_stem().or_else(|| path.file_name())
+    }
+}
+
+fn zip_stem_for(path: &std::path::Path, is_dir: bool) -> String {
+    stem_of(path, is_dir).map_or_else(|| "archive".into(), |s| s.to_string_lossy().into_owned())
+}
+
+/// Whether all of `targets` have one name but for their extensions (`trip.jpg` and `trip.raw`).
+fn share_a_stem(targets: &[(PathBuf, bool)]) -> bool {
+    let mut stems = targets.iter().map(|(path, is_dir)| stem_of(path, *is_dir));
+    let Some(Some(first)) = stems.next() else {
+        return false;
     };
-    stem.map_or_else(|| "archive".into(), |s| s.to_string_lossy().into_owned())
+    stems.all(|stem| stem.is_some_and(|stem| stem.eq_ignore_ascii_case(first)))
 }
 
 /// The archive name for several items that all sit directly in `dir`: the folder's name, as
-/// WinRAR, 7-Zip and Bandizip do (#409). `None` for one item, for items from other folders (a
-/// nested tree view), and for a folder without a name (a drive or share root); the first item's
-/// name is used then.
+/// WinRAR, 7-Zip and Bandizip do (#409). `None` for one item, for items of one name with
+/// different extensions, for items from other folders (a nested tree view), and for a folder
+/// without a name (a drive or share root); the first item's name is used then.
 fn zip_stem_for_selection(dir: &std::path::Path, targets: &[(PathBuf, bool)]) -> Option<String> {
-    if targets.len() < 2 || targets.iter().any(|(p, _)| p.parent() != Some(dir)) {
+    if share_a_stem(targets) || targets.iter().any(|(p, _)| p.parent() != Some(dir)) {
         return None;
     }
     let name = dir.file_name()?.to_string_lossy();
@@ -593,7 +606,7 @@ pub(super) fn zip_stem_for_targets(
 
 #[cfg(test)]
 mod compress_name_tests {
-    use super::zip_stem_for_selection;
+    use super::{zip_stem_for_selection, zip_stem_for_targets};
     use std::path::{Path, PathBuf};
 
     fn items(paths: &[&str]) -> Vec<(PathBuf, bool)> {
@@ -606,6 +619,27 @@ mod compress_name_tests {
         assert_eq!(
             zip_stem_for_selection(Path::new(r"C:\Work\Report"), &targets).as_deref(),
             Some("Report")
+        );
+    }
+
+    /// One document saved in several formats is named after it, a folder of that name with them
+    /// too; a folder's dot is no extension.
+    #[test]
+    fn items_of_one_name_keep_it() {
+        let dir = Path::new("Work").join("Report");
+        let of = |items: &[(&str, bool)]| {
+            let targets: Vec<(PathBuf, bool)> = items
+                .iter()
+                .map(|(name, is_dir)| (dir.join(name), *is_dir))
+                .collect();
+            zip_stem_for_targets(Some(&dir), &targets)
+        };
+        assert_eq!(of(&[("trip.docx", false), ("Trip.pdf", false)]), "trip");
+        assert_eq!(of(&[("trip", true), ("trip.pdf", false)]), "trip");
+        assert_eq!(of(&[("v1.2", true), ("v1.txt", false)]), "Report");
+        assert_eq!(
+            of(&[("trip.docx", false), ("trip.pdf", false), ("b.txt", false)]),
+            "Report"
         );
     }
 

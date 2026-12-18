@@ -35,7 +35,7 @@ use windows::core::{AgileReference, HRESULT, Owned, PCWSTR};
 
 use super::{
     AsyncOperation, CHUNK, ComThread, Contents, Fetched, Item, Source, Stop, contents,
-    write_storage,
+    listed_files, write_storage,
 };
 
 /// The first read asked of a stream. NetEase UU Remote answers reads this big, where a 1 MiB
@@ -145,6 +145,8 @@ pub(super) enum Ask {
     Save(PathBuf),
     /// Tell a source that finishes later how the drop went: the result, and whether it copied.
     End(HRESULT, bool),
+    /// List the files a source makes once the drop has returned (`CF_HDROP`), made now.
+    List,
 }
 
 /// An answer, in the order asked (`End` has none).
@@ -152,6 +154,7 @@ pub(super) enum Answer {
     Opened(windows::core::Result<Opened>),
     Read(ReadDone),
     Saved(windows::core::Result<()>),
+    Listed(windows::core::Result<Vec<PathBuf>>),
 }
 
 /// An item's contents, as far as the worker needs to know.
@@ -485,6 +488,7 @@ impl Server {
             Ask::Open(n) => Some(Answer::Opened(self.open(n))),
             Ask::Read(buffer, len) => Some(Answer::Read(self.read(buffer, len, shared))),
             Ask::Save(path) => Some(Answer::Saved(self.save(&path, shared))),
+            Ask::List => Some(Answer::Listed(self.list(shared))),
             Ask::End(hr, ok) => {
                 self.open = None;
                 if let Bodies::Later { operation, .. } = &mut self.bodies
@@ -587,6 +591,24 @@ impl Server {
             hr,
             took,
             pinned: self.pinned,
+        }
+    }
+
+    /// Asks a source that makes its files once the drop has returned for them. The call lasts as
+    /// long as the making (a browser's download), so Cancel has to be able to interrupt it.
+    fn list(&mut self, shared: &Shared) -> windows::core::Result<Vec<PathBuf>> {
+        if shared.stop.load(Ordering::Relaxed) {
+            return Err(E_ABORT.into());
+        }
+        if !self.cancellable {
+            self.cancellable = enable_cancellation();
+        }
+        let Bodies::Later { resolved, .. } = &self.bodies else {
+            return Err(E_UNEXPECTED.into());
+        };
+        match resolved {
+            Ok(data) => listed_files(data),
+            Err(hr) => Err((*hr).into()),
         }
     }
 

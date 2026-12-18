@@ -27,18 +27,19 @@
     reason = "The code `windows::core::implement` generates trips these pedantic lints"
 )]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{CLASS_E_NOAGGREGATION, E_FAIL, POINT};
+use windows::Win32::System::Com::StructuredStorage::IPropertyBag;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     CoRegisterClassObject, CoTaskMemFree, IClassFactory, IClassFactory_Impl, REGCLS_MULTIPLEUSE,
 };
 use windows::Win32::UI::Shell::{
-    IExecuteCommand, IExecuteCommand_Impl, IObjectWithSelection, IObjectWithSelection_Impl,
-    IShellItemArray, SIGDN_DESKTOPABSOLUTEPARSING,
+    IExecuteCommand, IExecuteCommand_Impl, IInitializeCommand, IInitializeCommand_Impl,
+    IObjectWithSelection, IObjectWithSelection_Impl, IShellItemArray, SIGDN_DESKTOPABSOLUTEPARSING,
 };
 use windows::core::{BOOL, GUID, IUnknown, Interface, PCWSTR, Ref, implement};
 
@@ -72,11 +73,26 @@ fn touch() {
 }
 
 /// The worker that routes queued folders; started with the first [`serve`].
-static QUEUE: std::sync::OnceLock<flume::Sender<Vec<String>>> = std::sync::OnceLock::new();
+static QUEUE: std::sync::OnceLock<flume::Sender<(Vec<String>, bool)>> = std::sync::OnceLock::new();
 
-#[implement(IExecuteCommand, IObjectWithSelection)]
+#[implement(IExecuteCommand, IObjectWithSelection, IInitializeCommand)]
 struct FolderOpen {
     selection: Mutex<Option<IShellItemArray>>,
+    /// The verb is `NEW_WINDOW_VERB`; every folder verb has this one class.
+    new_window: AtomicBool,
+}
+
+impl IInitializeCommand_Impl for FolderOpen_Impl {
+    /// Which verb the object is for; called before `Execute`.
+    fn Initialize(&self, verb: &PCWSTR, _: Ref<IPropertyBag>) -> windows::core::Result<()> {
+        if !verb.is_null() {
+            // SAFETY: a NUL-terminated string that lives for the call.
+            let verb = unsafe { verb.to_string() }.unwrap_or_default();
+            let new_window = verb.eq_ignore_ascii_case(iris_core::folder_handler::NEW_WINDOW_VERB);
+            self.new_window.store(new_window, Ordering::Relaxed);
+        }
+        Ok(())
+    }
 }
 
 impl IExecuteCommand_Impl for FolderOpen_Impl {
@@ -109,7 +125,13 @@ impl IExecuteCommand_Impl for FolderOpen_Impl {
             return Err(E_FAIL.into());
         }
         match QUEUE.get() {
-            Some(queue) if queue.send(names).is_ok() => Ok(()),
+            Some(queue)
+                if queue
+                    .send((names, self.new_window.load(Ordering::Relaxed)))
+                    .is_ok() =>
+            {
+                Ok(())
+            }
             _ => Err(E_FAIL.into()),
         }
     }
@@ -176,6 +198,7 @@ impl IClassFactory_Impl for Factory_Impl {
         }
         let unknown: IUnknown = FolderOpen {
             selection: Mutex::new(None),
+            new_window: AtomicBool::new(false),
         }
         .into();
         // SAFETY: riid and object come from COM as QueryInterface takes them.
@@ -191,15 +214,15 @@ impl IClassFactory_Impl for Factory_Impl {
 /// that stays for that long. Doesn't wait: the receiver says whether it worked.
 pub(crate) fn serve() -> flume::Receiver<bool> {
     let (done_tx, done) = flume::bounded::<bool>(1);
-    let (queue, folders) = flume::unbounded::<Vec<String>>();
+    let (queue, folders) = flume::unbounded::<(Vec<String>, bool)>();
     if QUEUE.set(queue).is_err() {
         let _ = done_tx.send(true);
         return done;
     }
     crate::platform::spawn_thread("folder-com-open", move || {
-        while let Ok(names) = folders.recv() {
+        while let Ok((names, new_window)) = folders.recv() {
             for name in names {
-                open(&name);
+                open(&name, new_window);
             }
         }
     });
@@ -254,7 +277,7 @@ pub(crate) fn forward_until_idle() {
 
 /// Routes one folder from `Execute` like a folder argument (`lib.rs`) and hands it to the
 /// resident Iris.
-fn open(name: &str) {
+fn open(name: &str, new_window: bool) {
     let (path, page) = match iris_core::takeover::route_argument(name) {
         Route::Explorer(target) => {
             log::info!("folder COM: Windows handles this Shell location");
@@ -279,7 +302,8 @@ fn open(name: &str) {
         Route::Arke(Target::Folder(path)) => (Some(path), None),
     };
     // "Show in folder" looks the folder's window up next: the stand-in collects what it selects.
-    if let Some(folder) = path.clone().filter(|p| p.is_absolute()) {
+    // Nobody selects anything after "Open in new window".
+    if let Some(folder) = path.clone().filter(|p| p.is_absolute() && !new_window) {
         let _ = crate::platform::windows::openinfolder::start(folder, |folder, items| {
             let count = items.len();
             let outcome =
@@ -293,7 +317,7 @@ fn open(name: &str) {
         bench_out: None,
         launched_unix_ms: crate::open_request::unix_ms_now(),
         page,
-        new_window: false,
+        new_window,
     });
     let deadline = Instant::now() + PIPE_WAIT;
     loop {
@@ -394,6 +418,28 @@ mod tests {
             clsid_text(),
             iris_core::folder_handler::ARKE_CLSID
         );
+    }
+
+    /// The shell names the verb before `Execute`: only "Open in new window" asks for a window of
+    /// its own (#1528).
+    #[test]
+    fn the_verb_says_whether_a_new_window_is_wanted() {
+        use windows::core::{ComObject, w};
+        let command = ComObject::new(FolderOpen {
+            selection: Mutex::new(None),
+            new_window: AtomicBool::new(false),
+        });
+        let shell: IInitializeCommand = command.to_interface();
+        for (verb, want) in [
+            (w!("opennewwindow"), true),
+            (w!("open"), false),
+            (w!("OpenNewWindow"), true),
+            (w!("explore"), false),
+        ] {
+            // SAFETY: a NUL-terminated literal, and an object of this test's own.
+            unsafe { shell.Initialize(verb, None) }.unwrap();
+            assert_eq!(command.new_window.load(Ordering::Relaxed), want);
+        }
     }
 
     #[test]

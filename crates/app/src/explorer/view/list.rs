@@ -236,8 +236,9 @@ impl Explorer {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        // A program opens files dropped on it; it isn't a file inside an expanded folder then.
-        let program = self.drop_program(ix);
+        // A program opens files dropped on it, and a shortcut to a folder takes them into that; it
+        // isn't a file inside an expanded folder then.
+        let program = self.drop_program(ix, cx);
         let drop_dir = if program.is_some() {
             None
         } else {
@@ -264,10 +265,7 @@ impl Explorer {
         // The row's wash draws the highlight of a folder or program row; a file inside an expanded
         // folder passes drops to that folder and isn't highlighted itself.
         let place = match program {
-            Some(program) => {
-                let look = drop_ok.map_or(Look::Not, Look::Told);
-                Some(DropPlace::program(program, Self::drop_tab(cx)).look(look))
-            }
+            Some(program) => Some(program.look(drop_ok.map_or(Look::Not, Look::Told))),
             None => drop_dir.map(|(dir, _)| {
                 let look = drop_ok.map_or(Look::Not, Look::Told);
                 DropPlace::folder(dir, Role::ListRow, Self::drop_tab(cx)).look(look)
@@ -280,6 +278,7 @@ impl Explorer {
         let allow_drag = !left_marquee
             && (is_selected || self.columns_active() || cx.has_global::<super::super::RightDrag>());
         self.item_events(ix, allow_drag, place, cx)
+            .children((self.cursor == Some(ix)).then(|| self.ime_anchor_probe()))
             .debug_selector({
                 let archive = self.archive_location.is_some();
                 move || {
@@ -314,12 +313,12 @@ impl Explorer {
         is_selected: bool,
         is_cursor: bool,
         focused: bool,
-        (drop_dir, program): (Option<(PathBuf, bool)>, Option<PathBuf>),
+        (drop_dir, program): (Option<(PathBuf, bool)>, Option<DropPlace>),
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         // A folder or program tile is highlighted itself; a file inside an expanded folder isn't.
         let place = match program {
-            Some(program) => Some(DropPlace::program(program, Self::drop_tab(cx))),
+            Some(program) => Some(program),
             None => drop_dir.map(|(dir, own)| {
                 let look = if own { Look::Itself } else { Look::Not };
                 DropPlace::folder(dir, Role::Tile, Self::drop_tab(cx)).look(look)
@@ -332,6 +331,7 @@ impl Explorer {
         let allow_drag =
             !left_marquee && (is_selected || cx.has_global::<super::super::RightDrag>());
         self.item_events(ix, allow_drag, place, cx)
+            .children((self.cursor == Some(ix)).then(|| self.ime_anchor_probe()))
             .rounded(theme::r_8())
             .border_1()
             .border_color(if is_cursor && focused {
@@ -911,7 +911,7 @@ impl Explorer {
                         });
                         let is_cut = cut.next().unwrap_or(false);
                         let check = self.tile_check(ix, is_selected, cx);
-                        let drops = (self.drop_dir(ix), self.drop_program(ix));
+                        let drops = (self.drop_dir(ix), self.drop_program(ix, cx));
                         self.item_shell(ix, is_selected, is_cursor, focused, drops, cx)
                             .a11y_item(ix, is_selected, cursor == Some(ix), || {
                                 self.item_a11y_label(entry)
@@ -1607,8 +1607,14 @@ impl Explorer {
             return placeholder;
         }
         if self.search.mode {
-            match &self.search.results {
+            let view = match &self.search.results {
                 _ if self.nothing_to_search() => message(self.search_prompt().into()),
+                _ if self.search.parts.active
+                    && self.search.parts.virtual_page
+                    && !crate::global_search::GlobalSearch::allowed(cx) =>
+                {
+                    message(t!("search.folder_required").into_owned().into())
+                }
                 Some(r) if r.hits.is_empty() && !r.searching && self.search_row_count() == 0 => {
                     self.no_match_state(t!("list.no_match").into_owned(), None, cx)
                 }
@@ -1636,7 +1642,41 @@ impl Explorer {
                     )
                 }
                 None => message(t!("list.searching").to_string().into()),
+            };
+            if self.pc_query.offline.is_empty()
+                || !self.search.global
+                || self.search.parts.active
+                || self.active_scope() != super::super::scope::Scope::Computer
+                || self.nothing_to_search()
+            {
+                return view;
             }
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(view)
+                .child(
+                    div()
+                        .id("offline-names")
+                        .flex_none()
+                        .max_h(theme::h_row() * 4.)
+                        .overflow_y_scroll()
+                        .occlude()
+                        .px(theme::s_12())
+                        .child(
+                            theme::type_panel_label(div())
+                                .child(t!("settings.index_cached").into_owned()),
+                        )
+                        .children(self.pc_query.offline.iter().map(|name| {
+                            div()
+                                .truncate()
+                                .text_color(theme::text_muted())
+                                .child(name.clone())
+                        })),
+                )
+                .into_any_element()
         } else {
             let view_len = self.view().map(|v| v.len());
             match &self.model {
@@ -1791,6 +1831,7 @@ impl Explorer {
             .on_action(cx.listener(Self::cursor_first))
             .on_action(cx.listener(Self::cursor_last))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::space_command))
             .on_action(cx.listener(Self::invert_selection))
             .on_action(cx.listener(Self::toggle_cursor))
             .on_action(cx.listener(Self::escape))
@@ -1822,6 +1863,7 @@ impl Explorer {
                 super::super::dnd::ScrollAxis::Vertical,
                 cx,
             ))
+            .children(self.render_list_ime(focused,cx))
             .child(self.render_gestures(cx))
     }
 }

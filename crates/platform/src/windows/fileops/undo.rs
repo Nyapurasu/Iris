@@ -28,7 +28,7 @@ pub fn undo(
     owner: Option<WindowRef>,
     silent: bool,
 ) -> Result<OpOutcome, PlatformError> {
-    undo_with(undo, owner, silent, None)
+    undo_with(undo, owner, silent, None, None)
 }
 
 /// Undo with progress shown in Iris instead of Windows' progress window.
@@ -37,6 +37,9 @@ pub fn undo_tracked(
     owner: Option<WindowRef>,
     progress: &std::sync::Arc<crate::types::OpProgress>,
 ) -> Result<OpOutcome, PlatformError> {
+    if progress.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(OpOutcome::Cancelled);
+    }
     let recorder: IFileOperationProgressSink = Recorder {
         done: std::cell::RefCell::new(Vec::new()),
         progress: Some(Arc::clone(progress)),
@@ -55,7 +58,7 @@ pub fn undo_tracked(
     }
     .into();
     HIDE_PROGRESS.set(true);
-    let result = undo_with(undo, owner, false, Some(&recorder));
+    let result = undo_with(undo, owner, false, Some(&recorder), Some(progress));
     HIDE_PROGRESS.set(false);
     // SAFETY: recorder wraps the Recorder created above on this thread; as_impl returns it.
     let sink = unsafe { windows::core::AsImpl::<Recorder>::as_impl(&recorder) };
@@ -63,6 +66,11 @@ pub fn undo_tracked(
         .into_iter()
         .filter(|f| f.reason == iris_core::failure::FailReason::NameTaken)
         .collect();
+    if matches!(result, Ok(OpOutcome::Cancelled)) {
+        progress
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     if refused.is_empty() {
         result
     } else {
@@ -75,7 +83,9 @@ fn undo_with(
     owner: Option<WindowRef>,
     silent: bool,
     sink: Option<&IFileOperationProgressSink>,
+    progress: Option<&crate::types::OpProgress>,
 ) -> Result<OpOutcome, PlatformError> {
+    let stopped = || progress.is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire));
     // Iris's own folder watches inside the items would keep them where they are (#1131).
     let touched = undo.touched();
     let _watches = iris_core::watches::hold(touched.iter().map(PathBuf::as_path));
@@ -85,7 +95,10 @@ fn undo_with(
             let mut limits = fast_recycle::Limits::default();
             let fits = paths
                 .iter()
-                .all(|path| matches!(limits.take(path, None, 0), Fit::Bin(_)));
+                .all(|path| matches!(limits.take(path, None, &stopped), Fit::Bin(_)));
+            if stopped() {
+                return Ok(OpOutcome::Cancelled);
+            }
             let previous = WINDOWS_ASKS.replace(!fits);
             let result = run(
                 &FileOp::Delete {
@@ -113,6 +126,9 @@ fn undo_with(
             let mut queued = 0usize;
             let mut refused = Vec::new();
             for item in items {
+                if stopped() {
+                    return Ok(OpOutcome::Cancelled);
+                }
                 if put_back_directly(item, &mut refused) {
                     continue;
                 }
@@ -151,6 +167,9 @@ fn undo_with(
             if queued == 0 {
                 forget_recycled(items.iter().map(|item| item.now.as_str()));
                 return with_failures(Ok(OpOutcome::Done), refused);
+            }
+            if stopped() {
+                return Ok(OpOutcome::Cancelled);
             }
             let cookie = sink.and_then(|sink| {
                 // SAFETY: valid interfaces; the sink stays registered until Unadvise below.

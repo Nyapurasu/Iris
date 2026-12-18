@@ -70,6 +70,7 @@ mod cli;
 mod cloud_places;
 mod commands;
 mod crashlog;
+mod drive_check;
 mod explorer;
 mod extensions;
 mod external;
@@ -86,6 +87,11 @@ mod legacy_tools;
 mod localized;
 mod media;
 mod media_budget;
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "what the menu host learns of a menu, on Windows")
+)]
+mod menu_names;
 mod menu_order;
 mod menu_pin_looks;
 mod net_dialog;
@@ -158,8 +164,8 @@ use crate::cli::{Args, BenchArg, edit_label, parse_args, text_args};
 use crate::explorer::Services;
 use crate::follow_settings::{
     follow_autostart_setting, follow_drive_removals, follow_jump_list, follow_language_setting,
-    follow_pin_identity, follow_start_menu_setting, follow_takeover_setting, follow_update_route,
-    follow_win_e_hook, start_type_names,
+    follow_menu_learning, follow_pin_identity, follow_start_menu_setting, follow_takeover_setting,
+    follow_update_route, follow_win_e_hook, start_type_names,
 };
 use crate::instance::{OpenRequest, Page, Request};
 use crate::open_request::{
@@ -447,6 +453,13 @@ fn app_main(mut args: Args) {
     let start_page = args.page;
     let start_search = args.search;
     let resident = listener.is_some();
+    // From here on this process opens the window itself: its folder is listed while the rest of
+    // the start goes on, most of which is making the graphics device. A benchmark measures the
+    // pane's own listing.
+    let ahead = start_path
+        .as_deref()
+        .filter(|_| !background && bench.is_none())
+        .and_then(explorer::ahead::ColdStart::begin);
     // The folder verbs may call the resident Iris over COM (#340).
     if resident && bench.is_none() && platform::takeover::registration_allowed() {
         let _ = platform::takeover::serve();
@@ -550,7 +563,7 @@ fn app_main(mut args: Args) {
         // The integration API (`api.rs`): `WM_COPYDATA` to any window, and the resident pipe.
         let api_queue = start_api(cx, &services);
         if bench.is_none() {
-            follow_drive_removals(cx, Arc::clone(&services.remotes));
+            follow_drive_removals(cx, &services);
         }
         if resident && bench.is_none() {
             cx.set_global(launcher::LauncherServices(services.clone()));
@@ -578,16 +591,22 @@ fn app_main(mut args: Args) {
             .flatten();
         if bench.is_none() {
             follow_jump_list(&store, cx);
+            follow_menu_learning(&store, cx);
             follow_start_menu_setting(&store, &services, cx);
             follow_pin_identity(&store, &services, cx);
         }
         // Global search: index only when enabled; not during benchmarks.
         if bench.is_none() {
-            global_search::GlobalSearch::init(
+            global_search::GlobalSearch::init_with_delay(
                 Arc::clone(&services.fs),
                 Arc::clone(&services.shell),
                 global_search::Roots::LocalDrives,
                 global_search::default_cache_path(),
+                Some(std::time::Duration::from_secs(if background {
+                    30
+                } else {
+                    3
+                })),
                 cx,
             );
             #[cfg(feature = "plugins")]
@@ -639,6 +658,9 @@ fn app_main(mut args: Args) {
                 resident::enter(cx);
             }
         }
+        if let Some(ahead) = &ahead {
+            ahead.hand_to(cx);
+        }
         let first_window_opened = if background {
             true
         } else if let Some(page) = start_page {
@@ -646,6 +668,7 @@ fn app_main(mut args: Args) {
         } else {
             open_explorer(cx, &services, start_path, bench, started_at)
         };
+        explorer::ahead::end(cx);
         if let Some(guard) = guard {
             if first_window_opened {
                 update_guard::confirm(guard, registration, cx);

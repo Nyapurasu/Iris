@@ -452,7 +452,7 @@ impl Workspace {
                     SidebarAction::DiskCleanup(place.clone()),
                 ));
             }
-            if mapped || net_place {
+            if settings.global_search && (mapped || net_place) {
                 items.push(row(
                     if crate::global_search::is_searched(settings, path) {
                         t!("sidebar.unsearch_network")

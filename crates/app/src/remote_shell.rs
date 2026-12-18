@@ -1261,6 +1261,9 @@ impl Shell for RemoteShell {
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
         self.inner.quick_access_pinned()
     }
+    fn drives_now(&self) -> Option<Vec<(PathBuf, u32)>> {
+        self.inner.drives_now()
+    }
     fn recent_files_visibility(&self) -> RecentFilesVisibility {
         self.inner.recent_files_visibility()
     }
@@ -1806,6 +1809,12 @@ impl Shell for RemoteShell {
         }
         self.inner.shortcut_target(path)
     }
+    fn shortcut_record(&self, path: &Path) -> Option<(PathBuf, Option<bool>)> {
+        if remote(path).is_some() {
+            return None;
+        }
+        self.inner.shortcut_record(path)
+    }
     fn set_cloud_pin(&self, paths: &[PathBuf], pin: CloudPin) -> Result<(), ShellError> {
         if paths.iter().any(|p| remote(p).is_some()) {
             return Err(ShellError::NotOnRemote);
@@ -2017,35 +2026,68 @@ fn phone_places() -> Vec<Place> {
         .collect()
 }
 
-/// Reads which phones are connected (in the background) and, when that changed, has every
-/// sidebar list its places again. At startup and whenever Windows says a portable device came
-/// or went.
+/// The last of the reads of [`PHONES`] asked for: what an older one answers is dropped.
+static PHONES_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long after a notice of a portable device the phones are read again, one after the other: a
+/// phone changes its USB mode as it is plugged in and is gone from the list in between, and the
+/// last notice can come before it is back (#1713).
+const PHONES_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+
+/// Reads which phones are connected at startup; see [`phones_changed`] for later.
 pub(crate) fn refresh_phones(remotes: Arc<Remotes>, cx: &mut gpui::App) {
-    let read = cx
-        .background_executor()
-        .spawn(async move { remotes.portable_devices() });
+    read_phones(remotes, &[], cx);
+}
+
+/// Windows says a portable device came or went: reads the phones now and, as that can be too
+/// early or fail, twice more ([`PHONES_AGAIN`]).
+pub(crate) fn phones_changed(remotes: Arc<Remotes>, cx: &mut gpui::App) {
+    read_phones(remotes, &PHONES_AGAIN, cx);
+}
+
+/// Reads which phones are connected (in the background), now and after each of `again`, and, when
+/// that changed, has every sidebar list its places again. A later call takes over from this one.
+fn read_phones(remotes: Arc<Remotes>, again: &'static [Duration], cx: &mut gpui::App) {
+    let turn = PHONES_ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    let superseded = move || PHONES_ASKED.load(Ordering::Relaxed) != turn;
     cx.spawn(async move |cx| {
-        let devices = match read.await {
-            Ok(devices) => devices,
-            Err(err) => {
-                log::info!("portable devices not listed: {err}");
+        for wait in std::iter::once(None).chain(again.iter().copied().map(Some)) {
+            if let Some(wait) = wait {
+                cx.background_executor().timer(wait).await;
+                if superseded() {
+                    return;
+                }
+            }
+            let remotes = Arc::clone(&remotes);
+            let read = cx
+                .background_executor()
+                .spawn(async move { remotes.portable_devices() })
+                .await;
+            if superseded() {
                 return;
             }
-        };
-        let changed = {
-            let mut phones = PHONES.lock();
-            let changed = *phones != devices;
-            if changed {
-                log::info!("portable devices: {}", devices.len());
-                *phones = devices;
+            match read {
+                Ok(devices) => {
+                    if keep_phones(devices) {
+                        cx.update(crate::workspace::reload_places_everywhere);
+                    }
+                }
+                Err(err) => log::info!("portable devices not listed: {err}"),
             }
-            changed
-        };
-        if changed {
-            cx.update(crate::workspace::reload_places_everywhere);
         }
     })
     .detach();
+}
+
+/// Takes `devices` as the phones connected now; whether that changed them.
+fn keep_phones(devices: Vec<iris_remote::mtp::Device>) -> bool {
+    let mut phones = PHONES.lock();
+    let changed = *phones != devices;
+    if changed {
+        log::info!("portable devices: {}", devices.len());
+        *phones = devices;
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -2347,6 +2389,43 @@ mod tests {
         assert!(iris_core::remote::is_remote(&places[0].path));
         PHONES.lock().clear();
         assert!(phone_places().is_empty());
+    }
+
+    /// Windows' last notice about a phone can come before the phone is in its list: it is read
+    /// again a little later, and gone again when it is pulled out (#1713).
+    #[gpui::test]
+    fn a_phone_listed_only_after_the_notice_is_found(cx: &mut gpui::TestAppContext) {
+        let (devices, remotes, _cache) = phone();
+        devices.unplug("phone");
+        cx.update(|cx| phones_changed(Arc::clone(&remotes), cx));
+        cx.run_until_parked();
+        assert!(phone_places().is_empty(), "not listed yet");
+
+        devices.plug("phone", "Phone", Node::folder([]));
+        cx.executor().advance_clock(PHONES_AGAIN[0]);
+        cx.run_until_parked();
+        assert_eq!(phone_places().len(), 1, "read again after the notice");
+
+        devices.unplug("phone");
+        cx.executor().advance_clock(PHONES_AGAIN[1]);
+        cx.run_until_parked();
+        assert!(phone_places().is_empty());
+    }
+
+    /// Notices in quick succession are read side by side: the last one asked counts, whichever
+    /// answers last (the order differs from one iteration to the next).
+    #[gpui::test(iterations = 20)]
+    fn an_older_read_of_the_phones_is_dropped(cx: &mut gpui::TestAppContext) {
+        PHONES.lock().clear();
+        let (_devices, with_phone, _cache) = phone();
+        let (none, without, _other_cache) = phone();
+        none.unplug("phone");
+        cx.update(|cx| {
+            phones_changed(without, cx);
+            phones_changed(with_phone, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(phone_places().len(), 1, "the older answer came last");
     }
 
     #[test]

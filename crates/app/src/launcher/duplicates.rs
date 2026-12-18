@@ -79,7 +79,7 @@ impl Commands {
                     _ => None,
                 }
             }
-            Target::File(_) | Target::Enable => None,
+            Target::File(_) | Target::SearchSettings => None,
         }
     }
 }

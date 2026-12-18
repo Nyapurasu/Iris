@@ -1,13 +1,19 @@
-//! Queries: narrowing from the previous query's matches, and visited items read from disk.
+//! Queries: narrowing from the previous query's matches, and visited items resolved from the index.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+
+struct Active<'a>(&'a AtomicUsize);
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 use super::IndexService;
 use crate::frecency::FrecencySnapshot;
 use crate::index::{Index, IndexHit, Search, is_indexable};
 use crate::index_query::{Clock, NameMatch, Query};
-use crate::rank::Stat;
 
 struct Narrow {
     /// Which index these belong to (invalid once the index is replaced).
@@ -70,6 +76,29 @@ pub(super) fn refines(prev: &str, next: &str) -> bool {
     !prev.is_empty() && next.trim_start().starts_with(prev)
 }
 
+impl Narrows {
+    fn remember(
+        &mut self,
+        index: &Arc<Index>,
+        input: &str,
+        show_hidden: bool,
+        names: NameMatch,
+        ids: Vec<u32>,
+    ) {
+        let kept = Some(Narrow {
+            index: Arc::downgrade(index),
+            input: input.trim().to_string(),
+            show_hidden,
+            ids: Arc::new(ids),
+        });
+        if names == NameMatch::Exact {
+            self.exact = kept;
+        } else {
+            self.fuzzy = kept;
+        }
+    }
+}
+
 impl IndexService {
     /// Runs a query (on a background thread), fuzzy with exact matches included
     /// ([`NameMatch::Any`]). `clock` is for date filters like `dm:today`.
@@ -118,6 +147,21 @@ impl IndexService {
         cancel: &AtomicBool,
         outside: Option<&std::path::Path>,
     ) -> Option<(Vec<IndexHit>, usize)> {
+        self.search_sections(input, clock, names, limit, show_hidden, cancel, outside)
+            .map(|[other, _]| (other.hits, other.total))
+    }
+
+    /// Other locations and descendants, independently capped, from the same revision.
+    pub fn search_sections(
+        &self,
+        input: &str,
+        clock: Clock,
+        names: NameMatch,
+        limit: usize,
+        show_hidden: bool,
+        cancel: &AtomicBool,
+        outside: Option<&std::path::Path>,
+    ) -> Option<[crate::index::SearchResult; 2]> {
         if self
             .shared
             .stopped
@@ -125,16 +169,22 @@ impl IndexService {
         {
             return None;
         }
+        self.shared.queries.fetch_add(1, Ordering::Relaxed);
+        let _active = Active(&self.shared.queries);
         // Before the first build ends: what it has walked so far.
-        let index = self.shared.index.read().clone();
-        let Some(index) = index.or_else(|| self.shared.progress.partial.lock().clone()) else {
-            return Some((Vec::new(), 0));
+        let (index, snapshot) = self.shared.query_snapshot();
+        let Some(index) = index else {
+            return Some(Default::default());
         };
         let query = Query {
             names,
             ..Query::parse(input, clock)
         };
-        let narrowable = outside.is_none() && can_narrow(input);
+        let low_memory = matches!(crate::index::free_memory(), 1..=536_870_912);
+        if low_memory {
+            *self.shared.narrow.lock() = Narrows::default();
+        }
+        let narrowable = !low_memory && outside.is_none() && can_narrow(input);
         let within = if narrowable {
             let narrows = self.shared.narrow.lock();
             let fuzzy = narrows
@@ -157,19 +207,20 @@ impl IndexService {
         } else {
             None
         };
-        let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-        let result = index.search_outside(
-            &Search {
-                query: &query,
-                limit,
-                show_hidden,
-                threads,
-                within: within.as_deref().map(Vec::as_slice),
-                collect_matched: outside.is_none() && can_store(input),
-                cancel: Some(cancel),
-            },
-            outside,
-        );
+        let threads = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZero::get)
+            .div_ceil(self.shared.queries.load(Ordering::Relaxed).max(1));
+        let request = Search {
+            query: &query,
+            limit,
+            show_hidden,
+            threads,
+            within: within.as_deref().map(Vec::as_slice),
+            collect_matched: narrowable && can_store(input),
+            cancel: Some(cancel),
+        };
+        let mut below = crate::index::SearchResult::default();
+        let mut result = index.search_sections(&request, outside, Some(&snapshot), &mut below);
         if result.cancelled
             || self
                 .shared
@@ -178,62 +229,24 @@ impl IndexService {
         {
             return None;
         }
-        if let Some(ids) = result.matched {
-            let kept = Some(Narrow {
-                index: Arc::downgrade(&index),
-                input: input.trim().to_string(),
-                show_hidden,
-                ids: Arc::new(ids),
-            });
-            let mut narrows = self.shared.narrow.lock();
-            if names == NameMatch::Exact {
-                narrows.exact = kept;
-            } else {
-                narrows.fuzzy = kept;
-            }
+        // Keep at most 4 MiB of ids per spelling mode per volume. A partial
+        // set would lose hits, so discard an oversized match set as a whole.
+        if let Some(ids) = result
+            .matched
+            .take()
+            .filter(|ids| ids.capacity() <= 1_048_576)
+        {
+            self.shared
+                .narrow
+                .lock()
+                .remember(&index, input, show_hidden, names, ids);
         }
-        let mut hits =
-            self.apply_overlay(result.hits, &query, limit, show_hidden, index.spelling());
-        if let Some(folder) = outside {
-            hits.retain(|hit| {
-                !hit.path
-                    .parent()
-                    .is_some_and(|parent| crate::path::is_within(parent, folder))
-            });
-        }
-        let total = if result.total < limit {
-            hits.len()
-        } else {
-            result.total.max(hits.len())
-        };
-        Some((hits, total))
+        let mut sections = [result, below];
+        snapshot.merge_sections(&mut sections, &request, index.spelling(), outside);
+        (!cancel.load(Ordering::Relaxed)).then_some(sections)
     }
 
-    fn apply_overlay(
-        &self,
-        hits: Vec<IndexHit>,
-        query: &Query,
-        limit: usize,
-        show_hidden: bool,
-        spelling: crate::Transliteration,
-    ) -> Vec<IndexHit> {
-        let cloned = {
-            let guard = self.shared.overlay.lock();
-            (guard.len() >= 128).then(|| guard.clone())
-        };
-        match cloned {
-            Some(overlay) => overlay.apply_with_spelling(hits, query, limit, show_hidden, spelling),
-            None => self.shared.overlay.lock().apply_with_spelling(
-                hits,
-                query,
-                limit,
-                show_hidden,
-                spelling,
-            ),
-        }
-    }
-
-    /// Visited items matching `input` that this index covers, read from disk: the index's top hits
+    /// Visited items matching `input` resolved from the same index and its changes: the index's top hits
     /// may not include the copy the user opens (see [`crate::rank::frecent_hits`]). Background
     /// threads only.
     pub fn frecent_hits(
@@ -250,20 +263,17 @@ impl IndexService {
             ..Query::parse(input, clock)
         };
         let shared = &self.shared;
+        let (index, changes) = shared.read_snapshot();
+        let Some(index) = index else {
+            return Vec::new();
+        };
         crate::rank::frecent_hits_with_spelling(
             snapshot,
             &query,
             show_hidden,
             max,
             |path| is_indexable(&shared.opts.roots, path) && !shared.rules.is_inside_excluded(path),
-            |path| {
-                shared.fs.stat(path).ok().map(|e| Stat {
-                    is_dir: e.is_dir_like(),
-                    size: e.size,
-                    modified: e.modified,
-                    hidden: e.is_hidden(),
-                })
-            },
+            |path| index.ranked_stat(path, &changes),
             shared.opts.spelling,
         )
     }

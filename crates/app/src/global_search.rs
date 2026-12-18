@@ -1,7 +1,6 @@
-//! Global search ("this PC" scope): the index is built only when enabled in settings (off by
-//! default).
+//! Global search is enabled by default. A disabled service must never start from a query.
 //!
-//! - Indexes local fixed drives (no network or removable drives), stored at
+//! - Local volumes have separate caches under the directory next to
 //!   `%LOCALAPPDATA%\Iris\index.bin`.
 //! - The walk runs on a background thread at lowest I/O priority (`THREAD_MODE_BACKGROUND_BEGIN`).
 //!   A hard disk is walked by one thread, depth first, one partition after the other
@@ -22,6 +21,50 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Weak;
+mod catalog;
+mod local;
+pub(crate) mod pace;
+use local::Local;
+
+/// Captured before dispatch. Only worker threads query the device identity.
+#[derive(Clone, Default)]
+pub(crate) struct VolumeGuard(Vec<(PathBuf, String)>);
+impl VolumeGuard {
+    pub(crate) fn capture(cx: &App) -> Self {
+        GlobalSearch::global(cx).map_or_default(|g| {
+            Self(
+                g.read(cx)
+                    .slots()
+                    .iter()
+                    .filter(|s| s.external)
+                    .map(|s| (s.root.clone(), s.id.clone()))
+                    .collect(),
+            )
+        })
+    }
+    pub(crate) fn check(&self, paths: &[PathBuf]) -> std::io::Result<()> {
+        self.check_with(paths, |p| {
+            crate::platform::sys::index_volume(p).map(|v| v.0)
+        })
+    }
+    fn check_with(
+        &self,
+        paths: &[PathBuf],
+        identity: impl Fn(&Path) -> Option<String>,
+    ) -> std::io::Result<()> {
+        for (root, id) in &self.0 {
+            if paths.iter().any(|p| iris_core::path::is_within(p, root))
+                && identity(root).as_ref() != Some(id)
+            {
+                return Err(std::io::Error::from_raw_os_error(1167));
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
@@ -91,8 +134,8 @@ static NET_SERVICES: parking_lot::RwLock<Vec<Arc<IndexService>>> =
 
 /// The local drives' index service, for searches on background threads (see [`indexed_tree`]).
 /// Weak: turning global search off drops the service, and with it this.
-static LOCAL_SERVICE: parking_lot::RwLock<Weak<IndexService>> =
-    parking_lot::RwLock::new(Weak::new());
+static LOCAL_SERVICE: parking_lot::RwLock<Vec<Weak<IndexService>>> =
+    parking_lot::RwLock::new(Vec::new());
 
 /// Everything below `dir` from the index of the drive or network location it is in, handed to
 /// `found` as found, so a search there doesn't walk all of it (#563); `None` when no current
@@ -104,7 +147,7 @@ pub(crate) fn indexed_tree(
     found: &mut ItemSink<'_>,
 ) -> Option<iris_core::index::IndexedTree> {
     let mut services = NET_SERVICES.read().clone();
-    services.extend(LOCAL_SERVICE.read().upgrade());
+    services.extend(LOCAL_SERVICE.read().iter().filter_map(Weak::upgrade));
     let mut handed = false;
     for service in services {
         let tree = service.items_under(dir, show_hidden, cancel, &mut |rel, entry| {
@@ -130,8 +173,18 @@ pub(crate) fn indexed_filenames(
     if iris_core::fs::is_network_path(dir) {
         return indexed_tree(dir, show_hidden, cancel, found);
     }
-    let service = LOCAL_SERVICE.read().upgrade()?;
-    service.indexed_items_under(dir, show_hidden, cancel, found)
+    let services = LOCAL_SERVICE.read().clone();
+    services
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find_map(|s| s.indexed_items_under(dir, show_hidden, cancel, found))
+}
+
+#[derive(Default)]
+pub(crate) struct SearchArea {
+    pub(crate) folder: Option<PathBuf>,
+    pub(crate) below_only: bool,
+    pub(crate) show_hidden: bool,
 }
 
 /// Index of one network location.
@@ -168,8 +221,23 @@ pub(crate) struct GlobalSearch {
     roots: Roots,
     cache: Option<PathBuf>,
     enabled: bool,
-    requested: bool,
-    service: Option<Arc<IndexService>>,
+    startup_delay: Option<std::time::Duration>,
+    preload: Option<Task<()>>,
+    service: Option<Local>,
+    pub(crate) revision: u64,
+    // Changes only when a new snapshot can actually answer a query.
+    pub(crate) results_version: u64,
+    stamps: Vec<(usize, u64, usize)>,
+    live_refresh: Option<Task<()>>,
+    legacy_checked: bool,
+    pub(crate) paused: Vec<String>,
+    volumes: crate::settings::VolumeIndex,
+    signals: (flume::Sender<()>, flume::Receiver<()>),
+    scan_lock: Arc<parking_lot::Mutex<()>>,
+    // Every pending discovery and service callback holds a lease until its last writer exits.
+    writers: Arc<()>,
+    pub(crate) purge_status: PurgeStatus,
+    rediscover: Option<Task<()>>,
     pub(crate) status: IndexStatus,
     /// Whether the background service is installed (`None`: not asked yet)
     pub(crate) service_installed: Option<bool>,
@@ -184,17 +252,49 @@ pub(crate) struct GlobalSearch {
     worker: Option<Task<()>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PurgeStatus {
+    Idle,
+    Running,
+    Done,
+    Failed,
+}
+
 struct GlobalSearchHandle(Entity<GlobalSearch>);
+
+/// Keeps the writer lease until the service's last background task drops its callback.
+#[derive(Clone)]
+struct IndexNotifier {
+    _lease: Arc<()>,
+    sender: flume::Sender<()>,
+}
+impl IndexNotifier {
+    fn notify(&self) {
+        let _ = self.sender.try_send(());
+    }
+}
 
 impl Global for GlobalSearchHandle {}
 
 impl GlobalSearch {
-    /// Create (or reuse the existing one). On/off follows the `global_search` setting.
+    #[cfg(test)]
     pub(crate) fn init(
         fs: Arc<dyn Fs>,
         shell: Arc<dyn Shell>,
         roots: Roots,
         cache: Option<PathBuf>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        Self::init_with_delay(fs, shell, roots, cache, None, cx)
+    }
+
+    /// Defer the first load only. Subsequent explicit enabling is immediate.
+    pub(crate) fn init_with_delay(
+        fs: Arc<dyn Fs>,
+        shell: Arc<dyn Shell>,
+        roots: Roots,
+        cache: Option<PathBuf>,
+        startup_delay: Option<std::time::Duration>,
         cx: &mut App,
     ) -> Entity<Self> {
         if let Some(handle) = cx.try_global::<GlobalSearchHandle>() {
@@ -223,6 +323,18 @@ impl GlobalSearch {
                     .cloned()
                     .collect(),
                 policy: settings.read(cx).settings.index_update_policy(),
+                volumes: settings.read(cx).settings.volume_index.clone(),
+                paused: Vec::new(),
+                revision: 0,
+                results_version: 0,
+                stamps: Vec::new(),
+                legacy_checked: false,
+                live_refresh: None,
+                signals: flume::bounded(1),
+                scan_lock: Arc::default(),
+                writers: Arc::default(),
+                purge_status: PurgeStatus::Idle,
+                rediscover: None,
                 activity: Arc::default(),
                 rebuild_when_ready: false,
                 fs,
@@ -230,7 +342,8 @@ impl GlobalSearch {
                 roots,
                 cache,
                 enabled: false,
-                requested: false,
+                startup_delay,
+                preload: None,
                 service: None,
                 status: IndexStatus::default(),
                 service_installed: None,
@@ -243,6 +356,27 @@ impl GlobalSearch {
             this.sync(cx);
             this
         });
+        if matches!(entity.read(cx).roots, Roots::LocalDrives) {
+            let weak = entity.downgrade();
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_hours(6))
+                        .await;
+                    if weak
+                        .update(cx, |this, cx| {
+                            if this.enabled {
+                                this.discover(this.service.clone(), true, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.set_global(GlobalSearchHandle(entity.clone()));
         entity
     }
@@ -255,6 +389,7 @@ impl GlobalSearch {
         let services: Vec<Arc<IndexService>> = self
             .service
             .iter()
+            .flat_map(Local::services)
             .chain(self.net.iter().filter_map(|n| n.service.as_ref()))
             .cloned()
             .collect();
@@ -278,7 +413,11 @@ impl GlobalSearch {
     }
 
     pub(crate) const fn enabled(&self) -> bool {
-        self.enabled
+        self.enabled || self.preload.is_some()
+    }
+
+    pub(crate) fn allowed(cx: &App) -> bool {
+        SettingsStore::try_global(cx).is_some_and(|store| store.read(cx).settings.global_search)
     }
 
     /// Turn on global search (writes the setting; `sync` then starts it).
@@ -286,23 +425,97 @@ impl GlobalSearch {
         SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.global_search = true, cx));
     }
 
-    /// A file query needs the local index even if indexing at startup is disabled.
+    /// A user query may skip the preload delay, never the user's choice.
     pub(crate) fn ensure_query_index(cx: &mut App) {
-        if let Some(global) = Self::global(cx) {
+        if Self::allowed(cx)
+            && let Some(global) = Self::global(cx)
+            && global.read(cx).preload.is_some()
+        {
             global.update(cx, |this, cx| {
-                this.requested = true;
-                if !this.enabled {
-                    this.enabled = true;
-                    this.start(None, cx);
-                    cx.notify();
-                }
+                this.preload = None;
+                this.sync(cx);
             });
         }
     }
 
+    fn defer_start(&mut self, delay: std::time::Duration, cx: &mut Context<Self>) {
+        let root = self
+            .cache
+            .as_deref()
+            .and_then(|path| path.ancestors().last())
+            .map(std::path::Path::to_owned);
+        self.preload = Some(cx.spawn(async move |this, cx| {
+            let sample = || {
+                let root = root.clone();
+                async move {
+                    root.as_deref()
+                        .and_then(|p| crate::platform::sys::index_disk_times("", p))
+                }
+            };
+            let mut previous = cx.background_executor().spawn(sample()).await;
+            cx.background_executor().timer(delay).await;
+            // Defer at most another 30 seconds for transfers, disk load or resource pressure.
+            for _ in 0..6 {
+                let task = sample();
+                let (ready, latest) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let latest = task.await;
+                        (pace::ready_for_preload(previous, latest), latest)
+                    })
+                    .await;
+                previous = latest;
+                if ready {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.preload = None;
+                this.sync(cx);
+            });
+        }));
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if self.purge_status == PurgeStatus::Running {
+            return;
+        }
+        let store = SettingsStore::global(cx).read(cx);
+        let settings = &store.settings;
+        // Never apply the default before reading an existing opt-out, or start a first
+        // scan behind the initial setup dialog before its choices have been committed.
+        if matches!(self.roots, Roots::LocalDrives)
+            && (!store.loaded || (store.first_run && !settings.onboarding_done))
+        {
+            return;
+        }
+        if settings.global_search {
+            self.purge_status = PurgeStatus::Idle;
+            if self.preload.is_some() {
+                return;
+            }
+            if let Some(delay) = self.startup_delay.take() {
+                self.defer_start(delay, cx);
+                cx.notify();
+                return;
+            }
+        } else {
+            self.startup_delay = None;
+            self.rediscover = None;
+            self.rebuild_when_ready = false;
+            if self.preload.take().is_some() {
+                cx.notify();
+            }
+        }
+        self.sync_indexes(cx);
+    }
+
+    fn sync_indexes(&mut self, cx: &mut Context<Self>) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
-        let want = settings.global_search || self.requested;
+        let want = settings.global_search;
         let skip = settings.search_skip_build_dirs;
         let spelling = settings.transliteration();
         spelling.set_active();
@@ -311,7 +524,8 @@ impl GlobalSearch {
             settings.index_exclusions().cloned().collect::<Vec<_>>(),
         );
         let policy = settings.index_update_policy();
-        let want_net = if settings.global_search {
+        let volumes = settings.volume_index.clone();
+        let want_net = if want {
             let real = matches!(self.roots, Roots::LocalDrives);
             let drives = if real {
                 crate::platform::sys::network_drive_roots()
@@ -327,18 +541,28 @@ impl GlobalSearch {
         } else {
             Vec::new()
         };
+        // Membership changes alone must not restart any other drives.
+        let reconcile = volumes != self.volumes && volumes.speed == self.volumes.speed;
+        if reconcile {
+            self.volumes = volumes.clone();
+            if self.enabled && want {
+                self.discover(self.service.clone(), true, cx);
+            }
+        }
         // The scope or the spelling scheme changed. Restart the existing indexes with those rules.
         if skip != self.skip_build_dirs
             || spelling != self.spelling
             || scope.0 != self.skipped_drives
             || scope.1 != self.excluded
             || policy != self.policy
+            || volumes != self.volumes
         {
             self.skip_build_dirs = skip;
             self.spelling = spelling;
             cx.notify();
             (self.skipped_drives, self.excluded) = scope;
             self.policy = policy;
+            self.volumes = volumes;
             if self.enabled && want {
                 let previous = self.service.take();
                 if let Some(service) = &previous {
@@ -378,6 +602,7 @@ impl GlobalSearch {
             return;
         }
         self.enabled = want;
+        self.revision = self.revision.wrapping_add(1);
         // Off: dropping the service stops the walk and the watcher.
         if let Some(service) = self.service.take() {
             service.stop();
@@ -391,66 +616,52 @@ impl GlobalSearch {
         cx.notify();
     }
 
-    fn start(&mut self, previous: Option<Arc<IndexService>>, cx: &mut Context<Self>) {
-        let fs = Arc::clone(&self.fs);
-        let shell = Arc::clone(&self.shell);
-        let roots = self.roots.clone();
-        let real = matches!(roots, Roots::LocalDrives);
-        let skip_build_dirs = self.skip_build_dirs;
-        let spelling = self.spelling;
-        let skipped_drives = self.skipped_drives.clone();
-        let excluded = self.excluded.clone();
-        let cache = self.cache.clone();
-        let policy = self.policy;
-        let activity = Arc::clone(&self.activity);
-        let (changed_tx, changed_rx) = flume::unbounded::<()>();
-        let (service_tx, service_rx) =
-            flume::bounded::<(Arc<IndexService>, bool, Option<String>)>(1);
+    fn start(&mut self, previous: Option<Local>, cx: &mut Context<Self>) {
+        self.discover(previous, false, cx);
+    }
+
+    fn discover(&mut self, previous: Option<Local>, reuse: bool, cx: &mut Context<Self>) {
+        let mut volumes = self.volumes.clone();
+        volumes.excluded.extend(self.paused.iter().cloned());
+        let config = local::Config {
+            fs: Arc::clone(&self.fs),
+            shell: Arc::clone(&self.shell),
+            roots: self.roots.clone(),
+            cache: self.cache.clone(),
+            skipped: self.skipped_drives.clone(),
+            excluded: self.excluded.clone(),
+            skip_build_dirs: self.skip_build_dirs,
+            spelling: self.spelling,
+            update: self.policy,
+            volumes,
+            activity: Arc::clone(&self.activity),
+            notify: IndexNotifier {
+                sender: self.signals.0.clone(),
+                _lease: Arc::clone(&self.writers),
+            },
+        };
+        let changed_rx = self.signals.1.clone();
+        let (service_tx, service_rx) = flume::bounded(1);
+        let serial = Arc::clone(&self.scan_lock);
         crate::explorer::spawn_thread("index-roots", move || {
-            // The background service only applies to real drives, not the fake ones in tests.
-            let installed = matches!(roots, Roots::LocalDrives)
+            let _guard = serial.lock();
+            if service_tx.is_disconnected() {
+                return;
+            }
+            let installed = matches!(config.roots, Roots::LocalDrives)
                 && crate::platform::sys::search_service_installed();
             let outdated = installed
                 .then(|| service_outdated(crate::platform::sys::search_service_version()))
                 .flatten();
-            let roots = match roots {
-                Roots::Fixed(roots) => roots,
-                Roots::LocalDrives => local_drives(shell.as_ref()),
-            };
-            let roots = without_skipped(roots, &skipped_drives);
-            log::info!("global search index roots: {roots:?}");
-            let drives = if real {
-                root_drives(&roots, crate::platform::sys::drive_seeks, |root| {
-                    shell.drive_key(root)
-                })
-            } else {
-                Vec::new()
-            };
-            let mut options = local_index_options(
-                roots,
-                drives,
-                cache,
-                installed.then(|| {
-                    Arc::new(crate::platform::sys::SearchServiceJournal::new()) as Arc<dyn Journal>
-                }),
-                can_build(real),
-                skip_build_dirs,
-                spelling,
-                excluded,
-            );
-            options.update = policy;
-            options.folder_activity = policy.listens().then_some(activity);
-            let service = IndexService::start_with_previous(fs, options, previous, move || {
-                let _ = changed_tx.send(());
-            });
-            // Receiver already gone (turned off again): the service drops here and stops.
-            let _ = service_tx.send((Arc::new(service), installed, outdated));
+            let local = config.start(previous.unwrap_or_default(), reuse, installed);
+            let _ = service_tx.send((local, installed, outdated));
         });
         self.worker = Some(cx.spawn(async move |this, cx| {
             let Ok((service, installed, outdated)) = service_rx.recv_async().await else {
                 return;
             };
             let stored = this.update(cx, |this, cx| {
+                this.revision = this.revision.wrapping_add(1);
                 this.service = Some(service);
                 this.service_installed = Some(installed);
                 this.service_outdated = outdated;
@@ -499,6 +710,8 @@ impl GlobalSearch {
         }
         self.publish_services();
         if changed {
+            // A detached service sends no more progress events.
+            self.revision = self.revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -507,7 +720,12 @@ impl GlobalSearch {
     /// them ([`indexed_tree`]). Called whenever one of them is started or dropped.
     fn publish_services(&self) {
         *NET_SERVICES.write() = self.net.iter().filter_map(|n| n.service.clone()).collect();
-        *LOCAL_SERVICE.write() = self.service.as_ref().map_or_default(Arc::downgrade);
+        *LOCAL_SERVICE.write() = self
+            .service
+            .iter()
+            .flat_map(Local::services)
+            .map(Arc::downgrade)
+            .collect();
     }
 
     /// Start indexing a network location. If not opened yet this session (NAS may be asleep), read
@@ -554,6 +772,10 @@ impl GlobalSearch {
         let (service_tx, service_rx) = flume::bounded::<(Arc<IndexService>, bool)>(1);
         let key = root.clone();
         let activity = Arc::clone(&self.activity);
+        let notifier = IndexNotifier {
+            sender: changed_tx,
+            _lease: Arc::clone(&self.writers),
+        };
         crate::explorer::spawn_thread("index-net", move || {
             let online = awake && (!real || reachable(&root));
             log::info!(
@@ -599,8 +821,11 @@ impl GlobalSearch {
                 // After the first walk, folders whose contents can't have changed aren't listed again.
                 incremental: true,
             };
+            if service_tx.is_disconnected() {
+                return;
+            }
             let service = IndexService::start_with_previous(fs, options, previous, move || {
-                let _ = changed_tx.send(());
+                notifier.notify();
             });
             let _ = service_tx.send((Arc::new(service), awake && !online));
         });
@@ -700,10 +925,60 @@ impl GlobalSearch {
         .detach();
     }
 
-    /// Item count of local plus network indexes; `None` until the local index is built.
+    /// Another local disk is still preparing its first snapshot.
+    pub(crate) fn preparing(&self) -> bool {
+        self.enabled()
+            && !self.index_waits_for_manual_update()
+            && self.service.as_ref().is_none_or(|s| {
+                s.services().any(|svc| {
+                    let status = svc.status();
+                    status.count.is_none() && status.busy
+                })
+            })
+    }
+
     pub(crate) fn total_count(&self) -> Option<usize> {
         let net: usize = self.net.iter().filter_map(|n| n.status.count).sum();
         self.status.count.map(|n| n + net)
+    }
+
+    fn refresh_versions(&mut self, cx: &mut Context<Self>) {
+        let stamps: Vec<_> = self
+            .service
+            .iter()
+            .flat_map(Local::services)
+            .chain(self.net.iter().filter_map(|n| n.service.as_ref()))
+            .map(|s| s.searchable_version())
+            .collect();
+        if stamps == self.stamps {
+            return;
+        }
+        let live_only = stamps.len() == self.stamps.len()
+            && stamps
+                .iter()
+                .zip(&self.stamps)
+                .all(|(new, old)| new.0 == old.0 && new.2 == old.2);
+        self.stamps = stamps;
+        if live_only {
+            // File copies may produce hundreds of batches. One trailing update
+            // per window keeps a stream of writes from cancelling every query.
+            if self.live_refresh.is_none() {
+                self.live_refresh = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(450))
+                        .await;
+                    let _ = this.update(cx, Self::publish_version);
+                }));
+            }
+        } else {
+            self.publish_version(cx);
+        }
+    }
+
+    fn publish_version(&mut self, cx: &mut Context<Self>) {
+        self.live_refresh = None;
+        self.results_version = self.results_version.wrapping_add(1);
+        cx.notify();
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -725,7 +1000,27 @@ impl GlobalSearch {
                 cx.notify();
             }
         }
-        let status = self.service.as_ref().map_or_default(|s| s.status());
+        self.refresh_versions(cx);
+        let status = self.service.as_ref().map_or_default(Local::status);
+        if !self.legacy_checked
+            && matches!(self.roots, Roots::LocalDrives)
+            && !status.busy
+            && !self.index_waits_for_manual_update()
+            && let Some(local) = &self.service
+            && !local.unidentified
+            && !local.slots.is_empty()
+            && local
+                .services()
+                .all(|svc| svc.status().count.is_some() && svc.has_mapped_cache())
+            && let Some(base) = self.cache.clone()
+        {
+            self.legacy_checked = true;
+            crate::explorer::spawn_thread("retire-legacy-index", move || {
+                if let Err(err) = catalog::retire_legacy(&base) {
+                    log::warn!("legacy index cleanup deferred: {err}");
+                }
+            });
+        }
         if status != self.status {
             self.status = status;
             cx.notify();
@@ -746,6 +1041,7 @@ impl GlobalSearch {
         let services: Vec<_> = global
             .service
             .iter()
+            .flat_map(Local::services)
             .chain(global.net.iter().filter_map(|n| n.service.as_ref()))
             .cloned()
             .collect();
@@ -764,13 +1060,31 @@ impl GlobalSearch {
 
     /// The local drives' index service, for folder sizes (it answers only for volumes it follows
     /// live through the change journal).
-    pub(crate) fn local_service(cx: &App) -> Option<Arc<IndexService>> {
-        Self::global(cx).and_then(|g| g.read(cx).service.clone())
+    pub(crate) fn local_service(cx: &App, path: &Path) -> Option<Arc<IndexService>> {
+        Self::global(cx).and_then(|g| g.read(cx).service.as_ref()?.at(path))
     }
 
     /// Query in the background; `None` when there's no index yet. Names that match as typed
     /// come first (#396); similar ones (fuzzy) are looked for when `similar` asks, or when nothing
     /// matches as typed, and only if the query can have any ([`iq::has_similar`]).
+    pub(crate) fn search_area(
+        &self,
+        query: String,
+        limit: usize,
+        similar: bool,
+        area: SearchArea,
+        cx: &App,
+    ) -> Option<Task<Found>> {
+        self.search_filtered(
+            query,
+            limit,
+            similar,
+            crate::search_history::SearchHistory::snapshot_for_search(cx),
+            area,
+            cx,
+        )
+    }
+
     pub(crate) fn search(
         &self,
         query: String,
@@ -778,13 +1092,7 @@ impl GlobalSearch {
         similar: bool,
         cx: &App,
     ) -> Option<Task<Found>> {
-        self.search_with_history(
-            query,
-            limit,
-            similar,
-            crate::search_history::SearchHistory::snapshot_for_search(cx),
-            cx,
-        )
+        self.search_area(query, limit, similar, SearchArea::default(), cx)
     }
 
     pub(crate) fn search_with_history(
@@ -795,33 +1103,41 @@ impl GlobalSearch {
         history: Option<Arc<iris_core::frecency::FrecencySnapshot>>,
         cx: &App,
     ) -> Option<Task<Found>> {
-        self.search_filtered(query, limit, similar, history, None, cx)
+        self.search_filtered(query, limit, similar, history, SearchArea::default(), cx)
     }
 
-    pub(crate) fn search_other_locations(
-        &self,
-        query: String,
-        limit: usize,
-        outside: Option<PathBuf>,
-        cx: &App,
-    ) -> Option<Task<Found>> {
-        self.search_filtered(
-            query,
-            limit,
-            false,
-            crate::search_history::SearchHistory::snapshot_for_search(cx),
-            outside,
-            cx,
-        )
+    fn search_sources(&self, area: &SearchArea) -> Option<(Local, Vec<Arc<IndexService>>)> {
+        let below_only = area.below_only;
+        let outside = &area.folder;
+        let mut service = self.service.clone()?;
+        let relevant = |root: &Path| {
+            !below_only
+                || outside
+                    .as_ref()
+                    .is_some_and(|folder| iris_core::path::is_within(folder, root))
+        };
+        service
+            .slots
+            .retain(|s| s.id.is_empty() || relevant(&s.root));
+        let net: Vec<Arc<IndexService>> = self
+            .net
+            .iter()
+            .filter(|n| relevant(&n.root))
+            .filter_map(|n| n.service.clone())
+            .collect();
+        Some((service, net))
     }
 
-    pub(crate) fn covers_local_folder(&self, path: PathBuf, cx: &App) -> Option<Task<bool>> {
-        let service = self.service.clone()?;
-        let cancel = CancelOnDrop(Arc::new(AtomicBool::new(false)));
-        Some(cx.background_executor().spawn(async move {
-            let local = !iris_core::remote::is_remote(&path) && !is_network_path(&path);
-            local && service.covers_folder(&path, &cancel.0)
-        }))
+    fn log_search_time(elapsed: std::time::Duration, other: &Found, limit: usize) {
+        if elapsed >= std::time::Duration::from_millis(250) {
+            log::info!(
+                "slow index query: {} ms, {} matches, limit {limit}",
+                elapsed.as_millis(),
+                other
+                    .total
+                    .saturating_add(other.below.as_ref().map_or(0, |group| group.total))
+            );
+        }
     }
 
     fn search_filtered(
@@ -830,92 +1146,109 @@ impl GlobalSearch {
         limit: usize,
         similar: bool,
         history: Option<Arc<iris_core::frecency::FrecencySnapshot>>,
-        outside: Option<PathBuf>,
+        area: SearchArea,
         cx: &App,
     ) -> Option<Task<Found>> {
-        let service = self.service.clone()?;
-        let net: Vec<Arc<IndexService>> =
-            self.net.iter().filter_map(|n| n.service.clone()).collect();
+        let (service, net) = self.search_sources(&area)?;
+        let SearchArea {
+            folder: outside,
+            below_only,
+            show_hidden,
+        } = area;
         let signals = rank_signals(history.clone());
         // Set when the returned task is dropped: the caller replaced it with a newer query, so
         // this one stops scanning instead of finishing for nobody.
         let cancel = Arc::new(AtomicBool::new(false));
-        // Its own thread rather than the executor's pool: reading visited items from disk blocks.
+        // Keep the query and its ranking work off the UI executor.
         let (tx, rx) = flume::bounded(1);
         let flag = Arc::clone(&cancel);
         crate::explorer::spawn_thread("global-search", move || {
             let cancel = flag.as_ref();
+            let started = std::time::Instant::now();
             let clock = crate::platform::sys::clock();
             // Top hits from each index, merged and ordered by match quality, then by what the
             // user opens and where it is (`iris_core::rank`).
-            let pass = |names: NameMatch| -> Option<(Vec<IndexHit>, usize)> {
-                let (mut hits, mut total) = service.search_until_counted(
-                    &query,
-                    clock,
-                    names,
-                    limit,
-                    false,
-                    cancel,
-                    outside.as_deref(),
-                )?;
-                for service in &net {
-                    let (more, count) = service.search_until_counted(
+            let pass = |names: NameMatch| -> Option<[Found; 2]> {
+                let mut groups: [Found; 2] = Default::default();
+                for service in service.services().chain(&net) {
+                    let pair = service.search_sections(
                         &query,
                         clock,
                         names,
                         limit,
-                        false,
+                        show_hidden,
                         cancel,
                         outside.as_deref(),
                     )?;
-                    hits.extend(more);
-                    total = total.saturating_add(count);
+                    for (group, batch) in groups.iter_mut().zip(pair) {
+                        group.exact.extend(batch.hits);
+                        group.total = group.total.saturating_add(batch.total);
+                    }
                 }
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                // Visited items the local index matched but didn't rank high enough to return.
-                // Not for network locations: reading an item there can hang on a sleeping NAS.
-                let mut extra = history.as_ref().map_or_else(Vec::new, |history| {
-                    service.frecent_hits(&query, clock, names, false, history, FRECENT_MAX)
-                });
-                if let Some(folder) = &outside {
-                    extra.retain(|hit| {
-                        !hit.path
-                            .parent()
-                            .is_some_and(|p| iris_core::path::is_within(p, folder))
-                    });
+                let mut extra: [Vec<IndexHit>; 2] = Default::default();
+                if let Some(history) = &history {
+                    for hit in service.services().flat_map(|s| {
+                        s.frecent_hits(&query, clock, names, show_hidden, history, FRECENT_MAX)
+                    }) {
+                        let mut part = 0;
+                        if let Some(root) = &outside
+                            && let Some(parent) = hit.path.parent()
+                        {
+                            if iris_core::path::same(parent, root) {
+                                continue;
+                            }
+                            part = usize::from(iris_core::path::is_within(parent, root));
+                        }
+                        extra[part].push(hit);
+                    }
                 }
                 let parsed = iq::Query {
                     names,
                     ..iq::Query::parse(&query, clock)
                 };
-                let hits = iris_core::rank::merge(hits, extra, &parsed, &signals, limit);
-                let total = if hits.len() < limit && total <= limit {
-                    hits.len()
-                } else {
-                    total.max(hits.len())
-                };
-                Some((hits, total))
+                for (group, visits) in groups.iter_mut().zip(extra) {
+                    group.exact = iris_core::rank::merge(
+                        std::mem::take(&mut group.exact),
+                        visits,
+                        &parsed,
+                        &signals,
+                        limit,
+                    );
+                    if group.total <= limit {
+                        group.total = group.exact.len();
+                    }
+                }
+                Some(groups)
             };
-            let Some((exact, total)) = pass(NameMatch::Exact) else {
+            let Some([mut other, mut below]) = pass(NameMatch::Exact) else {
                 return;
             };
-            let wanted = (similar || exact.is_empty())
-                && iq::has_similar(&iq::Query::parse(&query, clock).text);
-            let similar = if wanted {
-                let Some((similar, _)) = pass(NameMatch::Similar) else {
+            if let Some(folder) = outside.as_ref() {
+                below.uncovered = below.exact.is_empty()
+                    && !service
+                        .services()
+                        .chain(&net)
+                        .any(|s| s.covers_folder(folder, cancel));
+            }
+            if below_only {
+                std::mem::swap(&mut other, &mut below);
+            }
+            if (similar || other.exact.is_empty())
+                && iq::has_similar(&iq::Query::parse(&query, clock).text)
+            {
+                let Some([more, local]) = pass(NameMatch::Similar) else {
                     return;
                 };
-                Some(similar)
-            } else {
-                None
-            };
-            let _ = tx.send(Found {
-                total,
-                exact,
-                similar,
-            });
+                other.similar = Some(if below_only { local.exact } else { more.exact });
+            }
+            if !below_only && outside.is_some() {
+                other.below = Some(Box::new(below));
+            }
+            Self::log_search_time(started.elapsed(), &other, limit);
+            let _ = tx.send(other);
         });
         Some(cx.background_executor().spawn(async move {
             let _cancel_on_drop = CancelOnDrop(cancel);
@@ -971,7 +1304,9 @@ impl GlobalSearch {
                 this.service_busy = false;
                 if ok && this.enabled {
                     // Restart: query the service and choose journal or watcher.
-                    this.service = None;
+                    if let Some(old) = this.service.take() {
+                        old.stop();
+                    }
                     this.worker = None;
                     this.status = IndexStatus::default();
                     this.publish_services();
@@ -984,9 +1319,15 @@ impl GlobalSearch {
     }
 
     pub(crate) fn rebuild_now(cx: &mut App) {
+        if !Self::allowed(cx) {
+            return;
+        }
         Self::ensure_query_index(cx);
         if let Some(global) = Self::global(cx) {
             global.update(cx, |this, cx| {
+                if !this.enabled {
+                    return;
+                }
                 if this.service.is_none() {
                     this.rebuild_when_ready = true;
                 } else if !this.index_update_busy() {
@@ -1037,12 +1378,157 @@ impl GlobalSearch {
         }
     }
 
-    /// Drives came, went or were unlocked: one the index had to be built without may be readable
-    /// now. Looks in the background.
-    pub(crate) fn drives_changed(&self) {
-        if let Some(service) = &self.service {
-            service.drives_changed();
+    /// Recheck after the confirmation dialog. Pause all new starts until deletion completes.
+    pub(crate) fn delete_indexes(&mut self, revision: u64, cx: &mut Context<Self>) {
+        if self.revision != revision
+            || self.enabled()
+            || Self::allowed(cx)
+            || self.purge_status == PurgeStatus::Running
+        {
+            return;
         }
+        let writers = Arc::downgrade(&self.writers);
+        let lock = Arc::clone(&self.scan_lock);
+        let base = self.cache.clone();
+        self.purge_status = PurgeStatus::Running;
+        cx.notify();
+        cx.refresh_windows();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let base =
+                        base.ok_or_else(|| std::io::Error::other("Index location unavailable"))?;
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while writers.strong_count() > 1 {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(std::io::Error::other("Index still in use"));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    let _guard = lock.lock();
+                    catalog::purge(&base)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.purge_status = match result {
+                    Ok(()) => PurgeStatus::Done,
+                    Err(e) => {
+                        log::warn!("Could not delete search indexes: {e}");
+                        PurgeStatus::Failed
+                    }
+                };
+                this.sync(cx);
+                cx.notify();
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn drives_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.enabled || !matches!(self.roots, Roots::LocalDrives) {
+            return;
+        }
+        self.rediscover = Some(cx.spawn(async move |this, cx| {
+            // A single insertion often generates several notifications before the volume is ready.
+            for ms in [300, 2500] {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(ms))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.enabled {
+                        this.discover(this.service.clone(), true, cx);
+                    }
+                });
+            }
+        }));
+    }
+    pub(crate) fn leave(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if let Some(local) = &mut self.service {
+            local.detach(root);
+            local.unidentified = true;
+            self.revision = self.revision.wrapping_add(1);
+            self.refresh_status(cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn pause_volume(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
+        if self.paused.iter().any(|s| s == id) {
+            self.paused.retain(|s| s != id);
+        } else if let Some(root) = self
+            .slots()
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.root.clone())
+        {
+            self.paused.push(id.to_owned());
+            self.leave(&root, cx);
+        }
+        self.discover(self.service.clone(), true, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_offline(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.offline().iter().any(|e| e.id == id) {
+            return;
+        }
+        let Some(base) = &self.cache else {
+            return;
+        };
+        let dir = base.with_extension("volumes").join(id);
+        let serial = Arc::clone(&self.scan_lock);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let _guard = serial.lock();
+                    catalog::clear(&dir);
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.enabled {
+                    this.discover(this.service.clone(), true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn offline_search(&self, query: String) -> Option<catalog::Lookup> {
+        let local = self.service.as_ref()?;
+        if !self.volumes.show_offline
+            || local.unidentified
+            || self.volumes.keep_days == 0
+            || query.is_empty()
+        {
+            return None;
+        }
+        let base = self.cache.as_ref()?.with_extension("volumes");
+        let dirs = local
+            .offline
+            .iter()
+            .filter(|entry| {
+                !self.volumes.excluded.contains(&entry.id) && !self.paused.contains(&entry.id)
+            })
+            .map(|entry| base.join(&entry.id))
+            .collect::<Vec<_>>();
+        let rules = iris_core::index::BuildRules {
+            excluded: self.excluded.clone(),
+            hide_excluded: true,
+            skip_build_dirs: self.skip_build_dirs,
+            spelling: self.spelling,
+            max_items: None,
+        };
+        (!dirs.is_empty()).then_some(catalog::Lookup { dirs, query, rules })
+    }
+    pub(crate) fn slots(&self) -> &[local::Slot] {
+        self.service.as_ref().map_or(&[], |s| s.slots.as_slice())
+    }
+    pub(crate) fn offline(&self) -> &[catalog::Offline] {
+        self.service.as_ref().map_or(&[], |s| s.offline.as_slice())
     }
 }
 
@@ -1072,6 +1558,8 @@ fn service_outdated(installed: Option<String>) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Found {
     pub(crate) total: usize,
+    pub(crate) below: Option<Box<Self>>,
+    pub(crate) uncovered: bool,
     pub(crate) exact: Vec<IndexHit>,
     /// `None` when similar names weren't looked for.
     pub(crate) similar: Option<Vec<IndexHit>>,
@@ -1107,8 +1595,6 @@ pub(crate) fn local_index_options(
         cache,
         threads,
         thread_init: Arc::new(crate::platform::sys::lower_io_priority),
-        // An index under a day old is used as is, no rescan at startup (changes while closed wait
-        // for the scheduled rebuild).
         refresh_after: None,
         journal,
         can_build,
@@ -1415,8 +1901,11 @@ fn auto_covered(st: &crate::settings::Settings, path: &std::path::Path) -> bool 
 }
 
 /// Add to or remove from "this PC" search (sidebar and folder context menus). Auto-added locations
-/// use the exclusion list; adding also turns on global search.
+/// use the exclusion list. A stale menu action cannot re-enable search.
 pub(crate) fn toggle_network(path: PathBuf, cx: &mut App) {
+    if !GlobalSearch::allowed(cx) {
+        return;
+    }
     SettingsStore::global(cx).update(cx, |s, cx| {
         s.update(
             |st| {
@@ -1431,7 +1920,6 @@ pub(crate) fn toggle_network(path: PathBuf, cx: &mut App) {
                     if !auto && !st.search_network.contains(&path) {
                         st.search_network.push(path);
                     }
-                    st.global_search = true;
                 }
             },
             cx,
@@ -1444,6 +1932,19 @@ mod tests {
     use super::*;
 
     /// The service is outdated when its program reports another version, or none at all.
+    #[test]
+    fn external_volume_guard_rejects_detach_and_letter_reuse() {
+        let guard = super::VolumeGuard(vec![(r"F:\".into(), "old".to_owned())]);
+        let paths = [r"F:\dir\a".into()];
+        assert!(guard.check_with(&paths, |_| None).is_err());
+        assert!(
+            guard
+                .check_with(&paths, |_| Some("new".to_owned()))
+                .is_err()
+        );
+        assert!(guard.check_with(&paths, |_| Some("old".to_owned())).is_ok());
+        assert!(guard.check_with(&[r"C:\other".into()], |_| None).is_ok());
+    }
     #[test]
     fn a_service_from_another_version_is_outdated() {
         assert_eq!(

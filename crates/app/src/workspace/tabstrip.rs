@@ -71,8 +71,7 @@ pub(super) struct Strip {
     /// Measured outer width of the `tab-strip` row from the last layout, used to shrink
     /// unpinned tabs smoothly down to `TAB_MIN_W` before overflowing.
     pub(super) outer_width: Rc<std::cell::Cell<Pixels>>,
-    /// Measured width of the optional saved-workspace label next to the workspaces button.
-    pub(super) workspace_label_width: Rc<std::cell::Cell<Pixels>>,
+    pub(super) workspace_label: std::cell::RefCell<super::saved::quick::LabelMotion>,
 }
 
 /// Natural size stays independent of available space and hover. A navigation

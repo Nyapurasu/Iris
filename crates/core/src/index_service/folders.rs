@@ -29,7 +29,7 @@ impl IndexService {
 
     /// The index snapshot and overlay for `dir`, when the index follows its volume through the
     /// change journal and is caught up (complete and current). `None` otherwise.
-    fn live_index_for(&self, dir: &Path) -> Option<(Arc<Index>, Overlay)> {
+    fn live_index_for(&self, dir: &Path) -> Option<(Arc<Index>, Arc<Overlay>)> {
         let shared = &self.shared;
         let root = shared
             .opts
@@ -42,8 +42,20 @@ impl IndexService {
         if !live {
             return None;
         }
-        let index = shared.index.read().clone()?;
-        Some((index, shared.overlay.lock().under(dir)))
+        self.folder_snapshot(dir)
+    }
+
+    fn folder_snapshot(&self, dir: &Path) -> Option<(Arc<Index>, Arc<Overlay>)> {
+        let (index, overlay) = self.shared.read_snapshot();
+        let index = index?;
+        // Avoid copying the whole volume for drive properties. For a small
+        // subtree, release the shared revision before any slow size walk.
+        let scoped = if index.roots() == [dir] {
+            overlay
+        } else {
+            Arc::new(overlay.under(dir))
+        };
+        Some((index, scoped))
     }
 
     /// Everything below `dir` as [`crate::dirsize::usage`] would walk it (totals, categories,
@@ -253,19 +265,7 @@ impl IndexService {
         cancel: &AtomicBool,
     ) -> Option<Vec<(String, crate::dirsize::DirSize)>> {
         let shared = &self.shared;
-        let root = shared
-            .opts
-            .roots
-            .iter()
-            .position(|r| crate::path::is_within(dir, r))?;
-        let live = shared.journaled.lock().get(root).copied().unwrap_or(false)
-            && shared.caught_up.lock().get(root).copied().unwrap_or(false)
-            && shared.root_failure(root).is_none();
-        if !live {
-            return None;
-        }
-        let index = shared.index.read().clone()?;
-        let overlay = shared.overlay.lock().under(dir);
+        let (index, overlay) = self.live_index_for(dir)?;
         let sizes = index.child_dir_sizes(dir, &overlay, cancel)?;
         let mut out = Vec::with_capacity(sizes.len());
         for child in sizes {
@@ -335,13 +335,12 @@ impl IndexService {
         if shared.stopped.load(Ordering::Acquire) {
             return None;
         }
-        let index = shared.index.read().clone()?;
+        let (index, overlay) = self.folder_snapshot(dir)?;
         // Folders past the limit were never listed: they'd look empty. Without its children
         // table, going over the whole index could take longer than walking a small folder.
         if shared.rules.max_items.is_some_and(|max| index.len() >= max) || !index.has_children() {
             return None;
         }
-        let overlay = shared.overlay.lock().under(dir);
         index.items_under(dir, &overlay, show_hidden, cancel, found)
     }
 }

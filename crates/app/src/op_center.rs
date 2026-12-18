@@ -196,6 +196,12 @@ impl Job {
         self.running() && self.progress.queued.load(Ordering::Relaxed)
     }
 
+    /// Waiting for the user's answer to a question it asked before doing anything: names taken in
+    /// its destination, or items that don't fit the Recycle Bin.
+    pub(crate) fn asks(&self) -> bool {
+        self.running() && self.progress.asking.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn done_items(&self) -> u64 {
         self.progress.done.load(Ordering::Relaxed)
     }

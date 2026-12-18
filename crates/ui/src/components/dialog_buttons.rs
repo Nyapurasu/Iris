@@ -15,8 +15,10 @@ use crate::theme;
 #[must_use]
 pub struct DialogButtons {
     cancel: Button,
+    between: Option<Button>,
     ok: Button,
     danger: bool,
+    default_cancel: bool,
     leading: Vec<AnyElement>,
     refine: StyleRefinement,
 }
@@ -27,16 +29,33 @@ impl DialogButtons {
     pub fn new(cancel: Button, ok: Button) -> Self {
         Self {
             cancel,
+            between: None,
             ok,
             danger: false,
+            default_cancel: false,
             leading: Vec::new(),
             refine: StyleRefinement::default(),
         }
     }
 
+    /// A third answer, outlined, between Cancel and OK. Where a language's three don't fit side by
+    /// side, the last ones go on a line of their own instead of being cut off.
+    pub fn between(mut self, button: Button) -> Self {
+        self.between = Some(button);
+        self
+    }
+
     /// OK deletes or removes: filled in the danger color.
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
+        self
+    }
+
+    /// Cancel is the default button, which the pointer goes to with Windows' "move the pointer to
+    /// the default button" on ([`super::dialog::SnapToDefault`]): for a dialog where OK does what
+    /// nobody should do by reflex.
+    pub fn default_cancel(mut self, default_cancel: bool) -> Self {
+        self.default_cancel = default_cancel;
         self
     }
 }
@@ -57,11 +76,20 @@ impl RenderOnce for DialogButtons {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let Self {
             cancel,
+            between,
             ok,
             danger,
+            default_cancel: _,
             leading,
             refine,
         } = self;
+        let outlined = |button: Button| {
+            button
+                .variant(ButtonVariant::Standard)
+                .size(ButtonSize::Regular)
+                .key_stop()
+        };
+
         let ok_variant = if danger {
             ButtonVariant::Danger
         } else {
@@ -79,12 +107,8 @@ impl RenderOnce for DialogButtons {
             .gap(theme::s_8())
             .children(leading)
             .children(spacer)
-            .child(
-                cancel
-                    .variant(ButtonVariant::Standard)
-                    .size(ButtonSize::Regular)
-                    .key_stop(),
-            )
+            .child(outlined(cancel))
+            .children(between.map(outlined))
             .child(ok.variant(ok_variant).size(ButtonSize::Regular).key_stop());
         el.style().refine(&refine);
         el
@@ -109,10 +133,12 @@ mod tests {
                     Button::new("ask-cancel", "Cancel").on_click(move |_, _, _| cancels.hit()),
                     Button::new("ask-ok", "Delete").on_click(move |_, _, _| oks.hit()),
                 )
+                .between(Button::new("ask-between", "Some"))
                 .danger(true)
                 .into_any_element()
             }
         });
+        assert!(cx.debug_bounds("ask-between").is_some());
         click(cx, "ask-ok");
         assert_eq!((cancels.get(), oks.get()), (0, 1));
         click(cx, "ask-cancel");

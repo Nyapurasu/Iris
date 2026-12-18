@@ -598,6 +598,14 @@ impl Explorer {
         let mut todo: Subfolders = Vec::new();
         let mut resolved = false;
         for name in names {
+            if self
+                .folder_sizes
+                .dir
+                .as_ref()
+                .is_some_and(|d| iris_core::watches::held(&d.join(&*name)))
+            {
+                continue;
+            }
             let Some(modified) = self.folder_sizes.waiting.remove(&name) else {
                 continue;
             };
@@ -755,7 +763,7 @@ impl Explorer {
         let index = if self.folder_sizes.manual {
             None
         } else {
-            crate::global_search::GlobalSearch::local_service(cx)
+            crate::global_search::GlobalSearch::local_service(cx, &queue.dir)
         };
         let shared = shared(cx);
         // Made out here so that a thread that can't start reports its folders too.

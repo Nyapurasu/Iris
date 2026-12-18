@@ -234,6 +234,7 @@ pub(crate) struct SettingsPanel {
     pub(super) uninstall: crate::components::DialogSlot<super::uninstall_page::UninstallAsk>,
     /// Video extension runtime choice ("Bundle FFmpeg" vs "Use local FFmpeg"), when open.
     video_install: crate::components::DialogSlot<extensions::VideoInstallAsk>,
+    delete_indexes: crate::components::DialogSlot<search_page::DeleteIndexesAsk>,
     /// Last applied UI language, to keep cached text input placeholders in sync on switch.
     language: crate::settings::Language,
     /// The search box in the title bar and what it found (#400).
@@ -463,6 +464,35 @@ impl super::sidebar::Sidebar {
             .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
                 this.open_settings(&OpenSettings, window, cx);
             }))
+    }
+}
+
+/// The guide collapses index options, while settings keeps their positions stable.
+#[derive(gpui::IntoElement)]
+pub(super) struct SearchSection {
+    pub key: &'static str,
+    pub on: bool,
+    pub collapse: bool,
+    pub content: AnyElement,
+}
+
+impl gpui::RenderOnce for SearchSection {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = crate::motion::control_fraction(self.key, self.on, window, cx);
+        if self.collapse && !self.on && t <= 0. {
+            return div().into_any_element();
+        }
+        let opacity = if self.collapse { t } else { 0.45 + 0.55 * t };
+        let body = div()
+            .when(self.collapse && t < 1., |d| {
+                d.max_h(theme::scaled_px(240.) * t).overflow_hidden()
+            })
+            .child(self.content);
+        if self.on {
+            body.opacity(opacity).into_any_element()
+        } else {
+            rows::dimmed(false, body.into_any_element(), opacity)
+        }
     }
 }
 
@@ -1013,6 +1043,7 @@ impl SettingsPanel {
             #[cfg(windows)]
             uninstall: crate::components::DialogSlot::new(),
             video_install: crate::components::DialogSlot::new(),
+            delete_indexes: crate::components::DialogSlot::new(),
             language: settings.language,
             search,
             _subscriptions: subscriptions,
@@ -1142,7 +1173,9 @@ impl SettingsPanel {
 
     /// Esc: an open dropdown closes first, then the page is left.
     fn close(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.video_install.is_open() {
+        if self.delete_indexes.is_open() {
+            self.close_delete_indexes(window, cx);
+        } else if self.video_install.is_open() {
             self.close_video_install(window, cx);
         } else if self.custom_accent.is_open() {
             self.close_accent(window, cx);
@@ -1578,6 +1611,7 @@ impl Render for SettingsPanel {
         let content = self.render_content(&s, window, cx);
         let accent_dialog = appearance::accent_dialog(self, window, cx);
         let video_install_dialog = extensions::video_install_dialog(self, window, cx);
+        let delete_indexes_dialog = self.delete_indexes_dialog(cx);
         let close = t!("props.close").into_owned();
         let header = div()
             .flex_none()
@@ -1730,7 +1764,8 @@ impl Render for SettingsPanel {
                     ))
                     .children(uninstall_dialog)
                     .children(accent_dialog)
-                    .children(video_install_dialog),
+                    .children(video_install_dialog)
+                    .children(delete_indexes_dialog),
             )
     }
 }

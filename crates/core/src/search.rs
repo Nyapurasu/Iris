@@ -164,7 +164,7 @@ enum Cmd {
         root: PathBuf,
         show_hidden: bool,
         query: Query,
-        direct: bool,
+        depth_override: Option<SearchDepth>,
         listing: Option<Arc<Vec<Entry>>>,
         spelling: crate::Transliteration,
     },
@@ -328,12 +328,22 @@ impl SearchService {
 
     /// [`Self::start`] with a parsed query (to choose how names match, [`Query::names`]).
     pub fn start_parsed(&self, root: PathBuf, show_hidden: bool, query: Query) -> Gen {
-        self.request_start(root, show_hidden, query, false, None)
+        self.request_start(root, show_hidden, query, None, None)
     }
 
     /// Searches just this folder for a query whose index scope is temporarily unavailable.
     pub fn start_direct(&self, root: PathBuf, show_hidden: bool, query: Query) -> Gen {
-        self.request_start(root, show_hidden, query, true, None)
+        self.request_start(root, show_hidden, query, Some(SearchDepth::Here), None)
+    }
+
+    /// Search only the selected directory tree, bypassing all index providers.
+    pub fn start_recursive(&self, root: PathBuf, show_hidden: bool, query: Query) -> Gen {
+        self.request_start(root, show_hidden, query, Some(SearchDepth::All), None)
+    }
+
+    /// Like [`Self::start_recursive`], excluding direct children shown in the first section.
+    pub fn start_recursive_below(&self, root: PathBuf, show_hidden: bool, query: Query) -> Gen {
+        self.request_start(root, show_hidden, query, Some(SearchDepth::Below), None)
     }
 
     /// Search a complete snapshot of this folder only. A new start or stop releases it.
@@ -344,7 +354,7 @@ impl SearchService {
         query: Query,
         entries: Arc<Vec<Entry>>,
     ) -> Gen {
-        self.request_start(root, show_hidden, query, false, Some(entries))
+        self.request_start(root, show_hidden, query, None, Some(entries))
     }
 
     fn request_start(
@@ -352,7 +362,7 @@ impl SearchService {
         root: PathBuf,
         show_hidden: bool,
         query: Query,
-        direct: bool,
+        depth_override: Option<SearchDepth>,
         listing: Option<Arc<Vec<Entry>>>,
     ) -> Gen {
         self.run();
@@ -362,7 +372,7 @@ impl SearchService {
             root,
             show_hidden,
             query,
-            direct,
+            depth_override,
             listing,
             spelling: crate::Transliteration::active(),
         });
@@ -446,7 +456,7 @@ struct Active {
     query: Query,
     walk: Walk,
     limit: usize,
-    direct: bool,
+    depth_override: Option<SearchDepth>,
     spelling: crate::Transliteration,
 }
 
@@ -536,12 +546,19 @@ impl Coordinator {
                 root,
                 show_hidden,
                 query,
-                direct,
+                depth_override,
                 listing,
                 spelling,
             } => {
                 self.listing = listing;
-                self.restart(generation, root, show_hidden, query, direct, spelling);
+                self.restart(
+                    generation,
+                    root,
+                    show_hidden,
+                    query,
+                    depth_override,
+                    spelling,
+                );
             }
             Cmd::Query {
                 generation,
@@ -557,8 +574,16 @@ impl Coordinator {
                     && !query.is_empty();
                 if stale || !a.query.same_filters(&query) || a.spelling != spelling {
                     // Filters decide what the walk adds: walk again.
-                    let (root, show_hidden, direct) = (a.root.clone(), a.show_hidden, a.direct);
-                    self.restart(generation, root, show_hidden, query, direct, spelling);
+                    let (root, show_hidden, depth_override) =
+                        (a.root.clone(), a.show_hidden, a.depth_override);
+                    self.restart(
+                        generation,
+                        root,
+                        show_hidden,
+                        query,
+                        depth_override,
+                        spelling,
+                    );
                     return;
                 }
                 if let Some(nucleo) = self.nucleo.as_mut() {
@@ -605,7 +630,7 @@ impl Coordinator {
         root: PathBuf,
         show_hidden: bool,
         query: Query,
-        direct: bool,
+        depth_override: Option<SearchDepth>,
         spelling: crate::Transliteration,
     ) {
         // Stop the old walk first (dropping Walk cancels it), then clear nucleo.
@@ -623,7 +648,9 @@ impl Coordinator {
                 show_hidden,
                 query: query.clone(),
                 spelling,
-                index: if (self.depth.requires_index() || self.depth == SearchDepth::Below)
+                index: if depth_override.is_some() {
+                    None
+                } else if (self.depth.requires_index() || self.depth == SearchDepth::Below)
                     && query.content_needle().is_none()
                 {
                     self.sources
@@ -639,11 +666,7 @@ impl Coordinator {
                         crate::path::same(path, &root).then(|| Arc::clone(entries))
                     })
                 }),
-                depth: if direct {
-                    SearchDepth::Here
-                } else {
-                    self.depth
-                },
+                depth: depth_override.unwrap_or(self.depth),
             },
             nucleo.injector(),
             Arc::clone(&self.notify),
@@ -655,7 +678,7 @@ impl Coordinator {
             query,
             walk,
             limit: MAX_HITS,
-            direct,
+            depth_override,
             spelling,
         });
         self.dirty = true;
@@ -666,12 +689,14 @@ impl Coordinator {
         let (Some(a), Some(nucleo)) = (self.active.as_ref(), self.nucleo.as_mut()) else {
             return;
         };
-        let status = nucleo.tick(10);
+        // Acquire completion before ticking. A producer finishing between the tick
+        // and this load would otherwise leave its last batch out of the final snapshot.
         let walking = !a.walk.progress.done.load(Ordering::Acquire);
+        let status = nucleo.tick(10);
         self.dirty |= status.changed || walking;
         let settled = !walking && !status.running;
         let due = self.last_sent.is_none_or(|t| t.elapsed() >= SEND_INTERVAL);
-        if self.dirty && (due || settled) {
+        if (self.dirty && due) || settled {
             sink(snapshot(nucleo, a, !settled));
             self.last_sent = Some(Instant::now());
             self.dirty = false;
@@ -819,7 +844,8 @@ fn snapshot(nucleo: &Nucleo<Arc<SearchHit>>, a: &Active, searching: bool) -> Sea
         truncated: p.truncated.load(Ordering::Relaxed),
         contents: a.query.content_needle().is_some(),
         index_scope: IndexScope::for_fallback(
-            a.direct || p.index_unavailable.load(Ordering::Relaxed),
+            a.depth_override == Some(SearchDepth::Here)
+                || p.index_unavailable.load(Ordering::Relaxed),
         ),
         read: p.read.load(Ordering::Relaxed),
         similar,

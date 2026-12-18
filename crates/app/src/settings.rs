@@ -460,6 +460,10 @@ pub(crate) struct SessionWindow {
     #[serde(flatten)]
     pub(crate) session: Session,
     pub(crate) place: Option<WindowPlace>,
+    /// Its place in the taskbar, which is the order the windows opened in; the list itself goes by
+    /// last use. Older files have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) taskbar: Option<u32>,
 }
 
 impl SessionWindow {
@@ -470,6 +474,19 @@ impl SessionWindow {
             .filter(|tab| tab.page != Some(SessionPage::Settings))
             .find_map(|tab| tab.panes.first())
             .or_else(|| tabs.iter().find_map(|tab| tab.panes.first()))
+    }
+
+    /// The indices of `windows` (the session's, the one used last first) in the order they had
+    /// in the taskbar (#1730). Those saved by older versions keep the order of the list.
+    pub(crate) fn taskbar_order(windows: &[Self]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..windows.len()).collect();
+        order.sort_by_key(|&ix| windows[ix].taskbar.unwrap_or(u32::MAX));
+        order
+    }
+
+    /// The index of the first of `windows` in the taskbar; 0 when there are none.
+    pub(crate) fn first_in_taskbar(windows: &[Self]) -> usize {
+        Self::taskbar_order(windows).first().copied().unwrap_or(0)
     }
 
     /// Takes the unknown keys of the saved windows these were restored from. A window is matched
@@ -1310,7 +1327,7 @@ pub(crate) struct Settings {
     /// Where the search box searches when Ctrl+F opens it (#513).
     #[serde(deserialize_with = "lenient::search_default")]
     pub(crate) search_default: crate::explorer::scope::Scope,
-    /// Ctrl+T searches the whole PC. Needs an index, off by default.
+    /// Allow Iris to load and maintain file indexes and search beyond the current tree.
     pub(crate) global_search: bool,
     #[cfg(feature = "plugins")]
     #[serde(skip_serializing_if = "crate::plugins::Preferences::is_default")]
@@ -1340,6 +1357,8 @@ pub(crate) struct Settings {
     pub(crate) search_skipped_drives: Vec<PathBuf>,
     /// Folders manually excluded from the filename index.
     pub(crate) search_excluded: Vec<PathBuf>,
+    #[serde(default)]
+    pub(crate) volume_index: VolumeIndex,
     #[serde(deserialize_with = "read_index_updates")]
     pub(crate) search_index_updates: IndexUpdates,
     /// Recently opened network shares (`\\server\share`), newest first (sidebar Network section).
@@ -1693,7 +1712,7 @@ impl Default for Settings {
             external_preview: String::new(),
             external_preview_switch: String::new(),
             search_default: crate::explorer::scope::Scope::default(),
-            global_search: false,
+            global_search: true,
             #[cfg(feature = "plugins")]
             plugins: crate::plugins::Preferences::default(),
             #[cfg(not(feature = "plugins"))]
@@ -1703,6 +1722,7 @@ impl Default for Settings {
             search_network_excluded: Vec::new(),
             search_skipped_drives: Vec::new(),
             search_excluded: Vec::new(),
+            volume_index: VolumeIndex::default(),
             search_index_updates: IndexUpdates::default(),
             search_skip_build_dirs: false,
             search_spelling: iris_core::SearchSpelling::Pinyin,
@@ -2597,7 +2617,9 @@ fn switch(bytes: &[u8], key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn load(path: &Path) -> Option<Settings> {
+/// The settings in the file at `path`; `None` when it is missing or can't be read. Not for the UI
+/// thread.
+pub(crate) fn load(path: &Path) -> Option<Settings> {
     let bytes = std::fs::read(path).ok()?;
     parse_settings(&bytes, path)
 }
@@ -2868,6 +2890,7 @@ impl Settings {
             self.session_windows = vec![SessionWindow {
                 session: self.session.clone(),
                 place: self.window.clone(),
+                taskbar: None,
             }];
         }
     }
@@ -3433,6 +3456,7 @@ mod tests {
                 other: serde_json::Map::new(),
             },
             place: None,
+            taskbar: None,
         };
         let new = Settings {
             session: window(r"C:\front").session,
@@ -3633,6 +3657,7 @@ mod tests {
         mine.session_windows.push(SessionWindow {
             session: mine.session.clone(),
             place: None,
+            taskbar: None,
         });
         let bytes = export_json(&mine).unwrap();
         let text = String::from_utf8(bytes.clone()).unwrap();
@@ -4257,6 +4282,7 @@ mod tests {
                     other: serde_json::Map::new(),
                 },
                 place: None,
+                taskbar: None,
             }],
             // `material`, `theme`, `update_channel_choice` and `tint`: their defaults.
             other: future_keys(),
@@ -4423,6 +4449,7 @@ mod tests {
             session_windows: vec![SessionWindow {
                 session,
                 place: Some(place.clone()),
+                taskbar: None,
             }],
             window: Some(place),
             properties_window: Some(PropertiesPlace {
@@ -4690,6 +4717,7 @@ mod tests {
             session_windows: vec![SessionWindow {
                 session,
                 place: Some(place.clone()),
+                taskbar: None,
             }],
             window: Some(place),
             ..Settings::default()
@@ -4982,6 +5010,39 @@ mod tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IndexSpeed {
+    #[default]
+    Auto,
+    Quiet,
+    Fast,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct VolumeIndex {
+    pub(crate) speed: IndexSpeed,
+    pub(crate) external: bool,
+    pub(crate) removable: bool,
+    pub(crate) keep_days: u32,
+    pub(crate) show_offline: bool,
+    pub(crate) excluded: Vec<String>,
+}
+
+impl Default for VolumeIndex {
+    fn default() -> Self {
+        Self {
+            speed: IndexSpeed::Auto,
+            external: true,
+            removable: false,
+            keep_days: 30,
+            show_offline: false,
+            excluded: Vec::new(),
+        }
+    }
+}
+
 fn read_index_updates<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<IndexUpdates, D::Error> {
@@ -5009,6 +5070,8 @@ fn read_index_updates<'de, D: serde::Deserializer<'de>>(
 #[serde(rename_all = "snake_case")]
 pub(crate) enum IndexScheduleMode {
     #[default]
+    #[serde(alias = "smart")]
+    Automatic,
     Calendar,
     Interval,
     Never,
@@ -5052,7 +5115,7 @@ impl Default for IndexUpdates {
     fn default() -> Self {
         Self {
             realtime: true,
-            schedule: IndexScheduleMode::Calendar,
+            schedule: IndexScheduleMode::Automatic,
             day: IndexDay::Daily,
             hour: 3,
             interval: 6,
@@ -5104,11 +5167,14 @@ impl IndexUpdates {
                 ScanSchedule::Interval(interval)
             }
             IndexScheduleMode::Never => ScanSchedule::Never,
+            IndexScheduleMode::Automatic => {
+                ScanSchedule::Interval(std::time::Duration::from_hours(24))
+            }
         };
         UpdatePolicy {
             realtime: self.realtime,
             schedule,
-            catch_up: self.catch_up,
+            catch_up: self.schedule == IndexScheduleMode::Automatic || self.catch_up,
         }
     }
 }
@@ -5177,13 +5243,37 @@ mod index_settings_tests {
         }
         let active = decode(br#"{"version":3,"search_update_mode":"realtime"}"#).unwrap();
         assert!(active.index_update_policy().realtime);
-        assert!(matches!(
+        assert_eq!(
+            active.search_index_updates.schedule,
+            IndexScheduleMode::Automatic
+        );
+        assert_eq!(
             active.index_update_policy().schedule,
-            ScanSchedule::Calendar {
-                hour: 3,
-                weekday: None
-            }
-        ));
+            ScanSchedule::Interval(std::time::Duration::from_hours(24))
+        );
+    }
+
+    #[test]
+    fn smart_configs_migrate_to_automatic_without_enabling_monitoring() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"search_index_updates":{"schedule":"smart","realtime":false,"catch_up":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            settings.search_index_updates.schedule,
+            IndexScheduleMode::Automatic
+        );
+        let policy = settings.index_update_policy();
+        assert!(!policy.listens());
+        assert!(policy.catch_up);
+        assert_eq!(
+            policy.schedule,
+            iris_core::index_service::ScanSchedule::Interval(std::time::Duration::from_hours(24))
+        );
+        assert_eq!(
+            serde_json::to_value(settings.search_index_updates).unwrap()["schedule"],
+            "automatic"
+        );
     }
 
     #[test]

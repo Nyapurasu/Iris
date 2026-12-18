@@ -688,11 +688,13 @@ impl Explorer {
             .inset_0()
             .child(
                 canvas(
-                    |bounds, _, _| bounds,
-                    move |_, bounds, window, _| {
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, _| {
+                        let scroll_box = hitbox.clone();
                         let scroll_view = this.clone();
                         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture
+                                && scroll_box.should_handle_scroll(window)
                                 && scroll_view
                                     .update(cx, |view, cx| {
                                         view.capture_scroll(event, bounds, window, cx)
@@ -705,6 +707,7 @@ impl Explorer {
                         let pinch_view = this.clone();
                         window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture
+                                && hitbox.should_handle_scroll(window)
                                 && pinch_view
                                     .update(cx, |view, cx| {
                                         view.capture_pinch(event, bounds, window, cx)

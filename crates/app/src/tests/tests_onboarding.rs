@@ -139,12 +139,39 @@ fn the_search_step_explains_the_address_bar_and_confirms_index_preparation(
     let screen = screen::Screen::read(cx);
     let guide = screen.with_role("Dialog").next().expect("the setup guide");
     assert!(guide.description().contains(&*t!("onboarding.search_desc")));
-    assert!(!settings(cx).global_search);
-    click(cx, "welcome-search-index");
-    assert!(!settings(cx).global_search, "only on Next");
-    click(cx, "welcome-next");
     assert!(settings(cx).global_search);
+    assert!(cx.debug_bounds("welcome-index-monitor").is_some());
+    click(cx, "welcome-search-index");
+    assert!(cx.debug_bounds("welcome-index-monitor").is_none());
+    assert!(settings(cx).global_search, "only on Next");
+    click(cx, "welcome-next");
+    assert!(!settings(cx).global_search);
     assert_eq!(step(cx), Some(LAUNCHER));
+    let files = settings(cx).launcher_results.files;
+    click(cx, "welcome-launcher-src-files");
+    click(cx, "welcome-next");
+    assert_eq!(settings(cx).launcher_results.files, files);
+    assert!(!settings(cx).global_search);
+}
+
+#[gpui::test]
+fn search_schedule_fits_before_footer_without_scrolling(cx: &mut TestAppContext) {
+    let (_, cx) = start(cx);
+    first_run(cx);
+    advance_to(cx, SEARCH);
+    for (w, h) in [(1280., 720.), (800., 650.), (700., 620.)] {
+        cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        cx.run_until_parked();
+        let bottom = cx
+            .debug_bounds("welcome-index-schedule-3")
+            .unwrap()
+            .bottom();
+        let footer = cx.debug_bounds("welcome-next").unwrap().top();
+        assert!(
+            bottom < footer,
+            "{w}x{h} schedule {bottom:?} footer {footer:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -188,10 +215,32 @@ fn the_guide_saves_custom_search_shortcuts_on_next(cx: &mut TestAppContext) {
     let (_ws, cx) = start(cx);
     first_run(cx);
     advance_to(cx, SEARCH);
+    let original = cx.debug_bounds("welcome-industry-1").unwrap().origin;
     click(cx, "welcome-industry-1");
+    assert_eq!(
+        cx.debug_bounds("welcome-industry-1").unwrap().origin,
+        original
+    );
     assert!(cx.debug_bounds("welcome-custom-formats").is_some());
-    click(cx, "format-menu-option-7");
-    click(cx, "format-add");
+    // The format list can extend past the viewport. Only scroll after checking
+    // that selecting Custom itself left the picker stationary.
+    for id in ["format-menu-option-7", "format-add"] {
+        let body = cx.debug_bounds("welcome-body").unwrap();
+        let target = cx.debug_bounds(id).unwrap().center();
+        if !body.contains(&target) {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                    gpui::px(0.),
+                    body.center().y - target.y,
+                )),
+                ..gpui::ScrollEvent::default()
+            });
+            cx.run_until_parked();
+        }
+        assert!(body.contains(&cx.debug_bounds(id).unwrap().center()));
+        click(cx, id);
+    }
     assert!(cx.debug_bounds("format-extension").is_some());
     cx.simulate_input(".rs");
     cx.simulate_keystrokes("enter");
@@ -232,7 +281,7 @@ fn skipping_the_search_step_leaves_index_preparation_unchanged(cx: &mut TestAppC
     advance_to(cx, SEARCH);
     click(cx, "welcome-search-index");
     click(cx, "welcome-skip");
-    assert!(!settings(cx).global_search);
+    assert!(settings(cx).global_search);
 }
 
 /// Picking a program changes nothing; its Next sets exactly that preset's settings.
@@ -567,12 +616,12 @@ fn search_index_updates_and_launcher_sources_commit_on_next(cx: &mut TestAppCont
     assert!(before.search_index_updates.realtime);
     assert_eq!(
         before.search_index_updates.schedule,
-        IndexScheduleMode::Calendar
+        IndexScheduleMode::Automatic
     );
 
-    click(cx, "welcome-search-index");
+    assert!(before.global_search);
     click(cx, "welcome-index-monitor");
-    click(cx, "welcome-index-schedule-1");
+    click(cx, "welcome-index-schedule-2");
     assert_eq!(chosen(cx), before, "search/index choices wait for Next");
 
     click(cx, "welcome-next");

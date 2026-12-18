@@ -57,6 +57,10 @@ actions!(
         DeleteWordLeft,
         /// Deletes up to the end of the word.
         DeleteWordRight,
+        /// Extend selection to the previous visual line.
+        SelectRowUp,
+        /// Extend selection to the next visual line.
+        SelectRowDown,
         /// Extends the selection to the start of the text.
         SelectHome,
         /// Extends the selection to the end of the text.
@@ -105,6 +109,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-right", SelectWordRight, ctx),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, ctx),
         KeyBinding::new("ctrl-delete", DeleteWordRight, ctx),
+        KeyBinding::new("shift-up", SelectRowUp, ctx),
+        KeyBinding::new("shift-down", SelectRowDown, ctx),
         KeyBinding::new("shift-home", SelectHome, ctx),
         KeyBinding::new("shift-end", SelectEnd, ctx),
         KeyBinding::new("ctrl-a", SelectAll, ctx),
@@ -506,11 +512,40 @@ impl TextInput {
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(0, window, cx);
+        self.move_to_edge(false, true, window, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.content.len(), window, cx);
+        self.move_to_edge(true, true, window, cx);
+    }
+
+    /// Home or End (`end`), moving the caret or with Shift (`select`) the selection: to the start
+    /// or the end of the text, in a box that wraps of the row the caret is on, as in an edit box of
+    /// several lines.
+    fn move_to_edge(&mut self, end: bool, select: bool, window: &Window, cx: &mut Context<Self>) {
+        let cursor = self.cursor_offset();
+        let mut offset = if end { self.content.len() } else { 0 };
+        if let Some(layout) = &self.last_filename {
+            for boundary in layout.line.wrap_boundaries() {
+                let at = layout.line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+                if at > cursor || (at == cursor && self.filename_line_end == Some(cursor)) {
+                    if end {
+                        offset = at;
+                    }
+                    break;
+                }
+                if !end {
+                    offset = at;
+                }
+            }
+        }
+        if select {
+            self.select_to(offset, window, cx);
+        } else {
+            self.move_to(offset, window, cx);
+        }
+        // Where one row ends the next starts: the caret stays on the row it was sent to.
+        self.filename_line_end = (end && offset < self.content.len()).then_some(offset);
     }
 
     /// Ctrl+Backspace: erases back to the start of the word (a selection is erased instead).
@@ -553,11 +588,11 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        self.move_to_edge(false, false, window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        self.move_to_edge(true, false, window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -618,25 +653,39 @@ impl TextInput {
         self.move_in_menu(true, cx);
     }
 
-    fn filename_vertical(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
+    fn filename_vertical(
+        &mut self,
+        down: bool,
+        select: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(layout) = &self.last_filename else {
             cx.propagate();
             return;
         };
         let at = layout.position(self.cursor_offset());
         let target = point(at.x, at.y + layout.height * if down { 1.5 } else { -0.5 });
-        let offset = layout.index(target);
-        self.move_to(
-            self.content
-                .floor_char_boundary(offset.min(self.content.len())),
-            window,
-            cx,
-        );
+        let offset = if target.y < px(0.) {
+            0
+        } else if target.y >= layout.line.size(layout.height).height {
+            self.content.len()
+        } else {
+            layout.index(target)
+        };
+        let offset = self
+            .content
+            .floor_char_boundary(offset.min(self.content.len()));
+        if select {
+            self.select_to(offset, window, cx);
+        } else {
+            self.move_to(offset, window, cx);
+        }
     }
 
     fn menu_up(&mut self, _: &MenuUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_none() {
-            self.filename_vertical(false, window, cx);
+            self.filename_vertical(false, false, window, cx);
             return;
         }
         self.move_in_menu(false, cx);
@@ -644,7 +693,7 @@ impl TextInput {
 
     fn menu_down(&mut self, _: &MenuDown, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_none() {
-            self.filename_vertical(true, window, cx);
+            self.filename_vertical(true, false, window, cx);
             return;
         }
         self.move_in_menu(true, cx);
@@ -2129,6 +2178,12 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_word_right))
             .on_action(cx.listener(Self::delete_word_left))
             .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(|this, _: &SelectRowUp, window, cx| {
+                this.filename_vertical(false, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectRowDown, window, cx| {
+                this.filename_vertical(true, true, window, cx);
+            }))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::select_all))
@@ -2250,6 +2305,35 @@ mod scroll_tests {
                     .expect("caret bounds");
                 assert_eq!(caret.left(), bounds.left());
                 assert_eq!(caret.bottom(), bounds.bottom());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn filename_keys_follow_visual_rows(cx: &mut gpui::TestAppContext) {
+        let (input, cx) = cx.add_window_view(|_, cx| {
+            let mut input = TextInput::new("", cx);
+            input.edit_filename(Some(px(90.)));
+            input.set_text("a".repeat(75), cx);
+            input.select_range(2..2, cx);
+            input
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                let layout = input.last_filename.as_ref().unwrap();
+                let b = &layout.line.wrap_boundaries()[0];
+                let first = layout.line.runs()[b.run_ix].glyphs[b.glyph_ix].index;
+                input.filename_vertical(true, true, window, cx);
+                assert_eq!(input.selection().start, 2);
+                assert!(input.selection().end >= first);
+                input.move_to_edge(false, false, window, cx);
+                assert_eq!(input.cursor_offset(), first);
+                input.move_to_edge(true, true, window, cx);
+                assert_eq!(input.selection().start, first);
+                assert!(input.selection().end > first);
+                input.move_to_edge(false, false, window, cx);
+                assert_eq!(input.cursor_offset(), first);
             });
         });
     }

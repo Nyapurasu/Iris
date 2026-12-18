@@ -37,7 +37,10 @@ impl Shared {
     /// rebuilds the earlier one stays: one rebuild covers both.
     pub(super) fn schedule(&self, reason: Rebuild, at: Instant) {
         let mut scheduled = self.scheduled.lock();
-        if scheduled.is_none_or(|(_, when)| at < when) {
+        if scheduled.is_none_or(|(prior, when)| {
+            matches!(prior, Rebuild::OverlayFull(_))
+                || (!matches!(reason, Rebuild::OverlayFull(_)) && at < when)
+        }) {
             *scheduled = Some((reason, at));
         }
     }
@@ -66,7 +69,11 @@ impl Shared {
             return;
         }
         // Folded into the index there is, without a walk: no need to wait.
-        let merges = matches!(reason, Rebuild::OverlayFull(_)) && self.index.read().is_some();
+        let merges = matches!(reason, Rebuild::OverlayFull(_) | Rebuild::Restored)
+            && self.index.read().is_some();
+        if merges && matches!(reason, Rebuild::OverlayFull(_)) && self.merge_due().is_none() {
+            return;
+        }
         if !merges
             && !self.building.load(Ordering::Acquire)
             && let Some(until) = self.held_until(reason)
@@ -121,9 +128,31 @@ impl Shared {
         }
         self.deferred.store(false, Ordering::Relaxed);
         *self.deferred_reason.lock() = None;
+        let reason = if reason == Rebuild::Planned && self.opts.journal.is_some() {
+            match self.update_from_journal() {
+                Ok(()) => {
+                    self.record_scan(SystemTime::now());
+                    if self.merge_due().is_some() && self.merge(false) {
+                        return;
+                    }
+                    self.building.store(false, Ordering::Release);
+                    if !self.opts.update.listens() {
+                        self.save_checkpoint(true);
+                    }
+                    (self.on_change)();
+                    return;
+                }
+                Err(reason) => reason,
+            }
+        } else {
+            reason
+        };
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         // Too many changes since the build: fold them in, no need to walk again.
-        if matches!(reason, Rebuild::OverlayFull(_)) {
-            if self.merge() {
+        if matches!(reason, Rebuild::OverlayFull(_) | Rebuild::Restored) {
+            if self.merge(reason == Rebuild::Restored) {
                 return;
             }
             // Not merged, so this is a walk after all.
@@ -182,6 +211,7 @@ impl Shared {
             }
         });
         let started = Instant::now();
+        let lost = self.lost_batches.load(Ordering::Acquire);
         let seq = self.overlay.lock().seq();
         let skipped_since = self.skipped.lock().seq;
         // Record journal positions before walking: changes during the walk are replayed from here
@@ -193,7 +223,7 @@ impl Shared {
                 .iter()
                 .enumerate()
                 .map(|(i, root)| {
-                    if !journaled.get(i).copied().unwrap_or(false) {
+                    if self.opts.update.listens() && !journaled.get(i).copied().unwrap_or(false) {
                         return None;
                     }
                     self.opts.journal.as_ref().and_then(|j| j.cursor(root))
@@ -243,6 +273,15 @@ impl Shared {
             .want_partial
             .store(current.is_none(), Ordering::Relaxed);
         let full = base.is_none();
+        self.progress.unavailable.store(0, Ordering::Relaxed);
+        // On NTFS, reconcile changed and uncertain folders on each pass and
+        // verify one quarter of cold leaves too. A full pass still bounds drift.
+        let verify = if !full && reason == Rebuild::Planned && self.progress.volume.is_some() {
+            self.verifications.fetch_add(1, Ordering::Relaxed) % 4 + 1
+        } else {
+            0
+        };
+        self.progress.verify_lane.store(verify, Ordering::Relaxed);
         let index = match &base {
             Some((old, relist)) => Index::refresh(
                 self.fs.as_ref(),
@@ -272,6 +311,7 @@ impl Shared {
         drop(current);
         self.progress.want_partial.store(false, Ordering::Relaxed);
         if self.stopped.load(Ordering::Relaxed) {
+            self.progress.partial.lock().take();
             return;
         }
         if self.progress.over_budget.swap(false, Ordering::Relaxed) {
@@ -285,12 +325,19 @@ impl Shared {
             );
             self.hold_builds(reason, OVER_BUDGET_RETRY);
             self.building.store(false, Ordering::Release);
+            self.progress.partial.lock().take();
             (self.on_change)();
             return;
         }
         let failed = std::mem::take(&mut *self.progress.failed_roots.lock());
         self.note_walk(&failed);
-        if !failed.is_empty() && failed.len() == self.opts.roots.len() {
+        if (!failed.is_empty() && failed.len() == self.opts.roots.len())
+            || self
+                .progress
+                .volume
+                .as_ref()
+                .is_some_and(|v| !v.still_mounted())
+        {
             // An offline share lists as nothing: keep what we have and try again later.
             let wait = self.count_failure();
             log::warn!(
@@ -300,6 +347,7 @@ impl Shared {
             );
             self.hold_builds(reason, wait);
             self.building.store(false, Ordering::Release);
+            self.progress.partial.lock().take();
             (self.on_change)();
             return;
         }
@@ -313,6 +361,13 @@ impl Shared {
                 n => format!(", {n} unchanged folders not listed again"),
             }
         );
+        let unavailable = self.progress.unavailable.load(Ordering::Relaxed);
+        self.unavailable.store(unavailable, Ordering::Release);
+        log::info!(
+            "index verification: {} directories unavailable, pass {verify}, {} bytes of index data",
+            unavailable,
+            index.size_bytes()
+        );
         if full {
             let now = crate::index::unix_secs(SystemTime::now());
             *self.last_full_walk.lock() = Some(now);
@@ -320,6 +375,9 @@ impl Shared {
                 let _ = std::fs::write(walked_path(cache), now.to_string());
             }
         }
+        // A checkpoint for the old generation must finish before the mapped
+        // file and its overlay change together.
+        let saving = self.saving.lock();
         let (mut index, replaced) = self.save_and_map(index);
         self.save_left_out();
         let away = self.away_roots();
@@ -333,12 +391,23 @@ impl Shared {
             *self.index.write() = Some(Arc::new(index));
             overlay.prune_before_outside(seq, &away);
         }
+        self.progress.partial.lock().take();
+        if !self.opts.update.listens() {
+            // A manual or fallback walk replaces any previously replayed snapshot.
+            self.resumed_from.lock().clear();
+            self.set_positions(&cursors);
+        }
         self.fresh_epoch.store(watched_from, Ordering::Release);
         self.build_saved();
-        if !away.is_empty() {
-            *self.last_checkpoint.lock() = None;
-            self.checkpointed.lock().clear();
-        }
+        // A later overflow may have happened during the walk. Its scheduled
+        // follow-up is still required before cursors can be committed.
+        let _ = self
+            .lost_batches
+            .compare_exchange(lost, 0, Ordering::AcqRel, Ordering::Acquire);
+        *self.maintenance.lock() = super::maintenance::Policy::default();
+        *self.last_checkpoint.lock() = None;
+        self.checkpointed.lock().clear();
+        drop(saving);
         self.building.store(false, Ordering::Release);
         (self.on_change)();
         // After the new index is in: until then the old one's totals still need the marks.
@@ -372,6 +441,8 @@ impl Shared {
             .is_some_and(|at| now.saturating_sub(at) < FULL_WALK_EVERY.as_secs());
         let old = current.filter(|old| {
             self.opts.incremental
+                && (self.progress.volume.is_none()
+                    || matches!(reason, Rebuild::Resumed | Rebuild::Stale | Rebuild::Planned))
                 && walked_lately
                 && !matches!(reason, Rebuild::Requested)
                 && old.roots() == self.opts.roots.as_slice()
@@ -380,7 +451,7 @@ impl Shared {
                 && old.spelling() == self.rules.spelling
                 && self.rules.max_items.is_none_or(|max| old.len() < max)
         })?;
-        let overlay = self.overlay.lock().clone();
+        let overlay = self.overlay.snapshot();
         if overlay.is_empty() {
             return Some((Arc::clone(old), Vec::new()));
         }
@@ -392,20 +463,23 @@ impl Shared {
     /// Folds the overlay into a new index instead of walking again ([`Index::merged`]); on a
     /// developer disk this replaces a full rebuild every hour or so. `false` if there is nothing
     /// to merge into or it was stopped: rebuild then.
-    fn merge(self: &Arc<Self>) -> bool {
+    fn merge(self: &Arc<Self>, force: bool) -> bool {
         let Some(index) = self.index.read().clone() else {
             return false;
         };
+        self.check_overlay();
+        if !force && self.merge_due().is_none() {
+            self.finish_merge();
+            return true;
+        }
         let started = Instant::now();
         // Positions first, then check that every change up to them is applied (like checkpoints).
         // Not quiet: the merged index keeps the old positions and the journal replays a little
         // more after a restart.
         let cursors = self.latest.lock().clone();
         let quiet = self.pending.lock().is_empty() && !self.draining.load(Ordering::Acquire);
-        let (overlay, seq) = {
-            let overlay = self.overlay.lock();
-            (overlay.clone(), overlay.seq())
-        };
+        let overlay = self.overlay.snapshot();
+        let seq = overlay.seq();
         self.merging.store(true, Ordering::Release);
         (self.on_change)();
         let merged = index.merged(&overlay, &self.rules, &self.stopped);
@@ -414,16 +488,52 @@ impl Shared {
         let Some(crate::index::Merged {
             index: mut merged,
             unplaced,
+            changed,
         }) = merged
         else {
             self.merging.store(false, Ordering::Release);
             return false;
         };
-        if quiet && unplaced.is_empty() && cursors.iter().any(Option::is_some) {
+        if self.skip_write(
+            seq,
+            changed,
+            recorded,
+            &unplaced,
+            force || changed >= super::maintenance::threshold(index.len()),
+        ) {
+            self.finish_merge();
+            return true;
+        }
+        if quiet
+            && self.lost_batches.load(Ordering::Acquire) == 0
+            && unplaced.is_empty()
+            && cursors.iter().any(Option::is_some)
+        {
             merged = merged.with_cursors(cursors);
         }
         let items = merged.len();
+        if self.stopped.load(Ordering::Acquire)
+            || self
+                .progress
+                .volume
+                .as_ref()
+                .is_some_and(|v| !v.still_mounted())
+        {
+            self.finish_merge();
+            return true;
+        }
+        let saving = self.saving.lock();
         let (mut merged, replaced) = self.save_and_map(merged);
+        if self.opts.cache.is_some() && merged.heap_bytes() > 0 {
+            drop(saving);
+            // The existing cache and its delta remain a usable pair. Do not prune
+            // changes on a failed write or advance the durable journal position.
+            self.maintenance
+                .lock()
+                .finished(0, 0, recorded, Instant::now());
+            self.finish_merge();
+            return true;
+        }
         merged.index_children();
         {
             let mut overlay = self.overlay.lock();
@@ -433,22 +543,67 @@ impl Shared {
         // The checkpoint on disk belongs to the old index: write one for this one soon.
         *self.last_checkpoint.lock() = None;
         self.checkpointed.lock().clear();
+        drop(saving);
+        self.maintenance
+            .lock()
+            .finished(seq, changed, recorded, Instant::now());
         self.merges.fetch_add(1, Ordering::Relaxed);
-        self.merging.store(false, Ordering::Release);
-        self.building.store(false, Ordering::Release);
-        (self.on_change)();
+        self.finish_merge();
         if let Some(old) = replaced {
             let _ = std::fs::remove_file(old);
         }
         log::info!(
             "global search: folded {} changes into the index of {}, no rewalk ({} items, {} \
              left over, {:.1} s)",
-            recorded - unplaced.len(),
+            changed,
             crate::index::roots_label(&self.opts.roots),
             items,
             unplaced.len(),
             started.elapsed().as_secs_f32()
         );
         true
+    }
+
+    fn skip_write(
+        &self,
+        seq: u64,
+        changed: usize,
+        recorded: usize,
+        unplaced: &[PathBuf],
+        force: bool,
+    ) -> bool {
+        if changed == 0 {
+            let mut overlay = self.overlay.lock();
+            overlay.prune_merged(seq, unplaced);
+            if recorded != unplaced.len() {
+                overlay.reset_serialization();
+            }
+            drop(overlay);
+            self.maintenance
+                .lock()
+                .finished(seq, 0, recorded, Instant::now());
+            log::info!(
+                "global search: skipped unchanged index write, {} unplaced",
+                unplaced.len()
+            );
+            return true;
+        }
+        if !force && changed.saturating_mul(10) < recorded {
+            // A legacy checkpoint can contain many unresolved names and only a
+            // handful of useful ones. Keep the latter searchable and durable too.
+            self.maintenance
+                .lock()
+                .finished(seq, 0, recorded, Instant::now());
+            log::info!("global search: deferring low-yield fold ({changed} of {recorded})");
+            return true;
+        }
+        false
+    }
+
+    fn finish_merge(&self) {
+        self.merging.store(false, Ordering::Release);
+        self.building.store(false, Ordering::Release);
+        self.save_checkpoint(true);
+        (self.on_change)();
     }
 }

@@ -210,6 +210,92 @@ pub fn is_ejectable(root: &Path) -> bool {
     }
 }
 
+/// The mount identity is independent of the letter. Never use a device number as a cache key.
+pub fn index_volume(root: &Path) -> Option<(String, bool, bool)> {
+    use windows::Win32::Storage::FileSystem::{
+        GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+    };
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+    };
+    let c = letter(root)?;
+    let path = wide(format!("{c}:\\"));
+    // SAFETY: valid terminated drive root.
+    let kind = unsafe { GetDriveTypeW(PCWSTR(path.as_ptr())) };
+    if !matches!(kind, DRIVE_FIXED | DRIVE_REMOVABLE) {
+        return None;
+    }
+    let mut name = [0u16; 64];
+    let mut fs = [0u16; 32];
+    let mut serial = 0;
+    let mut previous = THREAD_ERROR_MODE::default();
+    // SAFETY: all buffers live through the synchronous calls. Suppress missing-media prompts.
+    let changed =
+        unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&raw mut previous)) }.is_ok();
+    // SAFETY: path is terminated and name is a writable UTF-16 buffer.
+    let result = unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(path.as_ptr()), &mut name) }
+        .and_then(|()| {
+            // SAFETY: serial and file system buffers are valid for the call.
+            unsafe {
+                GetVolumeInformationW(
+                    PCWSTR(path.as_ptr()),
+                    None,
+                    Some(&raw mut serial),
+                    None,
+                    None,
+                    Some(&mut fs),
+                )
+            }
+        });
+    if changed {
+        // SAFETY: restore the thread mode returned by the successful call above.
+        let _ = unsafe { SetThreadErrorMode(previous, None) };
+    }
+    result.ok()?;
+    let guid = String::from_utf16(&name[..name.iter().position(|&n| n == 0)?]).ok()?;
+    let guid = guid.strip_prefix(r"\\?\Volume{")?.strip_suffix("}\\")?;
+    if guid.len() != 36 || !guid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return None;
+    }
+    let fs = String::from_utf16(&fs[..fs.iter().position(|&n| n == 0)?]).ok()?;
+    if fs.is_empty() || !fs.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((
+        format!("{guid}-{serial:08x}-{fs}").to_ascii_lowercase(),
+        is_ejectable(root),
+        kind == DRIVE_REMOVABLE,
+    ))
+}
+
+/// Cumulative busy-time inputs. Never keep a drive handle open between samples.
+pub fn index_disk_times(disk: &str, root: &Path) -> Option<(i64, i64)> {
+    use windows::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
+    let physical = disk
+        .strip_prefix("disk")
+        .and_then(|n| n.parse::<u32>().ok());
+    let handle = physical
+        .and_then(|n| open(&format!(r"\\.\PhysicalDrive{n}")))
+        .or_else(|| open(&format!(r"\\.\{}:", letter(root)?)))?;
+    let mut times = DISK_PERFORMANCE::default();
+    let mut n = 0;
+    // SAFETY: writable aligned structure, synchronous query with its exact size.
+    unsafe {
+        DeviceIoControl(
+            *handle.0,
+            IOCTL_DISK_PERFORMANCE,
+            None,
+            0,
+            Some((&raw mut times).cast()),
+            size_of::<DISK_PERFORMANCE>() as u32,
+            Some(&raw mut n),
+            None,
+        )
+    }
+    .ok()?;
+    (n as usize >= size_of::<DISK_PERFORMANCE>()).then_some((times.QueryTime, times.IdleTime))
+}
+
 /// Which physical device holds the drive letter (`disk2`, `cdrom0`), so jobs on two partitions of
 /// one disk count as the same drive. `None` when Windows doesn't say (spanned or virtual volumes).
 /// Query-only, no admin rights; background thread.

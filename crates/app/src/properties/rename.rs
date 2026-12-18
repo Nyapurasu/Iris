@@ -108,7 +108,11 @@ impl Properties {
 
     fn run_rename(&mut self, op: FileOp, as_admin: bool, window: &Window) {
         self.rename.running = true;
-        let env = JobEnv::outside_pane(&self.services, Explorer::owner_from(window));
+        let env = JobEnv::outside_pane(
+            &self.services,
+            Explorer::owner_from(window),
+            self.volumes.clone(),
+        );
         let tx = self.tx.clone();
         spawn_thread("properties-rename", move || {
             let end = env.rename(&op, as_admin);
@@ -222,6 +226,8 @@ impl Properties {
         match button {
             ConfirmButton::Ok => self.rename_yes(window, cx),
             ConfirmButton::Cancel => self.rename_no(cx),
+            // It has only those two.
+            ConfirmButton::Between => {}
         }
     }
 

@@ -1125,10 +1125,26 @@ fn pinned_shell_commands_show_in_the_main_menu(cx: &mut TestAppContext) {
     let labels = menu_labels(&view, cx).unwrap();
     let more = labels.iter().position(|l| *l == more_options).unwrap();
     assert_eq!(
-        &labels[more - 3..more],
-        ["—", "Desktop", "Compress with 7-Zip"],
+        &labels[more - 4..more],
+        ["—", "Desktop", "Missing", "Compress with 7-Zip"],
         "{labels:?}"
     );
+    // A pinned verb missing from Windows must keep its slot, but
+    // neither the keyboard nor a click may invoke it.
+    let missing_enabled = view.update(cx, |v, _| {
+        v.context_menu
+            .open
+            .as_ref()?
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                crate::explorer::MenuEntryForTest::Item(item) if item.label == "Missing" => {
+                    Some(item.enabled)
+                }
+                _ => None,
+            })
+    });
+    assert_eq!(missing_enabled, Some(false));
     let session = view
         .update(cx, |v, _| {
             v.context_menu.open.as_ref().unwrap().shell_state().1
@@ -1139,8 +1155,8 @@ fn pinned_shell_commands_show_in_the_main_menu(cx: &mut TestAppContext) {
     let labels = menu_labels(&view, cx).unwrap();
     let more = labels.iter().position(|l| *l == more_options).unwrap();
     assert_eq!(
-        &labels[more - 2..more],
-        ["—", "Compress with 7-Zip"],
+        &labels[more - 3..more],
+        ["—", "Missing", "Compress with 7-Zip"],
         "{labels:?}"
     );
     assert_eq!(

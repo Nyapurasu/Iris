@@ -45,7 +45,7 @@ impl Shared {
             {
                 log::info!(
                     "global search: the index service gave no journal position for {}, \
-                     watching it",
+                     using directory scans",
                     root.display()
                 );
             }
@@ -86,6 +86,194 @@ impl Shared {
         Start::Resume(saved)
     }
 
+    /// A temporary name may have been observed by a concurrent walk or an older
+    /// journal batch. In that case keep the normal stat and tombstone path.
+    pub(super) fn coalesce_moves(&self, changes: Vec<Change>) -> Vec<Change> {
+        if !changes.iter().any(|c| c.transient)
+            || self.building.load(Ordering::Acquire) && self.opts.update.listens()
+            || self.draining.load(Ordering::Acquire)
+            || !self.pending.lock().is_empty()
+        {
+            return changes;
+        }
+        let Some(index) = self.index.read().clone() else {
+            return changes;
+        };
+        // Keep directories when the overlay might still have descendants,
+        // and file names when an older spelling would require invalidation.
+        let aliases: std::collections::HashSet<_> = {
+            let overlay = self.overlay.lock();
+            if overlay.len() > 4096 {
+                return changes;
+            }
+            overlay.paths().map(crate::path::key).collect()
+        };
+        changes
+            .into_iter()
+            .filter(|c| {
+                !c.transient
+                    || (c.moved_in && !aliases.is_empty())
+                    || aliases.contains(&crate::path::key(&c.path))
+                    || index.contains_item(&c.path, &self.stopped)
+            })
+            .collect()
+    }
+
+    /// Finish a scheduled local update without a walk when the journal is continuous.
+    /// Each local volume has its own service. A mixed group still needs a walk.
+    pub(super) fn update_from_journal(self: &Arc<Self>) -> Result<(), Rebuild> {
+        let [root] = self.opts.roots.as_slice() else {
+            return Err(Rebuild::Planned);
+        };
+        let journal = self.opts.journal.as_ref().ok_or(Rebuild::Planned)?;
+        let Some(index) = self.index.read().clone() else {
+            return Err(*self.no_index.lock());
+        };
+        let from = self
+            .latest
+            .lock()
+            .first()
+            .copied()
+            .flatten()
+            .or_else(|| self.resumed_from.lock().first().copied().flatten())
+            .or_else(|| index.cursor(0));
+        // Sample the volume after the follower. A live update racing this check must
+        // not make our position appear to be ahead of Windows.
+        let target = journal.cursor(root).ok_or(Rebuild::Planned)?;
+        let from = from.ok_or(Rebuild::JournalMismatch)?;
+        if from.journal != target.journal || from.usn > target.usn {
+            return Err(Rebuild::JournalMismatch);
+        }
+        if self.opts.update.listens() {
+            // A live follower is already consuming this journal. Never start another reader
+            // or advance its cursor from the timer.
+            return if self.caught_up.lock().first() == Some(&true) {
+                Ok(())
+            } else {
+                Err(Rebuild::Planned)
+            };
+        }
+        let position = if from == target {
+            from
+        } else {
+            let (changes, cursor) = self.read_until(journal.as_ref(), root, from, target)?;
+            let paths = self.filter_changes(
+                self.coalesce_moves(changes)
+                    .into_iter()
+                    .map(|c| (c.path, c.moved_in)),
+                false,
+            );
+            self.apply_paths(paths)?;
+            cursor
+        };
+        if self.stopped.load(Ordering::Acquire)
+            || self
+                .progress
+                .volume
+                .as_ref()
+                .is_some_and(|v| !v.still_mounted())
+        {
+            return Err(Rebuild::JournalGap);
+        }
+        self.set_positions(&[Some(position)]);
+        Ok(())
+    }
+
+    // Reuse the existing service protocol, dropping the reader at the snapshot boundary.
+    // Bound the backlog even when the callback runs synchronously inside follow().
+    fn read_until(
+        self: &Arc<Self>,
+        journal: &dyn Journal,
+        root: &std::path::Path,
+        from: Cursor,
+        target: Cursor,
+    ) -> Result<(Vec<Change>, Cursor), Rebuild> {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        let (tx, rx) = mpsc::channel();
+        let batch = parking_lot::Mutex::new(Some(Vec::<Change>::new()));
+        let weak = Arc::downgrade(self);
+        let _reader = journal
+            .follow(
+                root,
+                from,
+                Box::new(move |event| {
+                    let mut batch = batch.lock();
+                    let Some(changes) = batch.as_mut() else {
+                        return;
+                    };
+                    let result = match event {
+                        JournalEvent::Changed {
+                            changes: incoming,
+                            cursor,
+                        } if cursor.journal == target.journal => {
+                            changes.extend(incoming);
+                            // Apply the backlog limit to indexable paths. Replaying a
+                            // burst from a pruned tree must not trigger a full scan.
+                            if changes.len() > super::OVERLAY_MAX
+                                && let Some(shared) = weak.upgrade()
+                            {
+                                let filtered = shared.filter_changes(
+                                    std::mem::take(changes)
+                                        .into_iter()
+                                        .map(|c| (c.path, c.moved_in)),
+                                    false,
+                                );
+                                changes.extend(filtered.into_iter().map(|(path, moved_in)| {
+                                    Change {
+                                        path,
+                                        moved_in,
+                                        transient: false,
+                                    }
+                                }));
+                                changes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+                                changes.dedup_by(|a, b| {
+                                    if a.path != b.path {
+                                        return false;
+                                    }
+                                    b.moved_in |= a.moved_in;
+                                    true
+                                });
+                            }
+                            if changes.len() > super::OVERLAY_MAX {
+                                Err(Rebuild::TooManyChanges(changes.len()))
+                            } else {
+                                if cursor.usn < target.usn {
+                                    return;
+                                }
+                                Ok(cursor)
+                            }
+                        }
+                        // The service can filter out records (e.g. excluded paths).
+                        JournalEvent::CaughtUp => Ok(target),
+                        _ => Err(Rebuild::JournalGap),
+                    };
+                    if let Some(done) = batch.take() {
+                        let _ = tx.send(result.map(|cursor| (done, cursor)));
+                    }
+                }),
+            )
+            .map_err(|err| {
+                log::warn!("cannot replay journal for {}: {err}", root.display());
+                Rebuild::JournalGap
+            })?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.stopped.load(Ordering::Acquire) && Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        Err(Rebuild::JournalGap)
+    }
+
+    pub(super) fn set_positions(&self, cursors: &[Option<Cursor>]) {
+        *self.latest.lock() = cursors.to_vec();
+        let mut applied = self.applied.lock();
+        applied.0 += 1;
+        applied.1 = cursors.to_vec();
+    }
+
     /// Whether a root is watched instead of followed through the journal. One there is no
     /// permission for is neither: nothing of it is in the index to go stale.
     pub(super) fn has_unjournaled(&self) -> bool {
@@ -106,12 +294,7 @@ impl Shared {
             return;
         };
         let journaled = self.journaled.lock().clone();
-        *self.latest.lock() = cursors.to_vec();
-        {
-            let mut applied = self.applied.lock();
-            applied.0 += 1;
-            applied.1 = cursors.to_vec();
-        }
+        self.set_positions(cursors);
         let mut followers = self.followers.lock();
         if self.stopped.load(Ordering::Acquire) {
             return;
@@ -221,9 +404,9 @@ impl Shared {
         match event {
             JournalEvent::Changed { changes, cursor } => {
                 self.enqueue(
-                    changes
+                    self.coalesce_moves(changes)
                         .into_iter()
-                        .map(|Change { path, moved_in }| (path, moved_in)),
+                        .map(|c| (c.path, c.moved_in)),
                     caught_up.load(Ordering::Relaxed),
                 );
                 // Queue first, then record the position, so a checkpoint sees pending work and

@@ -237,6 +237,7 @@ fn home_to_favorite(cx: &mut TestAppContext, collapsed: bool) {
     cx.simulate_click(home.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(shown_page(cx), Some(t!("home.title").into_owned()));
+    let frame = crate::motion::freeze_glide_for_test();
     let favorite = cx.debug_bounds(favorite_button).expect("sidebar favorite");
     cx.simulate_click(favorite.center(), gpui::Modifiers::none());
     cx.run_until_parked();
@@ -251,6 +252,7 @@ fn home_to_favorite(cx: &mut TestAppContext, collapsed: bool) {
         }
     });
     crate::motion::force_for_test(false);
+    drop(frame);
     assert_eq!(origin, Some(home), "the glide starts on the Home row");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "favorite folder", loaded(r"C:\w\a"));

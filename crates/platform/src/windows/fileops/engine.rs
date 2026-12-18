@@ -110,10 +110,9 @@ pub(super) fn perform_recorded(
     settled: Option<&SettledOp>,
     elevate: bool,
 ) -> (Result<OpOutcome, PlatformError>, EngineUndo) {
-    if matches!(op, FileOp::NewFile { .. } | FileOp::NewFolder { .. })
-        && progress
-            .as_ref()
-            .is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire))
+    if progress
+        .as_ref()
+        .is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire))
     {
         return (Ok(OpOutcome::Cancelled), EngineUndo::Recorded(None));
     }
@@ -171,6 +170,12 @@ pub(super) fn perform_recorded(
         direct_part(op, cancel.as_deref(), &mut direct, &mut failed)
     };
     let result = match engine_part {
+        _ if cancel
+            .as_ref()
+            .is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire)) =>
+        {
+            Ok(OpOutcome::Cancelled)
+        }
         Some(part) => run(
             &part,
             owner,
@@ -193,27 +198,43 @@ pub(super) fn perform_recorded(
     failed.extend(failures(sink.failed.take()));
     long_names_back(&shorts, &mut done);
     if let Some(paths) = recycled {
-        let cancelled = cancel.is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        let cancelled = cancel
+            .as_ref()
+            .is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Relaxed));
         if matches!(result, Ok(OpOutcome::Cancelled)) && !cancelled {
             bad_names_inside(paths, &done, &mut failed);
         }
     }
     explain(&mut failed);
-    // With Iris's own progress there is no error UI (FOF_NOERRORUI); report failures at the end.
-    // An item refused because its name was taken stops the engine, which may then report the
-    // whole operation as failed: what was refused is what to report.
-    let refused = failed
-        .iter()
-        .any(|f| f.reason == iris_core::failure::FailReason::NameTaken);
-    let result = match result {
-        Ok(_) if !failed.is_empty() => Err(PlatformError::Items { failed }),
-        Err(_) if refused => Err(PlatformError::Items { failed }),
-        other => other,
-    };
+    let result = reported_outcome(result, failed, cancel.as_deref());
     if unrecorded {
         return (result, EngineUndo::Unrecorded);
     }
     (result, EngineUndo::Recorded(undo_from(done)))
+}
+
+/// Reporting a specific failure must not silently turn an interrupted operation
+/// into one that can proceed with replacements or permanent deletion.
+fn reported_outcome(
+    result: Result<OpOutcome, PlatformError>,
+    failed: Vec<ItemFailure>,
+    progress: Option<&crate::types::OpProgress>,
+) -> Result<OpOutcome, PlatformError> {
+    let refused = failed
+        .iter()
+        .any(|f| f.reason == iris_core::failure::FailReason::NameTaken);
+    if (matches!(result, Ok(OpOutcome::Cancelled)) || (result.is_err() && refused))
+        && let Some(progress) = progress
+    {
+        progress
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    match result {
+        Ok(_) if !failed.is_empty() => Err(PlatformError::Items { failed }),
+        Err(_) if refused => Err(PlatformError::Items { failed }),
+        other => other,
+    }
 }
 
 /// A recycled item's key for [`long_names_back`]: its folder in long form ([`iris_core::path::key`])
@@ -342,6 +363,9 @@ fn direct_part<'a>(
         FileOp::RenameMany { items } if items.iter().any(|(p, n)| long(p, n)) => {
             let mut rest = Vec::new();
             for (path, new_name) in items {
+                if progress.is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire)) {
+                    break;
+                }
                 if long(path, new_name) {
                     direct_rename(path, new_name, progress, done, failed);
                 } else {
@@ -890,6 +914,24 @@ pub(super) unsafe fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_errors_do_not_hide_an_engine_stop() {
+        for (outcome, stopped) in [(OpOutcome::Done, false), (OpOutcome::Cancelled, true)] {
+            let progress = crate::types::OpProgress::default();
+            let failure = ItemFailure::new(
+                PathBuf::from("locked.txt"),
+                iris_core::failure::FailReason::InUse,
+                String::new(),
+            );
+            let result = reported_outcome(Ok(outcome), vec![failure], Some(&progress));
+            assert!(matches!(result, Err(PlatformError::Items { failed }) if failed.len() == 1));
+            assert_eq!(
+                progress.cancel.load(std::sync::atomic::Ordering::Acquire),
+                stopped
+            );
+        }
+    }
 
     #[test]
     fn only_permission_and_capability_failures_fall_back_to_shell() {

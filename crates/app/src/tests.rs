@@ -41,6 +41,7 @@ mod conflicts;
 mod dialog_keys;
 mod dividers;
 mod drag_threshold;
+mod drive_check;
 mod elevate;
 mod external_programs;
 mod extract_queue;
@@ -62,6 +63,7 @@ mod live_recycle;
 mod menu_customize;
 mod menu_parts;
 mod motion;
+mod open_ahead;
 mod open_many;
 mod ops_panel;
 mod page_filter;
@@ -85,6 +87,7 @@ mod screen;
 mod search_columns;
 mod search_select;
 mod settings_search;
+mod shortcut_drop;
 mod side_menus;
 mod sidebar_keys;
 mod sidebar_sections;
@@ -400,12 +403,21 @@ pub(crate) struct FakeShell {
     dragged_out_after_lost_press: Mutex<Vec<bool>>,
     /// Extra places (e.g. Downloads pointing at a temp folder).
     extra_places: Mutex<Vec<Place>>,
+    /// The drives there are (`drives_now`; not known by default), and how often that was read.
+    drives: Mutex<Option<Vec<(PathBuf, u32)>>>,
+    drives_read: std::sync::atomic::AtomicUsize,
     /// Drag images built (request, whether a cached thumbnail existed).
     drag_image_requests: Mutex<Vec<(crate::shell::DragImageRequest, bool)>>,
     /// Current disk (free, total).
     disk_free: Mutex<Vec<(PathBuf, (u64, u64))>>,
     /// Shortcut targets (path, whether it's a folder).
     shortcuts: Mutex<Vec<(PathBuf, PathBuf, bool)>>,
+    /// While set, reading a shortcut waits for a message on it, or for its sender to go.
+    shortcut_gate: Mutex<Option<flume::Receiver<()>>>,
+    /// The shortcuts read so far, each as its read started.
+    shortcuts_read: Mutex<Vec<PathBuf>>,
+    /// The shortcuts that didn't record whether their target is a folder.
+    shortcuts_unrecorded: Mutex<Vec<PathBuf>>,
     /// Cloud file "keep on device" / "free up space" calls.
     cloud_pins: Mutex<Vec<(Vec<PathBuf>, crate::shell::CloudPin)>>,
     /// Create-shortcut requests (sources, destination).
@@ -424,6 +436,9 @@ pub(crate) struct FakeShell {
     pick_requests: Mutex<Vec<crate::shell::PickRequest>>,
     /// PDF pages rendered.
     pdf_renders: Mutex<Vec<PdfRenderCall>>,
+    /// The system's code every PDF page fails with (`None`: they render), as when Windows has no
+    /// PDF component or the file can't be opened.
+    pdf_fails_with: Mutex<Option<i32>>,
     /// What `cloud_scan` reports, and the folders and items it was asked about.
     cloud: Mutex<crate::shell::CloudScan>,
     cloud_scans: Mutex<Vec<(PathBuf, Vec<Arc<str>>)>>,
@@ -447,6 +462,9 @@ pub(crate) struct FakeShell {
     net_probe: Mutex<Option<Arc<dyn iris_core::net::NetProbe>>>,
     /// Items deletes fail on: why, and the programs holding them.
     fail_delete: Mutex<Vec<(PathBuf, FailReason, Vec<crate::shell::Holder>)>>,
+    /// Items too big for the Recycle Bin are only found out while the others are recycled, and
+    /// kept back, instead of asked about first.
+    weighs_late: std::sync::atomic::AtomicBool,
     /// Items a copy or move refuses for lack of permission, as into a folder only administrators
     /// may change: the operation stops with them, nothing done.
     deny_settled: Mutex<Vec<PathBuf>>,
@@ -557,6 +575,55 @@ impl FakeShell {
         Some(ShellError::Items { failed })
     }
 
+    /// A recycle of items that don't all fit the Recycle Bin (`fail_delete` says which), as the
+    /// platform layer runs it: it asks before anything moves, where there is someone to ask, and
+    /// goes on with what fits unless the answer is no. `None` when there is nothing to ask.
+    fn recycle_asking(
+        &self,
+        op: &FileOp,
+        owner: Option<WindowRef>,
+        progress: &Arc<crate::shell::OpProgress>,
+    ) -> Option<(Result<OpOutcome, ShellError>, Option<crate::shell::Undo>)> {
+        let FileOp::Delete {
+            paths,
+            recycle: true,
+        } = op
+        else {
+            return None;
+        };
+        if self.weighs_late.load(Ordering::Relaxed) {
+            return None;
+        }
+        let too_big: Vec<PathBuf> = self
+            .fail_delete
+            .lock()
+            .iter()
+            .filter(|(_, reason, _)| *reason == FailReason::TooBigForBin)
+            .map(|(path, ..)| path.clone())
+            .collect();
+        let (over, fits): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.iter().cloned().partition(|p| too_big.contains(p));
+        if over.is_empty() {
+            return None;
+        }
+        let ask = progress.ask_bin.lock().clone()?;
+        let question = crate::shell::BinQuestion {
+            total: paths.len(),
+            over,
+        };
+        if ask(question) == crate::shell::BinAnswer::Cancel {
+            return Some((Ok(OpOutcome::Cancelled), None));
+        }
+        if fits.is_empty() {
+            return Some((Ok(OpOutcome::Done), None));
+        }
+        let rest = FileOp::Delete {
+            paths: fits,
+            recycle: true,
+        };
+        Some(self.tracked(&rest, owner, progress))
+    }
+
     fn ops(&self) -> Vec<FileOp> {
         self.ops.lock().clone()
     }
@@ -633,6 +700,15 @@ impl Shell for FakeShell {
         self.quick_access.lock().clone()
     }
 
+    fn drives_now(&self) -> Option<Vec<(PathBuf, u32)>> {
+        assert!(
+            !iris_core::fs::is_ui_thread(),
+            "drives_now called on the UI thread"
+        );
+        self.drives_read.fetch_add(1, Ordering::SeqCst);
+        self.drives.lock().clone()
+    }
+
     fn load_places(&self) -> Vec<Place> {
         assert!(
             !iris_core::fs::is_ui_thread(),
@@ -686,6 +762,9 @@ impl Shell for FakeShell {
     ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
         if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
             self.unsettled.lock().push(op.clone());
+        }
+        if let Some(asked) = self.recycle_asking(op, owner, progress) {
+            return asked;
         }
         self.tracked(op, owner, progress)
     }
@@ -1537,11 +1616,22 @@ impl Shell for FakeShell {
             !iris_core::fs::is_ui_thread(),
             "shortcut target read on the UI thread"
         );
+        self.shortcuts_read.lock().push(path.to_path_buf());
+        let gate = self.shortcut_gate.lock().clone();
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
         self.shortcuts
             .lock()
             .iter()
             .find(|(link, _, _)| link == path)
             .map(|(_, target, dir)| (target.clone(), *dir))
+    }
+
+    fn shortcut_record(&self, path: &Path) -> Option<(PathBuf, Option<bool>)> {
+        let (target, folder) = self.shortcut_target(path)?;
+        let recorded = !self.shortcuts_unrecorded.lock().iter().any(|p| p == path);
+        Some((target, recorded.then_some(folder)))
     }
 
     fn shell_drop_handlers(
@@ -1776,6 +1866,13 @@ impl Shell for FakeShell {
         self.pdf_renders
             .lock()
             .push((path.to_path_buf(), page, max));
+        let failing = *self.pdf_fails_with.lock();
+        if let Some(code) = failing {
+            return Err(ShellError::Os(crate::shell::OsError::new(
+                code,
+                "the system's text (test)",
+            )));
+        }
         let (width, height) = (max.0.clamp(1, 40), max.1.clamp(1, 40));
         Ok(crate::shell::PdfRender {
             pages: 5,

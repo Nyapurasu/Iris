@@ -169,14 +169,26 @@ enum Listing {
 }
 
 impl Listing {
-    fn of(listed: io::Result<crate::fs::DirIter>) -> Self {
+    fn of(
+        listed: io::Result<crate::fs::DirIter>,
+        progress: &BuildProgress,
+        cancel: &AtomicBool,
+    ) -> Self {
         let iter = match listed {
             Ok(iter) => iter,
             Err(err) => return Self::Failed(RootFailure::of(&err)),
         };
         let mut entries = Vec::new();
         let mut failed = None;
-        for item in iter {
+        for (i, item) in iter.enumerate() {
+            if i > 0 && i % 64 == 0 {
+                if let Some(pacer) = &progress.volume {
+                    pacer.wait_folder(cancel);
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
             match item {
                 Ok(entry) => entries.push(entry),
                 Err(err) => failed = Some(RootFailure::of(&err)),
@@ -195,10 +207,8 @@ impl Listing {
 /// what they held.
 struct Reuse<'a> {
     old: &'a Index,
-    /// Children of old node `p`: `kids[offsets[p]..offsets[p + 1]]` (a merged index appends
-    /// changed items at the end, so children aren't always next to each other).
-    offsets: Vec<u32>,
-    kids: Vec<u32>,
+    /// A live service already has this table. Only raw snapshots need a temporary one.
+    temporary: super::tree::Children,
     /// New folder id -> the same folder in `old`.
     old_of: HashMap<u32, u32>,
     /// Folder times (Unix seconds) from this on aren't trusted: the folder may have changed in
@@ -219,28 +229,13 @@ const ATTR_REPARSE_POINT: u32 = 0x400;
 
 impl<'a> Reuse<'a> {
     fn new(old: &'a Index, relist: &[PathBuf]) -> Self {
-        let n = old.nodes.len();
-        let mut offsets = vec![0u32; n + 1];
-        for node in old.nodes.iter() {
-            if let Some(slot) = offsets.get_mut(node.parent() as usize + 1) {
-                *slot += 1;
-            }
-        }
-        for i in 1..=n {
-            offsets[i] += offsets[i - 1];
-        }
-        let mut fill = offsets.clone();
-        let mut kids = vec![0u32; offsets[n] as usize];
-        for (i, node) in old.nodes.iter().enumerate() {
-            if let Some(at) = fill.get_mut(node.parent() as usize) {
-                kids[*at as usize] = u32::try_from(i).unwrap_or(NO_PARENT);
-                *at += 1;
-            }
-        }
         Self {
             old,
-            offsets,
-            kids,
+            temporary: if old.children.is_some() {
+                super::tree::Children::default()
+            } else {
+                super::tree::Children::of(&old.nodes)
+            },
             old_of: HashMap::new(),
             trusted_before: u32::try_from(old.built_at.saturating_sub(CLOCK_MARGIN))
                 .unwrap_or(u32::MAX),
@@ -249,8 +244,11 @@ impl<'a> Reuse<'a> {
     }
 
     fn children(&self, old: u32) -> &[u32] {
-        let i = old as usize;
-        &self.kids[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+        self.old
+            .children
+            .as_ref()
+            .unwrap_or(&self.temporary)
+            .of_folder(old)
     }
 
     /// New root `id` is `old`'s root of the same name.
@@ -516,6 +514,7 @@ impl Index {
         keep: Option<&Self>,
     ) -> Self {
         let mut reuse = old.map(|(old, relist)| Reuse::new(old, relist));
+        let lane_check = progress.verify_lane.load(Ordering::Relaxed);
         let mut index = Self {
             roots: roots.to_vec(),
             built_at: unix_secs(SystemTime::now()),
@@ -598,10 +597,13 @@ impl Index {
                       done_tx: flume::Sender<(usize, u32, Listing, usize)>| {
             thread_init();
             while let Ok((id, path)) = work_rx.recv() {
+                if let Some(pacer) = &progress.volume {
+                    pacer.wait_folder(cancel);
+                }
                 let listed = if cancel.load(Ordering::Relaxed) || full.load(Ordering::Relaxed) {
                     Listing::Complete(Vec::new())
                 } else {
-                    Listing::of(fs.read_dir(&path))
+                    Listing::of(fs.read_dir(&path), progress, cancel)
                 };
                 if done_tx.send((lane, id, listed, path_bytes(&path))).is_err() {
                     return;
@@ -631,9 +633,16 @@ impl Index {
                 if pending == 0 {
                     break;
                 }
-                let Ok((lane, parent, listed, bytes)) = done_rx.recv() else {
-                    break;
-                };
+                // A slow sibling must not withhold an already enumerated subtree.
+                let (lane, parent, listed, bytes) =
+                    match done_rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(item) => item,
+                        Err(flume::RecvTimeoutError::Disconnected) => break,
+                        Err(flume::RecvTimeoutError::Timeout) => {
+                            index.publish_partial(progress, &mut published, queued);
+                            continue;
+                        }
+                    };
                 pending -= 1;
                 queued = queued.saturating_sub(bytes);
                 lanes.done(lane);
@@ -646,11 +655,14 @@ impl Index {
                 let entries = match listed {
                     Listing::Complete(entries) => entries,
                     Listing::Incomplete(entries) => {
+                        progress.unavailable.fetch_add(1, Ordering::Relaxed);
                         // Not all of it: never trust this folder's time to skip it next time.
                         index.mtimes.owned()[parent as usize] = 0;
                         entries
                     }
                     Listing::Failed(why) => {
+                        progress.unavailable.fetch_add(1, Ordering::Relaxed);
+                        index.mtimes.owned()[parent as usize] = 0;
                         if let Some(&(_, root)) = root_ids.iter().find(|(id, _)| *id == parent) {
                             failed.push((root, why));
                         } else if let Some(reuse) = reuse.as_ref()
@@ -660,6 +672,8 @@ impl Index {
                             // last walk found there rather than nothing.
                             let kept = reuse.copy_subtree(was, parent, &mut index, rules);
                             progress.scanned.fetch_add(kept, Ordering::Relaxed);
+                        } else {
+                            index.nodes.owned()[parent as usize].add_flags(FLAG_PRUNED);
                         }
                         continue;
                     }
@@ -684,29 +698,46 @@ impl Index {
                 let mut unchanged: Vec<(u32, u32)> = Vec::new();
                 let mut listed: Vec<(u32, u32)> = Vec::new();
                 let mut found = Vec::new();
-                index.add_entries(parent, Some(&parent_path), &entries, rules, |id, entry| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return false;
-                    }
-                    if let (Some(reuse), Some(before)) = (reuse.as_ref(), before.as_ref())
-                        && let Some(&was) = before.get(&*entry.name)
-                    {
-                        if reuse.unchanged_leaf(was, entry, &parent_path.join(&*entry.name)) {
-                            unchanged.push((id, was));
-                            return true;
+                index.add_entries(
+                    parent,
+                    Some(&parent_path),
+                    &entries,
+                    rules,
+                    false,
+                    |id, entry| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return false;
                         }
-                        listed.push((id, was));
-                    }
-                    pending += 1;
-                    let path = parent_path.join(&*entry.name);
-                    queued += path_bytes(&path);
-                    if lane == SHARED_LANE {
-                        let _ = lanes.shared.send((id, path));
-                    } else {
-                        found.push((id, path));
-                    }
-                    true
-                });
+                        let path = parent_path.join(&*entry.name);
+                        if let (Some(reuse), Some(before)) = (reuse.as_ref(), before.as_ref())
+                            && let Some(&was) = before.get(&*entry.name)
+                        {
+                            if reuse.unchanged_leaf(was, entry, &path) {
+                                // Concurrent parents arrive out of order. Keep a stable
+                                // partition even if their enumeration order changes.
+                                let verify = lane_check != 0
+                                    && (reuse.old.len() < 1024
+                                        || crate::hash::fnv1a(path.as_os_str().as_encoded_bytes())
+                                            % 4
+                                            + 1
+                                            == lane_check as u64);
+                                if !verify {
+                                    unchanged.push((id, was));
+                                    return true;
+                                }
+                            }
+                            listed.push((id, was));
+                        }
+                        pending += 1;
+                        queued += path_bytes(&path);
+                        if lane == SHARED_LANE {
+                            let _ = lanes.shared.send((id, path));
+                        } else {
+                            found.push((id, path));
+                        }
+                        true
+                    },
+                );
                 lanes.add(lane, found);
                 if let Some(reuse) = reuse.as_mut() {
                     reuse.listing(&listed);
@@ -716,12 +747,14 @@ impl Index {
                         progress.reused.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                index.publish_partial(progress, &mut published);
+                if pending != 0 {
+                    index.publish_partial(progress, &mut published, queued);
+                }
             }
             // Closes every lane: their listers end.
             drop(lanes);
         });
-        progress.partial.lock().take();
+        // Keep the last snapshot searchable through save, mapping and publication.
         // Nothing listed at all: the caller keeps the index it has.
         if failed.len() < roots.len()
             && !cancel.load(Ordering::Relaxed)
@@ -764,11 +797,12 @@ impl Index {
     /// `progress.partial` now and then, so searches find something before the walk ends. Spaced
     /// out by how long a copy takes, so copying never costs the walk more than a few percent, and
     /// by size: a new copy only once the walk has a quarter more than the last one, so the copies
-    /// add up to a few times the final index at most. The previous copy is let go first.
+    /// add up to a few times the final index at most. Swap only after copying completes.
     pub(super) fn publish_partial(
         &self,
         progress: &BuildProgress,
         last: &mut Option<(std::time::Instant, usize)>,
+        queued: usize,
     ) {
         const EVERY: Duration = if cfg!(test) {
             Duration::from_millis(10)
@@ -776,12 +810,33 @@ impl Index {
             Duration::from_secs(2)
         };
         if !progress.want_partial.load(Ordering::Relaxed)
-            || last.is_some_and(|(at, len)| at.elapsed() < EVERY || self.len() < len + len / 4)
+            || last.is_some_and(|(at, len)| {
+                at.elapsed() < EVERY || self.len() <= len || self.len() < len + len / 4
+            })
         {
             return;
         }
         let started = std::time::Instant::now();
-        progress.partial.lock().take();
+        let budget = progress.memory_budget.load(Ordering::Relaxed);
+        let bytes = self.size_bytes();
+        let prior = progress
+            .partial
+            .lock()
+            .as_ref()
+            .map_or(0, |old| old.size_bytes());
+        // Retain the last searchable view if another copy would exceed the budget.
+        if budget != 0
+            && (bytes > budget / 4
+                || self
+                    .building_bytes()
+                    .saturating_add(prior)
+                    .saturating_add(queued)
+                    .saturating_add(bytes)
+                    > budget)
+        {
+            *last = Some((started, self.len()));
+            return;
+        }
         let copy = Arc::new(self.snapshot());
         *progress.partial.lock() = Some(copy);
         // The next copy waits at least 20 times as long as this one took.
@@ -855,6 +910,7 @@ impl Index {
         parent_path: Option<&Path>,
         entries: &[Entry],
         rules: &BuildRules,
+        metadata_only: bool,
         mut descend: impl FnMut(u32, &Entry) -> bool,
     ) -> Vec<u32> {
         let skip_build_dirs = rules.skip_build_dirs;
@@ -893,8 +949,15 @@ impl Index {
                 .modified
                 .map_or(0, |t| u32::try_from(unix_secs(t)).unwrap_or(u32::MAX));
             let attrs = attr_byte(entry.attributes);
+            // An MFT stream already contains the names. No placeholder is opened.
+            let enter = super::index_descends(entry)
+                || (metadata_only
+                    && entry.kind == EntryKind::Dir
+                    && entry.is_cloud_placeholder()
+                    && !is_skipped_dir(&entry.sort_key)
+                    && !(entry.is_hidden() && entry.is_system()));
             let id = match self.push_item(parent, &entry.name, flags, size, mtime, attrs) {
-                Some(id) if descends_into(entry) && !build_dir && descend(id, entry) => id,
+                Some(id) if enter && !build_dir && descend(id, entry) => id,
                 Some(id) => {
                     if entry.kind == EntryKind::Dir {
                         self.nodes.owned()[id as usize].add_flags(FLAG_PRUNED);
@@ -956,8 +1019,14 @@ impl Index {
                 let entries: Vec<Entry> = group.iter().map(Listed::to_entry).collect();
                 // The parent path is only needed with exclusions (computed once per folder).
                 let parent_path = (!rules.excluded.is_empty()).then(|| index.path_of(parent));
-                let added =
-                    index.add_entries(parent, parent_path.as_deref(), &entries, rules, |_, _| true);
+                let added = index.add_entries(
+                    parent,
+                    parent_path.as_deref(),
+                    &entries,
+                    rules,
+                    true,
+                    |_, _| true,
+                );
                 for id in added {
                     let id = if id != NO_PARENT && id & RULE_SKIPPED != 0 {
                         index.start_skipped(id & !RULE_SKIPPED)
@@ -969,7 +1038,17 @@ impl Index {
             }
             group.clear();
         };
+        // The service may send tiny chunks and empty keepalives. Pace the stream
+        // by volume instead of paying a wait for every directory or pipe message.
+        let mut received = 0usize;
         let result = list(root, &mut |batch: Vec<Listed>| {
+            received += batch.len();
+            if received >= 16_384
+                && let Some(pacer) = &progress.volume
+            {
+                received %= 16_384;
+                pacer.wait(cancel);
+            }
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }

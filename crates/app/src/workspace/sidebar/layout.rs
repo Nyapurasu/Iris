@@ -420,15 +420,9 @@ impl Sidebar {
                                 Icon::TabsSide,
                                 t!("sidebar.tabs"),
                             ))
-                            .children(
-                                super::super::saved::workspace_label_of(
-                                    self.props.workspace_name.clone(),
-                                )
-                                .map(|label| label.pr(theme::s_8())),
-                            ),
                     )
                     .child(self.new_tab_button())
-                    .child(Workspace::workspaces_button(self.workspace.clone())),
+                    .child(self.sidebar_workspaces_button(false)),
             });
         let sidebar = sidebar.child(header);
         let sidebar = {

@@ -29,6 +29,9 @@ pub struct Change {
     pub path: PathBuf,
     /// A folder moved in (or renamed): its contents need relisting too.
     pub moved_in: bool,
+    /// Intermediate name in a confirmed same-file rename chain. Older services
+    /// never set this hint. Consumers must still invalidate any existing result.
+    pub transient: bool,
 }
 
 /// Event delivered to a [`Journal::follow`] callback.
@@ -140,7 +143,7 @@ mod fake {
     /// then forwards new ones live.
     #[derive(Default)]
     pub struct FakeJournal {
-        state: Mutex<State>,
+        state: Arc<Mutex<State>>,
     }
 
     #[derive(Default)]
@@ -158,7 +161,23 @@ mod fake {
         list_calls: usize,
     }
 
+    struct Subscription(Arc<Mutex<State>>, Arc<JournalCallback>);
+
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .followers
+                .retain(|(_, cb)| !Arc::ptr_eq(cb, &self.1));
+        }
+    }
+
     impl FakeJournal {
+        /// Number of currently attached journal readers.
+        pub fn readers(&self) -> usize {
+            self.state.lock().followers.len()
+        }
+
         /// Creates an empty journal with ID `journal`; the first record gets USN 1.
         pub fn new(journal: u64) -> Arc<Self> {
             let this = Self::default();
@@ -176,6 +195,7 @@ mod fake {
             let change = Change {
                 path: path.into(),
                 moved_in,
+                transient: false,
             };
             let (followers, cursor) = {
                 let mut s = self.state.lock();
@@ -343,7 +363,7 @@ mod fake {
                 });
             }
             cb(JournalEvent::CaughtUp);
-            Ok(Box::new(()))
+            Ok(Box::new(Subscription(Arc::clone(&self.state), cb)))
         }
     }
 }

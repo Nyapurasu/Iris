@@ -28,7 +28,8 @@ use crate::saved_workspaces::{SavedWorkspace, WorkspaceStore, clean_name};
 use crate::settings::SessionTab;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
-use crate::workspace::TooltipBelowExt as _;
+pub(super) mod quick;
+use quick::Quick;
 
 /// This window's saved workspaces: the Workspaces panel while it is open, and the saved workspace
 /// its tabs came from. Only this module changes it; the session code reads what the window shows
@@ -36,6 +37,7 @@ use crate::workspace::TooltipBelowExt as _;
 pub(super) struct Saved {
     /// The Workspaces panel, while it is open.
     panel: Option<(Entity<WorkspacesPanel>, Subscription)>,
+    hover: Option<Task<()>>,
     /// The panel closed without a choice, fading out (it draws itself leaving).
     closing: Option<crate::motion::Leaving<Entity<WorkspacesPanel>>>,
     /// The saved workspace this window was opened from or saved as last (#269).
@@ -48,6 +50,7 @@ impl Saved {
     pub(super) const fn new() -> Self {
         Self {
             panel: None,
+            hover: None,
             closing: None,
             shown: None,
         }
@@ -349,11 +352,34 @@ impl Workspace {
 
     /// Opens the Workspaces panel: save the open tabs, open, rename or delete saved ones.
     pub(crate) fn open_workspaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saved.panel.is_some() {
-            return;
+        self.show_workspaces(None, window, cx);
+    }
+
+    fn show_workspaces(
+        &mut self,
+        quick: Option<Quick>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saved.hover = None;
+        let mut deleted = Vec::new();
+        if let Some((panel, _)) = &self.saved.panel {
+            if quick.is_some() || panel.read(cx).quick.is_none() {
+                return;
+            }
+            deleted = panel.update(cx, |panel, _| std::mem::take(&mut panel.deleted));
         }
-        let snapshot = self.session_snapshot(cx);
-        let panel = cx.new(|cx| WorkspacesPanel::new(snapshot.tabs, snapshot.active, window, cx));
+        let (tabs, active) = if quick.is_some() {
+            (Vec::new(), 0)
+        } else {
+            let snapshot = self.session_snapshot(cx);
+            (snapshot.tabs, snapshot.active)
+        };
+        let panel = cx.new(|cx| {
+            let mut panel = WorkspacesPanel::new(tabs, active, quick, window, cx);
+            panel.deleted = deleted;
+            panel
+        });
         let events = cx.subscribe_in(&panel, window, |this, panel, event, window, cx| {
             if let PanelEvent::Renamed { from, to } = event {
                 // The panel stays open; the name shown beside the tabs follows.
@@ -365,7 +391,22 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            let quick = panel.read(cx).quick.is_some();
             this.saved.panel = None;
+            if quick || matches!(event, PanelEvent::Closed) {
+                if quick && !matches!(event, PanelEvent::Closed) {
+                    panel.update(cx, |panel, cx| {
+                        panel.leaving = true;
+                        cx.notify();
+                    });
+                }
+                crate::motion::Leaving::start(
+                    this,
+                    panel.clone(),
+                    |this| &mut this.saved.closing,
+                    cx,
+                );
+            }
             match event {
                 PanelEvent::Open(name) => this.open_saved_workspace(name, window, cx),
                 PanelEvent::Saved(name) => {
@@ -373,9 +414,6 @@ impl Workspace {
                         name: name.clone(),
                         tabs: this.tabs.iter().map(|t| t.id).collect(),
                     });
-                }
-                PanelEvent::Deleted { ix, saved } => {
-                    this.offer_workspace_undo(*ix, saved.clone(), cx);
                 }
                 PanelEvent::Updated { before, after } => {
                     this.saved.shown = Some(ShownWorkspace {
@@ -385,25 +423,25 @@ impl Workspace {
                     this.offer_workspace_update_undo(before.clone(), after.clone(), cx);
                 }
                 PanelEvent::Closed => {
-                    crate::motion::Leaving::start(
-                        this,
-                        panel.clone(),
-                        |this| &mut this.saved.closing,
-                        cx,
-                    );
+                    if let Some((ix, saved)) = panel.read(cx).deleted.last() {
+                        this.offer_workspace_undo(*ix, saved.clone(), cx);
+                    }
+                    if quick {
+                        cx.notify();
+                        return;
+                    }
                 }
                 PanelEvent::Renamed { .. } => {}
             }
             this.focus_active(window, cx);
             cx.notify();
         });
+        self.saved.closing = None;
         self.saved.panel = Some((panel, events));
         cx.notify();
     }
 
-    /// A saved workspace was deleted in the panel, which closed so the toast is in reach: the
-    /// toast says so and offers Undo for a while, as for a favorite taken off the sidebar. Undo
-    /// puts it back in its place.
+    /// Keep the last deletion undoable after leaving the panel.
     fn offer_workspace_undo(&self, ix: usize, saved: SavedWorkspace, cx: &mut Context<Self>) {
         let text = t!("workspaces.deleted", name = saved.name.as_str()).into_owned();
         self.active_view().update(cx, |view, cx| {
@@ -626,67 +664,20 @@ impl Workspace {
             .map(|w| w.name.clone())
     }
 
-    /// The workspace's name, small and muted, after the Tabs heading or before the Workspaces
-    /// button of the tab strip.
-    pub(super) fn workspace_label(&self, cx: &mut App) -> Option<gpui::Div> {
-        workspace_label_of(self.shown_workspace_name(cx))
-    }
-
     /// The tab list's name for screen readers: "Tabs", then the workspace's name.
     pub(super) fn tabs_label(&self, cx: &mut App) -> String {
         tabs_label_of(self.shown_workspace_name(cx))
-    }
-
-    /// Tab strip button that opens the Workspaces panel.
-    pub(super) fn workspaces_button(ws: gpui::WeakEntity<Self>) -> gpui::Stateful<gpui::Div> {
-        workspaces_control(
-            ws,
-            crate::components::IconButtonSize::Compact,
-            t!("workspaces.title").into_owned(),
-        )
-        .into_div()
-        .tooltip_below(t!("workspaces.title").into_owned())
     }
 }
 
 impl super::sidebar::Sidebar {
     pub(super) fn sidebar_workspaces_button(&self, compact: bool) -> gpui::Stateful<gpui::Div> {
-        let name = self.props.workspace_name.clone();
-        let size = if compact {
-            crate::components::IconButtonSize::Large
-        } else {
-            crate::components::IconButtonSize::Compact
-        };
-        let title = t!("workspaces.title");
-        let label = name.as_deref().map_or_else(
-            || title.to_string(),
-            |name| crate::a11y::item_label(&title, &[name]),
-        );
-        let button = workspaces_control(self.workspace.clone(), size, label.clone())
-            .key_stop()
-            .tooltip(crate::workspace::tooltip(label))
-            .into_div();
-        if compact {
-            button
-        } else {
-            button
-                .w_auto()
-                .max_w_full()
-                .min_w_0()
-                .h(theme::h_ctl_sm())
-                .rounded(theme::r_8())
-                .justify_start()
-                .gap(theme::s_6())
-                .px(theme::s_8())
-                .child(workspace_label_of(name).unwrap_or_else(|| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(t!("workspaces.title").into_owned())
-                }))
-        }
+        quick::button(
+            self.workspace.clone(),
+            self.props.workspace_name.clone(),
+            compact,
+            None,
+        )
     }
 }
 
@@ -703,8 +694,7 @@ fn workspaces_control(
         })
 }
 
-/// The name of the saved workspace a window shows (`name`), small and muted, after the Tabs
-/// heading or before the Workspaces button of the tab strip.
+/// The name shown inside the workspace button.
 pub(super) fn workspace_label_of(name: Option<String>) -> Option<gpui::Div> {
     let name = name?;
     Some(
@@ -738,12 +728,6 @@ pub(crate) enum PanelEvent {
         from: String,
         to: String,
     },
-    /// The workspace that was at `ix` in the list was deleted (the panel closes): the window
-    /// offers to undo it.
-    Deleted {
-        ix: usize,
-        saved: SavedWorkspace,
-    },
     Updated {
         before: SavedWorkspace,
         after: SavedWorkspace,
@@ -755,7 +739,12 @@ pub(crate) enum PanelEvent {
 /// opened with a click and renamed or deleted from its row. It saves and edits the list itself;
 /// only opening one, and Undo after deleting one, go back to the window.
 pub(crate) struct WorkspacesPanel {
-    /// The open tabs when the panel opened (it is modal, so they can't change meanwhile).
+    quick: Option<Quick>,
+    list_scroll: gpui::ScrollHandle,
+    list_bar: crate::scrollbar::ScrollbarDrag,
+    deleted: Vec<(usize, SavedWorkspace)>,
+    previous_focus: Option<gpui::FocusHandle>,
+    /// The modal panel saves the selection of tabs it opened with.
     tabs: Vec<SessionTab>,
     active: usize,
     name: Entity<TextInput>,
@@ -776,6 +765,7 @@ impl WorkspacesPanel {
     fn new(
         tabs: Vec<SessionTab>,
         active: usize,
+        quick: Option<Quick>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -790,8 +780,10 @@ impl WorkspacesPanel {
             input.set_text(suggested, cx);
             input.select_all_text(cx);
         });
-        let focus = name.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        let previous_focus = window.focused(cx);
+        if quick.is_none() {
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+        }
         let events = cx.subscribe_in(&name, window, |this, _, event, _, cx| match event {
             InputEvent::Confirm => this.save(cx),
             InputEvent::Cancel => this.close(cx),
@@ -803,6 +795,11 @@ impl WorkspacesPanel {
         let mut subscriptions = crate::redraw::follow(crate::redraw::Stores::WORKSPACES, cx);
         subscriptions.push(events);
         Self {
+            quick,
+            list_scroll: gpui::ScrollHandle::new(),
+            list_bar: crate::scrollbar::ScrollbarDrag::default(),
+            deleted: Vec::new(),
+            previous_focus,
             tabs,
             active,
             name,
@@ -839,7 +836,15 @@ impl WorkspacesPanel {
     }
 
     fn update_with_tabs(&mut self, name: &str, cx: &mut Context<Self>) {
-        let (tabs, active) = (self.tabs.clone(), self.active);
+        let (tabs, active) = if let Some(quick) = &self.quick {
+            let Some(ws) = quick.owner.upgrade() else {
+                return;
+            };
+            let snapshot = ws.read(cx).session_snapshot(cx);
+            (snapshot.tabs, snapshot.active)
+        } else {
+            (self.tabs.clone(), self.active)
+        };
         let changed = WorkspaceStore::global(cx).update(cx, |store, cx| {
             let before = store.workspaces().get(name).cloned()?;
             store
@@ -854,6 +859,7 @@ impl WorkspacesPanel {
     }
 
     fn start_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_preview(cx);
         let input = cx.new(|cx| TextInput::new(String::new(), cx).key_stop());
         input.update(cx, |input, cx| {
             input.set_text(name.clone(), cx);
@@ -896,18 +902,21 @@ impl WorkspacesPanel {
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.renaming = None;
         self.rename_error = None;
-        let focus = self.name.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        if self.quick.is_none() {
+            window.focus(&self.name.read(cx).focus_handle(cx), cx);
+        } else if let Some(focus) = &self.previous_focus {
+            window.focus(focus, cx);
+        }
         cx.notify();
     }
 
-    /// Deletes the workspace `name`. Undo is offered on the toast, not asked first: it can be
-    /// put back as it was.
-    fn delete(name: &str, cx: &mut Context<Self>) {
+    fn delete(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.clear_preview(cx);
         let taken =
             WorkspaceStore::global(cx).update(cx, |store, cx| store.update(|w| w.take(name), cx));
         if let Some((ix, saved)) = taken {
-            cx.emit(PanelEvent::Deleted { ix, saved });
+            self.deleted.push((ix, saved));
+            cx.notify();
         }
     }
 
@@ -916,7 +925,7 @@ impl WorkspacesPanel {
         ix: usize,
         saved: &SavedWorkspace,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let renaming = self
             .renaming
@@ -951,7 +960,11 @@ impl WorkspacesPanel {
                 crate::a11y::item_label(&spoken.0, &[&spoken.1])
             })
             .group(group.clone())
+            .when(self.quick.is_some() && !self.leaving, |row| {
+                Self::preview_trigger(row, ix, &saved.name, cx)
+            })
             .h(theme::h_row())
+            .flex_none()
             .px(theme::s_8())
             .flex()
             .items_center()
@@ -985,8 +998,9 @@ impl WorkspacesPanel {
                     .flex()
                     .flex_none()
                     .gap(theme::s_2())
-                    .invisible()
-                    .group_hover(group, gpui::Styled::visible)
+                    .when(self.quick.is_none(), |d| {
+                        d.invisible().group_hover(group, gpui::Styled::visible)
+                    })
                     .child(
                         row_button(("ws-update", ix), Icon::Refresh, t!("workspaces.update"))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1003,9 +1017,9 @@ impl WorkspacesPanel {
                     )
                     .child(
                         row_button(("ws-delete", ix), Icon::Trash, t!("workspaces.delete"))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                Self::delete(&delete, cx);
+                                this.delete(&delete, cx);
                             })),
                     ),
             )
@@ -1039,11 +1053,8 @@ fn row_button(
 impl Render for WorkspacesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
-        let list: Vec<SavedWorkspace> = WorkspaceStore::global(cx)
-            .read(cx)
-            .workspaces()
-            .list()
-            .to_vec();
+        let store = WorkspaceStore::global(cx);
+        let list = store.read(cx).workspaces().list();
         let typed = clean_name(self.name.read(cx).text());
         let replaces = list
             .iter()
@@ -1054,6 +1065,43 @@ impl Render for WorkspacesPanel {
             .map(|(ix, saved)| self.render_row(ix, saved, window, cx))
             .collect();
         let empty = rows.is_empty();
+        let list = div()
+            .id("workspaces-list")
+            .debug_selector(|| "workspaces-list".to_owned())
+            .max_h(quick::list_limit(window, self.quick.is_some()))
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .when(self.quick.is_some(), |d| {
+                d.on_scroll(cx.listener(|panel, _: &gpui::ScrollEvent, _, cx| {
+                    panel.clear_preview(cx);
+                }))
+            })
+            .flex()
+            .flex_col()
+            .gap(theme::s_2())
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .h(theme::h_row())
+                        .px(theme::s_8())
+                        .flex()
+                        .items_center()
+                        .text_color(theme::text_subtle())
+                        .child(t!("workspaces.none").into_owned()),
+                )
+            })
+            .children(rows);
+        let list = div()
+            .relative()
+            .child(list)
+            .child(crate::scrollbar::scrollbar(
+                self.list_scroll.clone(),
+                std::rc::Rc::clone(&self.list_bar),
+            ));
+        let undo = self.undo_row(cx);
+        if self.quick.is_some() {
+            return self.quick_menu(list, undo, window, cx);
+        }
         crate::components::Dialog::new("workspaces-panel", t!("workspaces.title").into_owned())
             .width(crate::components::DialogWidth::Form)
             .message(t!("workspaces.intro").into_owned())
@@ -1093,27 +1141,9 @@ impl Render for WorkspacesPanel {
                 theme::type_panel_label(div().pt(theme::s_4()))
                     .child(t!("workspaces.saved").into_owned()),
             )
-            .child(
-                div()
-                    .id("workspaces-list")
-                    .max_h(crate::theme::scaled_px(320.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::s_2())
-                    .when(empty, |d| {
-                        d.child(
-                            div()
-                                .h(theme::h_row())
-                                .px(theme::s_8())
-                                .flex()
-                                .items_center()
-                                .text_color(theme::text_subtle())
-                                .child(t!("workspaces.none").into_owned()),
-                        )
-                    })
-                    .children(rows),
-            )
+            .child(list)
+            .children(undo)
+            .into_any_element()
     }
 }
 

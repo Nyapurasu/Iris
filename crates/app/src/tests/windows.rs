@@ -20,6 +20,17 @@ fn services(fs: &Arc<FakeFs>) -> Services {
     }
 }
 
+/// A window whose size changes as it is shown is laid out for the size it has then (#1756): one
+/// that came back behind another had its contents too small until it was clicked.
+#[gpui::test]
+fn a_window_fills_the_size_it_is_shown_with(cx: &mut TestAppContext) {
+    let shown = gpui::size(gpui::px(900.), gpui::px(700.));
+    cx.resize_next_window_when_shown(shown);
+    let (_ws, cx) = setup_workspace(cx, fake_fs(), r"C:\a");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|window, _| window.viewport_size()), shown);
+}
+
 fn fake_fs() -> Arc<FakeFs> {
     let fs = FakeFs::new();
     for dir in [r"C:\a", r"C:\b", r"C:\c", r"C:\d"] {
@@ -201,6 +212,7 @@ fn saved_window(paths: &[&str], place: Option<WindowPlace>) -> SessionWindow {
             other: serde_json::Map::new(),
         },
         place,
+        taskbar: None,
     }
 }
 
@@ -865,6 +877,43 @@ fn the_front_window_stays_in_front_when_windows_behind_activate(cx: &mut TestApp
     assert_eq!(saved_firsts(cx), [p(r"C:\a"), p(r"C:\b"), p(r"C:\c")]);
 }
 
+/// The last session's windows open in the order they had in the taskbar, the one used last ends up
+/// in front, and both orders are saved again as they were, so the next start is the same (#1730).
+/// They used to open by last use, which turned the taskbar around at every restart.
+#[gpui::test]
+fn restored_windows_keep_their_order_in_the_taskbar(cx: &mut TestAppContext) {
+    let fs = fake_fs();
+    no_window_yet(cx);
+    let at = |taskbar: u32, path: &str| SessionWindow {
+        taskbar: Some(taskbar),
+        ..saved_window(&[path], None)
+    };
+    settings(cx, |s| {
+        s.start_location = StartLocation::LastSession;
+        // Used last first: c, a, b. In the taskbar: a, b, c.
+        s.session_windows = vec![at(2, r"C:\c"), at(0, r"C:\a"), at(1, r"C:\b")];
+    });
+    let services = services(&fs);
+    cx.update(|cx| crate::app_windows::open_explorer(cx, &services, None, None, Instant::now()));
+    settle(cx);
+    let opened: Vec<Vec<Option<PathBuf>>> =
+        workspaces(cx).into_iter().map(|w| tabs_of(w, cx)).collect();
+    assert_eq!(
+        opened,
+        [
+            vec![Some(p(r"C:\a"))],
+            vec![Some(p(r"C:\b"))],
+            vec![Some(p(r"C:\c"))],
+        ],
+        "opened in the taskbar's order"
+    );
+    let front = window_on(cx, r"C:\c");
+    assert_eq!(last_active(cx), Some(front.into()), "the one used last");
+    assert_eq!(saved_firsts(cx), [p(r"C:\c"), p(r"C:\a"), p(r"C:\b")]);
+    let taskbar: Vec<Option<u32>> = saved_windows(cx).iter().map(|w| w.taskbar).collect();
+    assert_eq!(taskbar, [Some(2), Some(0), Some(1)]);
+}
+
 /// A second `iris.exe` waits for its answer for 2 s, then opens a window of its own: the request
 /// that restores the session is answered once the front window is up, the others open after, and
 /// at most 20 come back.
@@ -1040,6 +1089,7 @@ fn saved_window_with_pins(paths: &[&str], pinned: &[&str]) -> SessionWindow {
             other: serde_json::Map::new(),
         },
         place: None,
+        taskbar: None,
     }
 }
 

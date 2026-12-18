@@ -657,9 +657,14 @@ fn list_rows_swap_past_the_middle_only(cx: &mut TestAppContext) {
 /// draggable divider is gone. Clicking the fold must not save a manual height.
 #[gpui::test]
 fn a_click_on_the_line_above_the_tabs_changes_nothing(cx: &mut TestAppContext) {
-    let (_ws, cx) = window(cx);
+    let (ws, cx) = window(cx);
     change(cx, |st| {
         st.tab_layout = crate::settings::TabLayout::Vertical;
+    });
+    ws.update_in(cx, |ws, window, cx| {
+        for i in 1..=24 {
+            ws.open_tab(p(&format!("tab{i}")), i, false, window, cx);
+        }
     });
     refresh(cx);
     let fold = bounds(cx, "more-locations-fold");
@@ -669,10 +674,10 @@ fn a_click_on_the_line_above_the_tabs_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(current(cx).tab_layout, crate::settings::TabLayout::Vertical);
 }
 
-/// Resizing gives unused height to the tab list, with no overlap.
+/// Only an overflowing list uses extra window height. Short lists follow New Tab.
 #[gpui::test]
-fn the_line_above_the_tabs_sets_the_places_height(cx: &mut TestAppContext) {
-    let (_ws, cx) = window(cx);
+fn vertical_locations_follow_tabs_until_the_sidebar_is_full(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx);
     change(cx, |st| {
         st.tab_layout = crate::settings::TabLayout::Vertical;
     });
@@ -688,8 +693,34 @@ fn the_line_above_the_tabs_sets_the_places_height(cx: &mut TestAppContext) {
         tabs.size.height
     };
     let initial = resize(cx, 700.);
-    assert!(resize(cx, 900.) > initial);
+    let places_height = |cx: &mut VisualTestContext| bounds(cx, "more-locations").size.height;
+    let available = places_height(cx);
+    assert!(near(resize(cx, 900.), initial));
+    assert!(near(places_height(cx), available + px(200.)));
+    assert!(!drawn(cx, "more-locations-fold"));
+    let gap = |cx: &mut VisualTestContext| {
+        bounds(cx, "open-workspaces").top() - bounds(cx, "vertical-new-tab").bottom()
+    };
+    assert!(near(gap(cx), crate::theme::h_row_side()));
+    ws.update_in(cx, |ws, window, cx| {
+        for i in 1..=24 {
+            ws.open_tab(p(&format!("tab{i}")), i, false, window, cx);
+        }
+    });
+    let crowded = resize(cx, 700.);
+    assert!(crowded > initial);
+    assert!(places_height(cx) < available);
+    assert!(drawn(cx, "more-locations-fold"));
+    assert!(resize(cx, 900.) > crowded);
+    assert!(near(resize(cx, 700.), crowded));
+    ws.update_in(cx, |ws, window, cx| {
+        for i in (1..=24).rev() {
+            ws.close_tab(i, window, cx);
+        }
+    });
     assert!(near(resize(cx, 700.), initial));
+    assert!(near(places_height(cx), available));
+    assert!(near(gap(cx), crate::theme::h_row_side()));
     assert_eq!(current(cx).sidebar_split, 0.);
 }
 

@@ -176,6 +176,8 @@ impl Explorer {
         };
         div()
             .id(selector)
+            // The address field lives outside the pane but uses the same navigation shortcuts.
+            .key_context("Explorer")
             .when(self.pane.split, |d| {
                 d.debug_selector(move || selector.to_owned())
             })

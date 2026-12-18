@@ -330,9 +330,12 @@ impl Picker {
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.error = None;
-        self.index_status = services::index_status(cx);
         let text = self.input.read(cx).committed_text();
         let query = text.trim();
+        if !query.is_empty() {
+            GlobalSearch::ensure_query_index(cx);
+        }
+        self.index_status = services::index_status(cx);
         if self.index_status == "ready" && !query.is_empty() && query.len() <= MAX_QUERY_BYTES {
             let query = query.to_owned();
             let options = Arc::clone(&self.options);

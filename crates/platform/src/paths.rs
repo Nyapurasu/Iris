@@ -134,6 +134,17 @@ pub fn menu_icons_file() -> Option<PathBuf> {
     local_file("menu-icons.bin")
 }
 
+/// `menu-learned.json` in the cache folder: what the menu hosts learned of this PC's menus.
+pub fn menu_learned_file() -> Option<PathBuf> {
+    local_file("menu-learned.json")
+}
+
+/// `menu-warm` in the cache folder: the empty files a menu host warms up with, there only while it
+/// does.
+pub fn menu_warm_dir() -> Option<PathBuf> {
+    local_file("menu-warm")
+}
+
 /// `%LOCALAPPDATA%\Iris\thumbs`: the thumbnail disk cache.
 pub fn thumbs_dir() -> Option<PathBuf> {
     local_file("thumbs")
@@ -184,6 +195,8 @@ mod tests {
             assert_eq!(log_file(), Some(dir.join("iris.log")));
             assert_eq!(index_cache_file(), Some(dir.join("index.bin")));
             assert_eq!(menu_icons_file(), Some(dir.join("menu-icons.bin")));
+            assert_eq!(menu_learned_file(), Some(dir.join("menu-learned.json")));
+            assert_eq!(menu_warm_dir(), Some(dir.join("menu-warm")));
             assert_eq!(thumbs_dir(), Some(dir.join("thumbs")));
             assert_eq!(updates_dir(), Some(dir.join("updates")));
             assert_eq!(bin_usage_dir(), Some(dir.join("bin-usage")));

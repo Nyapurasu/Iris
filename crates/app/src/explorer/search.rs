@@ -17,6 +17,7 @@ use super::{Explorer, similar};
 pub(crate) struct Search {
     /// Walks the folders below the root and reports results.
     pub(super) service: SearchService,
+    pub(super) hint_delay: Option<gpui::Task<()>>,
     pub(super) parts: super::search_parts::SearchParts,
     /// The filter box is in search mode (subfolders or this PC).
     pub(crate) mode: bool,
@@ -55,6 +56,7 @@ impl Search {
     pub(super) fn new(service: SearchService, parts: super::search_parts::SearchParts) -> Self {
         Self {
             service,
+            hint_delay: None,
             parts,
             mode: false,
             waiting: None,
@@ -74,6 +76,7 @@ impl Search {
     /// Search mode ended: the walk stops and its root, results and order go; the next search
     /// starts with subfolders again.
     pub(super) fn end(&mut self) {
+        self.hint_delay = None;
         self.service.stop();
         self.parts.stop();
         self.parts.active = false;
@@ -91,6 +94,28 @@ impl Search {
 }
 
 impl Explorer {
+    /// Do not flash a progress label for a warm index hit. Replacing the
+    /// task also cancels the previous keystroke's pending wake-up.
+    pub(super) fn delay_search_hint(&mut self, cx: &mut Context<Self>) {
+        self.search.hint_delay = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.search.hint_delay = None;
+                if this
+                    .top_row
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| d.pending.contains(&true))
+                    || this.search.results.as_ref().is_some_and(|r| r.searching)
+                {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     #[cfg(test)]
     pub(crate) fn scroll_search_by_rows_for_test(&self, rows: f32, cx: &mut Context<Self>) {
         let handle = &self.search.scroll.0.borrow().base_handle;
@@ -140,6 +165,7 @@ impl Explorer {
             self.run_global(cx);
             return;
         }
+        self.pc_query.cancel();
         if self.nothing_to_search() {
             // No query means no walk; keep an existing walk so typing again doesn't restart it.
             self.search.results = None;
@@ -161,18 +187,32 @@ impl Explorer {
             return;
         };
         let key = (root.clone(), self.display.show_hidden);
+        crate::global_search::GlobalSearch::ensure_query_index(cx);
         self.watch_global(cx);
         self.pc_query.remember_index_ready(Self::computer_ready(cx));
         self.search.results = None;
         self.similar.restart_search();
         // Names as typed first; similar ones once asked for (#396, `explorer/similar.rs`).
         let query = self.search_query();
-        if self.search.root.as_ref() == Some(&key) {
+        if self.indexed_subfolders(cx) {
+            self.search.service.stop();
+            if self.search.root.as_ref() != Some(&key) {
+                self.search.gone.clear();
+            }
+            self.search.root = Some(key);
+            self.query_index(cx);
+        } else if self.search.root.as_ref() == Some(&key) && query.content_needle().is_none() {
             self.search.service.set_parsed(query);
         } else {
-            self.search
-                .service
-                .start_parsed(root, self.display.show_hidden, query);
+            if crate::global_search::GlobalSearch::allowed(cx) {
+                self.search
+                    .service
+                    .start_parsed(root, self.display.show_hidden, query);
+            } else {
+                self.search
+                    .service
+                    .start_recursive(root, self.display.show_hidden, query);
+            }
             self.search.root = Some(key);
             self.search.gone.clear();
         }
@@ -183,7 +223,8 @@ impl Explorer {
 
     pub(super) fn handle_search(&mut self, results: SearchResults, cx: &mut Context<Self>) {
         if !self.search.mode
-            || (self.search.global && !self.pc_query.fallback)
+            || self.search.global
+            || self.indexed_subfolders(cx)
             || results.generation != self.search.service.current_gen()
         {
             return;

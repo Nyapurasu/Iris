@@ -7,6 +7,63 @@ use std::sync::atomic::Ordering;
 use super::*;
 use crate::index::search::{FORCE_FIRST_PASS, Needle};
 
+/// Scale the main index independently from the live changes.
+#[test]
+#[ignore = "benchmark; run manually"]
+#[expect(clippy::print_stdout, reason = "manual benchmark")]
+fn index_overlay_speed() {
+    let mut main = Index {
+        roots: vec![PathBuf::from(r"C:\")],
+        ..Index::default()
+    };
+    let root = main.push(NO_PARENT, r"C:\", FLAG_DIR, 0, 0).unwrap();
+    let mut delta = Overlay::default();
+    let mut n = 0;
+    let mut changes = 0;
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    for (total, live) in [
+        (10_000, 200),
+        (100_000, 2000),
+        (1_000_000, 20_000),
+        (3_500_000, 70_000),
+        (10_000_000, 100_000),
+    ] {
+        while n < total {
+            main.push(root, &format!("file-{n:08}.txt"), 0, n, 0)
+                .unwrap();
+            n += 1;
+        }
+        while changes < live {
+            delta.record(
+                format!(r"C:\report-{changes:08}.txt").into(),
+                Some(Seen::of(&file("x"))),
+            );
+            changes += 1;
+        }
+        let mut times = Vec::new();
+        for term in ["report", "zzzz"] {
+            let query = q(term);
+            let start = std::time::Instant::now();
+            let base = main.find(&query, 50, false, threads);
+            let main_time = start.elapsed();
+            assert!(base.is_empty());
+            times.clear();
+            for _ in 0..6 {
+                let start = std::time::Instant::now();
+                let hits = delta.apply(Vec::new(), &query, 50, false);
+                times.push(start.elapsed());
+                assert_eq!(hits.len(), if term == "report" { 50 } else { 0 });
+            }
+            let first = times.remove(0);
+            times.sort_unstable();
+            println!(
+                "base={total} changes={live} term={term} main={main_time:?} overlay_first={first:?} overlay_median={:?}",
+                times[2]
+            );
+        }
+    }
+}
+
 /// Folder sizes from the index vs walking (`cargo test --release -p iris-core -- --ignored
 /// --nocapture folder_size_speed`). Builds a tree under `%TEMP%` and removes it afterwards.
 #[test]

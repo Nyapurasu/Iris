@@ -378,6 +378,7 @@ pub(super) struct MoreLocationsState {
     /// Bitmask of hovered surfaces: bottom fold zone (1), locations area (2).
     pub(super) hover_mask: u8,
     pub(super) from_h: Pixels,
+    pub(super) closing_scroll: std::cell::Cell<Option<Pixels>>,
     pub(super) drawn_h: Rc<std::cell::Cell<Pixels>>,
     pub(super) anim_started: Option<std::time::Instant>,
     pub(super) anim_until: Option<std::time::Instant>,
@@ -658,6 +659,19 @@ impl Sidebar {
                 .view
                 .as_ref()
                 .map(|v| (v.entity_id(), cx.observe(v, |_, _, cx| cx.notify())));
+        }
+        // Transfer the visible tab offset only on handoff. The two lists can both
+        // be mounted during a transition, so each needs its own scroll handle.
+        let rail = |p: &SidebarProps| p.collapsed && !p.use_drawer && p.peek_width.is_none();
+        if props.vertical != self.props.vertical {
+            self.rail_places_scroll.set_offset(gpui::Point::default());
+        } else if props.vertical && rail(&props) != rail(&self.props) {
+            let (from, to) = if rail(&props) {
+                (&self.fusion_tabs, &self.rail_places_scroll)
+            } else {
+                (&self.rail_places_scroll, &self.fusion_tabs)
+            };
+            to.set_offset(crate::media::clamped_scroll_offset(from));
         }
         if self.props != props {
             self.props = props;
@@ -1091,7 +1105,7 @@ impl Sidebar {
             .w_full()
             .flex()
             .flex_col()
-            .child(self.render_sidebar_header())
+            .when(!horizontal, |d| d.child(self.render_sidebar_header()))
             .when(horizontal, |d| {
                 d.child(self.render_home_and_places(&[], cx))
             })
@@ -1127,13 +1141,12 @@ impl Render for Sidebar {
                 theme::sidebar_full_width()
             };
             let rail_mix = self.props.dock_rail_mix;
-            let slide = theme::s_8();
             let expanded = self
                 .full_sidebar_body(window, cx)
                 .w(width)
                 .h_full()
                 .relative()
-                .left(offset - slide * rail_mix)
+                .left(offset)
                 .opacity(1. - rail_mix);
             let expanded = if collapsed {
                 crate::motion::inert(expanded)
@@ -1149,7 +1162,7 @@ impl Render for Sidebar {
                     let rail = div()
                         .absolute()
                         .top_0()
-                        .left(slide * (1. - rail_mix))
+                        .left_0()
                         .h_full()
                         .opacity(rail_mix)
                         .child(self.render_rail(cx));
@@ -1186,17 +1199,11 @@ impl Render for Sidebar {
             .child(contents);
         if let Some((width, floating)) = self.props.dock_visual {
             let floating_at_edge = floating > 0.;
-            // The horizontal tab strip stays interactive during a manual toggle.
-            let top = if self.props.vertical {
-                gpui::px(0.)
-            } else {
-                theme::h_tab_bar()
-            };
             column = div().size_full().relative().child(
                 gpui::deferred(
                     div()
                         .absolute()
-                        .top(top)
+                        .top_0()
                         .left_0()
                         .w(width)
                         .bottom_0()
@@ -1215,12 +1222,14 @@ impl Render for Sidebar {
                         })
                         .occlude()
                         .overflow_hidden()
-                        .child(div().absolute().top(-top).bottom_0().w_full().child(column)),
+                        .child(div().absolute().inset_0().child(column)),
                 )
                 .with_priority(1),
             );
         }
-        column = column.child(self.fixed_sidebar_toggle());
+        if self.props.vertical {
+            column = column.child(self.fixed_sidebar_toggle());
+        }
         if let Some(menu) = self.render_favorites_more_menu(window, cx) {
             column = column.child(menu);
         }

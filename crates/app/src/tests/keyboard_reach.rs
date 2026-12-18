@@ -96,7 +96,9 @@ fn dialog_root(screen: &Screen) -> Option<Node<'_>> {
     dialogs
         .iter()
         .copied()
-        .filter(|d| focus.is_some_and(|f| d.descendants().iter().any(|n| n.id() == f)))
+        // A nested confirmation may focus its own scope before the first Tab.
+        // Its parent settings page also contains that node.
+        .filter(|d| focus.is_some_and(|f| d.id() == f || d.descendants().iter().any(|n| n.id() == f)))
         .min_by_key(|d| d.descendants().len())
         .or_else(|| dialogs.last().copied())
 }
@@ -337,6 +339,31 @@ const SURFACES: &[Surface] = &[
         kind: Kind::Dialog,
         open: |_, cx| cx.dispatch_action(crate::workspace::OpenWorkspaces),
         sources: &["dialog:workspaces-panel"],
+    },
+    Surface {
+        name: "delete Iris indexes",
+        kind: Kind::Dialog,
+        open: |_, cx| {
+            cx.update(|_, cx| {
+                crate::settings::SettingsStore::global(cx)
+                    .update(cx, |s, cx| s.update(|s| s.global_search = false, cx));
+            });
+            cx.dispatch_action(crate::workspace::OpenSettings);
+            settings_category(cx, &rust_i18n::t!("settings.search"));
+            wait_screen(cx, "delete index control", |cx| {
+                cx.debug_bounds("delete-search-indexes").is_some()
+            });
+            click_drawn(cx, "delete-search-indexes");
+            assert!(cx.debug_bounds("delete-indexes-dialog").is_some());
+            let screen = Screen::read(cx);
+            let dialog = dialog_root(&screen).expect("index confirmation");
+            assert_eq!(
+                controls_of(&dialog).len(),
+                2,
+                "cancel and delete buttons in the confirmation"
+            );
+        },
+        sources: &["dialog:delete-indexes-dialog"],
     },
     Surface {
         name: "remove Iris",
@@ -1106,6 +1133,7 @@ keyboard_reach_tests! {
     archive_password_by_keyboard => "archive password",
     empty_bin_by_keyboard => "empty the Recycle Bin",
     workspaces_by_keyboard => "workspaces",
+    delete_indexes_by_keyboard => "delete Iris indexes",
     remove_arke_by_keyboard => "remove Iris",
     command_palette_by_keyboard => "command palette",
     quick_look_by_keyboard => "Quick look",

@@ -112,6 +112,37 @@ pub(crate) struct Staged {
     _activity: Option<std::os::windows::io::OwnedHandle>,
 }
 
+// A flight lives only while callers are staging the same snapshot. The
+// clipboard and drag consumers keep their independent cache leases.
+#[derive(PartialEq, Eq)]
+struct StageKey {
+    source: PathBuf,
+    stamp: (u64, std::time::SystemTime),
+    kind: ArchiveKind,
+    encoding: u32,
+    roots: Vec<String>,
+}
+#[derive(Default)]
+struct Flight(parking_lot::Mutex<Option<Vec<PathBuf>>>);
+
+fn flight(key: StageKey) -> Arc<Flight> {
+    use std::sync::Weak;
+    static ACTIVE: parking_lot::Mutex<Vec<(StageKey, Weak<Flight>)>> =
+        parking_lot::Mutex::new(Vec::new());
+    let mut active = ACTIVE.lock();
+    active.retain(|(_, slot)| slot.strong_count() > 0);
+    if let Some(work) = active
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, slot)| slot.upgrade())
+    {
+        return work;
+    }
+    let work = Arc::new(Flight::default());
+    active.push((key, Arc::downgrade(&work)));
+    work
+}
+
 impl Export {
     #[cfg(test)]
     pub(crate) fn zip_fixture(source: PathBuf, roots: HashSet<String>) -> Self {
@@ -132,6 +163,67 @@ impl Export {
     fn stage_with(&self, meter: &WorkMeter) -> Result<Staged, ArchiveError> {
         let lease = archive_tools::use_cache()?;
         let activity = crate::uninstall::busy::Work::Transfer.hold();
+        let version = || {
+            let meta = std::fs::metadata(&self.source).ok()?;
+            Some((meta.len(), meta.modified().ok()?))
+        };
+        // Do not share password-protected reads or a multipart set whose
+        // other volumes may change independently.
+        let stamp = if self.password.is_none()
+            && !matches!(
+                self.kind,
+                ArchiveKind::SplitZip | ArchiveKind::SplitSevenZip | ArchiveKind::Rar
+            ) {
+            version()
+        } else {
+            None
+        };
+        let work = stamp.map(|stamp| {
+            let mut roots: Vec<_> = self.roots.iter().cloned().collect();
+            roots.sort_unstable();
+            flight(StageKey {
+                source: self.source.clone(),
+                stamp,
+                kind: self.kind,
+                encoding: self.encoding.0,
+                roots,
+            })
+        });
+        let paths = if let Some(work) = work {
+            let mut slot = loop {
+                if meter.cancelled() {
+                    return Err(ArchiveError::Component {
+                        message: t!("confirm.cancel").into_owned(),
+                        unsupported: false,
+                    });
+                }
+                if let Some(slot) = work.0.try_lock_for(Duration::from_millis(40)) {
+                    break slot;
+                }
+            };
+            match slot.as_ref() {
+                Some(paths) if version() == stamp && paths.iter().all(|p| p.exists()) => {
+                    paths.clone()
+                }
+                _ => {
+                    let paths = self.extract_paths(meter)?;
+                    if version() == stamp {
+                        *slot = Some(paths.clone());
+                    }
+                    paths
+                }
+            }
+        } else {
+            self.extract_paths(meter)?
+        };
+        Ok(Staged {
+            paths,
+            lease,
+            _activity: activity,
+        })
+    }
+
+    fn extract_paths(&self, meter: &WorkMeter) -> Result<Vec<PathBuf>, ArchiveError> {
         let temp = archive_tools::member_directory()?;
         let content = temp.path();
         let result = archive_tools::extract(
@@ -191,11 +283,7 @@ impl Export {
             }
         }
         let _ = temp.keep();
-        Ok(Staged {
-            paths,
-            lease,
-            _activity: activity,
-        })
+        Ok(paths)
     }
 }
 

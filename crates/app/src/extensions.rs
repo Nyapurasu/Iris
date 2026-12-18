@@ -20,7 +20,7 @@ pub(crate) use store::{Error, Release};
 use store::{Snapshot, Store};
 
 // Publish the manifest, its .minisig, and the versioned payload as assets of this release.
-const ASSETS: &str = "https://github.com/Nyapurasu/Iris/releases/download/iris-archive-tools-1.4.2";
+const ASSETS: &str = "https://github.com/Nyapurasu/Iris/releases/download/iris-archive-tools-1.4.3";
 const ARCH: &str = std::env::consts::ARCH;
 const MANIFEST_FORMAT: &str = "1";
 const MAX_MANIFEST: usize = 8192;

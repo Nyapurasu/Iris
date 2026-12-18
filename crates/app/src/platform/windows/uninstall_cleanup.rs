@@ -181,6 +181,7 @@ pub(crate) fn portable(exe: &Path, data: &Path, keep: bool) -> io::Result<()> {
                     | "index.refreshed.tmp"
                     | "index.checkpoint"
                     | "index.checkpoint.tmp"
+                    | "index.delta"
                     | "index.walked.tmp"
             )
         {

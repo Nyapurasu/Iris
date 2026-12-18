@@ -373,6 +373,6 @@ pub(super) fn execute(target: Target, shell: &dyn crate::shell::Shell) -> Result
         Target::File(path) => shell.open(&path, None).map_err(|error| error.to_string()),
         Target::App(id) => open_app(&id, shell),
         Target::System(key) => system_action(key, shell),
-        Target::Enable => Ok(()),
+        Target::SearchSettings => Ok(()),
     }
 }

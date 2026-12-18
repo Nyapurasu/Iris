@@ -207,10 +207,22 @@ pub(super) fn draw(page: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyE
                     card(
                         Icon::FileExt,
                         t!("settings.files"),
-                        Some(t!("launcher.file_hint")),
-                        switch("launcher-files", s.launcher_results.files, |st| {
-                            st.launcher_results.files = !st.launcher_results.files;
+                        Some(if s.global_search {
+                            t!("launcher.file_hint")
+                        } else {
+                            t!("launcher.search_required")
                         }),
+                        if s.global_search {
+                            switch("launcher-files", s.launcher_results.files, |st| {
+                                if st.global_search {
+                                    st.launcher_results.files = !st.launcher_results.files;
+                                }
+                            })
+                        } else {
+                            crate::components::Switch::new("launcher-files", false)
+                                .disabled(true)
+                                .into_any_element()
+                        },
                     ),
                     vec![nested_row(
                         Icon::Folder,

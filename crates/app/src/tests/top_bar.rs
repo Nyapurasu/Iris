@@ -280,7 +280,10 @@ fn the_address_bar_is_the_only_input_in_the_toolbar(cx: &mut TestAppContext) {
     assert!(row.top() >= title.bottom());
     assert!(path.top() >= row.top() && path.bottom() <= row.bottom());
     assert!(row.bottom() <= paper.top());
-    assert_eq!(bounds(cx, "tab-strip-tabs").left(), theme::rail_w());
+    assert_eq!(
+        bounds(cx, "tab-strip-tabs").left(),
+        theme::horizontal_caption_inset()
+    );
     assert_eq!(
         bounds(cx, "sidebar-toggle").center().x,
         theme::rail_w() / 2.
@@ -1998,18 +2001,48 @@ fn vertical_sidebar_has_one_toggle_and_reuses_the_full_tab_list(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn collapsed_sidebar_buttons_share_the_icon_column_center(cx: &mut TestAppContext) {
+fn collapsed_sidebar_icons_follow_expanded_rows(cx: &mut TestAppContext) {
     use crate::settings::TabLayout;
 
-    let (_ws, _view, cx) = open_deep(cx, 1000.);
+    let (ws, _view, cx) = open_deep(cx, 1000.);
+    ws.update_in(cx, |ws, window, cx| {
+        for i in 1..3 {
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\tab{i}")),
+                i,
+                false,
+                window,
+                cx,
+            );
+        }
+    });
+    settle(cx);
     for (layout, selectors) in [
-        (TabLayout::Horizontal, &["rail Home"][..]),
+        (TabLayout::Horizontal, &[("rail Home", "open-home")][..]),
         (
             TabLayout::Vertical,
-            &["rail-tab-0", "rail-new-tab", "open-workspaces"][..],
+            &[
+                ("rail-tab-0", "tab-0"),
+                ("rail-tab-1", "tab-1"),
+                ("rail-tab-2", "tab-2"),
+                ("rail-new-tab", "vertical-new-tab"),
+                ("open-workspaces", "open-workspaces"),
+            ][..],
         ),
     ] {
         set_tabs(cx, layout);
+        cx.simulate_scale_factor_change(1.);
+        settle(cx);
+        let expanded: Vec<_> = selectors
+            .iter()
+            .map(|&(_, row)| bounds(cx, row).center().y)
+            .collect();
+        let x = if layout == TabLayout::Vertical {
+            theme::s_8()
+        } else {
+            theme::s_12()
+        };
+        let icon_center = x + theme::s_8() + theme::icon() / 2.;
         cx.simulate_keystrokes("ctrl-b");
         cx.executor().advance_clock(Duration::from_millis(200));
         settle(cx);
@@ -2020,11 +2053,15 @@ fn collapsed_sidebar_buttons_share_the_icon_column_center(cx: &mut TestAppContex
             let toggle = bounds(cx, "sidebar-toggle").center().x;
             // GPUI snaps fractional positions to a physical pixel.
             assert!((toggle - middle).abs() <= px(0.5 / dpi + 0.01));
-            for &selector in selectors {
-                assert_eq!(
-                    bounds(cx, selector).center().x,
-                    toggle,
-                    "{selector} at {dpi}"
+            for (&(selector, _), &y) in selectors.iter().zip(&expanded) {
+                let center = bounds(cx, selector).center();
+                assert!(
+                    (center.x - icon_center).abs() <= px(1. / dpi + 0.01),
+                    "{selector} at {dpi}: {center:?} expected {icon_center:?}"
+                );
+                assert!(
+                    (center.y - y).abs() <= px(1. / dpi + 0.01),
+                    "{selector} at {dpi}: {center:?} expected {y:?}"
                 );
             }
         }
@@ -2047,8 +2084,10 @@ fn vertical_tab_top_follows_each_page_card_and_workspaces_does_not_scroll(cx: &m
     assert_eq!(bounds(cx, "tab-0").top(), bounds(cx, "home-paper").top());
     close_settings(cx);
 
-    let workspace = bounds(cx, "open-workspaces");
-    let viewport = bounds(cx, "fusion-tab-list");
+    let initial = bounds(cx, "open-workspaces");
+    let plus = bounds(cx, "vertical-new-tab");
+    assert_eq!(initial.top() - plus.bottom(), theme::h_row_side());
+    let first_top = bounds(cx, "fusion-tab-list").top();
     for i in 0..24 {
         ws.update_in(cx, |ws, window, cx| {
             let at = ws.tab_views().count();
@@ -2062,9 +2101,34 @@ fn vertical_tab_top_follows_each_page_card_and_workspaces_does_not_scroll(cx: &m
         });
     }
     settle(cx);
-    assert_eq!(bounds(cx, "open-workspaces"), workspace);
+    let workspace = bounds(cx, "open-workspaces");
+    let viewport = bounds(cx, "fusion-tab-list");
+    assert!(workspace.top() > initial.top());
+    assert_eq!(viewport.top(), first_top);
+    assert_eq!(
+        bounds(cx, "more-locations").bottom(),
+        bounds(cx, "fusion-sidebar").bottom()
+    );
     assert_eq!(bounds(cx, "tab-0").top(), viewport.top());
     assert!(cx.debug_bounds("tab-24").is_none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: viewport.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-85.))),
+        ..gpui::ScrollEvent::default()
+    });
+    settle(cx);
+    let scrolled = bounds(cx, "tab-4").center().y;
+    cx.simulate_keystrokes("ctrl-b");
+    settle(cx);
+    let plus = bounds(cx, "rail-new-tab");
+    assert!(
+        plus.bottom() <= bounds(cx, "sidebar-rail").bottom(),
+        "{plus:?}"
+    );
+    assert_eq!(bounds(cx, "rail-tab-4").center().y, scrolled);
+    cx.simulate_keystrokes("ctrl-b");
+    settle(cx);
+    assert_eq!(bounds(cx, "tab-4").center().y, scrolled);
     cx.simulate_event(gpui::ScrollEvent {
         position: viewport.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), -viewport.size.height * 3.)),
@@ -2219,17 +2283,16 @@ fn caption_controls_fill_the_caption_edge_to_edge(cx: &mut TestAppContext) {
 fn horizontal_sidebar_peek_covers_the_whole_column(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1000.);
     let pinned = bounds(cx, "sidebar-column");
+    let home = bounds(cx, "open-home");
     cx.simulate_keystrokes("ctrl-b");
     cx.executor().advance_clock(Duration::from_millis(350));
     settle(cx);
     let rail = bounds(cx, "sidebar-rail");
     assert!(rail.size.width < pinned.size.width);
     assert_eq!(rail.top(), pinned.top());
-    assert_eq!(rail.right(), bounds(cx, "title-row").left());
-    assert_eq!(
-        bounds(cx, "rail Home").center().y,
-        bounds(cx, "path-bar").center().y
-    );
+    assert_eq!(rail.left(), bounds(cx, "title-row").left());
+    assert_eq!(rail.top(), bounds(cx, "address-row").bottom());
+    assert_eq!(bounds(cx, "rail Home").center().y, home.center().y);
     cx.simulate_mouse_move(rail.center(), None, Modifiers::none());
     cx.executor().advance_clock(Duration::from_millis(45));
     settle(cx);
@@ -2402,9 +2465,15 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
         cx.executor().advance_clock(Duration::from_millis(ms));
         settle(cx);
     };
+    let path = bounds(cx, "path-bar");
     let width = |cx: &mut VisualTestContext| {
         let sidebar = bounds(cx, "sidebar-column");
-        assert_eq!(bounds(cx, "tab-strip").left(), theme::rail_w());
+        assert_eq!(
+            bounds(cx, "tab-strip-tabs").left(),
+            theme::horizontal_caption_inset()
+        );
+        assert_eq!(bounds(cx, "path-bar"), path);
+        assert_eq!(sidebar.top(), bounds(cx, "address-row").bottom());
         assert_eq!(sidebar.right(), bounds(cx, "paper").left());
         sidebar.size.width
     };
@@ -2422,7 +2491,7 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
     let transitioning_icon = bounds(cx, "rail Home").center().x;
     frame(cx, 160);
     let rail = width(cx);
-    assert!(transitioning_icon > bounds(cx, "rail Home").center().x);
+    assert_eq!(transitioning_icon, bounds(cx, "rail Home").center().x);
     let button = bounds(cx, "sidebar-toggle").center();
     cx.simulate_mouse_move(button, None, Modifiers::none());
     frame(cx, 100);
@@ -2442,7 +2511,7 @@ fn manual_sidebar_toggle_continues_from_the_visible_width(cx: &mut TestAppContex
         frame(cx, 45);
         frame(cx, ms);
         let peek = bounds(cx, "sidebar-peek");
-        assert_eq!(peek.top(), bounds(cx, "title-row").top());
+        assert_eq!(peek.top(), bounds(cx, "address-row").bottom());
         assert_eq!(peek.bottom(), bounds(cx, "sidebar-column").bottom());
         assert_eq!(bounds(cx, "sidebar-toggle"), toggle);
         let visible = peek.size.width;
@@ -2554,20 +2623,25 @@ fn horizontal_tabs_share_the_window_caption(cx: &mut TestAppContext) {
     assert_eq!(title.top(), strip.top());
     assert_eq!(title.left(), strip.left());
     let sidebar = bounds(cx, "sidebar-column");
-    assert_eq!(sidebar.top(), title.top());
-    assert_eq!(title.left(), theme::rail_w());
-    assert!(title.left() < sidebar.right());
+    let row = bounds(cx, "address-row");
+    let toggle = bounds(cx, "sidebar-toggle");
+    assert_eq!(title.left(), px(0.));
+    assert_eq!(row.left(), px(0.));
+    assert_eq!(row.right(), title.right());
+    assert_eq!(row.top(), title.bottom());
+    assert_eq!(sidebar.top(), row.bottom());
+    assert_eq!(toggle.center().y, search.center().y);
+    assert!(toggle.right() <= bounds(cx, "pane-row").left());
+    assert!(bounds(cx, "pane-row").left() < sidebar.right());
     assert_eq!(sidebar.bottom(), px(650.));
-    let header = bounds(cx, "sidebar-header");
+    assert!(cx.debug_bounds("sidebar-header").is_none());
     assert_eq!(title.size.height, theme::h_tab_bar());
     assert_eq!(title.size.height, strip.size.height);
-    assert_eq!(title.size.height, header.size.height);
-    assert_eq!(header.center().y, title.center().y);
     let tab = bounds(cx, "tab-0");
+    assert_eq!(tab.left() - title.left(), tab.top() - title.top());
     assert_eq!(tab.top() - title.top(), search.top() - tab.bottom());
     let tab_center = tab.center().y;
     for id in [
-        "sidebar-toggle",
         "strip-new-tab",
         "win-min-icon",
         "win-max-icon",
@@ -2584,7 +2658,7 @@ fn horizontal_tabs_share_the_window_caption(cx: &mut TestAppContext) {
             "{id} is centered"
         );
     }
-    assert_eq!(bounds(cx, "open-home").center().y, search.center().y);
+    assert!(bounds(cx, "open-home").top() >= row.bottom());
     assert!(search.top() >= title.bottom());
     assert!(bounds(cx, "caption-lead").size.width >= px(40.));
 
@@ -2877,7 +2951,7 @@ fn native_caption_fallback_respects_top_bar_controls(cx: &mut TestAppContext) {
         let vertical = direction == crate::settings::TabLayout::Vertical;
         check(cx, "caption-lead", Some(Drag));
         check(cx, "win-max", Some(Max));
-        check(cx, "sidebar-toggle", Some(Client));
+        check(cx, "sidebar-toggle", vertical.then_some(Client));
         if vertical {
             check(cx, "path-bar", Some(Client));
             check(cx, "toggle-preview", Some(Client));
@@ -3309,6 +3383,18 @@ fn collapsed_vertical_tabs_animate_their_icon_slots(cx: &mut TestAppContext) {
 fn open_vertical_locations(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (ws, _, cx) = open_deep(cx, 1000.);
     set_tabs(cx, crate::settings::TabLayout::Vertical);
+    // Keep the tree folded so these tests exercise explicit hover expansion.
+    ws.update_in(cx, |ws, window, cx| {
+        for i in 1..=12 {
+            ws.open_tab(
+                PathBuf::from(format!(r"C:\tabs\tab{i}")),
+                i,
+                false,
+                window,
+                cx,
+            );
+        }
+    });
     settle(cx);
     let fold = bounds(cx, "more-locations-fold");
     cx.simulate_mouse_move(fold.center(), None, Modifiers::none());
@@ -3487,13 +3573,23 @@ fn vertical_more_locations_auto_opens_on_hover_and_closes_on_leave(cx: &mut Test
         "expected non-linear ease-out mid height: peek={:?}, mid={mid_h:?}, full={full_h:?}",
         peek.size.height
     );
-    crate::motion::force_for_test(false);
-
-    // Move out and settle, then check scroll wheel expansion.
+    // After a short grace period, closing covers most of the distance early.
     cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
     settle(cx);
-    cx.executor().advance_clock(Duration::from_millis(300));
-    settle(cx);
+    let advance = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        settle(cx);
+        bounds(cx, "more-locations").size.height
+    };
+    assert_eq!(advance(cx, 80), full_h);
+    let quarter = advance(cx, 40);
+    let halfway = advance(cx, 40);
+    let late = advance(cx, 40);
+    assert!((quarter - (peek.size.height + delta * 0.75_f32.powi(3))).abs() <= px(1.));
+    assert!((halfway - (peek.size.height + delta / 8.)).abs() <= px(1.));
+    assert!((late - (peek.size.height + delta / 64.)).abs() <= px(1.));
+    assert_eq!(advance(cx, 40), peek.size.height);
+    crate::motion::force_for_test(false);
     assert_eq!(expanded_attr(cx), Some(false));
     cx.simulate_event(gpui::ScrollEvent {
         position: peek.center(),
@@ -3733,6 +3829,7 @@ fn vertical_more_locations_scroll_keeps_windows_icons_and_home_this_pc_use_windo
     settle(cx);
 
     let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
+    let resting = bounds(cx, "more-locations").size.height;
     let fold = bounds(cx, "more-locations-fold");
     cx.simulate_mouse_move(fold.center(), None, Modifiers::none());
     cx.executor().advance_clock(Duration::from_millis(160));
@@ -3810,6 +3907,31 @@ fn vertical_more_locations_scroll_keeps_windows_icons_and_home_this_pc_use_windo
         crate::media::stock_recycle_bin_icon(theme::icon()).is_some(),
         "stock Recycle Bin icon should be pre-warmed"
     );
+
+    // The scrolled tree and its frame should return together to their resting positions.
+    crate::motion::force_for_test(true);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    let full = bounds(cx, "more-locations").size.height;
+    let scroll = sidebar.read_with(cx, |s, _| s.places_offset());
+    let outside = bounds(cx, "paper").center();
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(80));
+    settle(cx);
+    assert_eq!(sidebar.read_with(cx, |s, _| s.places_offset()), scroll);
+    cx.executor().advance_clock(Duration::from_millis(80));
+    settle(cx);
+    let mid = bounds(cx, "more-locations").size.height;
+    assert!(
+        (mid - (resting + (full - resting) / 8.)).abs() <= px(1.),
+        "{resting:?} {mid:?} {full:?}"
+    );
+    assert!((sidebar.read_with(cx, |s, _| s.places_offset()) - scroll / 8.).abs() <= px(1.));
+    cx.executor().advance_clock(Duration::from_millis(80));
+    settle(cx);
+    assert_eq!(bounds(cx, "more-locations").size.height, resting);
+    assert_eq!(sidebar.read_with(cx, |s, _| s.places_offset()), px(0.));
+    crate::motion::force_for_test(false);
 }
 
 #[gpui::test]
@@ -3968,10 +4090,11 @@ fn vertical_more_locations_scroll_down_does_not_dim_downloads_or_show_false_shad
     cx.simulate_resize(size(px(1000.), px(780.)));
     settle(cx);
 
-    let fold = bounds(cx, "more-locations-fold");
-    cx.simulate_mouse_move(fold.center(), None, Modifiers::none());
-    cx.executor().advance_clock(Duration::from_millis(200));
-    settle(cx);
+    assert!(cx.debug_bounds("more-locations-fold").is_none());
+    assert_eq!(
+        bounds(cx, "more-locations").bottom(),
+        bounds(cx, "fusion-sidebar").bottom()
+    );
 
     let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
     assert!(
@@ -4275,4 +4398,36 @@ fn collapsed_rail_recycle_bin_uses_windows_icon(cx: &mut TestAppContext) {
         );
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+/// A pointer that jumps off a button and out of the window takes the button's tooltip with it, and
+/// none comes up for a button it had left before its tooltip was due. Nothing in the window was
+/// moved over on the way out, so only the window's "the pointer is gone" tells.
+#[gpui::test]
+fn a_tooltip_goes_when_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1200.);
+    let button = bounds(cx, "sidebar-toggle").center();
+    let leave = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::MouseExitEvent {
+            position: button,
+            ..Default::default()
+        });
+        settle(cx);
+    };
+    hover_for_tooltip(cx, button);
+    assert!(cx.debug_bounds("tooltip-card").is_some(), "over the button");
+    leave(cx);
+    assert!(cx.debug_bounds("tooltip-card").is_none(), "gone with it");
+
+    cx.simulate_mouse_move(button, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    leave(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1500));
+    settle(cx);
+    assert!(cx.debug_bounds("tooltip-card").is_none(), "left too soon");
+
+    hover_for_tooltip(cx, button);
+    assert!(cx.debug_bounds("tooltip-card").is_some(), "back over it");
 }

@@ -438,7 +438,9 @@ impl Explorer {
         let net_search = match targets.as_slice() {
             [(path, true)] => {
                 let st = &SettingsStore::global(cx).read(cx).settings;
-                if crate::global_search::is_network_path(path) {
+                if !st.global_search {
+                    None
+                } else if crate::global_search::is_network_path(path) {
                     Some(crate::global_search::is_searched(st, path))
                 } else {
                     crate::global_search::local_search_state(st, path)

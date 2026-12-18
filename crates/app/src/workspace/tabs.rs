@@ -869,7 +869,7 @@ impl Workspace {
         drop(subscriptions);
         if crate::motion::enabled() && is_active_tab {
             let ghost_view = (!is_archive).then(|| {
-                closed_view.update(cx, |e, cx| e.prepare_split_exit(horizontal, cx));
+                closed_view.update(cx, crate::explorer::Explorer::prepare_split_exit);
                 closed_view
             });
             self.split_exit_serial += 1;
@@ -984,13 +984,19 @@ impl Workspace {
     /// open can go elsewhere in place, see
     /// [`Explorer::keeps_folder`](crate::explorer::Explorer::keeps_folder)).
     pub(super) fn active_pinned_elsewhere(&self, path: &Path, cx: &App) -> bool {
-        let view = self.active_view().read(cx);
-        let released = view.locked && !view.keeps_folder();
-        self.tabs[self.active].pinned
-            && !released
-            && view
+        self.active_keeps_folder(cx)
+            && self
+                .active_view()
+                .read(cx)
                 .display_path()
                 .is_none_or(|here| !crate::explorer::same_folder(here, path))
+    }
+
+    /// The active side of the active tab keeps its folder (a pinned tab): any other place,
+    /// Home too (#1558), opens in a new tab.
+    pub(super) fn active_keeps_folder(&self, cx: &App) -> bool {
+        let view = self.active_view().read(cx);
+        self.tabs[self.active].pinned && (!view.locked || view.keeps_folder())
     }
 
     /// Middle click on a folder in the sidebar: a new tab in the background, in front with Ctrl

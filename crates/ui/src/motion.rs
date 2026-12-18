@@ -772,12 +772,7 @@ impl gpui::RenderOnce for SelectionMark {
 }
 
 /// Animate a control's visual state under its stable element id, starting settled on first draw.
-pub(crate) fn control_fraction(
-    key: &'static str,
-    target: bool,
-    window: &mut Window,
-    cx: &App,
-) -> f32 {
+pub fn control_fraction(key: &'static str, target: bool, window: &mut Window, cx: &App) -> f32 {
     if !enabled() {
         return f32::from(target);
     }
@@ -1139,6 +1134,31 @@ impl<K> Default for Glide<K> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static GLIDE_TIME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Hold a single glide frame while a test dispatches multiple UI events.
+#[cfg(any(test, feature = "test-support"))]
+pub fn freeze_glide_for_test() -> impl Drop {
+    struct Reset(Option<Instant>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            GLIDE_TIME.set(self.0);
+        }
+    }
+    Reset(GLIDE_TIME.replace(Some(Instant::now())))
+}
+
+fn glide_now() -> Instant {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(t) = GLIDE_TIME.get() {
+        return t;
+    }
+    Instant::now()
+}
+
 impl<K: PartialEq + Clone + 'static> Glide<K> {
     /// Once a frame, before the items are built: `key` is the current item. When it changed and
     /// the last one's highlight was drawn, the highlight moves from there.
@@ -1158,7 +1178,7 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
         }
         st.key = key.cloned();
         st.from = (enabled() && key.is_some() && (st.drawn.is_some() || fade))
-            .then(|| (st.drawn, Instant::now()));
+            .then(|| (st.drawn, glide_now()));
     }
 
     /// Whether the highlight is on its way: the current item leaves its own off meanwhile.
@@ -1222,7 +1242,7 @@ impl<K: PartialEq + Clone + 'static> Glide<K> {
                         radius: look.radius,
                     },
                 ));
-                let elapsed = Instant::now().saturating_duration_since(started);
+                let elapsed = glide_now().saturating_duration_since(started);
                 let t = progress(elapsed, BASE);
                 if t >= 1. {
                     // Drawn where it lands once more; the item draws its own from the next frame.

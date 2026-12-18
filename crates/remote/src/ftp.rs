@@ -2,7 +2,7 @@
 //! A failed or interrupted transfer discards its control stream (a final reply may be pending).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,35 @@ use iris_core::{Entry, EntryKind};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 
 use crate::{RemoteError as Error, RemoteResult as Result, TransferSink};
+/// The addresses of a host name. The system's lookup has no time limit of its own, so it runs on a
+/// thread that is left behind when it takes longer than `limit`.
+fn resolve(host: &str, port: u16, limit: Duration) -> Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let (tx, rx) = flume::bounded(1);
+    let name = host.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("ftp-resolve".into())
+        .spawn(move || {
+            let found: io::Result<Vec<SocketAddr>> = (name.as_str(), port)
+                .to_socket_addrs()
+                .map(Iterator::collect);
+            let _ = tx.send(found);
+        });
+    if let Err(err) = spawned {
+        log::warn!("ftp: no thread to look up {host}: {err}");
+        return Err(Error::NoSuchHost(host.to_owned()));
+    }
+    match rx.recv_timeout(limit) {
+        Ok(Ok(addrs)) => Ok(addrs),
+        Ok(Err(err)) => {
+            log::info!("ftp: {host} not found: {err}");
+            Err(Error::NoSuchHost(host.to_owned()))
+        }
+        Err(_) => Err(Error::Timeout),
+    }
+}
 
 mod listing;
 
@@ -257,9 +286,7 @@ impl Client {
                 ""
             }
         });
-        let mut addresses = (url.host.as_str(), url.port)
-            .to_socket_addrs()
-            .map_err(|_err| Error::NoSuchHost(url.host.clone()))?;
+        let mut addresses = resolve(&url.host, url.port, Duration::from_secs(10))?.into_iter();
         let tcp = addresses
             .find_map(|a| socket(a).ok())
             .ok_or_else(|| Error::Unreachable(url.host.clone()))?;

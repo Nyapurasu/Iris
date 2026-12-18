@@ -66,6 +66,9 @@ pub struct WindowsWindowState {
     pub pending_surrogate: Cell<Option<u16>>,
     pub last_reported_modifiers: Cell<Option<Modifiers>>,
     pub last_reported_capslock: Cell<Option<Capslock>>,
+    /// Iris: whether the last `WM_KEYDOWN` or `WM_SYSKEYDOWN` was the keyboard repeating a held
+    /// key. An input method that took the key (`VK_PROCESSKEY`) gives no key event, only its text.
+    pub last_key_down_repeated: Cell<bool>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub direct_manipulation: DirectManipulationHandler,
@@ -208,6 +211,7 @@ impl WindowsWindowState {
             pending_surrogate: Cell::new(pending_surrogate),
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
+            last_key_down_repeated: Cell::new(false),
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
@@ -810,6 +814,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn is_maximized(&self) -> bool {
         self.state.is_maximized()
+    }
+
+    fn last_key_down_repeated(&self) -> bool {
+        self.state.last_key_down_repeated.get()
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -1449,7 +1457,8 @@ impl WindowsDragDropHandler {
 
 /// The files a data object lists (`CF_HDROP`); else, when it describes virtual files, the marker
 /// path of those; else, when it lists files but names none, the marker of a drop for the shell
-/// to take (see `virtual_drop.rs`); else `None`.
+/// to take (see `virtual_drop.rs`); else, when it makes the files it lists only after the drop,
+/// the marker of virtual files too; else `None`.
 pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>> {
     let listed = unsafe { listed_paths(idata_obj) };
     let marker = |root: &str| SmallVec::from_elem(PathBuf::from(root), 1);
@@ -1458,8 +1467,13 @@ pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[
         listed => {
             if crate::virtual_drop::offers_virtual_files(idata_obj) {
                 Some(marker(crate::virtual_drop::VIRTUAL_DROP_ROOT))
+            } else if listed.is_some() {
+                Some(marker(crate::virtual_drop::SHELL_DROP_ROOT))
             } else {
-                listed.map(|_| marker(crate::virtual_drop::SHELL_DROP_ROOT))
+                // Refused now, but made once the drop has returned (a browser's download): the
+                // app asks for them in the background, as for virtual files.
+                crate::virtual_drop::makes_files_later(idata_obj)
+                    .then(|| marker(crate::virtual_drop::VIRTUAL_DROP_ROOT))
             }
         }
     }
@@ -1475,7 +1489,11 @@ unsafe fn listed_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>
         tymed: TYMED_HGLOBAL.0 as _,
     };
     unsafe {
-        if idata_obj.QueryGetData(&config as _) != S_OK {
+        // Iris: a source can say it has no CF_HDROP here and still list it and hand it over
+        // (WinSCP, #699), so its list of formats is asked before giving up.
+        if idata_obj.QueryGetData(&config as _) != S_OK
+            && !crate::virtual_drop::lists_files(idata_obj)
+        {
             return None;
         }
         // Arke: some sources (WeChat) say they have CF_HDROP while the drag passes over but only

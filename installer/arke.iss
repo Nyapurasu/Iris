@@ -123,6 +123,8 @@ zhcn.KeepSettings=要保留 Iris 的设置、固定的文件夹和工作区，�
 #endif
 
 [Tasks]
+; Shortcuts are made on a first install only (`Updating`, #1712): Setup would otherwise tick this
+; again as the last install left it and bring back a shortcut the user deleted or moved.
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -131,8 +133,8 @@ Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "iris.exe"; Flags: ignorever
 [Icons]
 ; The installed copy's AppUserModelID (`crates/platform/src/windows/app_id.rs`): pinned from
 ; these, Iris shares the taskbar button of its windows (#589).
-Name: "{autoprograms}\Iris"; Filename: "{app}\iris.exe"; AppUserModelID: "IrisExplorer.Iris"
-Name: "{autodesktop}\Iris"; Filename: "{app}\iris.exe"; AppUserModelID: "IrisExplorer.Iris"; Tasks: desktopicon
+Name: "{autoprograms}\Iris"; Filename: "{app}\iris.exe"; AppUserModelID: "IrisExplorer.Iris"; Check: IsFirstInstall
+Name: "{autodesktop}\Iris"; Filename: "{app}\iris.exe"; AppUserModelID: "IrisExplorer.Iris"; Tasks: desktopicon; Check: IsFirstInstall
 
 [Registry]
 ; All users only (#451): "Open folders in Iris" points folders at Iris's COM class from HKCU, but a
@@ -156,8 +158,26 @@ Filename: "{app}\iris.exe"; Parameters: "--after-update 0"; Check: LaunchAfterUp
 Filename: "{app}\iris.exe"; Parameters: "--from-setup --background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
 
 [Code]
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F95819B-AF2A-4EB9-BDAB-659372B310D4}_is1';
 var
   KeepSettings: Boolean;
+  { An Iris of this install mode is there already (set before anything is installed: Setup writes
+    its own entry at the end). }
+  Updating: Boolean;
+{ For [Icons]: a Check names a function. }
+function IsFirstInstall: Boolean;
+begin
+  Result := not Updating;
+end;
+
+{ An update has nothing to ask on the tasks page: its only task is a shortcut, and an update makes
+  none. The page would offer the box ticked as the last install left it (#1712). }
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectTasks) and RegKeyExists(HKA, UninstallKey);
+end;
+
 
 function HasParam(Name: String): Boolean;
 var
@@ -195,6 +215,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
+  Updating := RegKeyExists(HKA, UninstallKey);
   Result := '';
   if FileExists(ExpandConstant('{app}\iris.exe')) then
   begin

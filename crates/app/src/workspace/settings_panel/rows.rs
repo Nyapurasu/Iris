@@ -977,12 +977,16 @@ pub(crate) fn text_button(
 /// A section that only matters while `on`: otherwise dimmed, and a cover takes the clicks. The
 /// wheel still goes through, so the page scrolls with the pointer over it.
 pub(super) fn needs(on: bool, section: AnyElement) -> AnyElement {
+    dimmed(on, section, 0.45)
+}
+
+pub(super) fn dimmed(on: bool, section: AnyElement, opacity: f32) -> AnyElement {
     if on {
         return section;
     }
     div()
         .relative()
-        .child(div().opacity(0.45).child(section))
+        .child(div().opacity(opacity).child(section))
         .child(
             div()
                 .absolute()

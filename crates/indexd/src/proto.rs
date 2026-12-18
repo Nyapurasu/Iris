@@ -269,7 +269,9 @@ impl Reply {
                 w.cursor(*cursor);
                 w.u32(changes.len() as u32);
                 for c in changes {
-                    w.u8(u8::from(c.moved_in));
+                    // Old clients treat any nonzero value as a possible directory
+                    // move and re-stat it. They still receive every original path.
+                    w.u8(u8::from(c.moved_in) | (u8::from(c.transient) << 1));
                     w.path(&c.path);
                 }
             }
@@ -311,9 +313,15 @@ impl Reply {
                 }
                 let mut changes = Vec::with_capacity(n);
                 for _ in 0..n {
-                    let moved_in = r.u8()? != 0;
+                    let flags = r.u8()?;
+                    let moved_in = flags & 1 != 0;
+                    let transient = flags & 2 != 0;
                     let path = r.path()?;
-                    changes.push(Change { path, moved_in });
+                    changes.push(Change {
+                        path,
+                        moved_in,
+                        transient,
+                    });
                 }
                 Self::Changes { changes, cursor }
             }
@@ -414,10 +422,12 @@ mod tests {
                     Change {
                         path: PathBuf::from(r"C:\Users\me\報告.docx"),
                         moved_in: false,
+                        transient: true,
                     },
                     Change {
                         path: odd,
                         moved_in: true,
+                        transient: false,
                     },
                 ],
                 cursor,

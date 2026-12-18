@@ -63,7 +63,7 @@ impl Target {
             Self::App(id) => Some(PathBuf::from(format!("launcher-app:{id}"))),
             Self::System(id) => Some(PathBuf::from("system").join(id)),
             Self::File(path) => Some(path.clone()),
-            Self::Enable => None,
+            Self::SearchSettings => None,
         }
     }
 
@@ -72,7 +72,7 @@ impl Target {
             Self::App(id) => Some(format!("app:{id}")),
             Self::System(key) => Some(format!("system:{key}")),
             Self::File(path) => Some(format!("file:{}", iris_core::path::key(path))),
-            Self::Enable => None,
+            Self::SearchSettings => None,
         }
     }
 }
@@ -83,7 +83,7 @@ enum Target {
     App(String),
     File(PathBuf),
     System(&'static str),
-    Enable,
+    SearchSettings,
 }
 #[derive(Clone)]
 struct Row {
@@ -370,8 +370,9 @@ struct Launcher {
     clock: Option<Entity<clock::Clock>>,
     history: Entity<SearchHistory>,
     navigated: bool,
-    indexed: bool,
-    ready: bool,
+    search_allowed: bool,
+    /// None until the index is enabled, then whether it can already serve results.
+    index_ready: Option<(u64, u64)>,
     scroll: gpui::UniformListScrollHandle,
     drag: crate::scrollbar::ScrollbarDrag,
     menu: Option<gpui::Point<gpui::Pixels>>,
@@ -482,9 +483,26 @@ impl Launcher {
         );
         if let Some(index) = GlobalSearch::global(cx) {
             subscriptions.push(cx.observe(&index, |this, idx, cx| {
-                let enabled = idx.read(cx).enabled();
-                if this.indexed != enabled || this.ready != idx.read(cx).total_count().is_some() {
-                    this.query(cx);
+                let next = Self::index_state(idx.read(cx));
+                if this.job.is_some()
+                    && this
+                        .index_ready
+                        .zip(next)
+                        .is_some_and(|(old, new)| old.0 == new.0)
+                {
+                    return;
+                }
+                if this.index_ready != next {
+                    this.index_ready = next;
+                    let text = this.input.read(cx).committed_text().trim().to_owned();
+                    if this.supports_formats()
+                        && this.index_ready.is_some()
+                        && (!text.is_empty() || this.formats_active())
+                    {
+                        this.load_files(text, cx);
+                    } else {
+                        this.query(cx);
+                    }
                 }
             }));
         }
@@ -520,8 +538,8 @@ impl Launcher {
             input_mode: None,
             previous_layout,
             status: String::new(),
-            indexed: false,
-            ready: false,
+            search_allowed: false,
+            index_ready: None,
             monitor: platform::display(prefs.primary_monitor, pinned.as_deref(), cx),
             filters: Arc::new(filters::Filters::new(&rules, prefs.hide_system_files)),
             rules,
@@ -575,6 +593,7 @@ impl Launcher {
                 .update(cx, |input, cx| input.set_placeholder(prompt, cx));
         }
         if language_changed
+            || self.search_allowed != GlobalSearch::allowed(cx)
             || prefs != self.prefs
             || self.rules != excluded
             || self.pinned != pinned
@@ -742,18 +761,24 @@ impl Launcher {
         if self.prefs.max_results > 0 {
             self.rows.truncate(usize::from(self.prefs.max_results));
         }
-        if self.prefs.files && !self.indexed && self.mode == Mode::Search {
+        if self.prefs.files && !self.search_allowed && self.mode == Mode::Search {
             self.rows.push(Arc::new(Row {
-                label: t!("launcher.enable").into_owned(),
-                detail: String::new(),
+                label: t!("launcher.open_index_settings").into_owned(),
+                detail: t!("launcher.search_required").into_owned(),
                 file: None,
-                target: Target::Enable,
+                target: Target::SearchSettings,
             }));
         }
         self.selected = keep
             .and_then(|t| self.rows.iter().position(|r| r.target == t))
             .unwrap_or_default();
     }
+    fn index_state(index: &GlobalSearch) -> Option<(u64, u64)> {
+        index
+            .enabled()
+            .then_some((index.revision, index.results_version))
+    }
+
     fn query(&mut self, cx: &mut Context<Self>) {
         self.job = None;
         self.navigated = false;
@@ -769,32 +794,34 @@ impl Launcher {
         self.files.clear();
         self.rows.clear();
         let query = self.input.read(cx).committed_text().trim().to_owned();
+        self.search_allowed = GlobalSearch::allowed(cx);
+        if !self.supports_formats() {
+            self.formats.clear();
+        }
         if !self.supports_formats() || (query.is_empty() && !self.formats_active()) {
             self.format_bar.close();
         }
-        let idx = GlobalSearch::global(cx);
-        self.indexed = idx.as_ref().is_some_and(|idx| idx.read(cx).enabled());
-        self.ready = idx
-            .as_ref()
-            .is_some_and(|i| i.read(cx).total_count().is_some());
+        self.index_ready = GlobalSearch::global(cx).and_then(|idx| Self::index_state(idx.read(cx)));
         self.immediate(cx);
         if (query.is_empty() && !self.formats_active())
-            || !self.indexed
-            || !self.prefs.files
-            || self.mode == Mode::Exclude
+            || self.index_ready.is_none()
+            || !self.supports_formats()
         {
             return;
         }
         self.load_files(query, cx);
     }
     fn load_files(&mut self, query: String, cx: &mut Context<Self>) {
+        GlobalSearch::ensure_query_index(cx);
         self.next_page = None;
         let idx = GlobalSearch::global(cx);
         let history = self
             .prefs
             .frequent
             .then(|| self.history.read(cx).snapshot());
-        self.status = t!("list.searching").into_owned();
+        if self.files.is_empty() {
+            self.status.clear();
+        }
         let max_results = usize::from(self.prefs.max_results);
         let limit = self.page;
         let filters = Arc::clone(&self.filters);
@@ -816,12 +843,26 @@ impl Launcher {
             });
             let Some(task) = task else {
                 let _ = this.update(cx, |this, cx| {
+                    this.job = None;
                     this.status = t!("launcher.building").into_owned();
                     cx.notify();
                 });
                 return;
             };
+            let view = this.clone();
+            let later = cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(115))
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    if this.files.is_empty() {
+                        this.status = t!("list.searching").into_owned();
+                        cx.notify();
+                    }
+                });
+            });
             let found = task.await;
+            drop(later);
             let saturated = found.exact.len() >= limit
                 || found
                     .similar
@@ -844,13 +885,20 @@ impl Launcher {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.job = None;
                 this.status.clear();
                 this.files = files;
                 this.next_page = (saturated
                     && (max_results == 0 || this.files.len() < max_results))
                     .then(|| limit.saturating_mul(2));
                 this.merge(cx);
-                if this.rows.len() < this.visible_limit() {
+                // Other providers can fill the first screen even when the
+                // first page of indexed files was entirely excluded.
+                let next = GlobalSearch::global(cx).and_then(|idx| Self::index_state(idx.read(cx)));
+                if this.index_ready != next && next.is_some() {
+                    this.index_ready = next;
+                    this.reload_current_page(cx);
+                } else if this.files.len() < this.visible_limit() {
                     this.fetch_near_end(this.rows.len(), cx);
                 }
                 cx.notify();
@@ -862,9 +910,13 @@ impl Launcher {
             && let Some(next) = self.next_page.take()
         {
             self.page = next;
-            let query = self.input.read(cx).committed_text().trim().to_owned();
-            self.load_files(query, cx);
+            self.reload_current_page(cx);
         }
+    }
+
+    fn reload_current_page(&mut self, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).committed_text().trim().to_owned();
+        self.load_files(query, cx);
     }
 
     fn visible_limit(&self) -> usize {
@@ -872,7 +924,7 @@ impl Launcher {
     }
 
     fn supports_formats(&self) -> bool {
-        self.mode == Mode::Search && self.prefs.files
+        self.search_allowed && self.mode == Mode::Search && self.prefs.files
     }
 
     fn formats_active(&self) -> bool {
@@ -936,9 +988,23 @@ impl Launcher {
             return;
         }
         let target = row.target.clone();
-        if target == Target::Enable {
-            GlobalSearch::enable(cx);
-            self.query(cx);
+        if target == Target::SearchSettings {
+            let workspace = crate::app_windows::last_window(cx).or_else(|| {
+                let services = cx.try_global::<LauncherServices>()?.0.clone();
+                crate::open_explorer(cx, &services, None, None, Instant::now());
+                crate::app_windows::last_window(cx)
+            });
+            if let Some(workspace) = workspace
+                && workspace
+                    .update(cx, |workspace, window, cx| {
+                        workspace.open_search_settings(window, cx);
+                        crate::app_windows::bring_to_front(window, None);
+                    })
+                    .is_ok()
+            {
+                self.close(window);
+                cx.activate(true);
+            }
             return;
         }
         if matches!(

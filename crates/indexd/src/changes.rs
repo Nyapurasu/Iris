@@ -135,6 +135,12 @@ pub(crate) fn to_changes(
 ) -> Vec<Change> {
     let mut out: Vec<Change> = Vec::new();
     let mut index: HashMap<PathBuf, usize> = HashMap::new();
+    // Rename pairs are scoped to this volume and this USN batch. Only mark
+    // A -> B -> C when B is both the arrival and departure of this very FRN.
+    // Keep the invalidation for B on the wire: an earlier walk may have seen it.
+    let mut arrived = HashMap::<u128, usize>::new();
+    let mut departing = HashMap::<u128, usize>::new();
+    let mut reused = std::collections::HashSet::new();
     for rec in records {
         if rec.reason & INTERESTING == 0 {
             continue;
@@ -155,12 +161,50 @@ pub(crate) fn to_changes(
         if !privacy.allows(&path) || inside_skipped(&path) {
             continue;
         }
-        if let Some(&i) = index.get(&path) {
-            out[i].moved_in |= moved_in;
-        } else {
+        let existing = index.get(&path).copied();
+        let i = existing.unwrap_or_else(|| {
             index.insert(path.clone(), out.len());
-            out.push(Change { path, moved_in });
+            out.push(Change {
+                path,
+                moved_in,
+                transient: false,
+            });
+            out.len() - 1
+        });
+        out[i].moved_in |= moved_in;
+        let rename = rec.reason & (REASON_RENAME_NEW_NAME | REASON_RENAME_OLD_NAME);
+        if rec.frn == 0
+            || rec.reason
+                & (crate::usn::REASON_HARD_LINK_CHANGE
+                    | crate::usn::REASON_FILE_CREATE
+                    | REASON_FILE_DELETE)
+                != 0
+        {
+            reused.insert(i);
+            arrived.remove(&rec.frn);
+            departing.remove(&rec.frn);
+        } else if rename == REASON_RENAME_OLD_NAME {
+            if arrived.remove(&rec.frn) == Some(i) {
+                departing.insert(rec.frn, i);
+            } else {
+                departing.remove(&rec.frn);
+            }
+        } else if rename == REASON_RENAME_NEW_NAME {
+            if existing.is_some() {
+                reused.insert(i);
+            }
+            if let Some(mid) = departing.remove(&rec.frn)
+                && mid != i
+            {
+                out[mid].transient = true;
+            }
+            arrived.insert(rec.frn, i);
+        } else if existing.is_some() {
+            reused.insert(i);
         }
+    }
+    for i in reused {
+        out[i].transient = false;
     }
     out
 }
@@ -230,20 +274,45 @@ mod tests {
             [
                 Change {
                     path: PathBuf::from(r"C:\Users\Me\Docs\a.txt"),
-                    moved_in: false
+                    moved_in: false,
+                    transient: false,
                 },
                 Change {
                     path: PathBuf::from(r"C:\Moved"),
-                    moved_in: true
+                    moved_in: true,
+                    transient: false,
                 },
                 Change {
                     path: PathBuf::from(r"C:\file-rename.txt"),
-                    moved_in: false
+                    moved_in: false,
+                    transient: false,
                 },
             ]
         );
         drop(resolve);
         assert_eq!(lookups, 3, "each folder is looked up once");
+    }
+
+    #[test]
+    fn index_rename_chains_require_the_same_file_and_no_reuse() {
+        let changes = |other, reuse| {
+            let mut resolve = Cached::new(|dir| Some(PathBuf::from(format!(r"C:\d{dir}"))));
+            let mut events = vec![
+                rec(10, 5, REASON_RENAME_OLD_NAME, false, "first"),
+                rec(10, 6, REASON_RENAME_NEW_NAME, false, "middle"),
+                rec(other, 6, REASON_RENAME_OLD_NAME, false, "middle"),
+                rec(other, 7, REASON_RENAME_NEW_NAME, false, "final"),
+            ];
+            if reuse {
+                events.push(rec(11, 6, REASON_FILE_CREATE, false, "middle"));
+            }
+            to_changes(&events, &mut resolve, &privacy())
+        };
+        let moved = changes(10, false);
+        assert_eq!(moved.len(), 3);
+        assert!(!moved[0].transient && moved[1].transient && !moved[2].transient);
+        assert!(!changes(11, false)[1].transient);
+        assert!(!changes(10, true)[1].transient);
     }
 
     #[test]

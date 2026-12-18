@@ -1220,11 +1220,11 @@ fn create_folder(folder: &Folder) -> windows::core::Result<()> {
 }
 
 /// Progress of one big file, for [`on_chunk`].
-struct Chunks<'a> {
-    progress: &'a OpProgress,
-    size: u64,
+pub(crate) struct Chunks<'a> {
+    pub(crate) progress: &'a OpProgress,
+    pub(crate) size: u64,
     /// Bytes of the file already added to the progress.
-    sent: Cell<u64>,
+    pub(crate) sent: Cell<u64>,
 }
 
 /// Whether a copy of `size` bytes goes past the cache. Not on one ReFS volume: there Windows can
@@ -1326,7 +1326,7 @@ const fn with_compression(base: COPYFILE_FLAGS, compress: bool, build_ok: bool) 
 
 /// Copies the file `src` to `dst` (both `\\?\`), which must not exist. Big files report their
 /// bytes to `chunks` as they go. `compress` asks for SMB compression (see [`wants_compression`]).
-fn copy_one(
+pub(crate) fn copy_one(
     src: &Path,
     dst: &Path,
     size: u64,

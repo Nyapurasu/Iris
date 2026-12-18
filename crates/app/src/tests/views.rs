@@ -1367,8 +1367,9 @@ fn search_results_sort_by_header_clicks(cx: &mut TestAppContext) {
     );
     fs.insert_dir(r"C:\sr\docs", vec![file("report_big.txt", 900)]);
     fs.insert_dir(r"C:\sr\src", vec![file("report_small.txt", 1)]);
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\sr");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\sr");
     wait_until(cx, &view, "load", loaded(r"C:\sr"));
+    super::search::enable_fake_index(fs, cx);
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
     cx.simulate_keystrokes("enter");
