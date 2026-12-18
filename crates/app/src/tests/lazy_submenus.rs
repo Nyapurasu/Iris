@@ -210,6 +210,16 @@ fn rows_above_more_options(view: &Entity<Explorer>, cx: &mut VisualTestContext) 
 }
 
 fn wait_pinned(view: &Entity<Explorer>, cx: &mut VisualTestContext, label: &str) {
+    // A disabled placeholder already has the final label while Windows
+    // is still filling nested submenus. Wait for the actionable row.
+    wait_until(cx, view, "pinned command enabled", |v| {
+        v.context_menu.open.as_ref().is_some_and(|menu| {
+            menu.entries.iter().any(|entry| {
+                matches!(entry, crate::explorer::MenuEntryForTest::Item(item)
+                    if item.enabled && item.label == label)
+            })
+        })
+    });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !rows_above_more_options(view, cx).contains(&label.to_owned()) {
         assert!(
