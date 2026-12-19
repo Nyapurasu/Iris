@@ -18,6 +18,12 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 [test-groups]
 heavy = { max-threads = 2 }
 
+# The drag source resolves live Shell IDs and restores the item while other
+# file-operation tests can be changing the same Windows Recycle Bin.
+[[profile.default.overrides]]
+filter = 'package(iris-platform) & test(=windows::fileops::tests::recycle_bin_drag_ids_and_restore_elsewhere)'
+threads-required = 'num-test-threads'
+
 [[profile.default.overrides]]
 filter = 'package(iris-core) & test(overflowing_watch_asks_for_a_rescan_and_keeps_watching)'
 test-group = 'heavy'
