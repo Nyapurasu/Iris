@@ -65,6 +65,10 @@ When gpui-pre is upgraded:
 
 Zed's Windows platform crate (Apache-2.0), unchanged except for:
 
+- File transfers (`src/window.rs`, `src/events.rs`, `src/virtual_drop.rs`, `src/gpui_windows.rs`):
+  accept legacy Windows file drops as copies and recognize delayed paths and virtual
+  descriptors advertised only by enumeration. Expose the handlers for integration tests.
+
 - `src/events.rs` maps explicit client areas in draggable chrome to `HTCLIENT` while preserving Windows caption controls and Snap Layouts.
 
 - `Cargo.toml` `image` features: only `bmp`, `gif`, `jpeg`, `png`, `rayon`, `tiff` and `webp`,
@@ -380,6 +384,8 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   build (22621) and does nothing before it. Arke's "Acrylic" background material.
 - `src/directx_renderer.rs` and `src/shaders.hlsl` support a bottom feather as well as a right
   feather, so Quick Look's title can ease its Gaussian blur and tint into the preview.
+- The same blur passes also support a top feather for the floating Acrylic sidebar. The
+  half-resolution blur and full-resolution composite use the same edge profile.
 - `src/directx_renderer.rs` and `src/shaders.hlsl` composite the tint and backdrop blur with
   one smooth right-edge fade for Iris's hover sidebar, using the existing downsampled blur pass.
 - `src/shaders.hlsl` clips hollow shadows to the outside of their rounded shape, keeping
@@ -546,6 +552,7 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   existing backdrop blur primitive in `src/scene.rs`.
 - `Window::paint_frosted_backdrop_edges` in `src/window.rs` and `BackdropBlur` in `src/scene.rs`
   carry independent right and bottom feather distances to the renderer.
+- `Window::paint_frosted_backdrop_top_right` adds an independent top fade for sidebar overlays.
 
 The test platform, which only builds with the `test-support` feature:
 

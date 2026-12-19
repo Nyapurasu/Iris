@@ -8,8 +8,9 @@
 //! Optical drives (`DRIVE_CDROM`) and file-backed virtual disks (mounted VHD/VHDX images,
 //! including Windows Dev Drives) are different, as in File Explorer: Eject opens the tray or
 //! detaches the virtual disk rather than asking Plug and Play to remove the shared SCSI/VHDMP
-//! adapter (which Windows vetoes, #637). Optical drives try media eject first and fall back to the
-//! shell's `eject` verb; VHD/VHDX drives run the shell's `eject` verb directly in the menu host
+//! adapter (which Windows vetoes, #637). Optical drives and disk images use the shell's
+//! eject verb first. A successful media eject IOCTL can leave an ISO attached.
+//! The verb runs in the menu host
 //! (`eject_with_shell_verb`), since the drive's context menu loads third-party extensions and
 //! detaches the virtual disk even for a standard user. Only when the host isn't there does it fall
 //! back to the device request on the disk devinst itself.
@@ -390,19 +391,19 @@ fn disk_devinst(number: &STORAGE_DEVICE_NUMBER) -> Option<u32> {
 /// How a drive of this `GetDriveType` kind (and virtual-disk bus) is ejected.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum EjectPlan {
-    /// Optical: eject the media, as Explorer does; the device stays.
+    /// Optical: a physical tray can fall back to a media eject without a menu host.
     Media,
-    /// Mounted VHD/VHDX (including Dev Drives): detach via the shell's `eject` verb.
+    /// Mounted ISO/VHD/VHDX (including Dev Drives): detach the device.
     VirtualDisk,
     /// Everything else: ask Plug and Play to remove the device.
     Device,
 }
 
 const fn eject_plan(drive_type: u32, virtual_disk: bool) -> EjectPlan {
-    if drive_type == DRIVE_CDROM {
-        EjectPlan::Media
-    } else if drive_type == DRIVE_FIXED && virtual_disk {
+    if matches!(drive_type, DRIVE_CDROM | DRIVE_FIXED) && virtual_disk {
         EjectPlan::VirtualDisk
+    } else if drive_type == DRIVE_CDROM {
+        EjectPlan::Media
     } else {
         EjectPlan::Device
     }
@@ -514,22 +515,20 @@ enum Step {
     Device,
 }
 
-/// Decides how a drive of `plan` is ejected. Optical: the media first, then the shell's `eject`
-/// verb (`None`: no menu host to run it, so the device request); virtual disks: the shell's
-/// `eject` verb directly (`None`: the device request); the rest: the device, with neither tried.
+/// Third-party virtual optical drives can report a physical bus. Always try the shell
+/// for optical drives, and never follow a refusal with a second eject attempt.
 fn decide(
     plan: EjectPlan,
     media: impl FnOnce() -> bool,
     verb: impl FnOnce() -> Option<Result<(), String>>,
 ) -> Step {
-    match plan {
-        EjectPlan::Device => return Step::Device,
-        EjectPlan::Media if media() => return Step::Done,
-        EjectPlan::Media | EjectPlan::VirtualDisk => {}
+    if plan == EjectPlan::Device {
+        return Step::Device;
     }
     match verb() {
         Some(Ok(())) => Step::Done,
         Some(Err(reason)) => Step::Failed(reason),
+        None if plan == EjectPlan::Media && media() => Step::Done,
         None => Step::Device,
     }
 }
@@ -642,8 +641,7 @@ fn invoke_eject(root: &Path) -> Result<(), PlatformError> {
 
 /// Asks Windows to eject the device holding `root`. When vetoed, returns the program or
 /// device Windows names. `shell_verb` runs the shell's `eject` verb on the drive (in the menu
-/// host) for a mounted VHD/VHDX (including Dev Drives) or an optical drive whose media couldn't be
-/// ejected directly; `None` when it can't.
+/// host) for a mounted VHD/VHDX (including Dev Drives) or an optical drive.
 /// Call from a background thread: Windows first asks every program that has it open.
 pub fn eject_drive(
     root: &Path,
@@ -653,11 +651,12 @@ pub fn eject_drive(
     let path = wide(format!("{c}:\\"));
     // SAFETY: path is NUL-terminated; only queries the drive type.
     let drive_type = unsafe { GetDriveTypeW(PCWSTR(path.as_ptr())) };
-    let virtual_disk = drive_type == DRIVE_FIXED
+    let virtual_disk = matches!(drive_type, DRIVE_FIXED | DRIVE_CDROM)
         && open(&format!(r"\\.\{c}:"))
             .and_then(|h| bus_type(&h))
             .is_some_and(is_virtual_disk_bus);
     let plan = eject_plan(drive_type, virtual_disk);
+    log::info!("{c}: eject plan {plan:?}, type {drive_type}");
     match decide(
         plan,
         || eject_media(c),
@@ -713,7 +712,7 @@ mod tests {
     #[test]
     fn optical_and_virtual_disks_have_their_own_eject_plans() {
         assert_eq!(eject_plan(DRIVE_CDROM, false), EjectPlan::Media);
-        assert_eq!(eject_plan(DRIVE_CDROM, true), EjectPlan::Media);
+        assert_eq!(eject_plan(DRIVE_CDROM, true), EjectPlan::VirtualDisk);
         assert_eq!(eject_plan(DRIVE_FIXED, true), EjectPlan::VirtualDisk);
         assert_eq!(eject_plan(DRIVE_FIXED, false), EjectPlan::Device);
         assert_eq!(eject_plan(DRIVE_REMOVABLE, false), EjectPlan::Device);
@@ -773,20 +772,15 @@ mod tests {
     }
 
     #[test]
-    fn optical_tries_media_then_the_shell_verb_and_the_device_only_without_a_host() {
+    fn optical_uses_shell_before_media_even_if_the_driver_claims_success() {
         let optical = EjectPlan::Media;
-        // Media ejected: the verb isn't run.
+        let media = || panic!("direct media eject can leave the image attached");
+        assert_eq!(decide(optical, media, || Some(Ok(()))), Step::Done);
         assert_eq!(
-            decide(optical, || true, || panic!("verb must not run")),
-            Step::Done
-        );
-        // Media refused (standard user, mounted image): the verb decides.
-        assert_eq!(decide(optical, || false, || Some(Ok(()))), Step::Done);
-        assert_eq!(
-            decide(optical, || false, || Some(Err("busy".into()))),
+            decide(optical, media, || Some(Err("busy".into()))),
             Step::Failed("busy".into())
         );
-        // No menu host: today's device request.
+        assert_eq!(decide(optical, || true, || None), Step::Done);
         assert_eq!(decide(optical, || false, || None), Step::Device);
     }
 

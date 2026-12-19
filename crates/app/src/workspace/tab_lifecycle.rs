@@ -20,6 +20,7 @@ pub(super) struct ClosedTabVisual {
     pub active: bool,
     pub width: Option<Pixels>,
     pub split: bool,
+    pub rail_split: Option<Box<super::sidebar::TabRow>>,
     pub pinned: bool,
 }
 
@@ -63,6 +64,7 @@ struct SplitResize {
 pub(super) struct SplitExit {
     pub(super) side: usize,
     pub(super) title: SharedString,
+    pub(super) glyph: Option<super::sidebar::TabGlyph>,
 }
 
 #[derive(Default)]
@@ -71,9 +73,38 @@ pub(super) struct TabLifecycle {
     leaving: Vec<Exit>,
     pin_resizing: HashMap<u64, PinResize>,
     split_resizing: HashMap<u64, SplitResize>,
+    focused_pane: Option<(u64, crate::motion::Reveal)>,
 }
 
 impl TabLifecycle {
+    /// Only slide between panes of the same tab. A newly active tab starts settled.
+    pub(super) fn track_pane(&mut self, split: Option<(u64, usize)>, cx: &App) -> bool {
+        let Some((id, side)) = split else {
+            self.focused_pane = None;
+            return false;
+        };
+        let right = side == 1;
+        let now = cx.background_executor().now();
+        let mut reveal = self
+            .focused_pane
+            .filter(|(old, _)| *old == id && crate::motion::enabled())
+            .map_or_else(
+                || crate::motion::Reveal::settled(right),
+                |(_, reveal)| reveal,
+            );
+        reveal.set(right, now);
+        self.focused_pane = Some((id, reveal));
+        (reveal.fraction(now) - f32::from(right)).abs() > f32::EPSILON
+    }
+
+    pub(super) fn pane_position(&self, id: u64, side: usize, cx: &App) -> f32 {
+        self.focused_pane
+            .filter(|(active, _)| *active == id)
+            .map_or(side as f32, |(_, reveal)| {
+                reveal.fraction(cx.background_executor().now())
+            })
+    }
+
     pub(super) fn opened(&mut self, id: u64, cx: &App) {
         if crate::motion::enabled() {
             self.opening.insert(id, cx.background_executor().now());
@@ -365,6 +396,7 @@ mod tests {
             active: false,
             width: None,
             split: false,
+            rail_split: None,
             pinned: false,
         };
         let order = |lifecycle: &TabLifecycle, cx: &App| {

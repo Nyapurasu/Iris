@@ -735,6 +735,9 @@ impl WindowsWindow {
         }
 
         register_drag_drop(&this)?;
+        // Some transfer clients deliver a completed file list by message instead of OLE.
+        // SAFETY: this is the live non-popup window just registered above.
+        unsafe { DragAcceptFiles(hwnd, true) };
         set_non_rude_hwnd(hwnd, true);
         // zed#63821: a dark DWM frame for the Windows 10 top border.
         configure_dwm_dark_mode(hwnd, appearance, this.needs_win10_top_border());
@@ -1455,12 +1458,68 @@ impl WindowsDragDropHandler {
     }
 }
 
+/// A completed legacy drop has no effect negotiation. Offer copy only, at the
+/// client coordinates supplied by the sender, and never infer a destination.
+pub(crate) fn legacy_file_drop(window: &Rc<WindowsWindowInner>, param: WPARAM) {
+    let drop = HDROP(param.0 as _);
+    if drop.is_invalid() {
+        return;
+    }
+    if window.popup || in_modal_drag() || window.state.pressed_buttons.get() != 0 {
+        // SAFETY: WM_DROPFILES transfers ownership even if the window refuses the drop.
+        unsafe { DragFinish(drop) };
+        return;
+    }
+    let handler = WindowsDragDropHandler(window.clone(), RefCell::default(), Cell::new(None));
+    // SAFETY: the message transfers a live drop handle to this window.
+    unsafe {
+        dispatch_legacy_drop(drop, window.state.scale_factor.get(), |event| {
+            handler.handle_drag_drop(PlatformInput::FileDrop(event));
+        });
+    }
+}
+
+/// # Safety
+/// The caller transfers ownership of a live WM_DROPFILES handle.
+pub unsafe fn dispatch_legacy_drop(drop: HDROP, scale: f32, mut dispatch: impl FnMut(FileDropEvent)) {
+    let mut at = POINT::default();
+    let mut paths = SmallVec::<[PathBuf; 2]>::new();
+    // SAFETY: the drop is live until DragFinish below.
+    if unsafe { DragQueryPoint(drop, &mut at) }.as_bool() {
+        with_file_names(drop, |name| paths.push(PathBuf::from(name)));
+    }
+    // SAFETY: release exactly once, before dispatch can re-enter the window.
+    unsafe { DragFinish(drop) };
+    if paths.is_empty()
+        || paths.iter().any(|path| !path.is_absolute())
+        || crate::virtual_drop::is_virtual_drop(&paths)
+        || crate::virtual_drop::is_shell_drop(&paths)
+    {
+        return;
+    }
+    let position = logical_point(at.x as f32, at.y as f32, scale);
+    log::info!("WM_DROPFILES: {} path(s)", paths.len());
+    crate::drop_effect::dropping(DROPEFFECT_COPY, || {
+        dispatch(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths),
+        });
+        dispatch(FileDropEvent::Submit { position });
+    });
+}
+
 /// The files a data object lists (`CF_HDROP`); else, when it describes virtual files, the marker
 /// path of those; else, when it lists files but names none, the marker of a drop for the shell
 /// to take (see `virtual_drop.rs`); else, when it makes the files it lists only after the drop,
 /// the marker of virtual files too; else `None`.
 pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>> {
-    let listed = unsafe { listed_paths(idata_obj) };
+    paths_for_drag(idata_obj, false)
+}
+
+/// Returns the preview while entering, or the payload available on release.
+pub fn paths_for_drag(idata_obj: &IDataObject, entering: bool) -> Option<SmallVec<[PathBuf; 2]>> {
+    let mut deferred = false;
+    let listed = unsafe { listed_paths(idata_obj, &mut deferred) };
     let marker = |root: &str| SmallVec::from_elem(PathBuf::from(root), 1);
     match listed {
         Some(paths) if !paths.is_empty() => Some(paths),
@@ -1469,6 +1528,10 @@ pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[
                 Some(marker(crate::virtual_drop::VIRTUAL_DROP_ROOT))
             } else if listed.is_some() {
                 Some(marker(crate::virtual_drop::SHELL_DROP_ROOT))
+            } else if entering && deferred {
+                // A transfer client may not stage paths until release. Allow copy
+                // feedback now, but require an actual payload on Drop.
+                Some(marker(crate::virtual_drop::VIRTUAL_DROP_ROOT))
             } else {
                 // Refused now, but made once the drop has returned (a browser's download): the
                 // app asks for them in the background, as for virtual files.
@@ -1480,7 +1543,8 @@ pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[
 }
 
 /// The files a data object lists (`CF_HDROP`), or `None` if it lists none.
-unsafe fn listed_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>> {
+unsafe fn listed_paths(idata_obj: &IDataObject, deferred: &mut bool) -> Option<SmallVec<[PathBuf; 2]>> {
+    const E_PENDING: HRESULT = HRESULT(0x8000000A_u32 as i32);
     let config = FORMATETC {
         cfFormat: CF_HDROP.0,
         ptd: std::ptr::null_mut() as _,
@@ -1500,7 +1564,8 @@ unsafe fn listed_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>
         // hand it over on the drop (#482); that refusal isn't an error.
         let mut idata = match idata_obj.GetData(&config as _) {
             Ok(idata) => idata,
-            Err(err) if err.code() == windows::Win32::Foundation::DV_E_FORMATETC => {
+            Err(err) if matches!(err.code(), DV_E_FORMATETC | E_PENDING) => {
+                *deferred = true;
                 log::debug!("drop source holds CF_HDROP back until the drop: {err}");
                 return None;
             }
@@ -1509,7 +1574,8 @@ unsafe fn listed_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>
                 return None;
             }
         };
-        if idata.u.hGlobal.is_invalid() {
+        if idata.tymed != TYMED_HGLOBAL.0 as u32 || idata.u.hGlobal.is_invalid() {
+            ReleaseStgMedium(&mut idata);
             return None;
         }
         let hdrop = HDROP(idata.u.hGlobal.0);
@@ -1536,7 +1602,8 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         unsafe {
             let idata_obj = pdataobj.ok()?;
             let cursor_position = POINT { x: pt.x, y: pt.y };
-            if let Some(paths) = dropped_paths(idata_obj) {
+            self.1.borrow_mut().clear();
+            if let Some(paths) = paths_for_drag(idata_obj, true) {
                 // Arke: what the source allows comes in; the effect a drop here would have goes
                 // back, as the app answers with the keys held (`drop_effect.rs`, #609).
                 let allowed = *pdweffect;
@@ -1655,9 +1722,16 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         // when asked after the button is released, and deletes that folder once the drop
         // returns. When the list changed, the drag is entered again with it, so the drop sees
         // the real files (and can take them before this returns).
-        if let Some(paths) = unsafe { dropped_paths(idata_obj) }
-            && *self.1.borrow() != paths
-        {
+        let Some(paths) = (unsafe { dropped_paths(idata_obj) }) else {
+            // Never submit a hover marker or stale paths if the promised transfer failed.
+            unsafe { *pdweffect = DROPEFFECT_NONE };
+            self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Exited));
+            self.1.borrow_mut().clear();
+            self.2.set(None);
+            crate::drop_effect::drag_ended();
+            return Ok(());
+        };
+        if *self.1.borrow() != paths {
             *self.1.borrow_mut() = paths.clone();
             self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Exited));
             self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Entered {

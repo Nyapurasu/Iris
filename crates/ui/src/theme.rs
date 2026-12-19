@@ -1330,12 +1330,16 @@ pub fn frame_solid() -> Rgba {
 
 /// The active tab is a lighter surface, including when the frame already matches the file list.
 pub fn active_tab_fill() -> Rgba {
-    active_tab_fill_on(surface(), is_dark())
+    active_tab_fill_on(surface(), is_dark(), acrylic())
 }
 
-fn active_tab_fill_on(surface: Rgba, dark: bool) -> Rgba {
-    // An opaque fill keeps the highlight consistent over dark Acrylic and Mica backdrops.
-    mix(surface, hex(0xffffff), if dark { 0.15 } else { 0.80 })
+fn active_tab_fill_on(surface: Rgba, dark: bool, acrylic: bool) -> Rgba {
+    let white = hex(0xffffff);
+    // Lift the actual Acrylic backdrop so its tint shows through as the tab moves.
+    if acrylic {
+        return alpha(white, if dark { 0.085 } else { 0.48 });
+    }
+    mix(surface, white, if dark { 0.085 } else { 0.40 })
 }
 
 /// Paper (list, preview): a translucent layer over the material under Mica (like WinUI's Layer), solid surface otherwise.
@@ -2281,10 +2285,19 @@ mod tests {
     #[test]
     fn active_tab_is_lighter_than_the_frame_and_paper() {
         for (dark, palette) in [(false, &LIGHT), (true, &DARK), (true, &GRAY)] {
-            let fill = active_tab_fill_on(palette.surface, dark);
+            let fill = active_tab_fill_on(palette.surface, dark, false);
+            assert_eq!(fill.a, 1.);
             assert!(luminance(fill) > luminance(palette.ground));
             assert!(luminance(fill) > luminance(palette.surface));
             assert!(contrast(palette.ink, fill) >= 7.0);
+
+            let glass = active_tab_fill_on(palette.surface, dark, true);
+            assert!(glass.a > 0. && glass.a < 0.5);
+            for base in [palette.ground, palette.surface] {
+                let visible = mix(base, glass, glass.a);
+                assert!(luminance(visible) > luminance(base));
+                assert!(contrast(palette.ink, visible) >= 7.0);
+            }
         }
     }
 

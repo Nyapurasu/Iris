@@ -115,6 +115,40 @@ fn the_wrapped_shell_answers_like_the_local_one() {
 }
 
 #[gpui::test]
+fn network_protocol_switch_animates_from_the_visible_height(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![]);
+    let (ws, cx) = setup_remote(cx, fs, r"C:\o");
+    connect(cx);
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_net_dialog(NetDialogKind::Map { letters: vec!['Z'] }, None, window, cx);
+        });
+    });
+    let height = |cx: &mut VisualTestContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("net-form").unwrap().size.height
+    };
+    let smb = height(cx, 0);
+    crate::motion::force_for_test(true);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    press(cx, &t!("net.proto_sftp"));
+    assert_eq!(height(cx, 0), smb);
+    let mid = height(cx, 60);
+    assert_ne!(mid, smb);
+    press(cx, &t!("net.proto_smb"));
+    assert_eq!(height(cx, 0), mid);
+    assert_eq!(height(cx, 200), smb);
+    crate::motion::force_for_test(false);
+    press(cx, &t!("net.proto_sftp"));
+    let sftp = height(cx, 0);
+    assert!(smb.min(sftp) < mid && mid < smb.max(sftp));
+}
+
+#[gpui::test]
 fn adds_an_sftp_location_and_works_in_it(cx: &mut TestAppContext) {
     let (root, _root) = temp_dir("root");
     std::fs::write(root.join("hello.txt"), b"hi").unwrap();

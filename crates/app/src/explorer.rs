@@ -384,7 +384,7 @@ pub(crate) enum AppEvent {
     Io(IoEvent),
     Search(SearchResults),
     SearchPart(search_parts::Partition, SearchResults),
-    Places(Vec<Place>),
+    Places(u64, Vec<Place>),
     /// Refreshed disk capacity: (root, (free, total)).
     DiskSpace(
         Arc<crate::platform::path_request::PathRequest>,
@@ -973,6 +973,8 @@ pub(crate) struct Explorer {
     /// The sidebar's places, shared: the sidebar, the rail and Home take them on every frame,
     /// before drawing needs `cx` to itself, and a copy of the list would be made each time.
     pub(crate) places: Arc<[Place]>,
+    /// Startup uses generation zero. Slow optical queries must not undo a newer reload.
+    places_generation: std::cell::Cell<u64>,
     disk_space_request: std::cell::RefCell<Option<Arc<crate::platform::path_request::PathRequest>>>,
     pub(crate) pane: PaneInfo,
     /// Dual pane folder compare: how this pane's items differ from the other side's, by name.
@@ -1344,6 +1346,7 @@ impl Explorer {
             ops_list: op_view::OpsList::default(),
             notice: view::toasts::Notice::new(),
             places: Arc::default(),
+            places_generation: std::cell::Cell::new(0),
             disk_space_request: std::cell::RefCell::default(),
             pane: PaneInfo::default(),
             compare: None,
@@ -1447,7 +1450,7 @@ impl Explorer {
             let shell = Arc::clone(&services.shell);
             let tx = events_tx.clone();
             spawn_thread("places", move || {
-                let _ = tx.send(AppEvent::Places(shell.load_places()));
+                let _ = tx.send(AppEvent::Places(0, shell.load_places()));
             });
         }
 

@@ -469,6 +469,65 @@ fn files_made_after_the_drop_are_taken_like_virtual_ones() {
     );
 }
 
+#[test]
+fn a_promised_path_is_only_used_when_delivered() {
+    let _com = crate::platform::windows::virtual_drop::ComThread::init();
+    let path = PathBuf::from(r"C:\Temp\远程文件.txt");
+    let data = FakeSource::staged_on_release(path.clone()).data();
+    let hover = gpui_windows::paths_for_drag(&data, true).unwrap();
+    assert!(crate::platform::sys::is_virtual_drop(&hover));
+    assert_eq!(gpui_windows::drop_paths(&data), Some(vec![path.clone()]));
+    let missing = FakeSource::staged_on_release(path).data();
+    assert!(gpui_windows::drop_paths(&missing).is_none());
+}
+
+#[gpui::test]
+fn legacy_drop_uses_client_coordinates_and_only_copies(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\dest", vec![]);
+    fs.insert_dir(r"C:\src", vec![file("远程.txt", 7)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\dest");
+    wait_until(cx, &view, "loaded", loaded(r"C:\dest"));
+    cx.run_until_parked();
+    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+    let at = point(bounds.left() + px(200.), bounds.top() + row * 6.);
+    let path = PathBuf::from(r"C:\src\远程.txt");
+    let drop = FakeSource::legacy_drop(
+        &path,
+        (at.x * 2.).to_f64() as i32,
+        (at.y * 2.).to_f64() as i32,
+    );
+    // SAFETY: the test transfers its fresh DROPFILES block to the same handler as Windows.
+    unsafe {
+        gpui_windows::dispatch_legacy_drop(drop, 2., |event| {
+            assert!(!gpui_windows::drop_allows(gpui_windows::DropEffect::Move));
+            cx.simulate_event(event);
+        });
+    }
+    wait_shell_in(cx, "legacy drop", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Copy {
+            sources: vec![path],
+            dest: PathBuf::from(r"C:\dest")
+        }]
+    );
+}
+
+#[test]
+fn enumerated_transfer_formats_survive_a_negative_preflight() {
+    let _com = crate::platform::windows::virtual_drop::ComThread::init();
+    let descriptor = FakeSource::new(vec![FakeItem::memory("远程.txt", b"transfer")]);
+    let delayed = FakeSource::downloading(Vec::new(), Some(PathBuf::from(r"C:\Temp\report.pdf")));
+    for source in [descriptor, delayed] {
+        let data = source.enumerated_only().data();
+        let paths = gpui_windows::drop_paths(&data).unwrap();
+        assert!(crate::platform::sys::is_virtual_drop(&paths));
+        assert!(crate::platform::windows::virtual_drop::VirtualDrop::take(&data).is_ok());
+    }
+}
+
 /// A drag whose source lists files on disk and hands them over, but says it has none when only
 /// asked (a file transfer program), drops those files (#699).
 #[test]

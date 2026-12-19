@@ -34,6 +34,57 @@ use crate::windows::dll::system_dll;
 /// function here answers as if nothing were in the cloud, before anything calls into the DLL.
 const CLDAPI: &str = "cldapi.dll";
 
+/// OFFLINE, RECALL_ON_OPEN, PINNED, UNPINNED and RECALL_ON_DATA_ACCESS.
+/// These can survive even when placeholder compatibility hides reparse points.
+pub(crate) const CLOUD_ATTRIBUTES: u32 = 0x1000 | 0x4_0000 | 0x8_0000 | 0x10_0000 | 0x40_0000;
+
+/// A transfer should leave reparse points and provider-managed entries to the
+/// Shell. Use the attributes from directory enumeration, without opening files.
+pub const fn needs_shell(attributes: u32) -> bool {
+    attributes & (0x400 | CLOUD_ATTRIBUTES) != 0
+}
+
+/// Check a transfer endpoint even when its children look like ordinary files.
+/// Fast paths pass the resolved folder, which may have a verbatim prefix.
+pub fn sync_folder(folder: &Path) -> bool {
+    let folder = iris_core::path::unverbatim(folder);
+    #[cfg(test)]
+    if TEST_ROOT.with_borrow(|root| root.as_ref().is_some_and(|r| folder.starts_with(r))) {
+        return true;
+    }
+    in_sync_root(&folder)
+}
+
+/// Long-path rename and undo can otherwise bypass the copy engine.
+pub(crate) fn managed_item(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    path.parent().is_some_and(sync_folder)
+        || std::fs::symlink_metadata(iris_core::path::verbatim(path)).is_ok_and(|meta| {
+            needs_shell(meta.file_attributes()) || (meta.is_dir() && sync_folder(path))
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Exercise the real file operations without registering a provider on the test PC.
+#[cfg(test)]
+pub(crate) fn with_test_root(root: &Path, run: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_ROOT.set(None);
+        }
+    }
+    let _reset = Reset;
+    TEST_ROOT.set(Some(iris_core::path::unverbatim(
+        &root.canonicalize().unwrap(),
+    )));
+    run();
+}
+
 /// Whether the Cloud Files API is there to call.
 pub fn available() -> bool {
     system_dll(CLDAPI)

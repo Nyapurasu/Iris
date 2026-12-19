@@ -349,8 +349,7 @@ impl Sidebar {
             .enumerate()
             .map(|(ix, place)| self.location_capsule(ix, place, cx))
             .collect::<Vec<_>>();
-        let (peek_h, expanded_h, max_places_h) = self.more_locations_heights(window, cx);
-        self.more_locations.max_places_h.set(Some(max_places_h));
+        let (peek_h, expanded_h) = self.more_locations_heights(window, cx);
         // The tabs and tree share a fixed budget. Restore the height left by the
         // natural tab list, otherwise flex clamps the animation before it finishes.
         let resting_h = if !self.more_locations.open && self.more_locations.is_animating(cx) {
@@ -390,7 +389,7 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn more_locations_heights(&self, window: &Window, cx: &App) -> (Pixels, Pixels, Pixels) {
+    fn more_locations_heights(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
         let viewport_h = window.viewport_size().height;
         let peek_h = theme::scaled_px(124.).min((viewport_h * 0.22).max(theme::scaled_px(84.)));
         let max_expanded = (viewport_h - theme::scaled_px(180.)).max(peek_h);
@@ -400,7 +399,6 @@ impl Sidebar {
         } else {
             theme::h_row_side() + lead + theme::s_4()
         };
-        let max_places_h = (max_expanded - home_h - theme::s_8()).max(peek_h);
         let places_view_h = self.places_scroll.bounds().size.height;
         let natural_h = if places_view_h > px(0.) {
             let places_content_h = places_view_h + self.places_scroll.max_offset().y;
@@ -409,7 +407,7 @@ impl Sidebar {
             (viewport_h * 0.56).max(peek_h)
         };
         let expanded_h = natural_h.clamp(peek_h, max_expanded);
-        (peek_h, expanded_h, max_places_h)
+        (peek_h, expanded_h)
     }
 
     fn more_locations_interactive(&self, cx: &App) -> bool {
@@ -479,10 +477,22 @@ impl Sidebar {
                 d.on_hover(cx.listener(|this, &hovered, window, cx| {
                     this.set_more_locations_area_hover(hovered, window, cx);
                 }))
-                .when(folded, |d| {
-                    d.on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
-                        if e.delta.pixel_delta(theme::h_row_side()).y < px(0.) {
+                .when(folded || open, |d| {
+                    // The child scrolls before this event bubbles up. Use the displayed
+                    // offset so reaching the top and folding take separate wheel ticks.
+                    let at_top =
+                        crate::media::clamped_scroll_offset(&self.places_scroll).y >= px(-0.5);
+                    d.on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _, cx| {
+                        let dy = e.delta.pixel_delta(theme::h_row_side()).y;
+                        if folded && dy < px(0.) {
+                            // Consume the opening tick without scrolling Favorites away.
+                            this.places_scroll.set_offset(point(px(0.), px(0.)));
                             this.open_more_locations(cx);
+                            cx.stop_propagation();
+                        } else if open && at_top && dy > px(0.) && !this.more_locations_busy(cx) {
+                            this.close_more_locations(true, cx);
+                            // The fold zone may return under the stationary pointer.
+                            this.more_locations.peek_open_pos = Some(e.position);
                             cx.stop_propagation();
                         }
                     }))

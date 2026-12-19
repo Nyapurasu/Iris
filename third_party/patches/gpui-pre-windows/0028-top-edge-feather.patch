@@ -1,0 +1,63 @@
+Fade Acrylic blur and tint inward from the top edge of a floating sidebar.
+
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index e9be35361e4dcb80d9d8017ba73b123950c347ce..ff82a7f23bfa2fd6c837bbdf86e1e03e150c3a35 100644
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -1108,6 +1108,7 @@ impl DirectXRenderer {
+                 scale: blur_scale,
+                 feather_right: blur.feather_right.0 / 2.0,
+                 feather_bottom: blur.feather_bottom.0 / 2.0,
++                feather_top: blur.feather_top.0 / 2.0,
+                 ..Default::default()
+             };
+             for (src, dst, step_dir) in [
+@@ -1174,6 +1175,7 @@ impl DirectXRenderer {
+                     opacity: blur.opacity.clamp(0.0, 1.0),
+                     feather_right: blur.feather_right.0,
+                     feather_bottom: blur.feather_bottom.0,
++                    feather_top: blur.feather_top.0,
+                     tint: [blur.tint.r, blur.tint.g, blur.tint.b, blur.tint.a],
+                     ..Default::default()
+                 },
+@@ -2009,7 +2011,8 @@ struct BlurParams {
+     tint: [f32; 4],
+     feather_right: f32,
+     feather_bottom: f32,
+-    _padding: [f32; 2],
++    feather_top: f32,
++    _padding: f32,
+ }
+ 
+ impl BlurTexture {
+diff --git a/src/shaders.hlsl b/src/shaders.hlsl
+index 4bbec899c4a1872cf34bbbcbbcd8f3146cba6ce3..e6d5a91a25fea3794158d6c664d6978123cb3d46 100644
+--- a/src/shaders.hlsl
++++ b/src/shaders.hlsl
+@@ -1394,6 +1394,7 @@ cbuffer BlurParams: register(b2) {
+     float4 blur_tint;
+     float blur_feather_right;
+     float blur_feather_bottom;
++    float blur_feather_top;
+ };
+ 
+ Texture2D<float4> t_blur_blurred: register(t4);
+@@ -1431,6 +1432,9 @@ float backdrop_strength(float2 position) {
+     if (blur_feather_bottom > 0.0) {
+         strength *= smoothstep(0.0, blur_feather_bottom, distance.y);
+     }
++    if (blur_feather_top > 0.0) {
++        strength *= smoothstep(0.0, blur_feather_top, position.y - blur_panel_bounds.origin.y);
++    }
+     return strength;
+ }
+ 
+@@ -1473,7 +1477,7 @@ float4 blur_composite_fragment(BlurFragmentInput input): SV_Target {
+     // blurred image before mixing it with the sharp backdrop at the edge.
+     float4 frosted = lerp(blurred, float4(blur_tint.rgb, 1.0), blur_tint.a);
+     float4 color = lerp(sharp, frosted, mask);
+-    if (blur_feather_right > 0.0 || blur_feather_bottom > 0.0) {
++    if (blur_feather_right > 0.0 || blur_feather_bottom > 0.0 || blur_feather_top > 0.0) {
+         // Fixed dither below one color step breaks up bands at the final 8-bit conversion.
+         float noise = frac(52.9829189 * frac(dot(floor(input.position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
+         color.rgb = clamp(color.rgb + noise * (saturate(4.0 * mask) / 255.0), 0.0, color.a);

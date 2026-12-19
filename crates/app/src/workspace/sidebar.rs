@@ -236,6 +236,44 @@ impl SidebarProps {
     }
 }
 
+/// Each pane supplies its own icon and badge even when the other pane has focus.
+#[derive(Clone, PartialEq)]
+pub(super) struct TabGlyph {
+    pub(super) page: Option<Icon>,
+    pub(super) location_icon: Icon,
+    pub(super) folder: Option<PathBuf>,
+}
+
+impl TabGlyph {
+    fn for_view(view: &Explorer, page: Option<Icon>) -> Self {
+        let folder = if page.is_none() {
+            view.current_path()
+        } else {
+            None
+        };
+        let location_icon = folder.map_or(Icon::Folder, |path| {
+            view.places
+                .iter()
+                .find(|place| iris_core::path::same(&place.path, path))
+                .map_or_else(
+                    || {
+                        if path.has_root() && path.parent().is_none() {
+                            Icon::Drive
+                        } else {
+                            Icon::Folder
+                        }
+                    },
+                    |place| place_icon(place.kind),
+                )
+        });
+        Self {
+            page: page.or_else(|| view.search_place().map(|_| Icon::Search)),
+            location_icon,
+            folder: folder.map(Path::to_path_buf),
+        }
+    }
+}
+
 /// One tab as the sidebar's list, the column of icons and the strip on top draw it.
 #[derive(Clone, PartialEq)]
 pub(super) struct TabRow {
@@ -243,11 +281,12 @@ pub(super) struct TabRow {
     pub(super) id: u64,
     /// Each pane's title: the page's name over it (Home, Settings...) or its folder's.
     pub(super) titles: Vec<SharedString>,
-    /// The page over the active pane, whose icon the tab shows instead of a folder's.
-    pub(super) page: Option<Icon>,
+    pub(super) glyph: TabGlyph,
+    pub(super) other_glyph: Option<Box<TabGlyph>>,
     pub(super) pinned: bool,
     /// The side of a split tab that has the keyboard.
     pub(super) active_pane: usize,
+    pub(super) pane_position: f32,
     pub(super) split_progress: f32,
     pub(super) preferred_width: gpui::Pixels,
     pub(super) left_share: f32,
@@ -256,15 +295,23 @@ pub(super) struct TabRow {
     pub(super) tip: Option<String>,
     /// The serial of the flash it plays when asked for again in the background.
     pub(super) flash: Option<u32>,
-    /// Where files dropped on it go: its active side's folder; none under a page.
-    pub(super) drop_folder: Option<PathBuf>,
     pub(super) drop_recycle: bool,
-    pub(super) location_icon: Icon,
     /// Its active pane, which a drag resting on the tab brings forward.
     pub(super) view: gpui::WeakEntity<Explorer>,
 }
 
 impl TabRow {
+    pub(super) fn pane_glyph(&self, side: usize) -> &TabGlyph {
+        if let Some(exit) = &self.split_exit {
+            if side == exit.side {
+                return exit.glyph.as_ref().unwrap_or(&self.glyph);
+            }
+        } else if side != self.active_pane {
+            return self.other_glyph.as_deref().unwrap_or(&self.glyph);
+        }
+        &self.glyph
+    }
+
     /// Two panes side by side.
     pub(super) const fn is_split(&self) -> bool {
         self.titles.len() > 1
@@ -382,7 +429,6 @@ pub(super) struct MoreLocationsState {
     pub(super) drawn_h: Rc<std::cell::Cell<Pixels>>,
     pub(super) anim_started: Option<std::time::Instant>,
     pub(super) anim_until: Option<std::time::Instant>,
-    pub(super) max_places_h: std::cell::Cell<Option<Pixels>>,
     pub(super) area_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(super) fold_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(super) peek_open_pos: Option<Point<Pixels>>,
@@ -982,47 +1028,32 @@ impl Workspace {
                     )
                 })
                 .collect();
-            let drop_folder = self.tab_drop_folder(ix, cx);
-            let location_icon = drop_folder.as_deref().map_or(Icon::Folder, |path| {
-                tab.view()
-                    .read(cx)
-                    .places
-                    .iter()
-                    .find(|place| iris_core::path::same(&place.path, path))
-                    .map_or_else(
-                        || {
-                            if path.has_root() && path.parent().is_none() {
-                                Icon::Drive
-                            } else {
-                                Icon::Folder
-                            }
-                        },
-                        |place| place_icon(place.kind),
-                    )
-            });
+            let glyph = |side: usize| {
+                let view = tab.panes[side].view.read(cx);
+                let page = pages[side].as_ref().map(|&(_, icon)| icon);
+                TabGlyph::for_view(view, page)
+            };
             let (split_progress, split_exit) =
                 self.tab_lifecycle.split_visual(tab.id, tab.is_split(), cx);
             rows.push(TabRow {
                 id: tab.id,
-                page: pages
-                    .get(tab.active_pane)
-                    .and_then(Option::as_ref)
-                    .map(|&(_, icon)| icon)
-                    .or_else(|| tab.view().read(cx).search_place().map(|_| Icon::Search)),
+                glyph: glyph(tab.active_pane),
+                other_glyph: tab.is_split().then(|| Box::new(glyph(1 - tab.active_pane))),
                 tip: Self::tip_of(tab, &pages, cx),
                 titles,
                 pinned: tab.pinned,
                 active_pane: tab.active_pane,
+                pane_position: self
+                    .tab_lifecycle
+                    .pane_position(tab.id, tab.active_pane, cx),
                 split_progress,
                 preferred_width: gpui::px(0.),
                 left_share: 0.5,
                 split_exit,
                 flash: self.tab_flash(ix),
-                drop_folder,
                 drop_recycle: self.pages.recycle.as_ref().is_some_and(|bin| {
                     bin.owner.view == tab.view().entity_id() && self.accepts_recycle_drop(bin, cx)
                 }),
-                location_icon,
                 view: tab.view().downgrade(),
             });
         }
@@ -1105,7 +1136,6 @@ impl Sidebar {
             .w_full()
             .flex()
             .flex_col()
-            .when(!horizontal, |d| d.child(self.render_sidebar_header()))
             .when(horizontal, |d| {
                 d.child(self.render_home_and_places(&[], cx))
             })
@@ -1226,9 +1256,6 @@ impl Render for Sidebar {
                 )
                 .with_priority(1),
             );
-        }
-        if self.props.vertical {
-            column = column.child(self.fixed_sidebar_toggle());
         }
         if let Some(menu) = self.render_favorites_more_menu(window, cx) {
             column = column.child(menu);

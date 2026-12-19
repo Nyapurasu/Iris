@@ -226,6 +226,22 @@ fn a_dismounted_drive_is_looked_for_once_its_letter_had_time_to_go(cx: &mut Test
     wait_until(cx, &view, "Z: no longer listed", |v| !lists(r"Z:\")(v));
 }
 
+/// The first refresh after a volume notification can still list the old drive.
+/// Recording its disappearance must refresh the UI even without a second notice.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn confirmed_removal_after_an_early_refresh_updates_places(cx: &mut TestAppContext) {
+    let (shell, _ws, view, cx) = window_with_z(cx, r"C:\t");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let dynamic: Arc<dyn Shell> = Arc::<FakeShell>::clone(&shell);
+    set_drives(&shell, &['C']);
+    cx.update(|_, cx| crate::drive_check::noticed(&dynamic, cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    wait_until(cx, &view, "Z: no longer listed", |v| !lists(r"Z:\")(v));
+    assert!(view.update(cx, |v, _| lists(r"C:\")(v)));
+}
+
 /// Without leaving Iris: Home reads the drives as it is shown.
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "Windows drive letters")]

@@ -248,16 +248,6 @@ impl Workspace {
         self.tab_drag.moved = true;
     }
 
-    /// The folder files dropped on tab `ix` go into: what its active side shows, unless a page
-    /// (Home, Settings, the Recycle Bin) covers it.
-    pub(super) fn tab_drop_folder(&self, ix: usize, cx: &App) -> Option<PathBuf> {
-        let view = self.tabs.get(ix)?.view();
-        if self.page_icon(view.entity_id()).is_some() {
-            return None;
-        }
-        view.read(cx).current_path().map(Path::to_path_buf)
-    }
-
     /// While an unpinned tab is being dragged: the drop zone that pins it. The caller places it.
     pub(super) fn pin_drop_zone(
         &self,
@@ -335,7 +325,7 @@ impl Sidebar {
             workspace: self.workspace.clone(),
             view: tab.view.clone(),
         };
-        let place = match tab.drop_folder.clone() {
+        let place = match tab.glyph.folder.clone() {
             Some(dest) => DropPlace::folder(dest, Role::Tab { active }, runs),
             None if tab.drop_recycle => DropPlace::new(Target::RecycleTab { active }, runs),
             None => DropPlace::new(Target::TabPage { active }, runs),

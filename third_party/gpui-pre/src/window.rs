@@ -5038,7 +5038,7 @@ impl Window {
             bounds,
             corner_radii,
             blur_radius,
-            Size::default(),
+            Edges::default(),
             Rgba::default(),
             1.,
         );
@@ -5077,7 +5077,34 @@ impl Window {
             bounds,
             Corners::default(),
             blur_radius,
-            feather,
+            Edges {
+                right: feather.width,
+                bottom: feather.height,
+                ..Default::default()
+            },
+            tint,
+            opacity,
+        );
+    }
+
+    /// Fade the tint and blur inward from the right and top edges of a floating panel.
+    pub fn paint_frosted_backdrop_top_right(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        blur_radius: Pixels,
+        tint: Rgba,
+        feather: Size<Pixels>,
+        opacity: f32,
+    ) {
+        self.paint_backdrop(
+            bounds,
+            Corners::default(),
+            blur_radius,
+            Edges {
+                right: feather.width,
+                top: feather.height,
+                ..Default::default()
+            },
             tint,
             opacity,
         );
@@ -5088,7 +5115,7 @@ impl Window {
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         blur_radius: Pixels,
-        feather: Size<Pixels>,
+        feather: Edges<Pixels>,
         tint: Rgba,
         opacity: f32,
     ) {
@@ -5110,8 +5137,9 @@ impl Window {
             content_mask: self.snapped_content_mask(),
             corner_radii: corner_radii.scale(scale_factor),
             opacity,
-            feather_right: feather.width.scale(scale_factor),
-            feather_bottom: feather.height.scale(scale_factor),
+            feather_right: feather.right.scale(scale_factor),
+            feather_bottom: feather.bottom.scale(scale_factor),
+            feather_top: feather.top.scale(scale_factor),
             tint,
         });
     }

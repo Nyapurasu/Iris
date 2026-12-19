@@ -716,6 +716,12 @@ impl RemoteData {
     /// Item `index`'s bytes as a stream.
     fn contents(&self, index: i32) -> windows::core::Result<STGMEDIUM> {
         let listing = self.listing()?;
+        // A receiver may use the unindexed FileContents format from EnumFormatEtc.
+        let index = if index == -1 && listing.items.len() == 1 {
+            0
+        } else {
+            index
+        };
         let at = usize::try_from(index)
             .ok()
             .filter(|at| *at < listing.items.len())
@@ -1373,6 +1379,38 @@ mod tests {
             std::fs::read(stage.join(r"DCIM\Camera\c.jpg")).unwrap(),
             b"camera bytes"
         );
+    }
+
+    #[test]
+    fn unindexed_contents_only_work_for_a_single_file() {
+        let (remotes, _cache) = phone();
+        let single = RemoteItems::new(
+            Arc::clone(&remotes),
+            vec![PathBuf::from("mtp://phone/Internal/DCIM/a.jpg")],
+            false,
+        );
+        let group = dcim(&remotes);
+        std::thread::spawn(move || {
+            let _com = ComThread::init();
+            let ask = format_of(Formats::get().contents, TYMED_ISTREAM);
+            assert_eq!(ask.lindex, -1);
+            let data = RemoteData::create(single, DROPEFFECT_COPY, true).unwrap();
+            // SAFETY: valid request and live data object on this COM thread.
+            let mut medium = unsafe { data.GetData(&raw const ask) }.unwrap();
+            // SAFETY: release the returned stream once.
+            unsafe { ReleaseStgMedium(&raw mut medium) };
+            let data = RemoteData::create(group, DROPEFFECT_COPY, true).unwrap();
+            assert_eq!(
+                // SAFETY: same valid request, now for a folder with several files.
+                unsafe { data.GetData(&raw const ask) }
+                    .err()
+                    .unwrap()
+                    .code(),
+                DV_E_LINDEX
+            );
+        })
+        .join()
+        .unwrap();
     }
 
     /// A file's stream says its size, reads in order, goes back to the start when asked, and

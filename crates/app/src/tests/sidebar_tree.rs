@@ -634,6 +634,59 @@ fn a_favorite_row_has_no_chevron_but_its_twin_can_expand(cx: &mut TestAppContext
     assert!(!favorite_expanded(&ws, cx, r"C:\work"));
 }
 
+#[gpui::test]
+fn expanding_a_branch_keeps_favorites_and_grows_the_new_row(cx: &mut TestAppContext) {
+    let (ws, cx) = window_following(cx, fs(), r"C:\music", false);
+    change(cx, |st| {
+        st.tab_layout = crate::settings::TabLayout::Horizontal;
+        st.favorites = Some(
+            (0..9)
+                .map(|i| PathBuf::from(format!(r"C:\pin{i}")))
+                .collect(),
+        );
+    });
+    refresh(cx);
+    if !expanded(&ws, cx, r"C:\") {
+        click_chevron(cx, r"chev-0-C:\");
+    }
+    settle(cx, "work under the drive", |cx| {
+        cx.debug_bounds(r"chev-1-C:\work").is_some()
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(510.)));
+    refresh(cx);
+    let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
+    sidebar.update(cx, |s, cx| s.scroll_places(s.places_overflow(), cx));
+    refresh(cx);
+    let target = cx.debug_bounds(r"chev-1-C:\work").unwrap().center();
+    assert!(
+        cx.debug_bounds("sidebar-places-frame")
+            .unwrap()
+            .contains(&target)
+    );
+    let last = cx.debug_bounds("pin-row-8").unwrap();
+    crate::motion::force_for_test(true);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    click_chevron(cx, r"chev-1-C:\work");
+    assert!(expanded(&ws, cx, r"C:\work"));
+    settle(cx, "first frame of the branch", |cx| shows(cx, "reports"));
+    cx.executor().advance_clock(Duration::from_millis(60));
+    refresh(cx);
+    let mid = cx.debug_bounds("sidebar reports").unwrap().size.height;
+    assert!(
+        mid > gpui::px(0.) && mid < crate::theme::h_row_side(),
+        "{mid:?}"
+    );
+    assert_eq!(cx.debug_bounds("pin-row-8"), Some(last));
+    cx.executor().advance_clock(Duration::from_millis(150));
+    refresh(cx);
+    assert_eq!(
+        cx.debug_bounds("sidebar reports").unwrap().size.height,
+        crate::theme::h_row_side()
+    );
+    assert_eq!(cx.debug_bounds("pin-row-8"), Some(last));
+    crate::motion::force_for_test(false);
+}
+
 /// #673: a drive's usage bar stays inside its row at every density. A compact row was shorter
 /// than the line, the gap and the bar, so the bar hung below the row and the last drive's was cut
 /// off where the places end.

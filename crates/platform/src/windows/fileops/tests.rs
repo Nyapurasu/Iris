@@ -656,6 +656,79 @@ fn names_in(folder: &Path) -> Vec<String> {
     names
 }
 
+#[test]
+fn mixed_transfer_keeps_both_sources_and_their_undo_in_order() {
+    let sb = Sandbox::new("sync-mixed");
+    let local = sb.file(r"local\local.txt", "L");
+    let synced = sb.file(r"synced\remote.txt", "S");
+    let dest = sb.0.join("target");
+    fs::create_dir(&dest).unwrap();
+    let progress = || Arc::new(crate::types::OpProgress::default());
+    crate::windows::cloud::with_test_root(&sb.0.join("synced"), || {
+        let op = FileOp::Move {
+            sources: vec![local.clone(), synced.clone()],
+            dest: dest.clone(),
+        };
+        let (result, undo) = perform_tracked(&op, None, &progress());
+        assert_eq!(result.unwrap(), OpOutcome::Done);
+        assert_eq!(fs::read_to_string(dest.join("local.txt")).unwrap(), "L");
+        assert_eq!(fs::read_to_string(dest.join("remote.txt")).unwrap(), "S");
+        let back = undo.unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(
+            undo_tracked(&back, None, &progress()).unwrap(),
+            OpOutcome::Done
+        );
+        assert!(sb.names("target").is_empty());
+        let op = FileOp::Copy {
+            sources: vec![synced.clone(), local.clone()],
+            dest: dest.clone(),
+        };
+        let (result, undo) = perform_tracked(&op, None, &progress());
+        assert_eq!(result.unwrap(), OpOutcome::Done);
+        assert_eq!(sb.names("target"), ["local.txt", "remote.txt"]);
+        assert_eq!(undo.unwrap().len(), 2);
+        let op = FileOp::RenameMany {
+            items: vec![
+                (local.clone(), "new-local.txt".into()),
+                (synced.clone(), "new-sync.txt".into()),
+            ],
+        };
+        let (result, undo) = perform_tracked(&op, None, &progress());
+        assert_eq!(result.unwrap(), OpOutcome::Done);
+        assert_eq!(sb.names("synced"), ["new-sync.txt"]);
+        assert_eq!(
+            undo_tracked(&undo.unwrap(), None, &progress()).unwrap(),
+            OpOutcome::Done
+        );
+        assert_eq!(fs::read_to_string(&local).unwrap(), "L");
+        assert_eq!(fs::read_to_string(&synced).unwrap(), "S");
+    });
+}
+
+#[test]
+fn synced_rename_and_undo_use_the_shell_even_for_long_names() {
+    let sb = Sandbox::new("synced-rename");
+    let (deep, file) = deep_folder(&sb);
+    crate::windows::cloud::with_test_root(&sb.0, || {
+        let op = FileOp::Rename {
+            path: file.clone(),
+            new_name: "renamed.zip".into(),
+        };
+        assert!(crate::windows::cloud::managed_item(&file));
+        let progress = Arc::new(crate::types::OpProgress::default());
+        let (result, back) = perform_tracked(&op, None, &progress);
+        assert_eq!(result.map_err(|e| e.to_string()), Ok(OpOutcome::Done));
+        assert_eq!(names_in(&deep), ["renamed.zip"]);
+        let progress = Arc::new(crate::types::OpProgress::default());
+        assert_eq!(
+            undo_tracked(&back.unwrap(), None, &progress).unwrap(),
+            OpOutcome::Done
+        );
+        assert_eq!(names_in(&deep), ["abcdefg.zip"]);
+    });
+}
+
 /// Past `MAX_PATH` (#645): a rename and its undo bring back the real name, not an 8.3 one; a
 /// folder of the longest name a folder can hold is made, and one a unit longer is refused
 /// with the reason and nothing made; a file is copied out and into such a folder.

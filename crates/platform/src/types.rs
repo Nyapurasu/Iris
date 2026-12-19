@@ -838,6 +838,8 @@ pub struct OpProgress {
     /// Items on their way to the Recycle Bin were deleted for good instead: Windows asked, as
     /// they didn't fit, and the user agreed (#1132).
     pub deleted_for_good: std::sync::atomic::AtomicBool,
+    /// Dispatched a Shell delete. No local Recycle Bin entry is guaranteed.
+    pub shell_delete_sent: std::sync::atomic::AtomicBool,
     /// Asks about items that don't fit the Recycle Bin before any item moves (#1132). Without it,
     /// what fits is recycled and the rest reported ([`FailReason::TooBigForBin`]).
     pub ask_bin: parking_lot::Mutex<Option<AskBin>>,

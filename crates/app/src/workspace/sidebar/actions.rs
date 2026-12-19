@@ -378,6 +378,7 @@ impl Workspace {
         let view = self.active_view().clone();
         let (tx, rx) = flume::bounded(1);
         let target = drive.clone();
+        let drives = Arc::clone(&shell);
         crate::explorer::spawn_thread("eject", move || {
             // Give tabs time to drop their watchers on this drive.
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -395,6 +396,10 @@ impl Workspace {
                 .await
                 .unwrap_or(Err(crate::shell::ShellError::Unsupported));
             let name = drive.display().to_string();
+            // The shell may return before the letter goes, even with no device notice.
+            if result.is_ok() {
+                cx.update(|cx| crate::drive_check::dismounted(&drives, cx));
+            }
             let _ = this.update(cx, |this, cx| {
                 let busy = matches!(
                     &result,

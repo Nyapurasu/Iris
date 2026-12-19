@@ -472,10 +472,12 @@ impl Explorer {
     }
 
     pub(crate) fn reload_places(&self) {
+        let generation = self.places_generation.get().wrapping_add(1);
+        self.places_generation.set(generation);
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("places", move || {
-            let _ = tx.send(AppEvent::Places(shell.load_places()));
+            let _ = tx.send(AppEvent::Places(generation, shell.load_places()));
         });
     }
 

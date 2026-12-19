@@ -260,6 +260,9 @@ pub struct FakeSource {
     made_later: Option<MadeLater>,
     /// Says no when asked whether it has the file it lists ([`FakeSource::denying`]).
     denies: bool,
+    /// A single-file provider may require a specific lindex, typically -1.
+    required_index: Option<i32>,
+    wait_for_drop: AtomicBool,
 }
 
 impl FakeSource {
@@ -275,6 +278,8 @@ impl FakeSource {
             pace: Pace::Instant,
             made_later: None,
             denies: false,
+            required_index: None,
+            wait_for_drop: AtomicBool::new(false),
         }
     }
 
@@ -285,6 +290,30 @@ impl FakeSource {
         source.on_disk = Some(file);
         source.denies = true;
         source
+    }
+
+    /// A proxy that lists formats but rejects preflight queries.
+    #[must_use]
+    pub fn enumerated_only(mut self) -> Self {
+        self.denies = true;
+        self
+    }
+
+    pub fn staged_on_release(file: PathBuf) -> Self {
+        let mut source = Self::new(Vec::new());
+        source.on_disk = Some(file);
+        source.wait_for_drop = AtomicBool::new(true);
+        source.denies = true;
+        source
+    }
+
+    pub fn legacy_drop(file: &Path, x: i32, y: i32) -> windows::Win32::UI::Shell::HDROP {
+        let mut bytes = Self::hdrop(file);
+        bytes[4..8].copy_from_slice(&x.to_le_bytes());
+        bytes[8..12].copy_from_slice(&y.to_le_bytes());
+        let medium = global(&bytes);
+        // SAFETY: global creates a TYMED_HGLOBAL with no release object.
+        windows::Win32::UI::Shell::HDROP(unsafe { medium.u.hGlobal }.0)
     }
 
     /// Like a browser handing over what a web page drags out (a mail's attachment): `file` is
@@ -499,6 +528,9 @@ impl IDataObject_Impl for FakeSource_Impl {
         if format.cfFormat == CF_HDROP.0
             && let Some(path) = &self.on_disk
         {
+            if self.wait_for_drop.swap(false, Ordering::Relaxed) {
+                return Err(DV_E_FORMATETC.into());
+            }
             return Ok(global(&FakeSource::hdrop(path)));
         }
         if format.cfFormat != registered(windows::core::w!("FileContents")) {
@@ -508,7 +540,15 @@ impl IDataObject_Impl for FakeSource_Impl {
             .contents
             .lock()
             .push((format.lindex, std::thread::current().id()));
-        let item = usize::try_from(format.lindex)
+        let index = if let Some(required) = self.required_index {
+            if format.lindex != required {
+                return Err(windows::Win32::Foundation::DV_E_LINDEX.into());
+            }
+            0
+        } else {
+            format.lindex
+        };
+        let item = usize::try_from(index)
             .ok()
             .and_then(|i| self.items.get(i))
             .ok_or_else(|| windows::core::Error::from(DV_E_FORMATETC))?;
@@ -553,10 +593,12 @@ impl IDataObject_Impl for FakeSource_Impl {
     fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
         // SAFETY: the caller passes a valid FORMATETC.
         let format = unsafe { &*format };
+        if self.denies {
+            return DV_E_FORMATETC;
+        }
         let offered = (format.cfFormat == self.descriptor_format() && self.describes())
             || format.cfFormat == registered(windows::core::w!("FileContents"))
             || (format.cfFormat == CF_HDROP.0
-                && !self.denies
                 && (self.on_disk.is_some() || self.made_later.is_some()));
         if offered { S_OK } else { DV_E_FORMATETC }
     }
@@ -587,7 +629,10 @@ impl IDataObject_Impl for FakeSource_Impl {
             lindex: -1,
             tymed: TYMED_HGLOBAL.0 as u32,
         };
-        let mut formats = vec![format(CF_HDROP.0)];
+        let mut formats = Vec::new();
+        if self.on_disk.is_some() || self.made_later.is_some() {
+            formats.push(format(CF_HDROP.0));
+        }
         if self.describes() {
             formats.push(format(self.descriptor_format()));
             formats.push(format(registered(windows::core::w!("FileContents"))));
@@ -1276,6 +1321,37 @@ fn names_stay_inside_and_are_valid() {
         "the nameless item is skipped"
     );
     assert!(!stage.parent().unwrap().join("escaped.txt").exists());
+}
+
+#[test]
+fn a_single_unindexed_transfer_works_synchronously_and_asynchronously() {
+    let _com = ComThread::init();
+    for later in [false, true] {
+        let mut source = FakeSource::new(vec![FakeItem::memory("文件.txt", b"remote")]);
+        source.required_index = Some(-1);
+        source.later = later;
+        let drop = VirtualDrop::take(&source.data()).unwrap();
+        let (stage, _guard) = scratch("unindexed");
+        let out = extract_on_worker(drop, &stage, &Arc::default());
+        assert!(out.failed.is_none(), "{:?}", out.failed);
+        assert_eq!(std::fs::read(stage.join("文件.txt")).unwrap(), b"remote");
+    }
+}
+
+#[test]
+fn a_group_never_reuses_one_unindexed_file() {
+    let _com = ComThread::init();
+    let mut source = FakeSource::new(vec![
+        FakeItem::memory("a", b"a"),
+        FakeItem::memory("b", b"b"),
+    ]);
+    source.required_index = Some(-1);
+    let seen = source.seen();
+    let drop = VirtualDrop::take(&source.data()).unwrap();
+    let (stage, _guard) = scratch("no-unindexed-group");
+    let out = extract_on_worker(drop, &stage, &Arc::default());
+    assert!(out.failed.is_some());
+    assert!(seen.contents.lock().iter().all(|(index, _)| *index >= 0));
 }
 
 /// Older programs only give the ANSI descriptor.

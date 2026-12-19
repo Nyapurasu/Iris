@@ -15,6 +15,7 @@ pub(crate) mod plugin_desktop;
 pub(crate) mod popup_input;
 pub(crate) mod popup_window;
 mod remote_clip;
+mod shell_delete;
 pub(crate) use remote_clip::drag_archive;
 
 use rust_i18n::t;
@@ -26,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iris_core::wide;
 use windows::Win32::Foundation::{FILETIME, HINSTANCE, SYSTEMTIME};
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -868,10 +869,6 @@ impl Shell for WinShell {
         iris_platform::windows::drives_now()
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "describes the operation and its completion in one place"
-    )]
     fn load_places(&self) -> Vec<Place> {
         debug_assert!(
             !iris_core::fs::is_ui_thread(),
@@ -919,19 +916,11 @@ impl Shell for WinShell {
             kind: PlaceKind::Cloud,
         }));
 
-        // SAFETY: no arguments; reads the current drive letter bitmask.
-        let mask = unsafe { GetLogicalDrives() };
         // Removable drives left out for having no disk, logged when that set changes.
         let mut hidden = 0u32;
-        for i in 0..26u8 {
-            if mask & (1 << i) == 0 {
-                continue;
-            }
-            let letter = char::from(b'A' + i);
+        for (letter, drive_type) in iris_platform::windows::listed_drives() {
             let root = format!("{letter}:\\");
             let root_w = wide(&root);
-            // SAFETY: root_w is NUL-terminated. GetDriveTypeW reads local mount info only.
-            let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) };
             // Floppy drives are listed like Explorer does, disk or not, and never read: asking a
             // floppy for its free space spins the drive (#125).
             let floppy = drive_type == DRIVE_REMOVABLE
@@ -954,7 +943,7 @@ impl Shell for WinShell {
                 && space.is_none()
                 && iris_platform::windows::bitlocker::locked(Path::new(&root));
             if drive_type == DRIVE_REMOVABLE && !floppy && removable_space.is_none() && !locked {
-                hidden |= 1 << i;
+                hidden |= 1 << (u32::from(letter) - u32::from('A'));
                 continue;
             }
             // Labels for fixed drives, and for removable ones that just answered with their media
@@ -1292,7 +1281,19 @@ impl Shell for WinShell {
             "file_op must not run on the UI thread"
         );
         count_size(op, progress);
-        let (result, undo) = fileops::perform_tracked(op, owner, progress);
+        let (result, undo) = match (op, owner) {
+            (
+                FileOp::Delete {
+                    paths,
+                    recycle: true,
+                },
+                Some(window),
+            ) => {
+                let delete = |items: &[PathBuf]| shell_delete::run(items, window, progress);
+                fileops::recycle_tracked(paths, owner, progress, Some(&delete))
+            }
+            _ => fileops::perform_tracked(op, owner, progress),
+        };
         (result.map_err(ShellError::from), undo)
     }
 
@@ -3101,6 +3102,26 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn transfer_estimate_does_not_walk_offline_folders() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sub");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("test.txt"), b"test").unwrap();
+        let paths = [dir.path().to_owned()];
+        assert_eq!(total_size(&paths), Some(4));
+        let name = windows::core::HSTRING::from(folder.as_os_str());
+        // SAFETY: name points to this test's temporary directory.
+        unsafe { SetFileAttributesW(&name, FILE_ATTRIBUTE_OFFLINE) }.unwrap();
+        let estimated = total_size(&paths);
+        // SAFETY: same owned string and directory as above.
+        unsafe { SetFileAttributesW(&name, FILE_ATTRIBUTE_NORMAL) }.unwrap();
+        assert_eq!(estimated, None);
+    }
+
+    #[test]
     fn optical_drives_have_their_space_read_with_a_limit() {
         assert_eq!(space_read(DRIVE_CDROM), SpaceRead::Optical);
         assert_eq!(space_read(DRIVE_FIXED), SpaceRead::Direct);
@@ -3479,11 +3500,12 @@ fn count_size(op: &FileOp, progress: &Arc<crate::shell::OpProgress>) {
 /// Total size of these files and folders (recursive, symlinks not followed). Gives up with `None`
 /// past 300k entries or 5 seconds; speed then uses completed files. Call from a background thread.
 fn total_size(sources: &[PathBuf]) -> Option<u64> {
+    use std::os::windows::fs::MetadataExt as _;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut stack: Vec<PathBuf> = sources.to_vec();
+    let mut stack: Vec<_> = sources.iter().cloned().map(|p| (p, true)).collect();
     let mut total = 0u64;
     let mut seen = 0usize;
-    while let Some(path) = stack.pop() {
+    while let Some((path, top)) = stack.pop() {
         seen += 1;
         if seen > 300_000 || std::time::Instant::now() > deadline {
             return None;
@@ -3492,8 +3514,13 @@ fn total_size(sources: &[PathBuf]) -> Option<u64> {
             continue;
         };
         if meta.is_dir() {
+            // A progress estimate must not populate an online directory ahead
+            // of the Shell. Use the engine's progress for the whole batch.
+            if cloud::needs_shell(meta.file_attributes()) || (top && cloud::sync_folder(&path)) {
+                return None;
+            }
             if let Ok(entries) = std::fs::read_dir(&path) {
-                stack.extend(entries.flatten().map(|e| e.path()));
+                stack.extend(entries.flatten().map(|e| (e.path(), false)));
             }
         } else if meta.is_file() {
             total += meta.len();

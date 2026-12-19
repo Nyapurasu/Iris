@@ -1394,6 +1394,7 @@ cbuffer BlurParams: register(b2) {
     float4 blur_tint;
     float blur_feather_right;
     float blur_feather_bottom;
+    float blur_feather_top;
 };
 
 Texture2D<float4> t_blur_blurred: register(t4);
@@ -1430,6 +1431,9 @@ float backdrop_strength(float2 position) {
     }
     if (blur_feather_bottom > 0.0) {
         strength *= smoothstep(0.0, blur_feather_bottom, distance.y);
+    }
+    if (blur_feather_top > 0.0) {
+        strength *= smoothstep(0.0, blur_feather_top, position.y - blur_panel_bounds.origin.y);
     }
     return strength;
 }
@@ -1473,7 +1477,7 @@ float4 blur_composite_fragment(BlurFragmentInput input): SV_Target {
     // blurred image before mixing it with the sharp backdrop at the edge.
     float4 frosted = lerp(blurred, float4(blur_tint.rgb, 1.0), blur_tint.a);
     float4 color = lerp(sharp, frosted, mask);
-    if (blur_feather_right > 0.0 || blur_feather_bottom > 0.0) {
+    if (blur_feather_right > 0.0 || blur_feather_bottom > 0.0 || blur_feather_top > 0.0) {
         // Fixed dither below one color step breaks up bands at the final 8-bit conversion.
         float noise = frac(52.9829189 * frac(dot(floor(input.position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
         color.rgb = clamp(color.rgb + noise * (saturate(4.0 * mask) / 255.0), 0.0, color.a);

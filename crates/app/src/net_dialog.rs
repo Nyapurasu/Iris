@@ -18,12 +18,15 @@
 //! only after "Trust and connect". A key that changed since is shown as a warning in the danger
 //! color; replacing it takes a separate, explicit click.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    SharedString, Subscription, Window, actions, div, prelude::*, svg,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Pixels,
+    SharedString, Subscription, Window, actions, canvas, div, prelude::*, svg,
 };
 use iris_core::remote::{RemoteUrl, Scheme};
 use iris_remote::{HostKey, RemoteError, Remotes};
@@ -109,6 +112,9 @@ pub(crate) struct NetDialog {
     user: Entity<TextInput>,
     password: Entity<TextInput>,
     protocol: Protocol,
+    form_height: Rc<Cell<Pixels>>,
+    displayed_height: Option<Pixels>,
+    transition: Option<(Instant, Pixels)>,
     /// SFTP: sign in with a private key file instead of a password.
     use_key: bool,
     letter: Option<char>,
@@ -207,6 +213,9 @@ impl NetDialog {
             user,
             password,
             protocol,
+            form_height: Rc::default(),
+            displayed_height: None,
+            transition: None,
             use_key,
             letter,
             remember: false,
@@ -275,6 +284,13 @@ impl NetDialog {
         if self.protocol == protocol {
             return;
         }
+        self.transition = crate::motion::enabled().then(|| {
+            (
+                cx.background_executor().now(),
+                self.displayed_height
+                    .unwrap_or_else(|| self.form_height.get()),
+            )
+        });
         self.protocol = protocol;
         self.hide_password(cx);
         self.pending_insecure = None;
@@ -882,7 +898,11 @@ impl NetDialog {
         }
     }
 
-    fn render_protocols(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_protocols(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         const ALL: [Protocol; 5] = [
             Protocol::Smb,
             Protocol::Sftp,
@@ -901,25 +921,80 @@ impl NetDialog {
         )
         .children(
             [
-                (Protocol::Smb, t!("net.proto_smb")),
-                (Protocol::Sftp, t!("net.proto_sftp")),
-                (Protocol::WebDav, t!("net.proto_dav")),
-                (Protocol::Ftps, "FTPS".into()),
-                (Protocol::Ftp, "FTP".into()),
+                ("net-smb", t!("net.proto_smb")),
+                ("net-sftp", t!("net.proto_sftp")),
+                ("net-dav", t!("net.proto_dav")),
+                ("net-ftps", "FTPS".into()),
+                ("net-ftp", "FTP".into()),
             ]
             .into_iter()
             .enumerate()
-            .map(|(ix, (protocol, text))| {
-                chip(
-                    ("net-proto", ix),
-                    text.into_owned(),
-                    self.protocol == protocol,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_protocol(protocol, window, cx);
-                }))
+            .map(|(ix, (key, text))| {
+                let protocol = ALL[ix];
+                let on = self.protocol == protocol;
+                let t = crate::motion::control_fraction(key, on, window, cx);
+                chip(("net-proto", ix), text.into_owned(), on)
+                    .when(on || t > 0., |d| {
+                        d.bg(theme::signal().alpha(t)).text_color(theme::blend(
+                            theme::text_muted(),
+                            theme::on_signal(),
+                            t,
+                        ))
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_protocol(protocol, window, cx);
+                    }))
             }),
         )
+    }
+
+    fn render_form(&mut self, intro: String, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let fields = if self.is_remote() {
+            self.render_remote_fields(window, cx)
+        } else {
+            self.render_smb_fields(window, cx)
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(theme::dialog_gap())
+            .child(div().text_color(theme::text_muted()).child(intro))
+            .child(fields);
+        // Measure the new form at its natural height inside a clipped frame. Keep
+        // just one set of live inputs, even when switching again mid-transition.
+        let height = Rc::clone(&self.form_height);
+        let progress = self.transition.and_then(|(start, from)| {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(start);
+            let t = crate::motion::progress(elapsed, Duration::from_millis(180));
+            (from > Pixels::ZERO && t < 1.).then(|| (from, crate::motion::ease_out_soft(t)))
+        });
+        if progress.is_none() {
+            self.transition = None;
+        }
+        self.displayed_height = progress.map(|(from, t)| from + (height.get() - from) * t);
+        div()
+            .debug_selector(|| "net-form".to_owned())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .when_some(self.displayed_height, gpui::Styled::h)
+            .when_some(progress, |d, (_, t)| {
+                window.request_animation_frame();
+                d.overflow_hidden().opacity(0.4 + 0.6 * t)
+            })
+            .child(
+                body.relative().flex_none().child(
+                    canvas(
+                        move |bounds, _, _| height.set(bounds.size.height),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+            )
     }
 
     fn render_smb_fields(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1219,10 +1294,8 @@ impl Render for NetDialog {
             .on_modifiers_changed(cx.listener(|_, _: &gpui::ModifiersChangedEvent, _, cx| cx.notify()))
             .on_action(cx.listener(|this, _: &NetDialogCancel, _, cx| this.cancel(cx)))
             .on_dismiss(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.cancel(cx)))
-            .when(is_map, |d| d.child(self.render_protocols(cx)))
-            .child(div().text_color(theme::text_muted()).child(intro))
-            .when(!remote, |d| d.child(self.render_smb_fields(window, cx)))
-            .when(remote, |d| d.child(self.render_remote_fields(window, cx)))
+            .when(is_map, |d| d.child(self.render_protocols(window, cx)))
+            .child(self.render_form(intro, window, cx))
             .when(crate::a11y::active(), |d| {
                 d.child(crate::a11y::end_label_scope())
             })

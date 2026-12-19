@@ -42,8 +42,7 @@ pub(in crate::workspace) fn favorite_row_height() -> Pixels {
     (theme::h_row_side() - theme::s_4()).max(theme::h_ctl_xs())
 }
 
-/// Reuses the places scroller's measured row bounds, so sections such as an expanded folder tree
-/// and the Shelf get their actual space before extra favorites are shown.
+/// Both sidebars animate manual folds. Only the compact icon rail limits the row count.
 #[derive(Default)]
 pub(in crate::workspace) struct FavoriteFit {
     limit: Rc<Cell<Option<usize>>>,
@@ -167,8 +166,6 @@ impl FavoriteFit {
         counts: (usize, usize),
         item_count: usize,
         step: Pixels,
-        more_row: bool,
-        height_budget: Option<Pixels>,
         cx: &Context<Sidebar>,
     ) -> Option<AnyElement> {
         let (total, shown) = counts;
@@ -190,11 +187,11 @@ impl FavoriteFit {
                         return;
                     };
                     let used = last.bottom() - first.top();
-                    let rendered = shown + usize::from(more_row && shown < total);
+                    let rendered = shown + usize::from(shown < total);
                     let reserved = used - step * rendered as f32;
-                    let available = height_budget.unwrap_or(bounds.size.height);
+                    let available = bounds.size.height;
                     let slots = ((available - reserved + px(0.5)) / step).floor() as usize;
-                    let next = fit_favorites(total, slots, more_row);
+                    let next = fit_favorites(total, slots);
                     if next != limit.get().unwrap_or(MIN_FAVORITES).min(total) {
                         limit.set(Some(next));
                         window.on_next_frame(move |_, cx| {
@@ -211,14 +208,11 @@ impl FavoriteFit {
     }
 }
 
-fn fit_favorites(total: usize, slots: usize, more_row: bool) -> usize {
+fn fit_favorites(total: usize, slots: usize) -> usize {
     if slots >= total {
         total
     } else {
-        slots
-            .saturating_sub(usize::from(more_row))
-            .max(MIN_FAVORITES)
-            .min(total)
+        slots.saturating_sub(1).max(MIN_FAVORITES).min(total)
     }
 }
 
@@ -364,7 +358,7 @@ impl Sidebar {
         &self,
         current: Option<&Path>,
         cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, Option<usize>, (usize, usize)) {
+    ) -> (Vec<AnyElement>, Option<usize>) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let recycle_pinned = settings.recycle_pinned;
         let home_hidden = self.section_hidden_live(SidebarSection::Home, cx);
@@ -384,11 +378,9 @@ impl Sidebar {
                 || recycle_pinned);
         let folded = heading && collapsed;
         let count = favorites.len();
-        let shown = if folded {
-            0
-        } else {
-            self.favorite_fit.shown(count)
-        };
+        // Let the places list scroll instead of moving pins into a menu when
+        // a folder expands below them.
+        let shown = if folded { 0 } else { count };
         let layout = self.favorite_fit.layout(shown, count, self, cx);
         self.fav_here
             .set(current.is_some_and(|here| favorites.iter().take(shown).any(|path| path == here)));
@@ -480,8 +472,8 @@ impl Sidebar {
             out.push(
                 self.section_header(
                     SidebarSection::Favorites, collapsed,
-                     if (has_groups || shown < count) && !folded {
-                         vec![self.render_favorites_groups(shown < count, false, cx)]
+                     if has_groups && !folded {
+                         vec![self.render_favorites_groups(false, false, cx)]
                      } else {
                          Vec::new()
                      },
@@ -531,7 +523,7 @@ impl Sidebar {
                     )
                 }),
         );
-        (out, (!folded).then_some(start), (count, shown))
+        (out, (!folded).then_some(start))
     }
 
     /// Physical size a favorite's custom icon, drawn `size` wide, is asked for at: by the
@@ -928,18 +920,19 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let groups = &settings.favorite_groups;
-        let fit = if self.more_favorites.rail {
-            &self.rail_favorite_fit
-        } else {
-            &self.favorite_fit
-        };
+        let fit = &self.rail_favorite_fit;
         let favorites = settings.favorite_rows(places);
-        let shown = fit.shown(favorites.len());
+        let shown = if self.more_favorites.rail {
+            fit.shown(favorites.len())
+        } else {
+            favorites.len()
+        };
         // As rows gain space in the sidebar, let them give up the same fraction of their space
         // in an open menu. Leaving rows use the same face without interactive targets.
         let amounts = {
             let state = fit.rows.borrow();
-            if self.more_favorites.is_open()
+            if self.more_favorites.rail
+                && self.more_favorites.is_open()
                 && state.shown == shown
                 && state.total == favorites.len()
             {

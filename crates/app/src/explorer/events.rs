@@ -23,7 +23,10 @@ impl Explorer {
     #[expect(clippy::too_many_lines, reason = "one short arm per background event")]
     pub(super) fn handle_event(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         match event {
-            AppEvent::Places(places) => {
+            AppEvent::Places(generation, places) => {
+                if generation != self.places_generation.get() {
+                    return;
+                }
                 self.cancel_disk_space();
                 // The first places of a window: Quick Access pins from File Explorer (#45).
                 crate::quick_access::refresh(&self.services.shell, places.clone(), cx);

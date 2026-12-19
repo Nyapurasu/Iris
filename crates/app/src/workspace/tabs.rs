@@ -398,7 +398,7 @@ impl Workspace {
             .get(ix)
             .filter(|row| row.id == tab.id);
         let icon = row.map_or(crate::assets::Icon::Folder, |row| {
-            row.page.unwrap_or(row.location_icon)
+            row.glyph.page.unwrap_or(row.glyph.location_icon)
         });
         let title = row
             .and_then(|row| row.titles.get(row.active_pane))
@@ -428,6 +428,10 @@ impl Workspace {
                 active: ix == self.active,
                 width,
                 split: tab.is_split(),
+                rail_split: row
+                    .filter(|r| !horizontal && r.is_split())
+                    .cloned()
+                    .map(Box::new),
                 pinned: tab.pinned,
             },
             next,
@@ -799,6 +803,30 @@ impl Workspace {
         self.close_pane(tab_ix, side, window, cx);
     }
 
+    fn split_tab_exit(
+        &self,
+        tab_ix: usize,
+        side: usize,
+        cx: &App,
+    ) -> super::tab_lifecycle::SplitExit {
+        let tab = &self.tabs[tab_ix];
+        let id = tab.id;
+        let row = self
+            .sidebar
+            .read(cx)
+            .props
+            .tabs
+            .rows
+            .get(tab_ix)
+            .filter(|row| row.id == id && row.is_split());
+        let title = row.map_or_else(
+            || tab.panes[side].view.read(cx).tab_title(),
+            |row| row.titles[side].clone(),
+        );
+        let glyph = row.map(|row| row.pane_glyph(side).clone());
+        super::tab_lifecycle::SplitExit { side, title, glyph }
+    }
+
     /// Closes side `side` of split tab `tab_ix`, remembered for Ctrl+Shift+T, which brings it
     /// back as a tab of its own. The other side is left as the tab's only pane.
     pub(super) fn close_pane(
@@ -817,12 +845,8 @@ impl Workspace {
         let horizontal = self.tabs_horizontal(cx);
         let start_ratio = if side == 0 { tab.ratio } else { 1. - tab.ratio };
         let closing_id = tab.panes[side].view.entity_id();
-        let title = tab.panes[side].view.read(cx).tab_title();
-        self.tab_lifecycle.split_changed(
-            id,
-            Some(super::tab_lifecycle::SplitExit { side, title }),
-            cx,
-        );
+        let exit = self.split_tab_exit(tab_ix, side, cx);
+        self.tab_lifecycle.split_changed(id, Some(exit), cx);
         let is_archive = self.archive_tab(closing_id).is_some();
         let caption_bar_width = if side == 0 {
             self.split_caption.left_bar.get()

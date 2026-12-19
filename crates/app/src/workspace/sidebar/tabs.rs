@@ -5,14 +5,13 @@ use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels,
     SharedString, Stateful, Window, div, prelude::*, px, svg,
 };
-use iris_core::filetype::FileKind;
 use rust_i18n::t;
 
 use super::{Sidebar, active_tab_layer, active_tab_look};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::components::{IconButton, IconButtonSize};
-use crate::explorer::{TakesDrops as _, kind_icon};
+use crate::explorer::TakesDrops as _;
 use crate::keynav::KeyStop as _;
 use crate::theme;
 use crate::workspace::{DraggedTab, TooltipBelowExt as _, Workspace};
@@ -135,6 +134,28 @@ impl Sidebar {
             .tooltip_below(tip)
     }
 
+    fn pane_highlight(tab: &super::TabRow, left_share: f32) -> Div {
+        let position =
+            tab.split_exit.as_ref().map_or(
+                tab.pane_position,
+                |exit| {
+                    if exit.side == 0 { 1. } else { 0. }
+                },
+            );
+        div()
+            .debug_selector(|| "split-tab-highlight".to_owned())
+            .absolute()
+            .top_0()
+            .h(theme::h_ctl_sm())
+            .left(gpui::relative(left_share * position))
+            .w(gpui::relative(
+                left_share + (1. - 2. * left_share) * position,
+            ))
+            .rounded(theme::r_4())
+            .bg(theme::signal_wash())
+            .opacity(tab.split_progress)
+    }
+
     /// Dual-pane tab: two halves sharing the row as the closing/opening half eases its width.
     fn horizontal_tab_halves(
         &self,
@@ -154,13 +175,6 @@ impl Sidebar {
             ),
         };
         let shrinking = usize::from(closing != Some(0));
-        let steady = if closing.is_some() { 1 - shrinking } else { 0 };
-        let folder_icon = tab
-            .drop_folder
-            .as_deref()
-            .filter(|_| request_icon && (tab.is_split() || closing.is_some()))
-            .and_then(|path| self.window_place_icon(path, Icon::Folder, theme::icon(), cx));
-        let mut glyph = Some(self.tab_glyph(tab, request_icon, cx));
         let narrow = tab.split_progress
             * if shrinking == 0 {
                 tab.left_share
@@ -168,7 +182,12 @@ impl Sidebar {
                 1. - tab.left_share
             };
         let split = tab.is_split();
+        let left_share = if shrinking == 0 { narrow } else { 1. - narrow };
         div()
+            .relative()
+            .when(active && (split || closing.is_some()), |d| {
+                d.child(Self::pane_highlight(tab, left_share))
+            })
             .flex()
             .flex_1()
             .min_w_0()
@@ -178,15 +197,7 @@ impl Sidebar {
                 }
                 let narrow_side = side == shrinking;
                 let share = if narrow_side { narrow } else { 1. - narrow };
-                let icon = (side == steady)
-                    .then(|| glyph.take())
-                    .flatten()
-                    .unwrap_or_else(|| {
-                        folder_icon.clone().map_or_else(
-                            || kind_icon(FileKind::Folder, theme::icon()),
-                            |image| crate::media::icon_element(image, theme::icon()),
-                        )
-                    });
+                let icon = self.tab_glyph(tab.pane_glyph(side), request_icon, cx);
                 let cell = div()
                     .id(("tab-half", ix * 2 + side))
                     .debug_selector(move || format!("horizontal-tab-{ix}-pane-{side}"))
@@ -204,13 +215,6 @@ impl Sidebar {
                             .gap(theme::s_8())
                             .px(theme::s_4() * tab.split_progress)
                             .rounded(theme::r_4())
-                            .when(split && active && tab.active_pane == side, |d| {
-                                d.bg(theme::blend(
-                                    theme::clear(),
-                                    theme::signal_wash(),
-                                    tab.split_progress,
-                                ))
-                            })
                             .child(icon)
                             .child(
                                 div()
@@ -250,11 +254,14 @@ impl Sidebar {
             ),
         };
         let shrinking = usize::from(closing != Some(0));
-        let steady = if closing.is_some() { 1 - shrinking } else { 0 };
-        let mut glyph = Some(self.tab_glyph(tab, request_icon, cx));
         let narrow = tab.split_progress / 2.;
         let split = tab.is_split();
+        let left_share = if shrinking == 0 { narrow } else { 1. - narrow };
         div()
+            .relative()
+            .when(active && (split || closing.is_some()), |d| {
+                d.child(Self::pane_highlight(tab, left_share))
+            })
             .flex()
             .flex_1()
             .min_w_0()
@@ -264,10 +271,7 @@ impl Sidebar {
                 }
                 let narrow_side = side == shrinking;
                 let share = if narrow_side { narrow } else { 1. - narrow };
-                let icon = (side == steady)
-                    .then(|| glyph.take())
-                    .flatten()
-                    .unwrap_or_else(|| kind_icon(FileKind::Folder, theme::icon()));
+                let icon = self.tab_glyph(tab.pane_glyph(side), request_icon, cx);
                 let cell = div()
                     .id(("vertical-tab-pane", side))
                     .debug_selector(move || format!("vertical-tab-{ix}-pane-{side}"))
@@ -285,13 +289,6 @@ impl Sidebar {
                             .gap(theme::s_6())
                             .px(theme::s_4() * tab.split_progress)
                             .rounded(theme::r_4())
-                            .when(split && active && tab.active_pane == side, |d| {
-                                d.bg(theme::blend(
-                                    theme::clear(),
-                                    theme::signal_wash(),
-                                    tab.split_progress,
-                                ))
-                            })
                             .child(icon)
                             .child(div().min_w_0().truncate().child(title)),
                     )
@@ -340,7 +337,7 @@ impl Sidebar {
 
     pub(in crate::workspace) fn tab_glyph(
         &self,
-        tab: &super::TabRow,
+        tab: &super::TabGlyph,
         request_icon: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -365,7 +362,7 @@ impl Sidebar {
         }
         if tab.page.is_none() {
             if request_icon
-                && let Some(path) = tab.drop_folder.as_deref()
+                && let Some(path) = tab.folder.as_deref()
                 && let Some(image) = self.window_place_icon(path, glyph, theme::icon(), cx)
             {
                 return crate::media::icon_element(image, theme::icon());
@@ -553,7 +550,7 @@ impl Sidebar {
             row.child(self.horizontal_tab_halves(ix, tab, active, request_icon, cx))
         } else {
             let title = titles.into_iter().next().unwrap_or_default();
-            let icon = self.tab_glyph(tab, request_icon, cx);
+            let icon = self.tab_glyph(&tab.glyph, request_icon, cx);
             row.gap(theme::s_8()).child(icon).child(
                 div()
                     .debug_selector(move || format!("tab-title-{ix}"))

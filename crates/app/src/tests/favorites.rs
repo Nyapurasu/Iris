@@ -148,7 +148,7 @@ fn sidebar_favorite_groups_open_from_the_heading(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn favorites_keep_six_rows_and_move_extras_to_more(cx: &mut TestAppContext) {
+fn only_the_compact_rail_moves_extra_favorites_to_more(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx);
     change(cx, |st| {
         st.favorites = Some((0..12).map(|n| p(&format!("Favorite {n}"))).collect());
@@ -156,16 +156,10 @@ fn favorites_keep_six_rows_and_move_extras_to_more(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1200.), px(300.)));
     refresh(cx);
     assert!(drawn(cx, "pin-row-5"));
-    assert!(!drawn(cx, "pin-row-6"));
+    assert!(drawn(cx, "pin-row-11"));
+    assert!(!drawn(cx, "favorites-groups"));
     let sidebar = ws.update(cx, |ws, _| ws.sidebar().clone());
     assert!(sidebar.update(cx, |s, _| s.places_overflow()) > px(0.));
-    let more = bounds(cx, "favorites-groups").center();
-    cx.simulate_mouse_move(more, None, Modifiers::none());
-    refresh(cx);
-    assert!(drawn(cx, "favorites-more-menu"));
-    assert!(drawn(cx, "fav-more-item-6"));
-
-    cx.simulate_mouse_move(over_the_content(), None, Modifiers::none());
     cx.simulate_resize(gpui::size(px(1200.), px(1020.)));
     refresh(cx);
     assert!(drawn(cx, "pin-row-11"));
@@ -187,7 +181,7 @@ fn favorites_keep_six_rows_and_move_extras_to_more(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn favorites_fold_smoothly_both_when_resized_and_from_the_heading(cx: &mut TestAppContext) {
+fn favorites_fold_only_from_the_heading_and_not_on_resize(cx: &mut TestAppContext) {
     let (_, cx) = window(cx);
     change(cx, |st| {
         st.favorites = Some((0..12).map(|n| p(&format!("Favorite {n}"))).collect());
@@ -210,24 +204,13 @@ fn favorites_fold_smoothly_both_when_resized_and_from_the_heading(cx: &mut TestA
     cx.simulate_resize(gpui::size(px(1200.), px(300.)));
     refresh(cx);
     advance(cx, 75);
-    mid(cx);
-    advance(cx, 120);
     assert!(!drawn(cx, "favorite-folding"));
-    assert!(drawn(cx, "pin-row-5"));
-    assert!(!drawn(cx, "pin-row-6"));
-    let more = bounds(cx, "favorites-groups").center();
-    click(cx, more);
-    assert!(drawn(cx, "favorites-more-menu"));
+    assert!(drawn(cx, "pin-row-11"));
+    assert!(!drawn(cx, "favorites-groups"));
 
     cx.simulate_resize(gpui::size(px(1200.), px(1020.)));
     refresh(cx);
     advance(cx, 75);
-    mid(cx);
-    assert!(
-        drawn(cx, "favorites-more-menu"),
-        "the menu is still folding"
-    );
-    advance(cx, 120);
     assert!(drawn(cx, "pin-row-11"));
     assert!(!drawn(cx, "favorite-folding"));
     assert!(!drawn(cx, "favorites-more-menu"));

@@ -584,20 +584,30 @@ pub fn dos_device(letter: char) -> Option<String> {
     (!first.is_empty()).then(|| String::from_utf16_lossy(first))
 }
 
-/// The drives to list , each root (`C:\`) with its `GetDriveTypeW` number: what
-/// Windows records about them, no disk access. `None` when Windows lists none (it can't say).
-pub fn drives_now() -> Option<Vec<(PathBuf, u32)>> {
+/// The same snapshot for initial lists and change detection. Background thread only.
+pub fn listed_drives() -> Vec<(char, u32)> {
     // SAFETY: no arguments, reads the current drive letter bitmask.
     let mask = unsafe { GetLogicalDrives() };
-    let drives: Vec<(PathBuf, u32)> = (0..26u8)
+    let mut drives: Vec<_> = (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| {
-            let root = format!("{}:\\", char::from(b'A' + i));
+            let letter = char::from(b'A' + i);
+            let root = format!("{letter}:\\");
             let w = wide(&root);
             // SAFETY: w is a NUL-terminated "X:\" wide string; reads the recorded drive type only.
             let kind = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) };
-            (PathBuf::from(root), kind)
+            (letter, kind)
         })
+        .collect();
+    optical::filter_drives(&mut drives);
+    drives
+}
+
+/// Visible roots and their drive types. An empty result cannot confirm a removal.
+pub fn drives_now() -> Option<Vec<(PathBuf, u32)>> {
+    let drives: Vec<_> = listed_drives()
+        .into_iter()
+        .map(|(letter, kind)| (PathBuf::from(format!("{letter}:\\")), kind))
         .collect();
     (!drives.is_empty()).then_some(drives)
 }

@@ -4,10 +4,9 @@
 //! a file system a program mounts as a local disk can come and go without one, and an image
 //! ejected by another program may only say that it is being dismounted. So the drives there are
 //! get compared with those there were when the user comes back to Iris, opens Home or fails to open
-//! a drive, and a moment after a dismount. Only which letters there are and what kind each is gets
+//! a drive, and a moment after a dismount. Only visible letters and their types are
 //! read ([`Shell::drives_now`]), on a background thread and at most once every [`MIN_GAP`]; while
-//! nothing changed nothing else happens. A drive that is slow or whose server is away keeps its
-//! letter, so it stays.
+//! nothing changed nothing else happens. A slow or offline network drive keeps its letter.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,10 +42,10 @@ pub(crate) fn check(shell: &Arc<dyn Shell>, cx: &mut App) {
     look(shell, false, cx);
 }
 
-/// A notice said that the drives changed, and the lists of drives read them again: only the tabs
-/// on a drive that is gone are left to see to.
+/// A volume notification can precede the Shell removing a virtual drive from This PC.
 pub(crate) fn noticed(shell: &Arc<dyn Shell>, cx: &mut App) {
     look(shell, true, cx);
+    dismounted(shell, cx);
 }
 
 /// A drive is being dismounted: [`check`] once its letter had time to go.
@@ -143,12 +142,15 @@ fn follow(before: &[(PathBuf, u32)], now: &[(PathBuf, u32)], told: bool, cx: &mu
         "the drives changed (notice: {told}): {} now, gone: {gone:?}",
         now.len()
     );
+    let removed = !gone.is_empty();
     for root in gone {
         // A drive that gets this letter later is watched as any other.
         iris_core::watches::forget_volume(root);
         crate::workspace::leave_drive_everywhere(root, cx);
     }
-    if !told {
+    // A list started by the notification may have seen the old drive. Once we record
+    // its removal here, later checks see no change, so refresh again on confirmation.
+    if !told || removed {
         crate::follow_settings::drives_changed(cx);
     }
 }

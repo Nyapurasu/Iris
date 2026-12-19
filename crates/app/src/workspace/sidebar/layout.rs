@@ -73,7 +73,10 @@ fn scrolling_over(
                     .debug_selector(|| "cut-row-dimmed".to_owned())
                     .flex()
                     .flex_col()
-                    .opacity(CUT_ROW_OPACITY.0 + CUT_ROW_OPACITY.1 * (1. - hidden))
+                    .flex_none()
+                    // Match the unwrapped row at the edge, including while Favorites
+                    // slides back below Home during a collapse.
+                    .opacity(1. - 0.8 * hidden)
                     .child(item)
                     .into_any_element()
             }
@@ -88,10 +91,6 @@ fn scrolling_over(
             .children(items),
     )
 }
-
-/// Opacity of a row cut off at the bottom of a scrolling list: base plus this much times the
-/// visible fraction.
-const CUT_ROW_OPACITY: (f32, f32) = (0.2, 0.5);
 
 /// Under the sticky Home row while the places are scrolled down: a hairline with a soft shadow
 /// below it, so the tiles and rows read as going on under it rather than starting cut off (on a
@@ -207,8 +206,7 @@ impl Sidebar {
         self.favorite_drag
             .rows
             .frame(self.favorite_drag.pin_dragging);
-        let (mut items, favorites_start, favorite_counts) =
-            self.render_pins(current.as_deref(), cx);
+        let (mut items, favorites_start) = self.render_pins(current.as_deref(), cx);
         // The Shelf's rows, under the favorites unless they are folded (#648) or it is hidden
         // (#323).
         if favorites_start.is_some() && !self.section_hidden_live(SidebarSection::Shelf, cx) {
@@ -299,22 +297,6 @@ impl Sidebar {
         // The line between the places and the tabs dragged (now, or before): the places take
         // at most that height, as far as the tabs' three rows leave room.
         let split = (!horizontal).then(|| self.places_split(cx)).flatten();
-        let favorite_fit = if cx.has_active_drag() {
-            None
-        } else {
-            self.favorite_fit.measure(
-                &self.places_scroll,
-                favorite_counts,
-                items.len(),
-                super::favorites::favorite_row_height() + theme::s_2(),
-                false,
-                self.props
-                    .vertical
-                    .then(|| self.more_locations.max_places_h.get())
-                    .flatten(),
-                cx,
-            )
-        };
         let places_area = scrolling(
             places,
             items,
@@ -331,7 +313,6 @@ impl Sidebar {
                 .min_h(theme::h_row_side() * 2.),
         )
         .relative()
-        .children(favorite_fit)
         .when(scrolled, |d| d.child(scroll_shadow()))
         // A drag resting near the top or bottom scrolls the places.
         .children(crate::explorer::edge_scroller(

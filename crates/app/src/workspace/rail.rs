@@ -420,10 +420,13 @@ impl Workspace {
         let sidebar = self.sidebar.read(cx);
         let right = sidebar.peek.width_drawn.get().unwrap_or_else(theme::rail_w);
         // Keep the toggle reachable for pinning while the rest of the header dismisses the peek.
-        let over_header = self.tabs_horizontal(cx)
-            && (e.position.y < theme::h_tab_bar()
+        let over_header = if self.tabs_horizontal(cx) {
+            e.position.y < theme::h_tab_bar()
                 || (e.position.y < theme::h_tab_bar() + theme::h_ctx()
-                    && e.position.x > theme::rail_w()));
+                    && e.position.x > theme::rail_w())
+        } else {
+            e.position.y < theme::h_bar() && e.position.x > theme::rail_w()
+        };
         let outside = (e.position.x > right || over_header)
             && !sidebar.favorite_drag.pin_dragging
             && !(sidebar.more_favorites.is_open()
@@ -481,63 +484,6 @@ impl Workspace {
 /// The column of icons, the full sidebar opened over it, and the title row of the full sidebar:
 /// drawn by the sidebar, what they do to the window going through [`Sidebar::on_window`].
 impl Sidebar {
-    /// The toggle has a single identity for the entire dock/peek transition.
-    /// Only the content below it participates in the crossfade.
-    pub(super) fn fixed_sidebar_toggle(&self) -> impl IntoElement + use<> {
-        let center_y = theme::h_bar() / 2.;
-        deferred(
-            Workspace::sidebar_toggle(
-                self.workspace.clone(),
-                self.props.collapsed && !self.props.use_drawer,
-                self.peek.is_open(),
-            )
-            .absolute()
-            .left((theme::rail_w() - px(BUTTON)) / 2.)
-            .top(center_y - px(BUTTON) / 2.)
-            .occlude(),
-        )
-        .with_priority(2)
-    }
-
-    pub(super) fn render_sidebar_header(&self) -> gpui::Div {
-        div()
-            .debug_selector(|| "sidebar-header".to_owned())
-            .window_control_area(gpui::WindowControlArea::Drag)
-            .h(theme::h_bar())
-            .flex_none()
-            .w_full()
-            .flex()
-            .items_center()
-            .pl((theme::rail_w() - px(BUTTON)) / 2.)
-            .child(div().size(px(BUTTON)).flex_none())
-            .map(|header| {
-                if self.props.vertical
-                    && let Some(zone) = self.pin_drop_zone()
-                {
-                    return header.child(zone.flex_1().min_w_0());
-                }
-                header.child(
-                    super::drag_area_of("sidebar-header-drag", self.workspace.clone())
-                        .h_full()
-                        .flex_1()
-                        .min_w_0()
-                        .when(self.props.vertical, |d| {
-                            d.on_mouse_down(
-                                MouseButton::Right,
-                                self.on_window(|this, e: &MouseDownEvent, _, cx| {
-                                    this.open_sidebar_menu(
-                                        e.position,
-                                        this.tab_layout_choices(cx).into(),
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }),
-                            )
-                        }),
-                )
-            })
-    }
-
     /// The collapsed sidebar.
     #[expect(
         clippy::too_many_lines,
@@ -602,8 +548,6 @@ impl Sidebar {
             favorite_counts,
             places.len(),
             favorite_row_height() + theme::s_2(),
-            true,
-            None,
             cx,
         );
         let place_frame = div()
@@ -648,7 +592,6 @@ impl Sidebar {
                     this.open_sidebar_menu(e.position, menu.clone(), cx);
                 }),
             )
-            .when(self.props.vertical, |d| d.child(self.render_sidebar_header()))
             .child(
                 div()
                     .flex()
@@ -700,6 +643,149 @@ impl Sidebar {
             .when(!self.props.vertical, |d| d.child(self.rail_settings(settings_open, cx))))
     }
 
+    fn rail_pane_glyph(
+        &self,
+        ix: Option<usize>,
+        side: usize,
+        row: &super::sidebar::TabRow,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = row.pane_glyph(side);
+        let title = match &row.split_exit {
+            Some(exit) if exit.side == side => &exit.title,
+            Some(_) => &row.titles[0],
+            None => &row.titles[side],
+        };
+        let badge = match (tab.page, tab.location_icon) {
+            (None, Icon::Drive) => tab.folder.as_deref().and_then(|path| {
+                let name = path.to_string_lossy();
+                (name.as_bytes().get(1) == Some(&b':'))
+                    .then(|| name.chars().next())
+                    .flatten()
+            }),
+            (None, Icon::Folder) => title.chars().find(|ch| !ch.is_whitespace()),
+            _ => None,
+        };
+        let symbol = self.tab_glyph(tab, tab.location_icon == Icon::Drive, cx);
+        if let Some(letter) = badge {
+            let mark: String = letter.to_uppercase().take(1).collect();
+            div()
+                .relative()
+                .size(theme::scaled_px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(theme::icon())
+                        .when_some(ix, |d, ix| {
+                            d.debug_selector(move || format!("rail-symbol-{ix}-{side}"))
+                        })
+                        .child(symbol),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .when_some(ix, |d, ix| {
+                            d.debug_selector(move || format!("rail-badge-{ix}-{side}"))
+                        })
+                        .size(theme::scaled_px(15.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::r_4())
+                        .border_1()
+                        .border_color(theme::line())
+                        .bg(if active {
+                            theme::signal()
+                        } else {
+                            theme::overlay()
+                        })
+                        .text_color(if active {
+                            theme::on_signal()
+                        } else {
+                            theme::text()
+                        })
+                        .text_size(theme::scaled_px(10.))
+                        .child(mark),
+                )
+                .into_any_element()
+        } else {
+            symbol
+        }
+    }
+
+    // Keep both pane icons at their normal size, including their letter badges.
+    fn rail_tab_glyph(
+        &self,
+        ix: Option<usize>,
+        tab: &super::sidebar::TabRow,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !tab.is_split() && tab.split_exit.is_none() {
+            return self.rail_pane_glyph(ix, 0, tab, active, cx);
+        }
+        let shrinking = tab.split_exit.as_ref().map_or(1, |exit| exit.side);
+        let top = if shrinking == 0 {
+            tab.split_progress / 2.
+        } else {
+            1. - tab.split_progress / 2.
+        };
+        let position = if tab.is_split() {
+            tab.pane_position
+        } else {
+            (1 - shrinking) as f32
+        };
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .when_some(ix, |d, ix| {
+                            let side = if tab.is_split() {
+                                tab.active_pane
+                            } else {
+                                1 - shrinking
+                            };
+                            d.debug_selector(move || format!("rail-tab-{ix}-selected-{side}"))
+                        })
+                        .top(gpui::relative(f32::midpoint(top, position)))
+                        .mt(-theme::s_8())
+                        .left_0()
+                        .w(px(2.))
+                        .h(theme::s_16())
+                        .rounded(theme::R_FULL)
+                        .bg(theme::signal()),
+                )
+            })
+            .children((0..2).map(|side| {
+                div()
+                    .when_some(ix, |d, ix| {
+                        d.debug_selector(move || format!("rail-tab-{ix}-pane-{side}"))
+                    })
+                    .relative()
+                    .flex_none()
+                    .h(gpui::relative(if side == 0 { top } else { 1. - top }))
+                    .when(side == shrinking && tab.split_progress < 1., |d| {
+                        d.overflow_hidden().opacity(tab.split_progress)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.rail_pane_glyph(ix, side, tab, active, cx))
+            }))
+            .into_any_element()
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "each collapsed tab keeps a glyph, badge and its tab interactions"
@@ -711,7 +797,17 @@ impl Sidebar {
             .iter()
             .filter_map(|slot| {
                 let (height, amount) = self.vertical_slot_metrics(slot);
+                let progress = match slot {
+                    TabSlot::Live { index, .. } => tabs.rows[*index].split_progress,
+                    TabSlot::Leaving { tab, .. } => f32::from(tab.split),
+                };
+                // The shared slot already interpolates to the expanded split height.
+                // Interpolate only the extra space the two full-size badges need.
+                let split_height = theme::h_row_side().max(theme::scaled_px(28.)) * 2.;
+                let height =
+                    height + (split_height - theme::h_row_side() - theme::s_8()) * progress;
                 let slot_height = (height + theme::s_4()) * amount;
+                let width = px(BUTTON);
                 let ix = match slot {
                     &TabSlot::Live { index, .. } => index,
                     TabSlot::Leaving { tab, amount } => {
@@ -720,20 +816,23 @@ impl Sidebar {
                                 .id(("rail-tab-exit", tab.id))
                                 .debug_selector(|| "rail-tab-exit".to_owned())
                                 .flex_none()
-                                .w(px(BUTTON))
+                                .w(width)
                                 .h(slot_height)
                                 .overflow_hidden()
                                 .opacity(*amount)
                                 .child(
                                     div()
-                                        .w(px(BUTTON))
+                                        .w(width)
                                         .h(height)
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(theme::R_FULL)
                                         .when(tab.active, |d| d.bg(theme::active_tab_fill()))
-                                        .child(icon(tab.icon, tab.active)),
+                                        .child(tab.rail_split.as_deref().map_or_else(
+                                            || icon(tab.icon, tab.active),
+                                            |row| self.rail_tab_glyph(None, row, tab.active, cx),
+                                        )),
                                 )
                                 .into_any_element(),
                         );
@@ -754,57 +853,16 @@ impl Sidebar {
                     },
                 );
                 let pinned = tab.pinned;
-                let badge = match (tab.page, tab.location_icon) {
-                    (None, Icon::Drive) => tab.drop_folder.as_deref().and_then(|path| {
-                        let name = path.to_string_lossy();
-                        (name.as_bytes().get(1) == Some(&b':'))
-                            .then(|| name.chars().next())
-                            .flatten()
-                    }),
-                    (None, Icon::Folder) => title.chars().find(|ch| !ch.is_whitespace()),
-                    _ => None,
-                };
-                let symbol = self.tab_glyph(tab, tab.location_icon == Icon::Drive, cx);
-                let glyph = if let Some(letter) = badge {
-                    let mark: String = letter.to_uppercase().take(1).collect();
-                    div()
-                        .relative()
-                        .size(theme::scaled_px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(symbol)
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .right_0()
-                                .size(theme::scaled_px(15.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme::r_4())
-                                .border_1()
-                                .border_color(theme::line())
-                                .bg(if active {
-                                    theme::signal()
-                                } else {
-                                    theme::overlay()
-                                })
-                                .text_color(if active {
-                                    theme::on_signal()
-                                } else {
-                                    theme::text()
-                                })
-                                .text_size(theme::scaled_px(10.))
-                                .child(mark),
-                        )
-                        .into_any_element()
-                } else {
-                    symbol
-                };
+                let glyph = self.rail_tab_glyph(Some(ix), tab, active, cx);
                 let row = rail_button_body(("rail-tab", id), glyph, &label, active)
+                    .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                        this.activate(ix, window, cx);
+                    }))
+                    .w(width)
                     .h(height)
+                    .when(!active && progress > 0., |d| {
+                        d.bg(theme::blend(theme::clear(), theme::wash(), progress))
+                    })
                     .debug_selector(move || format!("rail-tab-{ix}"))
                     .child(super::tabmove::rail_recorder(&tabs.layout, id))
                     .on_hover(self.on_window(move |this, hovered: &bool, _, cx| {
@@ -813,19 +871,18 @@ impl Sidebar {
                     .when(active, |d| {
                         d.tooltip(crate::workspace::tooltip(label))
                             .bg(theme::active_tab_fill())
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .h(theme::s_16())
-                                    .w(px(2.))
-                                    .rounded(theme::R_FULL)
-                                    .bg(theme::signal()),
-                            )
+                            .when(!tab.is_split() && tab.split_exit.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .h(theme::s_16())
+                                        .w(px(2.))
+                                        .rounded(theme::R_FULL)
+                                        .bg(theme::signal()),
+                                )
+                            })
                     })
-                    .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
-                        this.activate(ix, window, cx);
-                    }))
                     .on_mouse_down(
                         MouseButton::Middle,
                         self.on_window(move |this, _: &MouseDownEvent, window, cx| {
@@ -844,7 +901,7 @@ impl Sidebar {
                 Some(
                     div()
                         .flex_none()
-                        .w(px(BUTTON))
+                        .w(width)
                         .h(slot_height)
                         .when(amount < 1., |d| d.overflow_hidden().opacity(amount))
                         .child(row)
@@ -1201,19 +1258,22 @@ impl Sidebar {
         let opacity = ((width - theme::rail_w()) / reveal).clamp(0., 1.);
         let material = theme::acrylic().then(|| {
             let material_width = width + theme::scaled_px(60.);
-            let feather = theme::scaled_px(138.);
+            // Finish the fade just above the first row. Only the material
+            // extends into the toolbar, never the panel's hit area.
+            let feather = gpui::size(theme::scaled_px(138.), theme::s_12());
+            let overhang = feather.height + theme::s_4();
             let tint = theme::sidebar_acrylic_tint();
             let radius = theme::acrylic_blur();
             gpui::canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    window.paint_frosted_backdrop(bounds, radius, tint, feather, opacity);
+                    window.paint_frosted_backdrop_top_right(bounds, radius, tint, feather, opacity);
                 },
             )
             .absolute()
-            .top_0()
+            .top(-overhang)
             .left_0()
-            .h_full()
+            .bottom_0()
             .w(material_width)
         });
         let panel = frame()

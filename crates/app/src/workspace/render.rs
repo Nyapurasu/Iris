@@ -135,12 +135,13 @@ impl Render for Workspace {
                 window.request_animation_frame();
             }
         }
-        if self.tab_lifecycle.tick(cx)
-            && (horizontal
-                || !Self::sidebar_collapsed(cx)
-                || self.narrow_sidebar_open
-                || self.sidebar.read(cx).peek.is_open())
-        {
+        let split = self
+            .tabs
+            .get(self.active)
+            .filter(|tab| tab.is_split())
+            .map(|tab| (tab.id, tab.active_pane));
+        let sliding = self.tab_lifecycle.track_pane(split, cx);
+        if self.tab_lifecycle.tick(cx) || sliding {
             window.request_animation_frame();
         }
         if let Some(exit) = self.split_exit.as_ref() {
@@ -185,7 +186,7 @@ impl Render for Workspace {
         self.sidebar.update(cx, |s, cx| s.set_props(props, cx));
         let mut caption = self.render_caption(horizontal, window, cx);
         let strip = if horizontal { caption.take() } else { None };
-        // The horizontal header stays fixed while the columns below it resize.
+        // Both layouts keep the address bar above the resizable columns.
         let left = div()
             .id("sidebar-column")
             .debug_selector(|| "sidebar-column".to_owned())
@@ -232,11 +233,18 @@ impl Render for Workspace {
                 .into_any_element();
             (toolbar, content)
         });
-        let (mut caption, page) = match virtual_page {
+        let (caption, page) = match virtual_page {
             Some((toolbar, page)) => (Some(toolbar), Some(page)),
             None => (caption, None),
         };
-        let header = horizontal.then(|| self.render_address_row(caption.take(), window, cx));
+        let header = if horizontal {
+            Some(
+                self.render_address_row(caption, window, cx)
+                    .into_any_element(),
+            )
+        } else {
+            caption
+        };
         let content = page.unwrap_or_else(|| {
             self.hand_start_clock(start_clock, cx);
             self.render_panes(window, cx)
@@ -247,7 +255,6 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(caption)
             .child(content)
             .into_any_element();
         let drawer = narrow && self.narrow_sidebar_open;
@@ -570,23 +577,20 @@ impl Render for Workspace {
             .children(tab_preview)
             .children(self.comparison_notice(cx))
             .children(self.render_split_drop_zone(cx))
-            // Horizontal tabs: the pin zone floats under the start of the strip, where the pinned
-            // tabs are, without moving the tabs.
-            .when(horizontal, |d| {
-                d.children(self.pin_drop_zone(cx).map(|zone| {
-                    // The zone covers the pane below the pinned end of the top tab strip.
+            // Float the pin target over the address row without moving either tab list.
+            .children(self.pin_drop_zone(cx).map(|zone| {
                     div()
                         .occlude()
                         .absolute()
-                        .top(theme::h_tab_bar() + theme::s_4())
-                        .left(theme::s_8())
-                        .w(theme::sidebar_full_width() - theme::s_16())
+                        .when(horizontal, |d| d.top(theme::h_tab_bar() + theme::s_4())
+                            .left(theme::s_8()).w(theme::sidebar_full_width() - theme::s_16()))
+                        .when(!horizontal, |d| d.top((theme::h_bar() - theme::h_row_side()) / 2.)
+                            .left(theme::rail_w()).w(self.fusion_sidebar_width() - theme::rail_w()))
                         .rounded(theme::r_8())
                         .bg(theme::overlay())
                         .shadow(theme::elev_float())
                         .child(zone)
-                }))
-            })
+            }))
             .children(crate::explorer::archive_drop_hint(window,cx,true).map(|hint| {
                 let cursor=window.mouse_position();
                 gpui::deferred(gpui::anchored().position(cursor+gpui::point(theme::s_12(),theme::s_12()))
@@ -796,7 +800,7 @@ impl Workspace {
             })
             .flex()
             .items_center()
-            .children(self.narrow_sidebar_trigger(cx))
+            .when(!horizontal, |d| d.child(self.caption_sidebar_toggle(cx)))
             .child(div().flex_1().min_w_0().child(path))
             .children(end)
             .when(!horizontal, |d| {
@@ -811,20 +815,26 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn narrow_sidebar_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (!self.tabs_horizontal(cx) && self.narrow_fused_sidebar() && !self.narrow_sidebar_open)
-            .then(|| {
-                crate::explorer::ghost_button(
-                    "sidebar-drawer-toggle",
-                    crate::assets::Icon::PanelLeftOpen,
-                    true,
-                    t!("sidebar.expand"),
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.toggle_sidebar(&super::ToggleSidebar, window, cx);
-                    }),
-                )
-                .into_any_element()
+    fn caption_sidebar_toggle(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let narrow = !self.tabs_horizontal(cx) && self.narrow_fused_sidebar();
+        let collapsed = if narrow {
+            !self.narrow_sidebar_open
+        } else {
+            Self::sidebar_collapsed(cx)
+        };
+        div()
+            .w(theme::rail_w())
+            .flex_none()
+            .flex()
+            .justify_center()
+            .when(narrow, |d| {
+                d.debug_selector(|| "sidebar-drawer-toggle".to_owned())
             })
+            .child(Self::sidebar_toggle(
+                cx.entity().downgrade(),
+                collapsed,
+                self.sidebar.read(cx).peek.is_open(),
+            ))
     }
 
     fn virtual_look_action(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -923,16 +933,7 @@ impl Workspace {
                 .max(px(0.));
         }
         let controls = theme::h_ctl() * 3. + theme::s_2() * 2. + theme::s_8();
-        let toggle = if self.narrow_fused_sidebar() {
-            theme::h_ctl()
-        } else {
-            px(0.)
-        };
-        (window.viewport_size().width
-            - self.visible_sidebar_width(cx)
-            - controls
-            - theme::scaled_px(72.)
-            - toggle)
+        (window.viewport_size().width - theme::rail_w() - controls - theme::scaled_px(72.))
             .max(px(0.))
     }
 
@@ -972,11 +973,6 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let toggle = Self::sidebar_toggle(
-            cx.entity().downgrade(),
-            Self::sidebar_collapsed(cx),
-            self.sidebar.read(cx).peek.is_open(),
-        );
         let tools = toolbar.unwrap_or_else(|| {
             div()
                 .flex()
@@ -994,14 +990,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .child(
-                div()
-                    .w(theme::rail_w())
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(toggle),
-            )
+            .child(self.caption_sidebar_toggle(cx))
             .child(div().flex_1().min_w_0().child(tools))
     }
 
@@ -1049,7 +1038,7 @@ impl Workspace {
         if horizontal {
             caption = caption.child(self.render_tab_strip(window, cx));
         } else {
-            caption = caption.children(self.narrow_sidebar_trigger(cx));
+            caption = caption.child(self.caption_sidebar_toggle(cx));
             caption = caption.child(self.render_window_tools(window, cx));
         }
         Some(

@@ -54,6 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::windows::bin_evict::{Evicted, Evictor, delete_for_good};
 use crate::windows::bin_usage::{Stamp, Usage, tracker};
+use crate::windows::cloud::CLOUD_ATTRIBUTES;
 
 /// How long a delete waits at most for its drive's bin to be counted the first time
 /// (`windows/bin_usage.rs`), and only while the count would be done by then; past that it goes
@@ -82,14 +83,6 @@ pub fn enabled() -> bool {
 #[cfg(test)]
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
-/// What a sync client sets on the items it manages: `OFFLINE`, `RECALL_ON_OPEN`, `PINNED`
-/// ("Always keep on this device"), `UNPINNED` (online-only) and `RECALL_ON_DATA_ACCESS` (reading
-/// it downloads it). Unlike the reparse point, which Windows hides from a process it disguises
-/// placeholders for (#319), these still show in a listing and in an item's own attributes: the
-/// listing of the folder in #1213 counted the online-only file by them while every placeholder in
-/// it listed as a plain file.
-const CLOUD_ATTRIBUTES: u32 = 0x1000 | 0x4_0000 | 0x8_0000 | 0x10_0000 | 0x40_0000;
 
 /// Why [`kept_back`] leaves an item to the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +116,19 @@ fn kept_back(attributes: u32, in_sync_root: impl FnOnce() -> bool) -> Option<Kep
     }
 }
 
+/// One Cloud Files query per parent folder, shared by Shell dispatch and the fast path.
+pub(crate) fn managed(roots: &mut std::collections::HashMap<PathBuf, bool>, path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    if let Some(known) = roots.get(dir) {
+        return *known;
+    }
+    let synced = crate::windows::cloud::in_sync_root(dir);
+    roots.insert(dir.to_owned(), synced);
+    synced
+}
+
 /// Whether the item at `path` (its `attributes`) stays with the engine ([`kept_back`]): logged,
 /// and counted in `cloud` when a sync client's. `sync_roots` remembers per folder whether it is
 /// in a sync root.
@@ -132,14 +138,7 @@ fn keeps_back(
     path: &Path,
     attributes: u32,
 ) -> bool {
-    let in_sync_root = || {
-        path.parent().is_some_and(|dir| {
-            *sync_roots
-                .entry(dir.to_path_buf())
-                .or_insert_with(|| crate::windows::cloud::in_sync_root(dir))
-        })
-    };
-    let Some(why) = kept_back(attributes, in_sync_root) else {
+    let Some(why) = kept_back(attributes, || managed(sync_roots, path)) else {
         return false;
     };
     declined(|| format!("{}: {why:?}", path.display()));
@@ -300,6 +299,11 @@ impl Batch {
             progress: Some(std::sync::Arc::clone(progress)),
             ..Self::default()
         })
+    }
+
+    /// Share the per-folder Cloud Files check with the Shell delete preflight.
+    pub(crate) fn sync_roots(&mut self) -> &mut std::collections::HashMap<PathBuf, bool> {
+        &mut self.sync_roots
     }
 
     /// One item of the batch: in the bin, too big for it, or for the engine. `read`: what

@@ -248,7 +248,7 @@ fn dragging_a_tab_onto_the_pin_zone_pins_it(cx: &mut TestAppContext) {
     );
 
     // The pin target appears inside the sidebar caption, without moving the list.
-    let header = cx.debug_bounds("sidebar-header").expect("sidebar caption");
+    let header = cx.debug_bounds("title-row").expect("window caption");
     assert!(cx.debug_bounds("tabs-header").is_none());
     let tab_a = cx.debug_bounds("tab-0").expect("tab a");
     start_tab_drag(cx, 2);
@@ -4916,7 +4916,7 @@ fn horizontal_address_row_sits_above_home_after_switching_layouts(cx: &mut TestA
     assert!(cx.debug_bounds("address-row").is_none());
     assert_eq!(
         cx.debug_bounds("sidebar-column").unwrap().top(),
-        cx.debug_bounds("title-row").unwrap().top()
+        cx.debug_bounds("title-row").unwrap().bottom()
     );
     change(cx, |st| {
         st.tab_layout = crate::settings::TabLayout::Horizontal;

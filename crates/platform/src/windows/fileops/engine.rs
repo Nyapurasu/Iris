@@ -131,12 +131,15 @@ pub(super) fn perform_recorded(
         } => Some(paths.as_slice()),
         _ => None,
     };
-    // The engine reports items past `MAX_PATH` by their 8.3 names: recycled ones, and moved ones
-    // (#645), whose undo would otherwise put them back under those names.
+    // The engine may report an 8.3 source name past MAX_PATH. Restore the
+    // requested name in undo, including provider-managed renames (#645).
     let shorts = match (recycled, settled) {
         (Some(paths), _) => short_forms(paths.iter().map(PathBuf::as_path)),
         (None, Some(settled)) if settled.is_move() => {
             short_forms(settled.items.iter().map(|item| item.source.as_path()))
+        }
+        _ if matches!(op, FileOp::Rename { .. } | FileOp::RenameMany { .. }) => {
+            short_forms(op.leaving().into_iter())
         }
         _ => Vec::new(),
     };
@@ -342,7 +345,8 @@ fn tracked_roots(
 /// path is past `MAX_PATH` (#645). The shell can't take such a path on a share at all, and on a
 /// drive the engine works by 8.3 names and reports the item by them, so its undo would bring back
 /// the 8.3 name. Done here by the file system with `\\?\` paths ([`long_path`]), each as the
-/// engine would do it: nothing is replaced, and what fails is reported with the rest. Returns what
+/// engine would do it. Synced renames stay with the Shell even on long paths.
+/// Nothing is replaced, and what fails is reported with the rest. Returns what
 /// is left for the engine, `None` when nothing is; for an operation with no such path, all of it.
 fn direct_part<'a>(
     op: &'a FileOp,
@@ -352,21 +356,22 @@ fn direct_part<'a>(
 ) -> Option<std::borrow::Cow<'a, FileOp>> {
     use iris_core::path::over_max_path;
     use std::borrow::Cow;
-    let long = |path: &Path, name: &str| {
-        over_max_path(path) || path.parent().is_some_and(|p| over_max_path(&p.join(name)))
+    let direct = |path: &Path, name: &str| {
+        (over_max_path(path) || path.parent().is_some_and(|p| over_max_path(&p.join(name))))
+            && !crate::windows::cloud::managed_item(path)
     };
     match op {
-        FileOp::Rename { path, new_name } if long(path, new_name) => {
+        FileOp::Rename { path, new_name } if direct(path, new_name) => {
             direct_rename(path, new_name, progress, done, failed);
             None
         }
-        FileOp::RenameMany { items } if items.iter().any(|(p, n)| long(p, n)) => {
+        FileOp::RenameMany { items } if items.iter().any(|(p, n)| direct(p, n)) => {
             let mut rest = Vec::new();
             for (path, new_name) in items {
                 if progress.is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire)) {
                     break;
                 }
-                if long(path, new_name) {
+                if direct(path, new_name) {
                     direct_rename(path, new_name, progress, done, failed);
                 } else {
                     rest.push((path.clone(), new_name.clone()));

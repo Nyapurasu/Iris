@@ -1108,6 +1108,7 @@ impl DirectXRenderer {
                 scale: blur_scale,
                 feather_right: blur.feather_right.0 / 2.0,
                 feather_bottom: blur.feather_bottom.0 / 2.0,
+                feather_top: blur.feather_top.0 / 2.0,
                 ..Default::default()
             };
             for (src, dst, step_dir) in [
@@ -1174,6 +1175,7 @@ impl DirectXRenderer {
                     opacity: blur.opacity.clamp(0.0, 1.0),
                     feather_right: blur.feather_right.0,
                     feather_bottom: blur.feather_bottom.0,
+                    feather_top: blur.feather_top.0,
                     tint: [blur.tint.r, blur.tint.g, blur.tint.b, blur.tint.a],
                     ..Default::default()
                 },
@@ -2009,7 +2011,8 @@ struct BlurParams {
     tint: [f32; 4],
     feather_right: f32,
     feather_bottom: f32,
-    _padding: [f32; 2],
+    feather_top: f32,
+    _padding: f32,
 }
 
 impl BlurTexture {

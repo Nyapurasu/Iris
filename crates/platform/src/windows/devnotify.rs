@@ -378,6 +378,11 @@ fn on_device_change(wparam: WPARAM, lparam: LPARAM) {
             if let (Some(event), Some(letter)) = (event, watcher.letter_of(notice.dbch_hdevnotify))
             {
                 watcher.apply(letter, event);
+                // Some virtual drivers send only the handle notice. The volume
+                // broadcast that normally refreshes This PC may never follow.
+                if event == DevEvent::Removed {
+                    let _ = watcher.events.send(DriveEvent::Changed);
+                }
             }
         }
     });

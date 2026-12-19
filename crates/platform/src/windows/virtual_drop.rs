@@ -270,7 +270,7 @@ impl VirtualDrop {
         let fetched = items
             .iter()
             .map(|item| {
-                (!item.is_dir).then(|| match contents(data, format, item) {
+                (!item.is_dir).then(|| match contents(data, format, item, items.len() == 1) {
                     Ok(Contents::Bytes(bytes)) => Fetched::Bytes(bytes),
                     Ok(Contents::Stream(s)) => {
                         AgileReference::new(&s).map_or_else(Fetched::Failed, Fetched::Stream)
@@ -582,12 +582,34 @@ fn safe_parts(name: &str) -> Vec<String> {
 }
 
 /// Asks `data` for an item's contents, in any medium it offers.
-fn contents(data: &IDataObject, format: u16, item: &Item) -> windows::core::Result<Contents> {
+fn contents(
+    data: &IDataObject,
+    format: u16,
+    item: &Item,
+    single: bool,
+) -> windows::core::Result<Contents> {
+    use windows::Win32::Foundation::{DV_E_FORMATETC, DV_E_LINDEX};
+    // Some proxies treat the only stream as the whole data object. Never retry
+    // unindexed for a group: that could write the same file under multiple names.
+    match contents_at(data, format, item, item.index) {
+        Err(e) if single && item.index == 0 && matches!(e.code(), DV_E_LINDEX | DV_E_FORMATETC) => {
+            contents_at(data, format, item, -1)
+        }
+        other => other,
+    }
+}
+
+fn contents_at(
+    data: &IDataObject,
+    format: u16,
+    item: &Item,
+    index: i32,
+) -> windows::core::Result<Contents> {
     let any = TYMED(TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0);
     let mut last = windows::core::Error::from(E_FAIL);
     // Some sources only answer a request for exactly the medium they have.
     for tymed in [any, TYMED_ISTREAM, TYMED_HGLOBAL, TYMED_ISTORAGE] {
-        let ask = query(format, item.index, tymed);
+        let ask = query(format, index, tymed);
         // SAFETY: `ask` lives for the call; the medium is released below.
         let mut medium = match unsafe { data.GetData(&raw const ask) } {
             Ok(medium) => medium,
@@ -956,7 +978,7 @@ fn makes_files_later(data: &IDataObject, described: bool) -> bool {
     }
     let ask = query(CF_HDROP.0, -1, TYMED_HGLOBAL);
     // SAFETY: `ask` lives for the call.
-    if unsafe { data.QueryGetData(&raw const ask) } != S_OK {
+    if unsafe { data.QueryGetData(&raw const ask) } != S_OK && !files_listed_first(data) {
         return false;
     }
     // SAFETY: `ask` lives for the call; the medium is released below.
@@ -979,7 +1001,7 @@ fn files_listed_first(data: &IDataObject) -> bool {
     let Ok(list) = (unsafe { data.EnumFormatEtc(DATADIR_GET.0.cast_unsigned()) }) else {
         return false;
     };
-    loop {
+    for _ in 0..64 {
         let mut one = [FORMATETC::default()];
         let mut got = 0u32;
         // SAFETY: room for one format and its count.
@@ -998,6 +1020,7 @@ fn files_listed_first(data: &IDataObject) -> bool {
             return false;
         }
     }
+    false
 }
 
 /// The files `data` lists on disk (`CF_HDROP`), from a source that makes them once asked

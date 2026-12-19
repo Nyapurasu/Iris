@@ -23,9 +23,8 @@
 //!   The whole copy is then new, and no conflict can come up anywhere inside it; Windows' conflict
 //!   dialog stays as it is for everything else.
 //! - The destination is neither the item nor inside it (compared with links resolved).
-//! - The tree, listed first (which also gives the totals for progress), holds no links: no
-//!   symlinks, junctions or any reparse point other than a cloud placeholder (OneDrive). A tree
-//!   that can't be listed in full goes to the engine too.
+//! - Windows handles sync folders, cloud placeholders and other reparse points.
+//!   A tree that can't be listed in full goes to the engine too.
 //! - Everything taken fits in the free space of the destination drive, counting a cluster for
 //!   every file and folder; otherwise the engine asks, as it does today.
 //!
@@ -33,8 +32,7 @@
 //!
 //! 1. Folders are made level by level with `CreateDirectoryExW`, with the source folder as the
 //!    template so its attributes and streams come along (`desktop.ini` customisations keep the
-//!    folder's read-only or system attribute). A cloud folder is not used as a template, so that
-//!    nothing of its placeholder can come along: it gets a plain folder with its attributes.
+//!    folder's read-only or system attribute).
 //! 2. Files are copied with `CopyFile2`, which fails rather than replaces
 //!    (`COPY_FILE_FAIL_IF_EXISTS`) and goes past the cache for very large files
 //!    (`COPY_FILE_NO_BUFFERING`).
@@ -73,16 +71,17 @@ use windows::Win32::Storage::FileSystem::{
     COPY_FILE_FAIL_IF_EXISTS, COPY_FILE_NO_BUFFERING, COPY_FILE_REQUEST_COMPRESSED_TRAFFIC,
     COPYFILE_FLAGS, COPYFILE2_CALLBACK_CHUNK_FINISHED, COPYFILE2_EXTENDED_PARAMETERS,
     COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
-    COPYFILE2_PROGRESS_CONTINUE, CopyFile2, CreateDirectoryExW, CreateDirectoryW, CreateFileW,
+    COPYFILE2_PROGRESS_CONTINUE, CopyFile2, CreateDirectoryExW, CreateFileW,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
     FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
     GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, OPEN_EXISTING,
-    SetFileAttributesW, SetFileTime, WIN32_FIND_DATAW,
+    SetFileTime, WIN32_FIND_DATAW,
 };
 use windows::core::{HSTRING, Owned};
 
 use crate::types::{ItemFailure, OpProgress, Undo};
+use crate::windows::cloud;
 
 /// The setting, mirrored for the file operation threads.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -114,12 +113,6 @@ const NOTIFY_EACH_MAX: usize = 64;
 const ATTR_DIRECTORY: u32 = 0x10;
 const ATTR_REPARSE_POINT: u32 = 0x400;
 const ATTR_ENCRYPTED: u32 = 0x4000;
-/// What a plain folder made for a cloud folder keeps: read-only, hidden, system, archive and not
-/// content indexed.
-const ATTR_KEPT: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x2000;
-/// `IO_REPARSE_TAG_CLOUD`; `IO_REPARSE_TAG_CLOUD_1` to `_F` differ in the bits of the mask.
-const TAG_CLOUD: u32 = 0x9000_001A;
-const TAG_CLOUD_MASK: u32 = 0x0000_F000;
 /// What WSL shows a Linux symlink, socket, FIFO, character and block device as
 /// (`IO_REPARSE_TAG_LX_SYMLINK`, `_AF_UNIX`, `_LX_FIFO`, `_LX_CHR`, `_LX_BLK`).
 const TAGS_LINUX: [u32; 5] = [
@@ -223,7 +216,9 @@ fn copy_with(
     };
     let mut admit = Admit {
         volumes,
-        local,
+        // Windows can't read WSL sources (#594). Keep that exception limited
+        // to those sources even for a mixed selection going into a sync root.
+        local: local && !target.synced,
         parents: HashMap::new(),
         names: HashSet::new(),
     };
@@ -359,6 +354,7 @@ impl Volumes {
 
 /// The destination folder, when copies may go there.
 struct Target {
+    synced: bool,
     /// `\\?\` and with links resolved: what sources are checked against.
     real: PathBuf,
     /// The file system keeps encrypted (EFS) files encrypted.
@@ -369,11 +365,13 @@ struct Target {
 
 impl Target {
     fn find(dest: &Path, volumes: &mut Volumes) -> Option<Self> {
+        use std::os::windows::fs::MetadataExt as _;
         if !local_letter(dest) {
             return None;
         }
         let real = real_path(dest)?;
-        if !std::fs::metadata(&real).is_ok_and(|m| m.is_dir()) {
+        let meta = std::fs::metadata(&real).ok()?;
+        if !meta.is_dir() {
             return None;
         }
         let volume = volumes.usable(&real)?;
@@ -385,6 +383,7 @@ impl Target {
         // SAFETY: root is NUL-terminated; the out pointer is valid for the call.
         unsafe { GetDiskFreeSpaceExW(&root, Some(&raw mut free), None, None) }.ok()?;
         Some(Self {
+            synced: cloud::needs_shell(meta.file_attributes()) || cloud::sync_folder(&real),
             real,
             encrypts: volume.flags & FILE_SUPPORTS_ENCRYPTION != 0,
             free,
@@ -436,7 +435,10 @@ impl Admit {
         let encryption_kept = target.encrypts || !entry.encrypted();
         // A Linux special file is taken to be reported (see `Plan::add`): the engine never
         // finishes one.
-        let kind_kept = !entry.is_link() || (wsl && entry.is_linux_special());
+        let kind_kept = !entry.needs_shell() || (wsl && entry.is_linux_special());
+        if !wsl && entry.is_dir() && cloud::sync_folder(&real) {
+            return None;
+        }
         (kind_kept && encryption_kept).then_some((real, entry))
     }
 
@@ -452,6 +454,7 @@ impl Admit {
             local_letter(folder)
                 .then(|| real_path(folder))
                 .flatten()
+                .filter(|real| !cloud::sync_folder(real))
                 .filter(|real| self.volumes.usable(real).is_some())
         };
         self.parents.insert(folder.to_path_buf(), real.clone());
@@ -672,10 +675,8 @@ impl Entry {
         self.attributes & ATTR_ENCRYPTED != 0
     }
 
-    /// A reparse point that isn't a cloud placeholder: a symlink, a junction or anything else the
-    /// engine knows how to treat.
-    const fn is_link(&self) -> bool {
-        self.attributes & ATTR_REPARSE_POINT != 0 && self.tag & !TAG_CLOUD_MASK != TAG_CLOUD
+    const fn needs_shell(&self) -> bool {
+        cloud::needs_shell(self.attributes)
     }
 
     /// A Linux symlink, socket, FIFO or device as WSL shows it: nothing Windows can read.
@@ -769,7 +770,6 @@ struct Folder {
     /// The folder it is made in; `None` for a top-level folder, made in the destination.
     parent: Option<usize>,
     depth: usize,
-    attributes: u32,
     /// The source's last write time, FILETIME, given to the copy at the end.
     written: u64,
     /// The top-level item it belongs to.
@@ -848,7 +848,6 @@ impl Plan {
                 dst: copy,
                 parent: None,
                 depth: 0,
-                attributes: entry.attributes,
                 written: entry.written,
                 item: items,
             });
@@ -898,7 +897,7 @@ impl Plan {
                     self.linux.push(src.join(&entry.name));
                     continue;
                 }
-                if entry.is_link() || (entry.encrypted() && !encrypts) {
+                if entry.needs_shell() || (entry.encrypted() && !encrypts) {
                     return Walk::Engine;
                 }
                 if entry.is_dir() {
@@ -908,7 +907,6 @@ impl Plan {
                         dst: dst.join(&entry.name),
                         parent: Some(at),
                         depth: depth + 1,
-                        attributes: entry.attributes,
                         written: entry.written,
                         item,
                     });
@@ -1199,24 +1197,8 @@ fn threads() -> usize {
 fn create_folder(folder: &Folder) -> windows::core::Result<()> {
     let src = HSTRING::from(folder.src.as_os_str());
     let dst = HSTRING::from(folder.dst.as_os_str());
-    if folder.attributes & ATTR_REPARSE_POINT == 0 {
-        // SAFETY: both strings are NUL-terminated and outlive the call.
-        return unsafe { CreateDirectoryExW(&src, &dst, None) };
-    }
-    // A cloud folder: a plain folder with its attributes.
-    // SAFETY: dst is NUL-terminated and outlives the call.
-    unsafe { CreateDirectoryW(&dst, None) }?;
-    let kept = folder.attributes & ATTR_KEPT;
-    if kept != 0 {
-        // SAFETY: dst is NUL-terminated and outlives the call.
-        if let Err(err) = unsafe { SetFileAttributesW(&dst, FILE_FLAGS_AND_ATTRIBUTES(kept)) } {
-            log::debug!(
-                "fast copy: {} keeps plain attributes: {err}",
-                folder.dst.display()
-            );
-        }
-    }
-    Ok(())
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    unsafe { CreateDirectoryExW(&src, &dst, None) }
 }
 
 /// Progress of one big file, for [`on_chunk`].
@@ -1598,12 +1580,44 @@ mod tests {
     }
 
     #[test]
+    fn synced_copy_sources_and_targets_stay_with_the_shell() {
+        let sb = Scratch::new("sync");
+        let local = sb.file("local.txt", b"local");
+        let synced = sb.file(r"managed\remote.txt", b"remote");
+        let root = sb.src("managed");
+        cloud::with_test_root(&root, || {
+            let (copy, _) = fast(&[synced.clone(), local.clone()], &sb.dst(""));
+            assert_eq!(copy.rest, [(0, synced.clone())]);
+            assert_eq!(copy.made, [(1, sb.dst("local.txt"))]);
+            assert!(!sb.dst("remote.txt").exists());
+            let (copy, _) = fast(std::slice::from_ref(&local), &root);
+            assert_eq!(copy.rest, [(0, local.clone())]);
+            assert!(!root.join("local.txt").exists());
+            let (copy, _) = fast(std::slice::from_ref(&root), &sb.dst(""));
+            assert!(copy.made.is_empty());
+            assert!(!sb.dst("managed").exists());
+        });
+    }
+
+    #[test]
+    fn cloud_tags_and_disguised_placeholders_require_the_shell() {
+        for tag in [0x9000_001A, 0x9000_F01A] {
+            assert!(entry("item", ATTR_REPARSE_POINT, tag).needs_shell());
+        }
+        for attr in [0x1000, 0x4_0000, 0x8_0000, 0x10_0000, 0x40_0000] {
+            assert!(entry("file", attr, 0).needs_shell());
+            assert!(entry("folder", attr | ATTR_DIRECTORY, 0).needs_shell());
+        }
+        assert!(!entry("local", 0x20, 0).needs_shell());
+    }
+
+    #[test]
     fn linux_special_files_are_told_by_their_tag() {
         for tag in TAGS_LINUX {
             let special = entry("x", ATTR_REPARSE_POINT, tag);
             assert!(special.is_linux_special(), "{tag:#x}");
             assert!(
-                special.is_link(),
+                special.needs_shell(),
                 "{tag:#x} is left to the engine outside WSL"
             );
         }
@@ -1619,6 +1633,7 @@ mod tests {
     #[test]
     fn a_linux_special_file_from_wsl_is_reported_not_copied() {
         let target = Target {
+            synced: false,
             real: PathBuf::from(r"\\?\C:\dest"),
             encrypts: true,
             free: u64::MAX,
@@ -1949,9 +1964,10 @@ mod tests {
                 fs::write(dir.join(format!("f{f:03}.txt")), [b'x'; 200]).unwrap();
             }
         }
-        let progress = OpProgress::default();
+        // The app's global switch is off in a standalone test process. Time
+        // the copy itself, independent of that switch and the drive's SSD hint.
         let started = std::time::Instant::now();
-        let copied = copy(&[sb.src("bench")], &sb.dst(""), &progress);
+        let (copied, _) = fast(&[sb.src("bench")], &sb.dst(""));
         let took = started.elapsed();
         eprintln!(
             "fast copy of 10,000 files: {took:?} ({} made, {} left to Windows, {} failed)",
@@ -1982,8 +1998,8 @@ mod tests {
                 .count(),
             100
         );
-        if copied.made.len() == 1 {
-            assert_eq!(fs::read_dir(sb.dst(r"bench\d099")).unwrap().count(), 100);
-        }
+        assert_eq!(copied.made.len(), 1);
+        assert!(copied.failed.is_empty());
+        assert_eq!(fs::read_dir(sb.dst(r"bench\d099")).unwrap().count(), 100);
     }
 }

@@ -51,6 +51,22 @@ const TREE_MAX_CHILDREN: usize = 500;
 /// Subfolders of a tree node; `None` while listing.
 type TreeChildren = Option<Rc<[PathBuf]>>;
 
+#[derive(Clone, Copy, Default)]
+enum Reveal {
+    #[default]
+    Idle,
+    Waiting,
+    Running {
+        start: std::time::Instant,
+        grow: bool,
+    },
+}
+
+pub(super) struct TreeParent<'a> {
+    key: &'a SharedString,
+    reveal: Option<(f32, bool)>,
+}
+
 /// Snapshot of the folder just collapsed so rows below it glide smoothly upward (or, if it was
 /// the last row, a zero-height overlay fades out cleanly) with zero layout reflow.
 struct TreeCollapsed {
@@ -97,6 +113,8 @@ pub(crate) struct Tree {
     fav_open: HashSet<PathBuf>,
     /// The node just expanded or collapsed: its chevron turns and its children animate.
     cue: (Option<PathBuf>, crate::motion::Cue),
+    // Start once the children can actually be drawn, independently of the chevron.
+    reveal: std::cell::Cell<Reveal>,
     /// `cue` is a row under the favorites list, not the same folder under This PC.
     cue_fav: bool,
     /// The folder most recently collapsed, for its zero-reflow upward glide animation.
@@ -196,6 +214,7 @@ impl Tree {
         self.cue.0 = Some(path.to_path_buf());
         self.cue_fav = favorite;
         self.cue.1.fire();
+        self.reveal.set(Reveal::Idle);
         let open = if favorite {
             &mut self.fav_open
         } else {
@@ -221,6 +240,9 @@ impl Tree {
             return false;
         }
         self.collapsed = None;
+        if crate::motion::enabled() {
+            self.reveal.set(Reveal::Waiting);
+        }
         open.insert(path.to_path_buf());
         // Relisted on every expand since the folder may have changed; the old result shows
         // meanwhile.
@@ -274,15 +296,8 @@ impl Tree {
             self.children
                 .retain(|p, _| open.contains(p) || fav_open.contains(p));
         }
-        let was_loading = matches!(self.children.get(&dir), Some(None));
-        let is_cued =
-            self.cue.0.as_deref() == Some(dir.as_path()) && self.is_open(&dir, self.cue_fav);
+        // A background refresh must not restart either animation.
         self.children.insert(dir, Some(dirs.into()));
-        // First-time expand finished loading subfolders: replay the reveal transition so the
-        // actual child rows animate smoothly in instead of snapping after "Loading…".
-        if was_loading && is_cued {
-            self.cue.1.fire();
-        }
     }
 }
 
@@ -386,7 +401,7 @@ impl Sidebar {
         space: Option<DriveSpace>,
         icon: Option<Icon>,
         depth: usize,
-        parent: Option<&SharedString>,
+        parent: Option<&TreeParent<'_>>,
         current: Option<&Path>,
         favorite: bool,
         row_offset: usize,
@@ -462,11 +477,16 @@ impl Sidebar {
                 // "selected" only on the current row.
                 .aria_level(depth)
                 // Rows are drawn one after another; each is read as under its parent's row.
-                .a11y_tree_row(expanded.then_some(&key), parent)
+                .a11y_tree_row(expanded.then_some(&key), parent.map(|p| p.key))
                 .when(here, |d| d.aria_selected(true))
                 .when(!leaf, |d| d.aria_expanded(expanded))
                 .relative()
                 .h(if favorite { super::favorites::favorite_row_height() } else { theme::h_row_side() })
+                .when_some(parent.and_then(|p| p.reveal), |d, (t, grow)| {
+                    d.opacity(0.4 + 0.6 * t)
+                        .when(grow, |d| d.h(theme::h_row_side() * t)
+                            .mb(-theme::s_2() * (1. - t)).overflow_hidden())
+                })
                 .flex()
                 .flex_none()
                 .items_center()
@@ -637,9 +657,13 @@ impl Sidebar {
             }
             return;
         }
-        let start = out.len();
+        let toggled = self.tree.cue_of(path, favorite);
         match children {
             Some(Some(list)) => {
+                let parent = TreeParent {
+                    key: &key,
+                    reveal: toggled.and_then(|_| self.tree_reveal(list.len(), cx)),
+                };
                 for child in list.iter() {
                     self.render_tree(
                         child,
@@ -647,7 +671,7 @@ impl Sidebar {
                         None,
                         None,
                         depth + 1,
-                        Some(&key),
+                        Some(&parent),
                         current,
                         favorite,
                         row_offset,
@@ -656,27 +680,37 @@ impl Sidebar {
                     );
                 }
             }
+            // Fast local listings finish during the reveal. Reserve a loading
+            // row only for slower listings so it never flashes between frames.
+            _ if toggled.and_then(crate::motion::Cue::progress).is_some() => {
+                self.frame_wanted.set(true);
+            }
             _ => out.push(loading_row(indent + tree_indent() + theme::s_32())),
         }
-        // Just expanded: GPUI's `with_animation` animates opacity + top offset directly on one
-        // wrapper without re-running `Sidebar::render` or reflowing the scroll list each frame.
-        if let Some(cue) = self.tree.cue_of(path, favorite)
-            && crate::motion::enabled()
-        {
-            let rows: Vec<AnyElement> = out.drain(start..).collect();
-            out.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(rows)
-                    .with_animation(
-                        ("tree-expand", cue.serial()),
-                        crate::motion::enter(),
-                        |el, t| crate::motion::slide_in(el, t, 0., -crate::motion::SLIDE),
-                    )
-                    .into_any_element(),
-            );
+    }
+
+    fn tree_reveal(&self, count: usize, cx: &App) -> Option<(f32, bool)> {
+        let now = cx.background_executor().now();
+        let (start, grow) = match self.tree.reveal.get() {
+            Reveal::Idle => return None,
+            Reveal::Waiting => {
+                // Decide once. The vertical sidebar itself may grow during the
+                // reveal. Switching from fade to resize halfway would snap it shut.
+                let grow = (theme::h_row_side() + theme::s_2()) * count as f32
+                    <= self.places_scroll.bounds().size.height;
+                self.tree.reveal.set(Reveal::Running { start: now, grow });
+                (now, grow)
+            }
+            Reveal::Running { start, grow } => (start, grow),
+        };
+        let elapsed = now.saturating_duration_since(start);
+        let t = crate::motion::progress(elapsed, std::time::Duration::from_millis(180));
+        if t >= 1. || count == 0 || cx.has_active_drag() {
+            self.tree.reveal.set(Reveal::Idle);
+            return None;
         }
+        self.frame_wanted.set(true);
+        Some((crate::motion::ease_out_soft(t), grow))
     }
 
     /// Smooth zero-reflow collapse motion for the folder just collapsed:
@@ -1546,6 +1580,19 @@ mod tests {
             [r"Z:\", r"Z:\docs"]
         );
         assert!(follow_chain(&places, Path::new(r"\nas\docs\a"), false).is_empty());
+    }
+
+    #[test]
+    fn a_first_listing_does_not_restart_the_expansion() {
+        let mut tree = Tree::default();
+        let root = Path::new(r"C:\work");
+        crate::motion::force_for_test(true);
+        assert!(tree.toggle(root, false));
+        let serial = tree.cue_of(root, false).unwrap().serial();
+        tree.listed(root.to_owned(), vec![root.join("reports")], vec![]);
+        crate::motion::force_for_test(false);
+        assert_ne!(serial, 0);
+        assert_eq!(tree.cue_of(root, false).unwrap().serial(), serial);
     }
 
     #[test]

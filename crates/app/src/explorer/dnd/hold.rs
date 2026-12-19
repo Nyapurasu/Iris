@@ -58,8 +58,7 @@ impl Dropped {
 }
 
 /// Takes dropped files that are in the temp folder (see the module docs). Returns the paths to
-/// use instead, and whether any were taken (they then should be moved, not copied, from where
-/// they are now).
+/// use instead, and whether all are now Iris's own copies and may be moved together.
 pub(crate) fn hold_temp_drop(paths: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
     let temp = std::env::temp_dir();
     hold_in(paths, &temp, &drops_root(&temp))
@@ -140,15 +139,19 @@ fn hold_in(paths: Vec<PathBuf>, temp: &Path, root: &Path) -> (Vec<PathBuf>, bool
             at
         })
         .collect();
-    let held_any = dropped.iter().any(Dropped::is_held);
+    // A transfer client can mix temporary paths with originals. Moving the
+    // whole batch on a copy-only drop would remove those originals.
+    let held_all = dropped.len() == paths.len() && dropped.iter().all(Dropped::is_held);
     DROPPED.lock().extend(dropped);
-    (paths, held_any)
+    (paths, held_all)
 }
 
 /// What [`settle`] leaves for the look at the copies once the transfer is done
 /// ([`Settled::checked`]).
 #[derive(Default)]
 pub(crate) struct Settled {
+    /// Only the private links of a mixed batch, removed once the copy succeeds.
+    mixed_links: Vec<PathBuf>,
     /// The size of each dropped item as its program left it, by where the transfer reads it.
     sizes: HashMap<PathBuf, u64>,
     /// A second link to the items that were waited for, kept until their copies were looked at.
@@ -179,6 +182,14 @@ pub(crate) fn settle(sources: &[PathBuf], progress: &OpProgress) -> Option<Settl
     if items.is_empty() {
         return Some(Settled::default());
     }
+    let mut mixed_links: Vec<_> = items
+        .iter()
+        .filter(|item| item.is_held())
+        .map(|item| item.at.clone())
+        .collect();
+    if mixed_links.len() == sources.len() {
+        mixed_links.clear();
+    }
     let origins: Vec<PathBuf> = items.iter().map(|item| item.from.clone()).collect();
     let written = find_written(&origins);
     if written.is_none() && !items.iter().any(|item| is_missing(&item.at)) {
@@ -191,7 +202,11 @@ pub(crate) fn settle(sources: &[PathBuf], progress: &OpProgress) -> Option<Settl
                 meta.is_file().then_some((item.at, meta.len()))
             })
             .collect();
-        return Some(Settled { sizes, spare: None });
+        return Some(Settled {
+            sizes,
+            spare: None,
+            mixed_links,
+        });
     }
     let came = wait(&items, &origins, written, progress);
     // What came was shown as it came; the transfer counts its own, and its speed and time left
@@ -199,6 +214,7 @@ pub(crate) fn settle(sources: &[PathBuf], progress: &OpProgress) -> Option<Settl
     progress.bytes.store(0, Ordering::Relaxed);
 
     came.then(|| Settled {
+        mixed_links,
         sizes: items
             .iter()
             .map(|item| (item.at.clone(), measure(std::slice::from_ref(&item.at)).1))
@@ -347,6 +363,9 @@ impl Settled {
             }
         }
         if failed.is_empty() {
+            for link in &self.mixed_links {
+                let _ = remove_tree(link);
+            }
             return result;
         }
         if let Some(dir) = self.spare.as_mut().and_then(|spare| spare.0.take()) {
@@ -467,8 +486,8 @@ mod tests {
             extracted.join("folder"),
             elsewhere.clone(),
         ];
-        let (held, any) = hold_in(dropped, &temp, &root);
-        assert!(any);
+        let (held, all) = hold_in(dropped, &temp, &root);
+        assert!(!all, "mixed drops must not move the original");
         assert!(
             held[0].starts_with(&root) && held[1].starts_with(&root),
             "{held:?}"
@@ -482,9 +501,22 @@ mod tests {
             b"beta"
         );
 
-        // A transfer moved them away: the next held drop clears the empty folder.
-        std::fs::remove_file(&held[0]).unwrap();
-        std::fs::remove_dir_all(&held[1]).unwrap();
+        // A copy from this mixed list releases only the private links.
+        let dest = base.join("destination");
+        std::fs::create_dir(&dest).unwrap();
+        let mut names = Vec::new();
+        for path in &held {
+            let name = path.file_name().unwrap();
+            copy_tree(path, &dest.join(name)).unwrap();
+            names.push(Arc::from(name.to_str().unwrap()));
+        }
+        settle(&held, &OpProgress::default())
+            .unwrap()
+            .checked(Ok(OpOutcome::Done), &held, &dest, &names)
+            .unwrap();
+        assert!(!held[0].exists() && !held[1].exists());
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"gamma");
+        // The next held drop clears the empty folder.
         let first = held[0].parent().unwrap().to_path_buf();
         std::fs::write(temp.join("d.txt"), b"delta").unwrap();
         let (again, _) = hold_in(vec![temp.join("d.txt")], &temp, &root);
@@ -566,6 +598,7 @@ mod tests {
         std::fs::write(dest.join("big.iso"), b"short").unwrap();
         let checked = |size: u64| {
             let settled = Settled {
+                mixed_links: Vec::new(),
                 sizes: HashMap::from([(from.clone(), size)]),
                 spare: Some(Spare(Some(spare.clone()))),
             };

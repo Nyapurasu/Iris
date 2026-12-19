@@ -8,8 +8,7 @@
 //!
 //! - Source folder and destination are on local drive letters (fixed or removable; not network,
 //!   subst, shell namespace or server paths) of the same volume, compared with links resolved.
-//! - The item is not a link: no symlink, junction, cloud placeholder or other reparse point, which
-//!   the engine knows how to treat.
+//! - Neither folder is synced, and the item is neither a placeholder nor a link.
 //! - Nothing in the destination has the item's name (either case, either its 8.3 or its long
 //!   name), and no earlier item of the same move takes it. So there is nothing to merge, replace or
 //!   ask about; Windows' conflict dialog stays as it is for everything else.
@@ -31,11 +30,11 @@ use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
 use windows::core::HSTRING;
 
 use crate::types::{OpProgress, PutBack};
+use crate::windows::cloud;
 
 /// Most renames reported to Explorer one by one; past this the folders are reported once.
 const NOTIFY_EACH_MAX: usize = 64;
 const ATTR_DIRECTORY: u32 = 0x10;
-const ATTR_REPARSE_POINT: u32 = 0x400;
 
 /// What [`rename`] did.
 #[derive(Debug, Default)]
@@ -57,8 +56,8 @@ pub(crate) struct Moved {
 struct Facts {
     /// Source folder and destination are on the same volume.
     same_volume: bool,
-    /// The item is a reparse point of any kind.
-    link: bool,
+    /// A reparse point or an item managed by a sync provider.
+    needs_shell: bool,
     /// Nothing in the destination has the item's name.
     name_free: bool,
     /// No earlier item of this move has the name.
@@ -72,7 +71,7 @@ struct Facts {
 /// Whether the item is renamed here rather than left to the engine.
 const fn can_rename(facts: Facts) -> bool {
     facts.same_volume
-        && !facts.link
+        && !facts.needs_shell
         && facts.name_free
         && facts.name_unique
         && !facts.into_itself
@@ -98,9 +97,10 @@ struct Target {
 
 impl Target {
     fn find(dest: &Path) -> Option<Self> {
+        use std::os::windows::fs::MetadataExt as _;
         let (real, volume) = place(dest)?;
         std::fs::metadata(&real)
-            .is_ok_and(|m| m.is_dir())
+            .is_ok_and(|m| m.is_dir() && !cloud::needs_shell(m.file_attributes()))
             .then_some(Self { real, volume })
     }
 }
@@ -117,6 +117,9 @@ fn place(folder: &Path) -> Option<(PathBuf, String)> {
         return None;
     }
     let real = real_path(folder)?;
+    if cloud::sync_folder(&real) {
+        return None;
+    }
     let volume = volume_key(&volume_root(&real)?);
     Some((real, volume))
 }
@@ -202,7 +205,8 @@ fn rename_one(
         stored.eq_ignore_ascii_case(name) || names.insert(stored.to_string_lossy().to_lowercase());
     let facts = Facts {
         same_volume: parent_volume == target.volume,
-        link: attributes & ATTR_REPARSE_POINT != 0,
+        needs_shell: cloud::needs_shell(attributes)
+            || (attributes & ATTR_DIRECTORY != 0 && cloud::sync_folder(&real)),
         name_free: absent(&target.real.join(name)) && absent(&target.real.join(&stored)),
         name_unique: name_unique && stored_unique,
         into_itself: iris_core::path::is_within(&target.real, &real),
@@ -344,7 +348,7 @@ mod tests {
     fn all_fine() -> Facts {
         Facts {
             same_volume: true,
-            link: false,
+            needs_shell: false,
             name_free: true,
             name_unique: true,
             into_itself: false,
@@ -356,6 +360,28 @@ mod tests {
         let progress = OpProgress::default();
         let moved = rename(sources, dest, &progress);
         (moved, progress)
+    }
+
+    #[test]
+    fn sync_endpoints_leave_local_siblings_on_the_fast_path() {
+        let sb = Scratch::new("sync");
+        let local = sb.file("local.txt", b"local");
+        let synced = sb.file(r"managed\remote.txt", b"remote");
+        let root = sb.src("managed");
+        cloud::with_test_root(&root, || {
+            let (into, _) = run(std::slice::from_ref(&local), &root);
+            assert_eq!(into.rest, std::slice::from_ref(&local));
+            assert!(local.exists());
+            let (out, _) = run(&[local.clone(), synced.clone()], &sb.dst(""));
+            assert_eq!(out.rest, std::slice::from_ref(&synced));
+            assert_eq!(out.put_back.len(), 1);
+            assert!(synced.exists());
+            assert!(sb.dst("local.txt").exists());
+            assert!(!local.exists());
+            let (folder, _) = run(std::slice::from_ref(&root), &sb.dst(""));
+            assert!(folder.put_back.is_empty());
+            assert!(root.exists());
+        });
     }
 
     #[test]
@@ -374,7 +400,13 @@ mod tests {
                     ..fine
                 },
             ),
-            ("a link", Facts { link: true, ..fine }),
+            (
+                "a link or a cloud file",
+                Facts {
+                    needs_shell: true,
+                    ..fine
+                },
+            ),
             (
                 "name taken",
                 Facts {

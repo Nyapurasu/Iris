@@ -1,15 +1,16 @@
 //! Deleting to the Recycle Bin with Iris's progress.
 //!
 //! The items are told apart before any of them moves ([`Limits::sort`]), and each part goes its
-//! own way, in this order, so that whoever says no still has everything (#1132):
+//! own way, in this order. Cancelling a stage stops all remaining stages.
 //!
 //! 1. What doesn't fit its drive's bin is asked about ([`BinQuestion`]). A no ends the delete with
 //!    nothing touched; otherwise what fits goes on, and whoever asked deletes the rest for good if
 //!    that was the answer.
-//! 2. What can't be weighed (a sync client's folder not filled in yet, a bin whose limit can't be
+//! 2. Items under registered sync roots can use the selection's Shell command.
+//! 3. What can't be weighed (a sync client's folder not filled in yet, a bin whose limit can't be
 //!    read) is Windows', with everything else on its drive: Windows asks if it must. A no there
 //!    ends the delete too.
-//! 3. The rest fits. The fast Recycle Bin moves what it can (`windows/fast_recycle.rs`), and the
+//! 4. The rest fits. The fast Recycle Bin moves what it can (`windows/fast_recycle.rs`), and the
 //!    copy engine, with nothing left to ask, what it can't.
 
 use std::path::{Path, PathBuf};
@@ -31,26 +32,83 @@ type Ended = (Result<OpOutcome, PlatformError>, Option<Undo>);
 type Engine<'a> =
     dyn FnMut(&[PathBuf], bool) -> (Result<OpOutcome, PlatformError>, EngineUndo) + 'a;
 
-/// Recycles `paths`, with progress reported to `progress`. Background thread.
-pub(super) fn recycle_tracked(
+/// A provider's Shell command in the app's menu host. Only return `None` if no
+/// command was dispatched and it is safe to use the copy engine instead.
+type ShellDelete<'a> = dyn Fn(&[PathBuf]) -> Option<Result<OpOutcome, PlatformError>> + 'a;
+
+/// Recycles a selection on a worker thread. The interactive app can supply its
+/// isolated Shell host for items managed by a Cloud Files sync provider.
+pub fn recycle_tracked(
     paths: &[PathBuf],
     owner: Option<WindowRef>,
     progress: &Arc<OpProgress>,
+    shell: Option<&ShellDelete<'_>>,
 ) -> Ended {
     let mut engine = |paths: &[PathBuf], windows_asks: bool| {
         let op = FileOp::Delete {
             paths: paths.to_vec(),
             recycle: true,
         };
-        HIDE_PROGRESS.set(true);
+        // A native confirmation may need the engine's own dialog. In that
+        // case let Windows show its provider errors and recovery options too.
+        HIDE_PROGRESS.set(!windows_asks);
         WINDOWS_ASKS.set(windows_asks);
         let ran = perform_recorded(&op, owner, false, Some(Arc::clone(progress)), None, false);
         WINDOWS_ASKS.set(false);
         HIDE_PROGRESS.set(false);
         ran
     };
-    let batch = Batch::tracked(progress);
+    let mut batch = Batch::tracked(progress);
+    if let Some(delete) = shell
+        && progress.undo_creation.get().is_none()
+        && progress.item_results.get().is_none()
+    {
+        let mut cache = std::collections::HashMap::new();
+        let roots = batch.as_mut().map_or(&mut cache, Batch::sync_roots);
+        let managed = |path: &Path| crate::windows::fast_recycle::managed(roots, path);
+        let Some((local, synced)) = split_selection(paths, progress, managed) else {
+            return (Ok(OpOutcome::Cancelled), None);
+        };
+        if !synced.is_empty() {
+            // Don't carry negative sync-root checks across a modal dialog.
+            roots.clear();
+            return recycle_parts(
+                &local,
+                &mut Limits::default(),
+                batch,
+                progress,
+                &mut engine,
+                &synced,
+                delete,
+            );
+        }
+    }
     recycle(paths, &mut Limits::default(), batch, progress, &mut engine)
+}
+
+/// The two vectors are only built for a selection containing synced items.
+/// Otherwise the caller uses the original slice, including the single-item fast path.
+fn split_selection(
+    paths: &[PathBuf],
+    progress: &OpProgress,
+    mut managed: impl FnMut(&Path) -> bool,
+) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut local = Vec::new();
+    let mut synced = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        if progress.cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        if managed(path) {
+            if synced.is_empty() {
+                local.extend_from_slice(&paths[..index]);
+            }
+            synced.push(path.clone());
+        } else if !synced.is_empty() {
+            local.push(path.clone());
+        }
+    }
+    Some((local, synced))
 }
 
 /// [`recycle_tracked`], with the bins' `limits`, the fast Recycle Bin's `batch` (`None` with it
@@ -65,6 +123,18 @@ fn recycle(
     if let [one] = paths {
         return recycle_one(one, limits, batch, progress, engine);
     }
+    recycle_parts(paths, limits, batch, progress, engine, &[], &|_| None)
+}
+
+fn recycle_parts(
+    paths: &[PathBuf],
+    limits: &mut Limits,
+    batch: Option<Batch>,
+    progress: &OpProgress,
+    engine: &mut Engine<'_>,
+    synced: &[PathBuf],
+    delete: &ShellDelete<'_>,
+) -> Ended {
     let started = Instant::now();
     let Some(mut sorted) = limits.sort(paths, progress) else {
         return (Ok(OpOutcome::Cancelled), None);
@@ -79,13 +149,38 @@ fn recycle(
         );
     }
     let over = std::mem::take(&mut sorted.over);
-    let Some(kept) = ask_over(paths.len(), over, progress) else {
+    let Some(kept) = ask_over(paths.len() + synced.len(), over, progress) else {
         return (Ok(OpOutcome::Cancelled), None);
     };
     // Only from here on, not while the user thinks about it.
     let fits = sorted.fits.iter().map(|item| item.path.as_path());
     let going = sorted.windows.iter().map(PathBuf::as_path).chain(fits);
-    let _watches = iris_core::watches::hold(going);
+    let _watches = iris_core::watches::hold(going.chain(synced.iter().map(PathBuf::as_path)));
+    if !synced.is_empty() {
+        if progress.cancel.load(Ordering::Acquire) {
+            return (Ok(OpOutcome::Cancelled), None);
+        }
+        match delete(synced) {
+            None => {
+                log::info!(
+                    "recycle: using the Windows copy engine for {} synced items",
+                    synced.len()
+                );
+                sorted.windows.extend_from_slice(synced);
+            }
+            Some(Ok(OpOutcome::Done)) => {
+                // Only the local part below can supply Iris undo data.
+                progress
+                    .done
+                    .fetch_add(synced.len() as u64, Ordering::Relaxed);
+            }
+            Some(stop) => {
+                // Includes partial completion. Don't dispatch a pending purge.
+                progress.cancel.store(true, Ordering::Release);
+                return (stop, None);
+            }
+        }
+    }
     let (result, undo) = recycle_sorted(sorted, batch, progress, engine);
     (with_too_big(result, kept), undo)
 }
@@ -302,6 +397,98 @@ mod tests {
 
     use super::*;
     use crate::types::{ItemFailure, PutBack};
+
+    #[test]
+    fn only_synced_items_use_the_shell_and_local_items_are_not_replayed() {
+        let (dir, paths) = files(4);
+        let calls = Calls::default();
+        let progress = OpProgress::default();
+        let (local, synced) = split_selection(&paths, &progress, |path| {
+            path == paths[1] || path == paths[3]
+        })
+        .unwrap();
+        assert_eq!(local, [paths[0].clone(), paths[2].clone()]);
+        let (result, undo) = recycle_parts(
+            &local,
+            &mut Limits::fixed(dir.path(), Some(200)),
+            None,
+            &progress,
+            &mut noting(&calls, || Ok(OpOutcome::Done)),
+            &synced,
+            &|items| {
+                assert_eq!(items, &[paths[1].clone(), paths[3].clone()]);
+                assert!(calls.borrow().is_empty());
+                Some(Ok(OpOutcome::Done))
+            },
+        );
+        assert!(matches!(result, Ok(OpOutcome::Done)));
+        assert_eq!(*calls.borrow(), [(local, false)]);
+        assert_eq!(progress.done.load(Ordering::Relaxed), 2);
+        assert_eq!(undo, None);
+    }
+
+    #[test]
+    fn shell_unavailable_uses_the_engine_once_with_windows_confirmations() {
+        let (dir, paths) = files(2);
+        let calls = Calls::default();
+        let progress = OpProgress::default();
+        let (result, _) = recycle_parts(
+            &[],
+            &mut Limits::fixed(dir.path(), Some(1)),
+            None,
+            &progress,
+            &mut noting(&calls, || Ok(OpOutcome::Done)),
+            &paths,
+            &|_| None,
+        );
+        assert!(matches!(result, Ok(OpOutcome::Done)));
+        assert_eq!(*calls.borrow(), [(paths, true)]);
+    }
+
+    #[test]
+    fn no_retry_or_pending_permanent_delete_after_shell_stops() {
+        let (dir, paths) = files(3);
+        for cancelled in [true, false] {
+            let calls = Calls::default();
+            let (progress, asked) = answering(BinAnswer::All);
+            let (result, undo) = recycle_parts(
+                &paths[..2],
+                &mut Limits::fixed(dir.path(), Some(100)),
+                None,
+                &progress,
+                &mut noting(&calls, || Ok(OpOutcome::Done)),
+                &paths[2..],
+                &|_| {
+                    assert_eq!(asked.lock()[0].total, 3);
+                    Some(if cancelled {
+                        Ok(OpOutcome::Cancelled)
+                    } else {
+                        Err(PlatformError::HostGone)
+                    })
+                },
+            );
+            assert_eq!(result.is_ok(), cancelled);
+            assert!(progress.cancel.load(Ordering::Acquire));
+            assert!(calls.borrow().is_empty());
+            assert_eq!(undo, None);
+        }
+    }
+
+    #[test]
+    fn declining_oversized_local_items_precedes_any_shell_dispatch() {
+        let (dir, paths) = files(2);
+        let (progress, _) = answering(BinAnswer::Cancel);
+        let (result, _) = recycle_parts(
+            &paths[..1],
+            &mut Limits::fixed(dir.path(), Some(1)),
+            None,
+            &progress,
+            &mut |_, _| panic!("local engine dispatched"),
+            &paths[1..],
+            &|_| panic!("Shell dispatched"),
+        );
+        assert!(matches!(result, Ok(OpOutcome::Cancelled)));
+    }
 
     /// A temp folder of `count` files of 100 bytes, deleted with the guard.
     fn files(count: usize) -> (tempfile::TempDir, Vec<PathBuf>) {

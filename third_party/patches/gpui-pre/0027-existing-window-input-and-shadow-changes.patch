@@ -1,0 +1,286 @@
+Record existing Iris window, input method, hollow shadow and test platform changes.
+
+diff --git a/src/app/test_context.rs b/src/app/test_context.rs
+index 98179d067ca5d893009d7921e4508758bcb85e95..b861013174408c41891161c15baaaca522420792 100644
+--- a/src/app/test_context.rs
++++ b/src/app/test_context.rs
+@@ -481,6 +481,11 @@ impl TestAppContext {
+             .simulate_system_notification_response(response);
+     }
+ 
++    /// Iris: the next window opened takes this size as it is shown, without telling it.
++    pub fn resize_next_window_when_shown(&self, size: Size<Pixels>) {
++        self.test_platform.size_when_shown.set(Some(size));
++    }
++
+     /// Simulates the user resizing the window to the new size.
+     pub fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>) {
+         self.test_window(window_handle).simulate_resize(size);
+@@ -949,6 +954,26 @@ impl VisualTestContext {
+         self.cx.test_window(self.window).0.lock().title.clone()
+     }
+ 
++    /// Iris: text arrives from an input method as if it were typed, with no key event: the
++    /// window's input handler gets it, as it does on Windows when a method took the key.
++    /// `repeated`: the key message before it was the keyboard repeating a held key. Runs until
++    /// parked.
++    pub fn simulate_input_method_text(&mut self, text: &str, repeated: bool) {
++        self.cx
++            .test_window(self.window)
++            .set_key_down_repeated(repeated);
++        let window = self.window;
++        self.cx
++            .update_window(window, |_, window, cx| {
++                if let Some(mut handler) = window.platform_window.take_input_handler() {
++                    handler.dispatch_input(text, window, cx);
++                    window.platform_window.set_input_handler(handler);
++                }
++            })
++            .ok();
++        self.run_until_parked();
++    }
++
+     /// Read the document path off the window (set by `Window#set_document_path`)
+     pub fn document_path(&mut self) -> Option<std::path::PathBuf> {
+         self.cx
+diff --git a/src/platform/test/platform.rs b/src/platform/test/platform.rs
+index e7d7ddbc22277de04ceb839b054cd8490cbfb3f0..46218a728d3d6bd2dd3d53b19787ed2035f6aae8 100644
+--- a/src/platform/test/platform.rs
++++ b/src/platform/test/platform.rs
+@@ -52,6 +52,8 @@ pub(crate) struct TestPlatform {
+     idle_sleep_prevention_delay: Cell<Duration>,
+     idle_sleep_prevention_fails: Cell<bool>,
+     drag_threshold: Cell<Size<Pixels>>,
++    /// Iris: the size the next window takes as it is shown.
++    pub(crate) size_when_shown: Cell<Option<Size<Pixels>>>,
+     headless_renderer_factory:
+         Option<Box<dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>>>,
+     weak: Weak<Self>,
+@@ -260,6 +262,7 @@ impl TestPlatform {
+             idle_sleep_prevention_delay: Cell::new(Duration::ZERO),
+             idle_sleep_prevention_fails: Cell::new(false),
+             drag_threshold: Cell::new(size(px(2.), px(2.))),
++            size_when_shown: Cell::new(None),
+             weak: weak.clone(),
+             opened_url: Default::default(),
+             system_notifications: Default::default(),
+diff --git a/src/platform/test/window.rs b/src/platform/test/window.rs
+index 0a0d932b5343aa03008794b829708f81a058590f..9cdd00912cfea54f128dc2db0c6bf26605d7e6b0 100644
+--- a/src/platform/test/window.rs
++++ b/src/platform/test/window.rs
+@@ -67,6 +67,7 @@ pub(crate) struct TestWindowState {
+     external_drag_files: Vec<(PathBuf, bool)>,
+     start_external_drag_result: bool,
+     window_moves: usize,
++    key_down_repeated: bool,
+     a11y: Option<A11yCallbacks>,
+ }
+ 
+@@ -151,6 +152,7 @@ impl TestWindow {
+             external_drag_files: Vec::new(),
+             start_external_drag_result: false,
+             window_moves: 0,
++            key_down_repeated: false,
+             a11y: None,
+         })))
+     }
+@@ -403,6 +405,11 @@ impl TestWindow {
+         self.0.lock().external_drag_files.clone()
+     }
+ 
++    /// Iris: what [`Window::last_key_down_repeated`] answers from now on.
++    pub fn set_key_down_repeated(&self, repeated: bool) {
++        self.0.lock().key_down_repeated = repeated;
++    }
++
+     /// How many times the window asked the platform to start moving it ([`Window::start_window_move`]).
+     pub fn window_moves(&self) -> usize {
+         self.0.lock().window_moves
+@@ -558,7 +565,14 @@ impl PlatformWindow for TestWindow {
+ 
+     fn set_app_id(&mut self, _app_id: &str) {}
+ 
+-    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {}
++    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {
++        {
++        let mut lock = self.0.lock();
++        let platform = lock.platform.upgrade();
++        if let Some(size) = platform.and_then(|platform| platform.size_when_shown.take()) {
++            lock.bounds.size = size;
++        }
++        }}
+ 
+     fn set_edited(&mut self, edited: bool) {
+         self.0.lock().edited = edited;
+@@ -755,6 +769,10 @@ impl PlatformWindow for TestWindow {
+         self.0.lock().window_moves += 1;
+     }
+ 
++    fn last_key_down_repeated(&self) -> bool {
++        self.0.lock().key_down_repeated
++    }
++
+     fn can_start_external_drag(&self) -> bool {
+         true
+     }
+diff --git a/src/platform.rs b/src/platform.rs
+index 540159ef42bd78c4be2a77f6127870260dbc8201..fd950febd4b6f71037d23b63bddf1f707df2c417 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1468,6 +1468,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     }
+     fn request_decorations(&self, _decorations: WindowDecorations) {}
+     fn show_window_menu(&self, _position: Point<Pixels>) {}
++    /// Iris: whether the last key message the window got was the keyboard repeating a held key.
++    /// Text that an input method sends (a key it took, `VK_PROCESSKEY`) comes without a key
++    /// event of its own; this tells the handler of that text whether it is a repeat.
++    fn last_key_down_repeated(&self) -> bool {
++        false
++    }
+     fn start_window_move(&self) {}
+     fn can_start_external_drag(&self) -> bool {
+         false
+diff --git a/src/scene.rs b/src/scene.rs
+index 3a7f54ec2424fc814baf5ad5e495b530cd8c9fc3..c8153c49c7e5c4b5ca7c5f1a75b09b08927be507 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -970,7 +970,7 @@ pub struct Shadow {
+     pub shape_bounds: Bounds<ScaledPixels>,
+     pub shape_corner_radii: Corners<ScaledPixels>,
+     pub inset: PaddedBool32,
+-    pub pad: u32, // align to 8 bytes
++    pub hollow: PaddedBool32,
+ }
+ 
+ impl From<Shadow> for Primitive {
+diff --git a/src/style.rs b/src/style.rs
+index 9e401326c28f3269379b47318b11eae1ceabe854..a7bdac115dc5ffacb96bb2144d5bd4b3134cb117 100644
+--- a/src/style.rs
++++ b/src/style.rs
+@@ -360,6 +360,9 @@ pub struct BoxShadow {
+     pub spread_radius: Pixels,
+     /// Whether this is an inset shadow (drawn inside the element's bounds).
+     pub inset: bool,
++    /// Keep only the blur outside the shadow shape, for translucent surfaces.
++    #[serde(default)]
++    pub hollow: bool,
+ }
+ 
+ impl BoxShadow {
+@@ -373,6 +376,7 @@ impl BoxShadow {
+             blur_radius: px(0.),
+             spread_radius: px(0.),
+             inset: false,
++            hollow: false,
+         }
+     }
+ 
+diff --git a/src/window.rs b/src/window.rs
+index 650d3985bac89245470cd430fc734c7a706594f4..f39bf1fad8ba89f73fdbb620a57c0e69ab50efc8 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1318,6 +1318,7 @@ pub struct Window {
+     #[cfg(feature = "profiler")]
+     pub(crate) window_profiler: profiler::WindowProfiler,
+     last_input_modality: InputModality,
++    key_held: bool,
+     touch_gestures: TouchGestureRecognizer,
+     touch_prediction_enabled: bool,
+     long_press_timer: Option<Task<()>>,
+@@ -1750,8 +1751,6 @@ impl Window {
+         let mouse_position = platform_window.mouse_position();
+         let modifiers = platform_window.modifiers();
+         let capslock = platform_window.capslock();
+-        let content_size = platform_window.content_size();
+-        let scale_factor = platform_window.scale_factor();
+         let appearance = platform_window.appearance();
+         let text_system = Rc::new(WindowTextSystem::new(cx.text_system().clone()));
+         let invalidator = WindowInvalidator::new(handle.window_id());
+@@ -1775,6 +1774,11 @@ impl Window {
+             WindowBounds::Windowed(_) => {}
+         }
+ 
++        // Iris: read once the window is shown. Showing it can change its size, and nothing listens
++        // for that yet: a window that opened behind another kept the smaller layout until it was
++        // clicked (#1756).
++        let content_size = platform_window.content_size();
++        let scale_factor = platform_window.scale_factor();
+         let accessibility_force_disabled = cx.accessibility_force_disabled;
+         let a11y_active_flag = Arc::new(AtomicBool::new(false));
+ 
+@@ -2499,6 +2503,7 @@ impl Window {
+             #[cfg(feature = "profiler")]
+             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
+             last_input_modality: InputModality::Mouse,
++            key_held: false,
+             touch_gestures: TouchGestureRecognizer::new(
+                 cx.platform
+                     .gestures()
+@@ -3854,6 +3859,20 @@ impl Window {
+         self.last_input_modality == InputModality::Touch
+     }
+ 
++    /// Iris: whether the key press being dispatched is the keyboard repeating a key that is held
++    /// down (`KeyDownEvent::is_held`). An action's handler can't see the event, and a repeat
++    /// should not run a command again. `false` outside the dispatch of a key press.
++    pub fn key_event_is_held(&self) -> bool {
++        self.key_held
++    }
++
++    /// Iris: whether the last key message of the window was the keyboard repeating a held key,
++    /// whether or not it became a key event: for the text an input method hands over instead
++    /// (`InputHandler::replace_text_in_range`), which has no [`Self::key_event_is_held`] of its own.
++    pub fn last_key_down_repeated(&self) -> bool {
++        self.platform_window.last_key_down_repeated()
++    }
++
+     /// The current state of the keyboard's capslock
+     pub fn capslock(&self) -> Capslock {
+         self.capslock
+@@ -5162,7 +5181,7 @@ impl Window {
+                 shape_bounds,
+                 shape_corner_radii: corner_radii.scale(scale_factor),
+                 inset: false.into(),
+-                pad: 0,
++                hollow: shadow.hollow.into(),
+             });
+         }
+     }
+@@ -5207,7 +5226,7 @@ impl Window {
+                 shape_bounds: self.cover_bounds(hole),
+                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
+                 inset: true.into(),
+-                pad: 0,
++                hollow: false.into(),
+             });
+         }
+     }
+@@ -6345,6 +6364,12 @@ impl Window {
+             }
+             PlatformInput::MouseExited(mouse_exited) => {
+                 self.modifiers = mouse_exited.modifiers;
++                // Iris: no longer over what it was last seen over. Left at that point, the hover
++                // and the tooltip there stayed, and a tooltip still came up after the pointer had
++                // gone. A drag goes on past the edge and keeps its place.
++                if mouse_exited.pressed_button.is_none() {
++                    self.mouse_position = point(px(-10_000.), px(-10_000.));
++                }
+                 PlatformInput::MouseExited(mouse_exited)
+             }
+             PlatformInput::ModifiersChanged(modifiers_changed) => {
+@@ -6727,6 +6752,15 @@ impl Window {
+     }
+ 
+     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
++        // Iris: what the actions and listeners of this press can ask (`key_event_is_held`).
++        self.key_held = event
++            .downcast_ref::<KeyDownEvent>()
++            .is_some_and(|key_down| key_down.is_held);
++        self.dispatch_key_event_now(event, cx);
++        self.key_held = false;
++    }
++
++    fn dispatch_key_event_now(&mut self, event: &dyn Any, cx: &mut App) {
+         if self.invalidator.is_dirty() {
+             self.draw(cx).clear(cx);
+         }

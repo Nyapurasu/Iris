@@ -11,21 +11,26 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileInformationByHandle,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
 };
 
 pub(super) fn stamp(file: &File) -> Option<CreationStamp> {
+    let (stamp, reparse) = metadata_stamp(file)?;
+    (!reparse).then_some(stamp)
+}
+
+fn metadata_stamp(file: &File) -> Option<(CreationStamp, bool)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file owns the handle and info is writable for the duration of this call.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut info) }.ok()?;
     let pair = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
     let index = pair(info.nFileIndexHigh, info.nFileIndexLow);
-    if index == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+    if index == 0 {
         return None;
     }
     let created = info.ftCreationTime;
     let written = info.ftLastWriteTime;
-    Some(CreationStamp {
+    let stamp = CreationStamp {
         identity: (info.dwVolumeSerialNumber, index),
         times: (
             pair(created.dwHighDateTime, created.dwLowDateTime),
@@ -33,7 +38,24 @@ pub(super) fn stamp(file: &File) -> Option<CreationStamp> {
         ),
         length: pair(info.nFileSizeHigh, info.nFileSizeLow),
         folder: info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
-    })
+    };
+    Some((
+        stamp,
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
+    ))
+}
+
+/// Identify the selected entry across a Shell confirmation. Placeholders
+/// are allowed here: inspect the reparse point itself without reading data.
+/// Never use this for recursive undo, where links must stop traversal.
+pub fn shell_identity(path: &Path) -> Option<(u32, u64)> {
+    let file = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
+        .open(iris_core::path::verbatim(path))
+        .ok()?;
+    Some(metadata_stamp(&file)?.0.identity)
 }
 
 pub(super) fn snapshot(path: &Path) -> Option<CreationStamp> {

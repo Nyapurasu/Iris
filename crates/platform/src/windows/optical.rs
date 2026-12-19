@@ -23,6 +23,92 @@ const DRIVE_CDROM: u32 = 5;
 /// Bytes of a table of contents: a 4-byte header and up to 100 entries of 8 bytes.
 const TOC_BYTES: usize = 4 + 100 * 8;
 
+/// Virtual drives can keep their DOS letter after the disc has gone. Consult This PC only
+/// when an optical drive is present. Never infer removal from a capacity query or timeout.
+pub(super) fn filter_drives(drives: &mut Vec<(char, u32)>) {
+    filter_with(drives, |optical| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::spawn_thread("optical-visibility", move || {
+            let _ = tx.send(this_pc(&optical));
+        });
+        rx.recv_timeout(std::time::Duration::from_millis(900))
+            .ok()
+            .flatten()
+    });
+}
+
+fn filter_with(drives: &mut Vec<(char, u32)>, read: impl FnOnce(Vec<char>) -> Option<Vec<char>>) {
+    let optical: Vec<_> = drives
+        .iter()
+        .filter_map(|&(c, kind)| {
+            // During teardown the root can already be invalid while the DOS mapping persists.
+            let cdrom = kind == DRIVE_CDROM
+                || (kind <= 1
+                    && super::dos_device(c).is_some_and(|device| {
+                        device.to_ascii_lowercase().starts_with(r"\device\cdrom")
+                    }));
+            cdrom.then_some(c)
+        })
+        .collect();
+    if optical.is_empty() {
+        return;
+    }
+    let Some(visible) = read(optical.clone()).filter(|letters| !letters.is_empty()) else {
+        log::debug!("This PC unavailable, keeping logical drives");
+        return;
+    };
+    drives.retain(|&(c, _)| {
+        if !optical.contains(&c) || visible.contains(&c) {
+            return true;
+        }
+        log::info!("{c}: optical drive omitted by This PC");
+        false
+    });
+}
+
+fn this_pc(optical: &[char]) -> Option<Vec<char>> {
+    use windows::Win32::System::SystemServices::SFGAO_HIDDEN;
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_ComputerFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+        SHGetKnownFolderItem, SIGDN_FILESYSPATH,
+    };
+    let _com = super::fileops::Com::init().ok()?;
+    // SAFETY: COM is initialized here and the folder ID is a Windows constant.
+    let pc: IShellItem =
+        unsafe { SHGetKnownFolderItem(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: all interfaces live on this COM thread.
+    let items = unsafe { pc.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }.ok()?;
+    let mut visible = Vec::new();
+    loop {
+        let mut slot = [None];
+        let mut count = 0;
+        // SAFETY: one writable slot and a valid count out parameter.
+        unsafe { items.Next(&mut slot, Some(&raw mut count)) }.ok()?;
+        if count == 0 {
+            return Some(visible);
+        }
+        let item = slot[0].take()?;
+        // SAFETY: the item is live on this COM thread. Ignore non-filesystem objects.
+        let Some(path) = (unsafe { super::recycle::name(&item, SIGDN_FILESYSPATH) }) else {
+            continue;
+        };
+        if let Some(c) = letter(Path::new(&path)) {
+            // Other letters establish that enumeration worked. Never probe their
+            // attributes here, in particular those of disconnected network drives.
+            if !optical.contains(&c) {
+                visible.push(c);
+                continue;
+            }
+            // SAFETY: the item is valid until the end of this iteration.
+            let hidden = unsafe { item.GetAttributes(SFGAO_HIDDEN) }
+                .is_ok_and(|flags| flags.contains(SFGAO_HIDDEN));
+            if !hidden {
+                visible.push(c);
+            }
+        }
+    }
+}
+
 /// Whether the drive at `root` is optical, and if so what its disc is.
 pub fn media(root: &Path) -> DiscMedia {
     let Some(c) = letter(root) else {
@@ -105,4 +191,29 @@ fn tracks(handle: &Handle) -> u32 {
 fn volume_recognized(root: &[u16]) -> bool {
     // SAFETY: root is NUL-terminated; every out parameter is optional and left out.
     unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, None, None) }.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_pc_filters_only_missing_optical_letters() {
+        let mut drives = vec![('C', 3), ('G', DRIVE_CDROM), ('H', DRIVE_CDROM), ('Z', 4)];
+        filter_with(&mut drives, |letters| {
+            assert_eq!(letters, ['G', 'H']);
+            Some(vec!['C', 'H'])
+        });
+        assert_eq!(drives, [('C', 3), ('H', DRIVE_CDROM), ('Z', 4)]);
+    }
+
+    #[test]
+    fn unavailable_shell_does_not_hide_a_drive() {
+        let mut drives = vec![('C', 3)];
+        filter_with(&mut drives, |_| panic!("no optical drive"));
+        drives.push(('G', DRIVE_CDROM));
+        filter_with(&mut drives, |_| None);
+        filter_with(&mut drives, |_| Some(vec![]));
+        assert_eq!(drives, [('C', 3), ('G', DRIVE_CDROM)]);
+    }
 }

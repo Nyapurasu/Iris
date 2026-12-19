@@ -513,7 +513,7 @@ impl Server {
                 None => Err(E_UNEXPECTED.into()),
             },
             Bodies::Later { resolved, .. } => match resolved {
-                Ok(data) => contents(data, self.format, item),
+                Ok(data) => contents(data, self.format, item, self.items.len() == 1),
                 Err(hr) => Err((*hr).into()),
             },
         }?;

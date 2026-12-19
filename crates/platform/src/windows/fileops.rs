@@ -54,6 +54,22 @@ pub use drag::{
 };
 use engine::{long_form, recycled_key};
 pub use perform::{perform, perform_elevated, perform_settled, perform_tracked, perform_undoable};
+pub use recycle::recycle_tracked;
+
+/// Ask the Shell about the actual selected objects, without opening file data.
+/// The menu host separately verifies that the selection offers an enabled verb.
+pub fn can_shell_delete(paths: &[PathBuf]) -> bool {
+    use windows::Win32::System::SystemServices::SFGAO_CANDELETE;
+    let Ok(_com) = Com::init() else { return false };
+    paths.iter().all(|path| {
+        let Ok(item) = shell_item(path) else {
+            return false;
+        };
+        // SAFETY: item is a live Shell item in this apartment.
+        unsafe { item.GetAttributes(SFGAO_CANDELETE) }
+            .is_ok_and(|flags| flags.contains(SFGAO_CANDELETE))
+    })
+}
 pub(crate) use recycle_bin::in_recycle_bin;
 pub use recycle_bin::purge_recycled;
 pub use undo::{undo, undo_tracked};

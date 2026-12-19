@@ -1903,7 +1903,9 @@ fn the_vertical_toolbar_and_narrow_drawer_keep_the_folder(cx: &mut TestAppContex
     let pane = bounds(cx, "pane-row");
     let title = bounds(cx, "title-row");
     assert_eq!(title.top(), px(0.));
-    assert!(pane.top() < title.bottom());
+    assert_eq!(bounds(cx, "sidebar-column").top(), title.bottom());
+    assert!(bounds(cx, "back").left() < bounds(cx, "sidebar-column").right());
+    assert!(pane.top() <= title.bottom());
     assert!(cx.debug_bounds("fusion-sidebar").is_some());
     assert!(bounds(cx, "caption-lead").size.width >= px(40.));
     cx.simulate_resize(size(px(620.), px(650.)));
@@ -1982,7 +1984,7 @@ fn vertical_sidebar_has_one_toggle_and_reuses_the_full_tab_list(cx: &mut TestApp
     let pinned = bounds(cx, "fusion-sidebar");
     assert_eq!(
         bounds(cx, "sidebar-column").top(),
-        bounds(cx, "title-row").top()
+        bounds(cx, "title-row").bottom()
     );
     cx.simulate_keystrokes("ctrl-b");
     cx.executor().advance_clock(Duration::from_millis(350));
@@ -2435,6 +2437,13 @@ fn acrylic_sidebar_peek_preserves_the_pane_and_retracts_from_its_current_width(
             .find(|blur| blur.feather_right.0 > 0.)
             .expect("the visible Acrylic sidebar paints a gradient");
         assert!(blur.feather_right.0 < blur.bounds.size.width.0);
+        let scale = window.scale_factor();
+        let above = f32::from(rail.top()) * scale - blur.bounds.top().0;
+        assert!((blur.feather_top.0 - f32::from(theme::s_12()) * scale).abs() <= 1.);
+        assert!(blur.content_mask.bounds.top().0 <= blur.bounds.top().0);
+        assert!((above - blur.feather_top.0 - f32::from(theme::s_4()) * scale).abs() <= 1.);
+        assert!((blur.bounds.bottom().0 - f32::from(rail.bottom()) * scale).abs() <= 1.);
+        assert_eq!(blur.feather_bottom.0, 0.);
         let overhang = blur.bounds.right().0 - f32::from(sidebar_right) * window.scale_factor();
         assert!(overhang >= f32::from(theme::scaled_px(56.)) * window.scale_factor());
         assert!((0.4..0.5).contains(&(overhang / blur.feather_right.0)));
@@ -3350,6 +3359,103 @@ fn vertical_caption_preview_and_split_buttons_toggle(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn split_focus_slides_in_both_tab_layouts(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+    let (ws, left, cx) = open_deep(cx, 1600.);
+    let right = split(&ws, &left, cx);
+    for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
+        set_tabs(cx, layout);
+        let path = right
+            .read_with(cx, |e, _| e.path_bar_bounds_for_test())
+            .center();
+        press(cx, path);
+        settle(cx);
+        let start = bounds(cx, "split-tab-highlight").center().x;
+        crate::motion::force_for_test(true);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let path = left
+            .read_with(cx, |e, _| e.path_bar_bounds_for_test())
+            .center();
+        press(cx, path);
+        cx.executor().advance_clock(Duration::from_millis(60));
+        settle(cx);
+        let mid = bounds(cx, "split-tab-highlight").center().x;
+        cx.executor().advance_clock(Duration::from_millis(160));
+        settle(cx);
+        let end = bounds(cx, "split-tab-highlight").center().x;
+        assert!(end < mid && mid < start, "{end:?} {mid:?} {start:?}");
+        crate::motion::force_for_test(false);
+    }
+}
+
+#[gpui::test]
+fn collapsed_split_capsule_shrinks_with_the_closing_pane(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1200.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    cx.simulate_keystrokes("ctrl-b");
+    settle(cx);
+    let single = bounds(cx, "rail-tab-0").size.height;
+    let right = split(&ws, &left, cx);
+    let full = bounds(cx, "rail-tab-0").size.height;
+    crate::motion::force_for_test(true);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    right.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleSplit));
+    settle(cx);
+    assert_eq!(bounds(cx, "rail-tab-0").size.height, full);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    settle(cx);
+    let mid = bounds(cx, "rail-tab-0").size.height;
+    assert!(single < mid && mid < full, "{single:?} {mid:?} {full:?}");
+    assert_eq!(bounds(cx, "rail-symbol-0-1").size.width, theme::icon());
+    cx.executor().advance_clock(Duration::from_millis(160));
+    settle(cx);
+    assert_eq!(bounds(cx, "rail-tab-0").size.height, single);
+    assert!(cx.debug_bounds("rail-tab-0-pane-1").is_none());
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
+fn collapsed_split_capsule_indicates_but_does_not_switch_panes(cx: &mut TestAppContext) {
+    let (ws, left, cx) = open_deep(cx, 1200.);
+    set_tabs(cx, crate::settings::TabLayout::Vertical);
+    cx.simulate_keystrokes("ctrl-b");
+    settle(cx);
+    let symbol = bounds(cx, "rail-symbol-0-0").size;
+    let badge = bounds(cx, "rail-badge-0-0").size;
+    let right = split(&ws, &left, cx);
+    assert_eq!(bounds(cx, "rail-symbol-0-0").size, symbol);
+    assert_eq!(bounds(cx, "rail-symbol-0-1").size, symbol);
+    assert_eq!(bounds(cx, "rail-badge-0-0").size, badge);
+    assert_eq!(bounds(cx, "rail-badge-0-1").size, badge);
+    let capsule = bounds(cx, "rail-tab-0");
+    let first = bounds(cx, "rail-tab-0-pane-0");
+    let second = bounds(cx, "rail-tab-0-pane-1");
+    assert!(capsule.size.height > capsule.size.width);
+    assert!(first.top() >= capsule.top() && second.bottom() <= capsule.bottom());
+    assert_eq!(first.bottom(), second.top());
+    assert!(bounds(cx, "rail-badge-0-0").bottom() <= first.bottom());
+    assert!(bounds(cx, "rail-badge-0-1").bottom() <= second.bottom());
+    assert_eq!(first.center().x, second.center().x);
+    assert!(second.contains(&bounds(cx, "rail-tab-0-selected-1").center()));
+    press(cx, first.center());
+    settle(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_view().clone()), right);
+    let path = left
+        .read_with(cx, |e, _| e.path_bar_bounds_for_test())
+        .center();
+    press(cx, path);
+    settle(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_view().clone()), left);
+    assert!(first.contains(&bounds(cx, "rail-tab-0-selected-0").center()));
+    assert!(cx.debug_bounds("rail-tab-0-selected-1").is_none());
+    press(cx, second.center());
+    settle(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_view().clone()), left);
+    assert!(first.contains(&bounds(cx, "rail-tab-0-selected-0").center()));
+    assert_eq!(capsule, bounds(cx, "rail-tab-0"));
+}
+
+#[gpui::test]
 fn collapsed_vertical_tabs_animate_their_icon_slots(cx: &mut TestAppContext) {
     use std::time::Duration;
 
@@ -3599,6 +3705,14 @@ fn vertical_more_locations_auto_opens_on_hover_and_closes_on_leave(cx: &mut Test
     settle(cx);
     assert_eq!(expanded_attr(cx), Some(true));
     assert!(bounds(cx, "more-locations").size.height > peek.size.height);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: fold.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(40.))),
+        ..gpui::ScrollEvent::default()
+    });
+    settle(cx);
+    assert_eq!(expanded_attr(cx), Some(false));
+    assert_eq!(bounds(cx, "more-locations"), peek);
 }
 
 #[gpui::test]
@@ -3913,6 +4027,13 @@ fn vertical_more_locations_scroll_keeps_windows_icons_and_home_this_pc_use_windo
     cx.update(|_, cx| cx.set_reduce_motion(false));
     let full = bounds(cx, "more-locations").size.height;
     let scroll = sidebar.read_with(cx, |s, _| s.places_offset());
+    // The fade wrapper must not change the heading's layout as it crosses the clip.
+    let heading_position = |cx: &mut VisualTestContext| {
+        let heading = bounds(cx, "pin-list-label");
+        let frame = bounds(cx, "sidebar-places-frame");
+        heading.top() - frame.top() - sidebar.read_with(cx, |s, _| s.places_offset())
+    };
+    let heading_y = heading_position(cx);
     let outside = bounds(cx, "paper").center();
     cx.simulate_mouse_move(outside, None, Modifiers::none());
     settle(cx);
@@ -3927,11 +4048,34 @@ fn vertical_more_locations_scroll_keeps_windows_icons_and_home_this_pc_use_windo
         "{resting:?} {mid:?} {full:?}"
     );
     assert!((sidebar.read_with(cx, |s, _| s.places_offset()) - scroll / 8.).abs() <= px(1.));
+    assert!((heading_position(cx) - heading_y).abs() <= px(1.));
     cx.executor().advance_clock(Duration::from_millis(80));
     settle(cx);
     assert_eq!(bounds(cx, "more-locations").size.height, resting);
     assert_eq!(sidebar.read_with(cx, |s, _| s.places_offset()), px(0.));
+    assert!((heading_position(cx) - heading_y).abs() <= px(1.));
     crate::motion::force_for_test(false);
+
+    let wheel = |cx: &mut VisualTestContext, delta| {
+        let position = bounds(cx, "sidebar-places-frame").center();
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..gpui::ScrollEvent::default()
+        });
+        settle(cx);
+    };
+    wheel(cx, -48.);
+    assert_eq!(bounds(cx, "more-locations").size.height, full);
+    assert_eq!(sidebar.read_with(cx, |s, _| s.places_offset()), px(0.));
+    wheel(cx, -48.);
+    assert!(sidebar.read_with(cx, |s, _| s.places_offset()) < px(0.));
+    wheel(cx, 96.);
+    assert_eq!(bounds(cx, "more-locations").size.height, full);
+    assert_eq!(sidebar.read_with(cx, |s, _| s.places_offset()), px(0.));
+    wheel(cx, 48.);
+    assert_eq!(bounds(cx, "more-locations").size.height, resting);
 }
 
 #[gpui::test]
@@ -4135,6 +4279,10 @@ fn vertical_split_caption_keeps_equal_address_widths_and_hides_left_op_center(
         let title = bounds(cx, "title-row");
         let left_bar = bounds(cx, "left-pane-toolbar");
         let right_bar = bounds(cx, "right-pane-toolbar");
+        assert_eq!(title.left(), px(0.));
+        assert!(left_bar.left() < bounds(cx, "sidebar-column").right());
+        assert!(left_bar.left() >= bounds(cx, "sidebar-toggle").right());
+        assert!(left_bar.right() <= right_bar.left());
         assert!(
             left_bar.top() >= title.top() && left_bar.bottom() <= title.bottom(),
             "left={left_bar:?}, title={title:?}"

@@ -357,9 +357,18 @@ impl OpFollowUp {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum ShellDelete {
+    #[default]
+    NotSent,
+    Sent,
+}
+
 /// What to do after an operation finishes.
 #[derive(Default)]
 pub(crate) struct OpFollowUp {
+    /// Shell extensions may finish only part of a selection or send no change notice.
+    shell_delete: ShellDelete,
     /// Items of a recycle that don't fit the Recycle Bin, which the user agreed to delete
     /// permanently (#1132): next, by an operation of its own.
     purge: Vec<PathBuf>,
@@ -3886,6 +3895,11 @@ impl Explorer {
             let (result, undo, _, _, lossy) =
                 env.run_reserved(&mut op, &progress, follow.reservation.as_mut());
             let (mut follow, op) = follow.after_bin_ask(op, listening.answered(), &progress);
+            follow.shell_delete = if progress.shell_delete_sent.load(Ordering::Acquire) {
+                ShellDelete::Sent
+            } else {
+                ShellDelete::NotSent
+            };
             if matches!(progress.remote_leaf.get(), Some(None)) {
                 follow.select.clear();
                 follow.rename = None;
@@ -3901,9 +3915,8 @@ impl Explorer {
                     op: Some(Box::new(op)),
                     lossy,
                     announce: follow.announce.filter(|_| {
-                        !progress
-                            .deleted_for_good
-                            .load(std::sync::atomic::Ordering::Relaxed)
+                        !progress.deleted_for_good.load(Ordering::Relaxed)
+                            && follow.shell_delete == ShellDelete::NotSent
                     }),
                     ..follow
                 }),
@@ -4101,7 +4114,9 @@ impl Explorer {
         {
             self.reload(cx);
             cx.emit(super::ExplorerEvent::RemoteChanged(folder));
-        } else if missing_restored {
+        } else if missing_restored
+            || (follow.shell_delete == ShellDelete::Sent && here && !self.search.mode)
+        {
             self.reload(cx);
         } else if follow.dest.is_some() && here && matches!(result, Ok(OpOutcome::Done)) {
             self.expect_change_notice(cx);

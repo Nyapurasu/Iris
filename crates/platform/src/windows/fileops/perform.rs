@@ -64,7 +64,7 @@ pub fn perform_tracked(
         recycle: true,
     } = op
     {
-        return recycle_tracked(paths, owner, progress);
+        return recycle_tracked(paths, owner, progress, None);
     }
     let _watches = iris_core::watches::hold(op.leaving());
     // Permanent deletes are done by Iris (no Windows error UI, links removed without touching

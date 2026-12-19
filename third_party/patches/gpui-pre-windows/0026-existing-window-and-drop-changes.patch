@@ -1,0 +1,295 @@
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index c437b42..e9be353 100644
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -3138,7 +3138,6 @@ mod dxgi {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use core::prelude::v1::test;
+     use windows::Win32::Foundation::HMODULE;
+ 
+     /// A software device, so the tests don't depend on this machine's GPU.
+diff --git a/src/events.rs b/src/events.rs
+index 0684060..dddf518 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -130,7 +130,7 @@ impl WindowsWindowInner {
+             WM_CLOSE => self.handle_close_msg(),
+             WM_DESTROY => self.handle_destroy_msg(handle),
+             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
+-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
++            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
+             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
+             // Treat double click as a second single click, since we track the double clicks ourselves.
+             // If you don't interact with any elements, this will fall through to the windows default
+@@ -448,7 +448,7 @@ impl WindowsWindowInner {
+         if handled { Some(0) } else { Some(1) }
+     }
+ 
+-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
++    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
+         self.state.hovered.set(false);
+         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
+         // the flag for tight `is_cursor_visible()` semantics.
+@@ -460,6 +460,19 @@ impl WindowsWindowInner {
+                 .hovered_status_change
+                 .set(Some(callback));
+         }
++        // Tell the window too: Windows sends no move once the pointer is out, so what the pointer
++        // was resting on (a hover, a popup open for it) would stay as it was. Not when it only went
++        // between the title bar and the rest of the window, which Windows tells the same way.
++        if !is_under_pointer(handle)
++            && let Some(mut func) = self.state.callbacks.input.take()
++        {
++            let _ = func(PlatformInput::MouseExited(MouseExitEvent {
++                position: self.state.mouse_position.get(),
++                pressed_button: None,
++                modifiers: current_modifiers(),
++            }));
++            self.state.callbacks.input.set(Some(func));
++        }
+ 
+         Some(0)
+     }
+@@ -480,6 +493,12 @@ impl WindowsWindowInner {
+     // It's a known bug that you can't trigger `ctrl-shift-0`. See:
+     // https://superuser.com/questions/1455762/ctrl-shift-number-key-combination-has-stopped-working-for-a-few-numbers
+     pub(crate) fn handle_keydown_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
++        // Iris: before anything is dropped (the key an input method takes, `VK_PROCESSKEY`,
++        // gives no key event, and its text arrives later): bit 30 is set when the key was down
++        // already. Text a program sends as keys (`VK_PACKET`) is never a repeat.
++        self.state.last_key_down_repeated.set(
++            VIRTUAL_KEY(wparam.loword()) != VK_PACKET && lparam.0 & (0x1 << 30) != 0,
++        );
+         let Some(input) = handle_key_event(
+             wparam,
+             lparam,
+@@ -1864,6 +1883,13 @@ impl WindowsWindowInner {
+     }
+ }
+ 
++/// Iris: whether the pointer is on the window `handle` now, title bar included, with no other
++/// window over it there.
++fn is_under_pointer(handle: HWND) -> bool {
++    let mut at = POINT::default();
++    unsafe { GetCursorPos(&mut at).is_ok() && WindowFromPoint(at) == handle }
++}
++
+ struct ImeContext {
+     hwnd: HWND,
+     himc: HIMC,
+diff --git a/src/shaders.hlsl b/src/shaders.hlsl
+index f78c7d5..4bbec89 100644
+--- a/src/shaders.hlsl
++++ b/src/shaders.hlsl
+@@ -886,7 +886,7 @@ struct Shadow {
+     Bounds shape_bounds;
+     Corners shape_corner_radii;
+     uint inset;
+-    uint pad; // align to 8 bytes
++    uint hollow;
+ };
+ 
+ struct PreparedBlurredRoundedRect {
+@@ -993,7 +993,11 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
+         alpha = blurred_rounded_rect(input.position.xy - center, input.blur);
+     }
+ 
+-    if (shadow.inset != 0u) {
++    if (shadow.hollow != 0u) {
++        // Match the rounded fill, including its one-pixel antialiased boundary.
++        float edge = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii);
++        alpha *= saturate(0.5 + edge);
++    } else if (shadow.inset != 0u) {
+         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
+         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
+         alpha = 1.0 - alpha;
+diff --git a/src/virtual_drop.rs b/src/virtual_drop.rs
+index 3b12534..0a3cad0 100644
+--- a/src/virtual_drop.rs
++++ b/src/virtual_drop.rs
+@@ -14,6 +14,10 @@
+ //! Explorer does. Such a drop lists the marker [`SHELL_DROP_ROOT`], and its data object can be
+ //! taken the same way, to hand on to that drop target.
+ //!
++//! A source that only makes the files it lists once the drop has returned (a browser downloads
++//! what a web page drags out then, [`makes_files_later`]) is dropped as virtual files too: the app
++//! asks it for them in the background.
++//!
+ //! When a drag offers none of these, its formats are logged, so a report says what the source
+ //! offered.
+ 
+@@ -31,9 +35,11 @@ use windows::{
+                 CoTaskMemFree, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL,
+             },
+             DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW},
++            Ole::CF_HDROP,
+         },
++        UI::Shell::IDataObjectAsyncCapability,
+     },
+-    core::w,
++    core::{BOOL, Interface as _, w},
+ };
+ 
+ /// The one path a drop of virtual files lists.
+@@ -107,15 +113,43 @@ pub(crate) fn offers_virtual_files(data: &IDataObject) -> bool {
+     })
+ }
+ 
+-/// The formats `data` offers, by name, at most 64 (for a log line).
+-fn format_names(data: &IDataObject) -> Vec<String> {
++/// Whether `data` lists files (`CF_HDROP`) that it only hands over to a drop that told it it
++/// finishes later (`IDataObjectAsyncCapability`), once the drop has returned: a browser downloads
++/// what a web page drags out then. Only asked of a drag that handed over no files.
++pub(crate) fn makes_files_later(data: &IDataObject) -> bool {
++    let Ok(capability) = data.cast::<IDataObjectAsyncCapability>() else {
++        return false;
++    };
++    // SAFETY: plain call on a live interface.
++    let finishes_later = unsafe { capability.GetAsyncMode() }.is_ok_and(BOOL::as_bool);
++    let query = FORMATETC {
++        cfFormat: CF_HDROP.0,
++        ptd: std::ptr::null_mut(),
++        dwAspect: DVASPECT_CONTENT.0,
++        lindex: -1,
++        tymed: TYMED_HGLOBAL.0 as u32,
++    };
++    // SAFETY: `query` lives for the call.
++    finishes_later && unsafe { data.QueryGetData(&query) } == S_OK
++}
++
++/// Whether `CF_HDROP` is among the formats `data` lists. Some sources (WinSCP) list it and hand it
++/// over, while `QueryGetData` says they don't have it.
++pub(crate) fn lists_files(data: &IDataObject) -> bool {
++    listed_formats(data)
++        .iter()
++        .any(|&(format, _)| format == CF_HDROP.0)
++}
++
++/// The formats `data` lists and their media, at most 64.
++fn listed_formats(data: &IDataObject) -> Vec<(u16, u32)> {
+     // SAFETY: enumerating is read-only; each FORMATETC's target device is freed as documented.
+     unsafe {
+         let Ok(list) = data.EnumFormatEtc(DATADIR_GET.0 as u32) else {
+             return Vec::new();
+         };
+         let mut formats = Vec::new();
+-        loop {
++        while formats.len() < 64 {
+             let mut one = [FORMATETC::default()];
+             let mut fetched = 0;
+             if list.Next(&mut one, Some(&mut fetched)) != S_OK || fetched == 0 {
+@@ -125,22 +159,30 @@ fn format_names(data: &IDataObject) -> Vec<String> {
+             if !format.ptd.is_null() {
+                 CoTaskMemFree(Some(format.ptd as _));
+             }
+-            let mut name = [0u16; 128];
+-            let len = GetClipboardFormatNameW(u32::from(format.cfFormat), &mut name);
+-            let name = if len > 0 {
+-                String::from_utf16_lossy(&name[..len as usize])
+-            } else {
+-                standard_format_name(format.cfFormat)
+-            };
+-            formats.push(format!("{name} (tymed {})", format.tymed));
+-            if formats.len() >= 64 {
+-                break;
+-            }
++            formats.push((format.cfFormat, format.tymed));
+         }
+         formats
+     }
+ }
+ 
++/// The formats `data` offers, by name, at most 64 (for a log line).
++fn format_names(data: &IDataObject) -> Vec<String> {
++    let name = |format: u16| {
++        let mut name = [0u16; 128];
++        // SAFETY: `name` is valid for the call, which writes at most its length.
++        let len = unsafe { GetClipboardFormatNameW(u32::from(format), &mut name) };
++        if len > 0 {
++            String::from_utf16_lossy(&name[..len as usize])
++        } else {
++            standard_format_name(format)
++        }
++    };
++    listed_formats(data)
++        .into_iter()
++        .map(|(format, tymed)| format!("{} (tymed {tymed})", name(format)))
++        .collect()
++}
++
+ /// The name of a predefined clipboard format, which `GetClipboardFormatNameW` doesn't know.
+ fn standard_format_name(format: u16) -> String {
+     match format {
+diff --git a/src/window.rs b/src/window.rs
+index 6bdfb51..86ec6a5 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -66,6 +66,9 @@ pub struct WindowsWindowState {
+     pub pending_surrogate: Cell<Option<u16>>,
+     pub last_reported_modifiers: Cell<Option<Modifiers>>,
+     pub last_reported_capslock: Cell<Option<Capslock>>,
++    /// Iris: whether the last `WM_KEYDOWN` or `WM_SYSKEYDOWN` was the keyboard repeating a held
++    /// key. An input method that took the key (`VK_PROCESSKEY`) gives no key event, only its text.
++    pub last_key_down_repeated: Cell<bool>,
+     pub hovered: Cell<bool>,
+     pub last_visibility: Cell<Option<WindowVisibility>>,
+     pub direct_manipulation: DirectManipulationHandler,
+@@ -208,6 +211,7 @@ impl WindowsWindowState {
+             pending_surrogate: Cell::new(pending_surrogate),
+             last_reported_modifiers: Cell::new(last_reported_modifiers),
+             last_reported_capslock: Cell::new(last_reported_capslock),
++            last_key_down_repeated: Cell::new(false),
+             hovered: Cell::new(hovered),
+             last_visibility: Cell::new(None),
+             renderer: RefCell::new(renderer),
+@@ -812,6 +816,10 @@ impl PlatformWindow for WindowsWindow {
+         self.state.is_maximized()
+     }
+ 
++    fn last_key_down_repeated(&self) -> bool {
++        self.state.last_key_down_repeated.get()
++    }
++
+     fn window_bounds(&self) -> WindowBounds {
+         self.state.window_bounds()
+     }
+@@ -1449,7 +1457,8 @@ impl WindowsDragDropHandler {
+ 
+ /// The files a data object lists (`CF_HDROP`); else, when it describes virtual files, the marker
+ /// path of those; else, when it lists files but names none, the marker of a drop for the shell
+-/// to take (see `virtual_drop.rs`); else `None`.
++/// to take (see `virtual_drop.rs`); else, when it makes the files it lists only after the drop,
++/// the marker of virtual files too; else `None`.
+ pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>> {
+     let listed = unsafe { listed_paths(idata_obj) };
+     let marker = |root: &str| SmallVec::from_elem(PathBuf::from(root), 1);
+@@ -1458,8 +1467,13 @@ pub(crate) unsafe fn dropped_paths(idata_obj: &IDataObject) -> Option<SmallVec<[
+         listed => {
+             if crate::virtual_drop::offers_virtual_files(idata_obj) {
+                 Some(marker(crate::virtual_drop::VIRTUAL_DROP_ROOT))
++            } else if listed.is_some() {
++                Some(marker(crate::virtual_drop::SHELL_DROP_ROOT))
+             } else {
+-                listed.map(|_| marker(crate::virtual_drop::SHELL_DROP_ROOT))
++                // Refused now, but made once the drop has returned (a browser's download): the
++                // app asks for them in the background, as for virtual files.
++                crate::virtual_drop::makes_files_later(idata_obj)
++                    .then(|| marker(crate::virtual_drop::VIRTUAL_DROP_ROOT))
+             }
+         }
+     }
+@@ -1475,7 +1489,11 @@ unsafe fn listed_paths(idata_obj: &IDataObject) -> Option<SmallVec<[PathBuf; 2]>
+         tymed: TYMED_HGLOBAL.0 as _,
+     };
+     unsafe {
+-        if idata_obj.QueryGetData(&config as _) != S_OK {
++        // Iris: a source can say it has no CF_HDROP here and still list it and hand it over
++        // (WinSCP, #699), so its list of formats is asked before giving up.
++        if idata_obj.QueryGetData(&config as _) != S_OK
++            && !crate::virtual_drop::lists_files(idata_obj)
++        {
+             return None;
+         }
+         // Arke: some sources (WeChat) say they have CF_HDROP while the drag passes over but only

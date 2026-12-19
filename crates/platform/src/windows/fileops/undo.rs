@@ -215,6 +215,10 @@ fn put_back_directly(item: &PutBack, failed: &mut Vec<ItemFailure>) -> bool {
     if !over_max_path(now) && !over_max_path(&target) {
         return false;
     }
+    if crate::windows::cloud::managed_item(now) || crate::windows::cloud::sync_folder(&item.parent)
+    {
+        return false;
+    }
     // A move that merged a folder into one of the same name removed the folder its items were
     // in: it comes back for them.
     let parent = iris_core::path::verbatim(&item.parent);

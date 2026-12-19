@@ -805,7 +805,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// Known folders and drive letters. Background thread; must not probe network drives.
     fn load_places(&self) -> Vec<Place>;
     /// The drives there are now, each with its kind as the system numbers it, to see whether one
-    /// came or went (`drive_check.rs`): what the system has noted about them, no drive is read.
+    /// came or went (`drive_check.rs`). Optical letters follow the Shell's This PC list.
     /// `None` when that isn't known, or where the system always says when one does (Linux).
     /// Background thread.
     fn drives_now(&self) -> Option<Vec<(PathBuf, u32)>> {

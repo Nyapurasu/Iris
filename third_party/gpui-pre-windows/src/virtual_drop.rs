@@ -100,7 +100,8 @@ fn descriptor_formats() -> [u16; 2] {
 
 /// Whether `data` describes virtual files.
 pub(crate) fn offers_virtual_files(data: &IDataObject) -> bool {
-    descriptor_formats().into_iter().any(|format| {
+    let descriptors = descriptor_formats();
+    descriptors.into_iter().any(|format| {
         let query = FORMATETC {
             cfFormat: format,
             ptd: std::ptr::null_mut(),
@@ -110,6 +111,9 @@ pub(crate) fn offers_virtual_files(data: &IDataObject) -> bool {
         };
         // SAFETY: `query` lives for the call.
         format != 0 && unsafe { data.QueryGetData(&query) } == S_OK
+    }) || listed_formats(data).iter().any(|&(format, media)| {
+        // A transfer proxy may enumerate descriptors but reject preflight queries.
+        format != 0 && descriptors.contains(&format) && media & TYMED_HGLOBAL.0 as u32 != 0
     })
 }
 
@@ -130,7 +134,7 @@ pub(crate) fn makes_files_later(data: &IDataObject) -> bool {
         tymed: TYMED_HGLOBAL.0 as u32,
     };
     // SAFETY: `query` lives for the call.
-    finishes_later && unsafe { data.QueryGetData(&query) } == S_OK
+    finishes_later && (unsafe { data.QueryGetData(&query) } == S_OK || lists_files(data))
 }
 
 /// Whether `CF_HDROP` is among the formats `data` lists. Some sources (WinSCP) list it and hand it
