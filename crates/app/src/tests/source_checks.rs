@@ -324,7 +324,8 @@ const STAYS_LOCAL: &[&str] = &[
     "home/file_filter.rs file_filter_button",
     "workspace/archive_page/navigation.rs search_button",
     "workspace/edit_layout.rs layout_button",
-    "workspace/rail.rs fixed_sidebar_toggle",
+    // Positions the existing sidebar toggle in the caption and tracks the narrow drawer.
+    "workspace/render.rs caption_sidebar_toggle",
     // Compositions with domain-specific state (progress, extension lifecycle,
     // launch confirmation and conversion presets), not reusable primitives.
     "extensions/download_notice.rs card",
