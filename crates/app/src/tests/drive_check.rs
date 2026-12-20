@@ -242,6 +242,22 @@ fn confirmed_removal_after_an_early_refresh_updates_places(cx: &mut TestAppConte
     assert!(view.update(cx, |v, _| lists(r"C:\")(v)));
 }
 
+/// The shell can announce insertion before the new media is visible to the
+/// initial list. The later snapshot must bring back the same drive letter.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn a_new_image_on_the_same_letter_reappears_after_an_early_notice(cx: &mut TestAppContext) {
+    let (shell, _ws, view, cx) = window_with_z(cx, r"C:\t");
+    set_drives(&shell, &['C']);
+    come_back(cx, &shell);
+    wait_until(cx, &view, "empty drive gone", |v| !lists(r"Z:\")(v));
+    set_drives(&shell, &['C', 'Z']);
+    let dynamic: Arc<dyn Shell> = shell;
+    cx.update(|_, cx| crate::drive_check::noticed(&dynamic, cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    wait_until(cx, &view, "new image visible", lists(r"Z:\"));
+}
+
 /// Without leaving Iris: Home reads the drives as it is shown.
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "Windows drive letters")]

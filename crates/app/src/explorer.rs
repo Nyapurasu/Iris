@@ -41,7 +41,7 @@ mod conflicts;
 mod copying;
 mod details;
 mod dnd;
-pub(crate) use dnd::hold_temp_drop;
+pub(crate) use dnd::stage_temp_drop;
 pub(crate) use dnd::{archive_drop_hint, report_archive_drop};
 // The shared drop policy: every place that takes drops asks it (through `dnd.rs`).
 mod address;
@@ -429,11 +429,12 @@ pub(crate) enum AppEvent {
         job: u64,
         progress: iris_core::archive::ExtractProgress,
     },
-    /// One subfolder's size finished (None if unreadable).
+    /// One subfolder's progress or result, tied to the originating listing.
     FolderSize {
-        dir: PathBuf,
+        job: u64,
         name: Arc<str>,
-        bytes: Option<u64>,
+        size: sizes::FolderSize,
+        ticket: Option<sizes::SizeTicket>,
     },
     CompressDone {
         job: u64,
@@ -450,6 +451,11 @@ pub(crate) enum AppEvent {
     },
     /// The queued extraction or compression with this id was cancelled before it started.
     ArchiveJobDropped(u64),
+    PdfTurn {
+        generation: u64,
+        request: u64,
+        data: preview::PreviewData,
+    },
     Preview {
         generation: u64,
         data: preview::PreviewData,

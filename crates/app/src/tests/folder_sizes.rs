@@ -1,11 +1,252 @@
 //! GPUI tests: folder sizes and sorting by size or type.
 
 use super::*;
+use crate::settings::{Settings, SizePolicy};
+
+#[gpui::test]
+fn legacy_size_exclusions_do_not_change_search_scope(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let settings: Settings = serde_json::from_str(
+        r#"{"folder_size_policy":"smart","folder_size_excluded":["C:\\root\\old"],"search_excluded":["C:\\root\\cache"]}"#,
+    ).unwrap();
+    assert_eq!(settings.search_excluded, [PathBuf::from(r"C:\root\cache")]);
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |store, cx| store.update(|s| *s = settings, cx));
+    });
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\root\old", vec![file("data", 42)]);
+    fs.insert_dir(r"C:\root\cache", vec![file("data", 21)]);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\root");
+    wait_until(cx, &view, "only search exclusions apply", |v| {
+        v.folder_size("old")
+            == FolderSize::Known {
+                bytes: 42,
+                fresh: true,
+            }
+            && v.folder_size("cache") == FolderSize::Unknown
+            && !v.folder_sizes_computing()
+    });
+    assert_eq!(fs.listings_of(Path::new(r"C:\root\cache")), 0);
+}
+
+#[test]
+fn default_and_retired_modes_use_the_index() {
+    let defaults = Settings::default();
+    assert!(defaults.folder_sizes);
+    assert_eq!(defaults.folder_size_policy, SizePolicy::IndexOnly);
+    let legacy: Settings = serde_json::from_str(r#"{"folder_size_policy":"all"}"#).unwrap();
+    assert_eq!(legacy.folder_size_policy, SizePolicy::IndexOnly);
+    let off: Settings =
+        serde_json::from_str(r#"{"folder_sizes":false,"folder_size_policy":"smart"}"#).unwrap();
+    assert!(!off.folder_sizes);
+    assert_eq!(off.folder_size_policy, SizePolicy::Smart);
+}
+
+#[gpui::test]
+fn changing_search_exclusions_drops_cached_automatic_totals(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    let root = Path::new(r"C:\sizing");
+    let parent = root.join("project");
+    let skip = parent.join("cache");
+    fs.insert_dir(&parent, vec![file("normal", 60)]);
+    fs.insert_dir(&skip, vec![file("big", 100)]);
+    let (view, cx) = setup_with_sizes(cx, Arc::clone(&fs), r"C:\sizing");
+    wait_until(cx, &view, "cached full total", |v| {
+        v.folder_size("project")
+            == FolderSize::Known {
+                bytes: 160,
+                fresh: true,
+            }
+    });
+    let settings = cx.cx.update(crate::settings::SettingsStore::global);
+    let reads = fs.listings_of(&skip);
+    settings.update(cx, |store, cx| {
+        store.update(
+            |s| {
+                s.search_excluded
+                    .push(PathBuf::from(r"c:\SIZING\project\CACHE"));
+            },
+            cx,
+        );
+    });
+    wait_until(cx, &view, "restricted total", |v| {
+        v.folder_size("project") == FolderSize::Partial(60)
+    });
+    let parent_reads = fs.listings_of(&parent);
+    fs.add_file(&skip, "one", 70);
+    cx.update(|_, cx| {
+        crate::explorer::outdate_sizes((0..100).map(|i| skip.join(i.to_string())), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(fs.listings_of(&skip), reads);
+    assert_eq!(fs.listings_of(&parent), parent_reads);
+    assert_eq!(
+        view.update(cx, |v, _| v.folder_size("project")),
+        FolderSize::Partial(60)
+    );
+    settings.update(cx, |store, cx| {
+        store.update(|s| s.search_excluded.clear(), cx);
+    });
+    wait_until(cx, &view, "inclusion refresh", |v| {
+        v.folder_size("project")
+            == FolderSize::Known {
+                bytes: 230,
+                fresh: true,
+            }
+    });
+}
+
+#[gpui::test]
+fn recreated_folder_with_unchanged_timestamp_forgets_old_total(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    let root = Path::new(r"C:\p2");
+    let path = root.join("same");
+    fs.insert_dir(&path, vec![file("original", 10)]);
+    let (view, cx) = setup_with_sizes(cx, Arc::clone(&fs), r"C:\p2");
+    wait_until(cx, &view, "ready", |v| {
+        fs.watcher_count(root) > 0
+            && v.folder_size("same")
+                == FolderSize::Known {
+                    bytes: 10,
+                    fresh: true,
+                }
+    });
+    fs.remove_dir(&path);
+    fs.emit_changed(root, &["same"]);
+    wait_until(cx, &view, "removed", |v| names(v).is_empty());
+    fs.insert_dir(&path, vec![file("replacement", 99)]);
+    fs.emit_changed(root, &["same"]);
+    wait_until(cx, &view, "recreated", |v| {
+        v.folder_size("same")
+            == FolderSize::Known {
+                bytes: 99,
+                fresh: true,
+            }
+    });
+    // The same replacement with only the final watcher notification.
+    fs.remove_dir(&path);
+    fs.insert_dir(&path, vec![file("third", 77)]);
+    fs.emit_changed(root, &["same"]);
+    wait_until(cx, &view, "coalesced replacement", |v| {
+        v.folder_size("same")
+            == FolderSize::Known {
+                bytes: 77,
+                fresh: true,
+            }
+    });
+}
+
+#[gpui::test]
+fn excluded_folders_are_not_opened_directly_or_inside_a_walk(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    let leaf = Path::new(r"C:\p2\excluded");
+    fs.insert_dir(leaf.join("inner"), vec![file("data", 42)]);
+    let parent = Path::new(r"C:\p2\parent");
+    let nested = parent.join("skip");
+    fs.insert_dir(&nested, vec![file("skip.txt", 20)]);
+    fs.add_file(parent, "keep", 12);
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| {
+                    s.folder_sizes = true;
+                    s.folder_size_policy = SizePolicy::Smart;
+                    s.search_excluded.extend([leaf.to_owned(), nested.clone()]);
+                },
+                cx,
+            );
+        });
+    });
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\p2");
+    wait_until(cx, &view, "load", loaded(r"C:\p2"));
+    wait_until(cx, &view, "stable", |v| {
+        !v.folder_sizes_computing() && v.folder_size("parent") == FolderSize::Partial(12)
+    });
+    assert_eq!(
+        view.update(cx, |v, _| v.folder_size("excluded")),
+        FolderSize::Unknown
+    );
+    assert_eq!(fs.listings_of(leaf), 0);
+    assert_eq!(fs.listings_of(&leaf.join("inner")), 0);
+    assert_eq!(fs.listings_of(&nested), 0);
+}
+
+#[gpui::test]
+fn stale_total_is_omitted_and_bursts_share_one_retry(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    let path = Path::new(r"C:\p2\dir");
+    fs.insert_dir(path, vec![file("original", 10)]);
+    let (view, cx) = setup_with_sizes(cx, Arc::clone(&fs), r"C:\p2");
+    wait_until(cx, &view, "ready", |v| {
+        v.folder_size("dir")
+            == FolderSize::Known {
+                bytes: 10,
+                fresh: true,
+            }
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(
+        view.update(cx, |v, _| v.selection_totals().unwrap().size),
+        Some(10)
+    );
+    fs.add_file(path, "new", 89);
+    fs.hang(path);
+    cx.update(|_, cx| crate::explorer::outdate_sizes(std::iter::once(path.to_owned()), cx));
+    wait_until(cx, &view, "second read", |_| fs.listings_of(path) >= 2);
+    view.update(cx, |v, _| {
+        let tot = v.selection_totals().unwrap();
+        assert_eq!(tot.size, None);
+        assert_eq!(tot.omitted, 1);
+    });
+    cx.update(|_, cx| crate::explorer::outdate_sizes(std::iter::once(path.to_owned()), cx));
+    fs.release_all();
+    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.update(|_, cx| crate::explorer::outdate_sizes(std::iter::once(path.to_owned()), cx));
+    }
+    assert_eq!(fs.listings_of(path), 2);
+    wait_until_ticking(cx, &view, "done", |v| !v.folder_sizes_computing());
+    assert_eq!(fs.listings_of(path), 3);
+    assert_eq!(
+        view.update(cx, |v, _| v.selection_totals().unwrap().size),
+        Some(99)
+    );
+    // Freshness has to change the totals stamp even when the bytes stay the same.
+    fs.hang(path);
+    cx.update(|_, cx| crate::explorer::outdate_sizes(std::iter::once(path.to_owned()), cx));
+    wait_until(cx, &view, "unchanged recheck", |_| {
+        fs.listings_of(path) == 4
+    });
+    assert_eq!(
+        view.update(cx, |v, _| v.selection_totals().unwrap().size),
+        None
+    );
+    fs.release_all();
+    wait_until(cx, &view, "unchanged result", |v| {
+        !v.folder_sizes_computing()
+    });
+    assert_eq!(
+        view.update(cx, |v, _| v.selection_totals().unwrap().size),
+        Some(99)
+    );
+}
 
 pub(super) fn enable(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
-            store.update(|settings| settings.folder_sizes = true, cx);
+            store.update(
+                |settings| {
+                    settings.folder_sizes = true;
+                    settings.folder_size_policy = SizePolicy::Smart;
+                },
+                cx,
+            );
         });
     });
 }
@@ -20,8 +261,105 @@ fn setup_with_sizes<'a>(
 }
 
 #[gpui::test]
+fn index_only_never_walks_and_switching_policy_retries(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\policies", vec![dir("docs")]);
+    fs.insert_dir(r"C:\policies\docs", vec![file("item", 42)]);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\policies");
+    wait_until(cx, &view, "load", loaded(r"C:\policies"));
+    wait_until(cx, &view, "no index", |v| {
+        v.folder_size("docs") == FolderSize::Unknown && !v.folder_sizes_computing()
+    });
+    assert_eq!(fs.listings_of(Path::new(r"C:\policies\docs")), 0);
+    cx.cx
+        .update(|cx| crate::explorer::sizes::index_ready(Some('C'), cx));
+    cx.run_until_parked();
+    wait_until(cx, &view, "still no live index", |v| {
+        v.folder_size("docs") == FolderSize::Unknown && !v.folder_sizes_computing()
+    });
+    assert_eq!(fs.listings_of(Path::new(r"C:\policies\docs")), 0);
+    let settings = cx.cx.update(crate::settings::SettingsStore::global);
+    settings.update(cx, |store, cx| {
+        store.update(|s| s.folder_size_policy = SizePolicy::Smart, cx);
+    });
+    wait_until(cx, &view, "walked once", |v| {
+        v.folder_size("docs")
+            == FolderSize::Known {
+                bytes: 42,
+                fresh: true,
+            }
+    });
+    assert_eq!(fs.listings_of(Path::new(r"C:\policies\docs")), 1);
+    settings.update(cx, |store, cx| {
+        store.update(
+            |s| s.search_excluded.push(PathBuf::from(r"c:\POLICIES")),
+            cx,
+        );
+    });
+    wait_until(cx, &view, "excluded", |v| {
+        v.folder_size("docs") == FolderSize::Unknown
+    });
+}
+
+#[gpui::test]
+fn change_during_a_first_walk_retries_before_publishing(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    let folder = Path::new(r"C:\sizes\Folder");
+    let deep = folder.join("sub");
+    fs.insert_dir(r"C:\sizes", vec![dir("Folder")]);
+    fs.insert_dir(folder, vec![file("first", 10), dir("sub")]);
+    fs.insert_dir(&deep, vec![]);
+    fs.hang(&deep);
+    let (view, cx) = setup_with_sizes(cx, Arc::clone(&fs), r"C:\sizes");
+    wait_until(cx, &view, "already read the parent", |_| {
+        fs.listings_of(&deep) > 0
+    });
+    fs.add_file(folder, "second", 89);
+    cx.update(|_, cx| {
+        crate::explorer::outdate_sizes(std::iter::once(PathBuf::from(r"c:\SIZES\folder")), cx);
+    });
+    fs.release_all();
+    wait_until_ticking(cx, &view, "fresh total", |v| {
+        v.folder_size("Folder")
+            == FolderSize::Known {
+                bytes: 99,
+                fresh: true,
+            }
+    });
+    assert_eq!(fs.listings_of(folder), 2);
+}
+
+#[gpui::test]
+fn unreadable_descendants_never_give_an_exact_total(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\partial", vec![dir("docs")]);
+    fs.insert_dir(r"C:\partial\docs", vec![file("item", 42), dir("locked")]);
+    let (view, cx) = setup_with_sizes(cx, fs, r"C:\partial");
+    wait_until(cx, &view, "partial", |v| {
+        v.folder_size("docs") == FolderSize::Partial(42)
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(
+        view.update(cx, |v, _| v.selection_totals().unwrap().omitted),
+        1
+    );
+}
+
+fn disable(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|s| s.folder_sizes = false, cx);
+        });
+    });
+}
+
+#[gpui::test]
 fn manual_size_walks_only_the_selected_folders(cx: &mut TestAppContext) {
     use crate::explorer::FolderSize;
+    disable(cx);
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\manual", vec![dir("a"), dir("b"), dir("c")]);
     for name in ["a", "b", "c"] {
@@ -48,6 +386,7 @@ fn manual_size_walks_only_the_selected_folders(cx: &mut TestAppContext) {
 #[gpui::test]
 fn folder_sizes_are_only_computed_when_enabled(cx: &mut TestAppContext) {
     use crate::explorer::FolderSize;
+    disable(cx);
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\z", vec![dir("big"), dir("empty"), file("f.txt", 7)]);
     fs.insert_dir(r"C:\z\big", vec![dir("deep"), file("a", 1000)]);
@@ -62,7 +401,13 @@ fn folder_sizes_are_only_computed_when_enabled(cx: &mut TestAppContext) {
         assert!(!v.folder_sizes_computing());
     });
     settings.update(cx, |store, cx| {
-        store.update(|s| s.folder_sizes = true, cx);
+        store.update(
+            |s| {
+                s.folder_sizes = true;
+                s.folder_size_policy = SizePolicy::Smart;
+            },
+            cx,
+        );
     });
     wait_until(cx, &view, "folder sizes", |v| {
         matches!(v.folder_size("big"), FolderSize::Known { fresh: true, .. })

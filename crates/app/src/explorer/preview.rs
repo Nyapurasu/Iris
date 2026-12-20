@@ -1200,6 +1200,15 @@ impl Explorer {
     /// to the preview, which redraws on its own (this pane doesn't).
     pub(super) fn preview_result(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         self.preview.update(cx, |p, cx| match event {
+            AppEvent::PdfTurn {
+                generation,
+                request,
+                data,
+            } => {
+                if request == p.previewer.pdf_request {
+                    p.handle_preview(generation, data, cx);
+                }
+            }
             AppEvent::Preview { generation, data } => p.handle_preview(generation, data, cx),
             AppEvent::PanePdfPage(page) => p.handle_pane_pdf_page(page, cx),
             AppEvent::PreviewText { generation, update } => {

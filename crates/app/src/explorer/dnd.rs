@@ -62,7 +62,7 @@ use crate::media::MediaKey;
 use crate::recycle_bin::RecycleBin;
 use crate::shell::{DragImage, DragImageRequest, RecycledItem};
 use crate::theme::{self, UiFont as _};
-pub(crate) use hold::{hold_temp_drop, in_temp_folder, new_drop_folder, settle};
+pub(crate) use hold::{hold_temp_drop, in_temp_folder, new_drop_folder, settle, stage_temp_drop};
 
 /// Longest edge when decoding the drag image ourselves.
 const DRAG_THUMBNAIL: u32 = 96;
@@ -2522,7 +2522,7 @@ pub(crate) fn apply(
                 // Files a program extracted to the temp folder for this drop are gone once it
                 // returns: Iris holds them for the program it starts.
                 let paths = if source == Source::External {
-                    hold_temp_drop(paths).0
+                    stage_temp_drop(paths)
                 } else {
                     paths
                 };

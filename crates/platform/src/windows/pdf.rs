@@ -152,6 +152,11 @@ mod tests {
         assert_eq!(first.image.rgba.len(), 400 * 200 * 4);
         // Blank page: white
         assert_eq!(&first.image.rgba[..4], &[255, 255, 255, 255]);
+        // Re-render the same page after widening the preview pane at 200% scaling.
+        for width in [596, 796, 596] {
+            let page = render_page(&path, 0, (width, 775)).unwrap();
+            assert_eq!((page.image.width, page.image.height), (width, width / 2));
+        }
         let second = render_page(&path, 1, (400, 400)).unwrap();
         assert_eq!((second.image.width, second.image.height), (200, 400));
         // Past the end: the last page

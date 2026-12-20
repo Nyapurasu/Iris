@@ -32,7 +32,6 @@
 //!
 //! Background threads only.
 
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,6 +56,7 @@ mod merge;
 mod overlay;
 mod persist;
 mod records;
+mod rolling;
 mod search;
 mod sizes;
 mod storage;
@@ -121,6 +121,10 @@ const ATTR_ARCHIVE: u32 = 0x20;
 /// The attributes an index keeps per item, a bit each in its attribute byte: the ones the
 /// Attributes column shows ([`crate::entry::attribute_letters`]).
 const KEPT_ATTRS: [u32; 4] = [ATTR_READONLY, ATTR_HIDDEN, ATTR_SYSTEM, ATTR_ARCHIVE];
+
+/// Private bit in the stored attribute byte. Search can use the entries we saw, but a
+/// size query must replace this entire branch with a walk, including after a restart.
+const INCOMPLETE: u8 = 0x80;
 
 /// The attribute byte an index keeps for `attributes` (see [`KEPT_ATTRS`]).
 const fn attr_byte(attributes: u32) -> u8 {
@@ -447,7 +451,7 @@ impl BuildRules {
     }
 
     /// Whether this folder is one the user excluded (not entered).
-    fn excludes(&self, dir: &Path) -> bool {
+    pub(crate) fn excludes(&self, dir: &Path) -> bool {
         !self.excluded.is_empty() && {
             let key = path_key(dir);
             self.excluded.iter().any(|e| path_key(e) == key)
@@ -968,6 +972,23 @@ const SEEN_LINK: u8 = 16;
 const SEEN_PRUNED: u8 = 32;
 
 impl Seen {
+    /// The checkpoint kind byte distinguishes a directory with incomplete contents.
+    const fn stored_kind(self) -> u8 {
+        if self.attrs & INCOMPLETE != 0 {
+            2
+        } else {
+            self.is_dir as u8
+        }
+    }
+
+    const fn stored_attrs(self) -> u8 {
+        self.attributes() | (self.attrs & INCOMPLETE)
+    }
+
+    pub(crate) const fn incomplete(self) -> bool {
+        self.attrs & INCOMPLETE != 0
+    }
+
     pub(crate) const fn blocked(self) -> bool {
         self.is_dir
             && (self.attrs & (SEEN_LINK | SEEN_PRUNED) != 0
@@ -1011,7 +1032,10 @@ pub struct Overlay {
     /// Dense filename masks or, for large overlays, their bit-sliced equivalent.
     masks: std::sync::OnceLock<overlay::Masks>,
     /// Paths that are gone (a removed folder removes everything under it).
-    removed: HashMap<PathBuf, u64>,
+    removed: indexmap::IndexMap<PathBuf, u64>,
+    /// Lazy directory-to-slot lookup for large live overlays.
+    by_parent: overlay::ByParent,
+    rolling: rolling::Rolling,
     seq: u64,
     // A deletion of a record (as opposed to a file) invalidates incremental serialization.
     reset_at: u64,

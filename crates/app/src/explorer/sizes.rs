@@ -21,16 +21,20 @@
 //!   down that no tab watches show after [`REUSE_FOR`] or F5.
 //! - New subfolders, or ones whose mtime changed (direct children added or removed), are recomputed
 //!   without F5. This only runs when the listing version changes, not on every render.
-//! - Volumes the search index follows live through the change journal (background service) are
-//!   answered from the index in one pass instead of a walk (`IndexService::child_dir_sizes`);
-//!   folders the index skips are still walked, so totals are the same. Others are walked.
+//! - Request the needed rows together from the live Iris index. Uncovered subtrees use the
+//!   same walk slots as ordinary folders, unless the user has selected index-only mode.
+//! - Automatic rows skip folders excluded from the search index.
+//!   A manual count uses the complete plan. Omitted subtrees yield lower bounds.
 //! - Can be turned off with the "Calculate folder sizes" setting.
 //! - Folders among search results show what the cache knows; none is walked for them
 //!   ([`Explorer::hit_size`]).
 //! - Sorting by size uses these values for folders (`Explorer::ensure_sorted`); any change bumps
 //!   `rev` so the list re-sorts.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::settings::SizePolicy;
+use iris_core::index_service::{FolderSizePlan, IndexService};
+use iris_core::path::key;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,7 +52,7 @@ pub(crate) const REUSE_FOR: Duration = Duration::from_mins(10);
 const SEED_DEPTH: usize = 2;
 /// Folder walks running at once, app-wide (each is one low-priority thread).
 const WALKS_AT_ONCE: usize = 2;
-/// Cached sizes kept; beyond this the expired ones go, then all.
+/// Bound the shared cache without evicting every recent result at once.
 const CACHE_MAX: usize = 100_000;
 
 /// A computed folder size.
@@ -60,6 +64,8 @@ struct Known {
     at: Instant,
     /// Something inside changed since: walk again, but show this meanwhile.
     outdated: bool,
+    /// A partial or unavailable result superseded the last exact value.
+    unavailable: bool,
 }
 
 impl Known {
@@ -77,61 +83,184 @@ impl Known {
     }
 
     fn recent(&self) -> bool {
-        !self.outdated && self.at.elapsed() < REUSE_FOR
+        !self.unavailable && !self.outdated && self.at.elapsed() < REUSE_FOR
     }
 }
 
 /// Folder sizes shared by all windows, tabs and their background walks.
 #[derive(Default)]
 pub(crate) struct SharedSizes {
-    known: Mutex<HashMap<PathBuf, Known>>,
+    cache: Mutex<Cache>,
     /// Counts the times a size went out of date, so a list can tell with one load that sizes it
     /// shows may have (#1349).
     outdated_rev: AtomicU64,
     /// Walks running right now.
-    walking: Mutex<usize>,
+    walking: Mutex<Vec<String>>,
+    journal_dirty: AtomicBool,
     walk_done: Condvar,
 }
 
 /// One of the [`WALKS_AT_ONCE`] walk slots; frees it when dropped.
-struct WalkSlot<'a>(&'a SharedSizes);
+struct WalkSlot<'a>(&'a SharedSizes, String);
 
 impl Drop for WalkSlot<'_> {
     fn drop(&mut self) {
-        *self.0.walking.lock() -= 1;
-        self.0.walk_done.notify_one();
+        self.0.walking.lock().retain(|p| p != &self.1);
+        self.0.walk_done.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    // None covers a shared index or a path without a drive letter.
+    changes: HashMap<Option<char>, u64>,
+    ready: HashMap<Option<char>, u64>,
+    excluded: Exclusions,
+    known: BTreeMap<Arc<str>, Known>,
+    // Exactly one queue entry per key. Evict one item per insertion at capacity.
+    order: VecDeque<Arc<str>>,
+    active: BTreeMap<Arc<str>, Active>,
+}
+
+#[derive(Default)]
+struct Active {
+    users: usize,
+    version: u64,
+}
+
+impl Cache {
+    fn store(&mut self, path: Arc<str>, bytes: Option<u64>, modified: Option<SystemTime>) {
+        // Manual counts may include files deliberately omitted by the list.
+        // Never publish those totals as reusable automatic results.
+        if bytes.is_some() && self.excluded.touches(&path) {
+            return;
+        }
+        if !self.known.contains_key(&path) {
+            if self.order.len() >= CACHE_MAX
+                && let Some(first) = self.order.pop_front()
+            {
+                self.known.remove(&first);
+            }
+            self.order.push_back(Arc::clone(&path));
+        }
+        self.known.insert(
+            path,
+            Known {
+                bytes: bytes.unwrap_or_default(),
+                unavailable: bytes.is_none(),
+                modified,
+                at: Instant::now(),
+                outdated: false,
+            },
+        );
+    }
+}
+
+/// Registered before reading the index, retained until delivery. An invalidation also
+/// reaches rows that have no previous value. No permanent per-path version table.
+pub(crate) struct SizeTicket {
+    shared: Arc<SharedSizes>,
+    path: Arc<str>,
+    version: u64,
+    retry: bool,
+}
+
+impl SizeTicket {
+    fn current(&self, cache: &Cache) -> bool {
+        cache
+            .active
+            .get(&self.path)
+            .is_some_and(|a| a.version == self.version)
+    }
+
+    fn stale(&self) -> bool {
+        self.retry || !self.current(&self.shared.cache.lock())
+    }
+
+    // The check and publication must share the same lock as invalidation. Descendant
+    // totals seeded by a walk are protected by the ticket for the whole branch.
+    fn store(&self, path: Arc<str>, bytes: Option<u64>, modified: Option<SystemTime>) {
+        let mut cache = self.shared.cache.lock();
+        if self.current(&cache) {
+            cache.store(path, bytes, modified);
+        }
+    }
+}
+
+impl Drop for SizeTicket {
+    fn drop(&mut self) {
+        let mut cache = self.shared.cache.lock();
+        if let Some(active) = cache.active.get_mut(&self.path) {
+            active.users -= 1;
+            if active.users == 0 {
+                cache.active.remove(&self.path);
+            }
+        }
     }
 }
 
 impl SharedSizes {
-    fn get(&self, path: &Path) -> Option<Known> {
-        self.known.lock().get(path).copied()
+    fn invalidate(&self, cache: &mut Cache, volume: Option<char>, ready: bool) {
+        let rev = self
+            .outdated_rev
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        cache.changes.insert(volume, rev);
+        if ready {
+            cache.ready.insert(volume, rev);
+        }
     }
 
-    /// The size of `path` if it can be used without walking again.
+    fn configure(&self, excluded: &Exclusions) {
+        let mut cache = self.cache.lock();
+        if cache.excluded.keys == excluded.keys {
+            return;
+        }
+        cache.excluded.clone_from(excluded);
+        cache.known.clear();
+        cache.order.clear();
+        for active in cache.active.values_mut() {
+            active.version = active.version.wrapping_add(1);
+        }
+        self.invalidate(&mut cache, None, true);
+        drop(cache);
+    }
+
+    fn ticket(self: &Arc<Self>, path: &Path) -> SizeTicket {
+        let path: Arc<str> = key(path).into();
+        let mut cache = self.cache.lock();
+        let active = cache.active.entry(Arc::clone(&path)).or_default();
+        active.users += 1;
+        let version = active.version;
+        drop(cache);
+        SizeTicket {
+            shared: Arc::clone(self),
+            path,
+            version,
+            retry: false,
+        }
+    }
+
+    fn lookup(&self, path: &Path) -> Option<Known> {
+        let key = key(path);
+        self.cache.lock().known.get(key.as_str()).copied()
+    }
+
+    fn get(&self, path: &Path) -> Option<Known> {
+        self.lookup(path).filter(|k| !k.unavailable)
+    }
+
     fn reusable(&self, path: &Path, modified: Option<SystemTime>) -> Option<u64> {
         self.get(path)
             .filter(|k| k.reusable(modified))
             .map(|k| k.bytes)
     }
 
-    fn put(&self, path: PathBuf, bytes: u64, modified: Option<SystemTime>) {
-        let mut known = self.known.lock();
-        if known.len() >= CACHE_MAX && !known.contains_key(&path) {
-            known.retain(|_, k| k.at.elapsed() < REUSE_FOR);
-            if known.len() >= CACHE_MAX {
-                known.clear();
-            }
-        }
-        known.insert(
-            path,
-            Known {
-                bytes,
-                modified,
-                at: Instant::now(),
-                outdated: false,
-            },
-        );
+    #[cfg(test)]
+    fn put(&self, path: &Path, bytes: u64, modified: Option<SystemTime>) {
+        self.cache
+            .lock()
+            .store(key(path).into(), Some(bytes), modified);
     }
 
     /// Something in `dir` changed: its size and those of the folders above it are out of date.
@@ -139,33 +268,77 @@ impl SharedSizes {
     /// keeps its place in a list sorted by size instead of dropping to zero meanwhile (#161).
     /// Whether a size that was up to date is not now.
     fn outdate_with_ancestors(&self, dir: &Path) -> bool {
-        let mut known = self.known.lock();
+        let normalized = key(dir);
+        let mut cache = self.cache.lock();
+        if !cache.excluded.allows_key(&normalized) {
+            return false;
+        }
         let mut changed = false;
-        for path in dir.ancestors() {
-            if let Some(k) = known.get_mut(path) {
+        for path in Path::new(&normalized).ancestors().filter_map(Path::to_str) {
+            if let Some(active) = cache.active.get_mut(path) {
+                active.version = active.version.wrapping_add(1);
+                changed = true;
+            }
+            if let Some(k) = cache.known.get_mut(path) {
                 changed |= !k.outdated;
                 k.outdated = true;
             }
         }
         if changed {
-            self.outdated_rev.fetch_add(1, Ordering::Relaxed);
+            self.invalidate(&mut cache, crate::global_search::drive_of(dir), false);
         }
         changed
     }
 
+    // A replacement can have exactly the same timestamps. Retire the subtree,
+    // including any seeded totals and workers that have not delivered their result.
+    fn forget_branch(&self, path: &Path) {
+        let root = key(path);
+        let prefix = format!("{root}{}", std::path::MAIN_SEPARATOR);
+        let mut cache = self.cache.lock();
+        for ancestor in Path::new(&root).ancestors().filter_map(Path::to_str) {
+            if let Some(active) = cache.active.get_mut(ancestor) {
+                active.version = active.version.wrapping_add(1);
+            }
+            if let Some(k) = cache.known.get_mut(ancestor) {
+                k.outdated = true;
+                k.unavailable |= ancestor == root;
+            }
+        }
+        for (p, active) in cache.active.range_mut(Arc::<str>::from(prefix.as_str())..) {
+            if !p.starts_with(&prefix) {
+                break;
+            }
+            active.version = active.version.wrapping_add(1);
+        }
+        for (p, k) in cache.known.range_mut(Arc::<str>::from(prefix.as_str())..) {
+            if !p.starts_with(&prefix) {
+                break;
+            }
+            k.outdated = true;
+            k.unavailable = true;
+        }
+        self.invalidate(&mut cache, crate::global_search::drive_of(path), false);
+        drop(cache);
+    }
+
     /// Waits for a walk slot; `None` if cancelled meanwhile.
-    fn walk_slot(&self, cancel: &AtomicBool) -> Option<WalkSlot<'_>> {
+    fn walk_slot(&self, path: &Path, cancel: &AtomicBool) -> Option<WalkSlot<'_>> {
+        let path = key(path);
         let mut walking = self.walking.lock();
-        while *walking >= WALKS_AT_ONCE {
+        while walking.len() >= WALKS_AT_ONCE || walking.contains(&path) {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
             self.walk_done
                 .wait_for(&mut walking, Duration::from_millis(250));
         }
-        *walking += 1;
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        walking.push(path.clone());
         drop(walking);
-        Some(WalkSlot(self))
+        Some(WalkSlot(self, path))
     }
 }
 
@@ -186,6 +359,23 @@ pub(crate) fn outdate(folders: impl Iterator<Item = PathBuf>, cx: &mut App) {
     }
 }
 
+pub(crate) fn publish_size_changes(cx: &mut App) {
+    if cx
+        .try_global::<SizeCache>()
+        .is_some_and(|s| s.0.journal_dirty.swap(false, Ordering::AcqRel))
+    {
+        cx.set_global(SizesOutdated);
+    }
+}
+
+/// Retry rows requested while the volume's index was starting or catching up.
+pub(crate) fn index_ready(volume: Option<char>, cx: &mut App) {
+    if let Some(cache) = cx.try_global::<SizeCache>() {
+        cache.0.invalidate(&mut cache.0.cache.lock(), volume, true);
+        cx.set_global(SizesOutdated);
+    }
+}
+
 fn shared(cx: &mut App) -> Arc<SharedSizes> {
     Arc::clone(&cx.default_global::<SizeCache>().0)
 }
@@ -193,11 +383,15 @@ fn shared(cx: &mut App) -> Arc<SharedSizes> {
 /// Sizes of subfolders in this tab's current folder.
 #[derive(Default)]
 pub(crate) struct FolderSizes {
+    /// Events from a previous listing must not finish a new job at the same path.
+    generation: u64,
     manual: bool,
     /// Folder that `sizes` belongs to (computing or done)
     dir: Option<PathBuf>,
     /// Shared as `Arc` so background sorting doesn't copy it
     sizes: Arc<HashMap<Arc<str>, u64>>,
+    /// No provisional value ever enters the sort, selection totals or reusable cache.
+    provisional: HashMap<Arc<str>, FolderSize>,
     /// Handed to the worker, not computed yet
     pending: HashSet<Arc<str>>,
     /// Not handed to the worker yet: off screen, not selected, not sorting by size
@@ -206,6 +400,8 @@ pub(crate) struct FolderSizes {
     queue: Option<Arc<SizeQueue>>,
     /// Bumped whenever `sizes` changes
     rev: u64,
+    // Staleness changes selection totals even when the sort key stays the same.
+    freshness: u64,
     /// F5: recompute everything after the listing completes (old values stay visible)
     stale: bool,
     /// Each subfolder's mtime when computed (recompute if it changes)
@@ -225,14 +421,62 @@ pub(crate) struct FolderSizes {
 /// Subfolders for one tab's worker thread to compute, in order. The thread runs while there is
 /// work and quits when the queue is empty; adding more starts it again.
 struct SizeQueue {
+    job: u64,
+    policy: SizePolicy,
+    manual: bool,
+    excluded: Exclusions,
     dir: PathBuf,
     /// Take sizes another tab computed meanwhile (not after F5)
     reuse: bool,
     cancel: AtomicBool,
     /// The queue, and whether a thread is working on it.
     todo: Mutex<(Todo, bool)>,
-    /// Whole-folder sizes resolved by the index for this folder (reused across scroll pages).
-    indexed: Mutex<Option<HashMap<String, u64>>>,
+}
+
+#[derive(Clone, Default)]
+struct Exclusions {
+    paths: Vec<PathBuf>,
+    keys: Vec<String>,
+}
+
+impl Exclusions {
+    fn new(cx: &App) -> Self {
+        let paths: Vec<_> = exclusions(cx).cloned().collect();
+        Self {
+            keys: paths.iter().map(|p| key(p)).collect(),
+            paths,
+        }
+    }
+
+    fn allows(&self, path: &Path) -> bool {
+        if self.keys.is_empty() {
+            return true;
+        }
+        self.allows_key(&key(path))
+    }
+
+    fn allows_key(&self, path: &str) -> bool {
+        !self
+            .keys
+            .iter()
+            .any(|p| iris_core::path::key_within(path, p))
+    }
+
+    fn touches(&self, path: &str) -> bool {
+        self.keys
+            .iter()
+            .any(|p| iris_core::path::key_within(path, p) || iris_core::path::key_within(p, path))
+    }
+
+    fn allows_row(&self, parent: &Path, name: &str) -> bool {
+        self.keys.is_empty() || self.allows(&parent.join(name))
+    }
+}
+
+fn exclusions(cx: &App) -> impl Iterator<Item = &PathBuf> {
+    cx.try_global::<crate::settings::GlobalSettings>()
+        .into_iter()
+        .flat_map(|g| &g.0.read(cx).settings.search_excluded)
 }
 
 type Todo = VecDeque<(Arc<str>, Option<SystemTime>)>;
@@ -253,12 +497,236 @@ struct SizeWorker {
 }
 
 impl SizeWorker {
-    fn send(&self, name: Arc<str>, bytes: Option<u64>) {
+    fn send(&self, name: Arc<str>, size: FolderSize, ticket: Option<SizeTicket>) {
         let _ = self.tx.send(AppEvent::FolderSize {
-            dir: self.queue.dir.clone(),
+            job: self.queue.job,
             name,
-            bytes,
+            size,
+            ticket,
         });
+    }
+
+    /// Ask for just the visible/selected rows, grouped by their real parent in tree view.
+    fn plans<'a>(
+        &self,
+        svc: &IndexService,
+        shared: &Arc<SharedSizes>,
+        names: impl Iterator<Item = &'a Arc<str>>,
+    ) -> HashMap<Arc<str>, FolderSizePlan> {
+        let cache = Arc::downgrade(shared);
+        svc.observe_sizes(move |path| {
+            if let Some(cache) = cache.upgrade()
+                && cache.outdate_with_ancestors(path)
+            {
+                cache.journal_dirty.store(true, Ordering::Release);
+                return true;
+            }
+            false
+        });
+        let mut groups = HashMap::<Option<String>, HashMap<String, Arc<str>>>::new();
+        for name in names {
+            groups
+                .entry(iris_core::tree::parent(name).map(str::to_owned))
+                .or_default()
+                .insert(iris_core::tree::leaf(name).to_lowercase(), Arc::clone(name));
+        }
+        let mut plans = HashMap::new();
+        for (parent, mut wanted) in groups {
+            let dir = parent
+                .as_deref()
+                .map_or_else(|| self.queue.dir.clone(), |p| self.queue.dir.join(p));
+            let rows = if self.queue.manual {
+                svc.folder_size_plans(&dir, &self.queue.cancel, &|name| {
+                    wanted.contains_key(&name.to_lowercase())
+                })
+            } else {
+                let names = wanted.keys().map(String::as_str).collect::<Vec<_>>();
+                svc.automatic_folder_size_plans(
+                    &dir,
+                    &self.queue.cancel,
+                    &names,
+                    &self.queue.excluded.paths,
+                )
+            };
+            if let Some(rows) = rows {
+                for plan in rows {
+                    if let Some(name) = wanted.remove(&plan.name.to_lowercase()) {
+                        plans.insert(name, plan);
+                    }
+                }
+            }
+        }
+        plans
+    }
+
+    fn measure(
+        &self,
+        fs: &dyn iris_core::fs::Fs,
+        ticket: &SizeTicket,
+        name: &Arc<str>,
+        modified: Option<SystemTime>,
+        plan: Option<FolderSizePlan>,
+    ) -> FolderSize {
+        let queue = &self.queue;
+        let cancel = &queue.cancel;
+        let shared = &ticket.shared;
+        if ticket.stale() {
+            return FolderSize::Unknown;
+        }
+        let full = queue.dir.join(&**name);
+        let mut plan = plan.unwrap_or_else(|| FolderSizePlan {
+            walk: vec![full.clone()],
+            ..FolderSizePlan::default()
+        });
+        let mut slot = None;
+        if !plan.walk.is_empty() {
+            if queue.policy == SizePolicy::IndexOnly {
+                if !cancel.load(Ordering::Relaxed) {
+                    ticket.store(Arc::clone(&ticket.path), None, modified);
+                }
+                return FolderSize::Unknown;
+            }
+            slot = shared.walk_slot(&full, cancel);
+            if slot.is_none() || ticket.stale() {
+                return FolderSize::Unknown;
+            }
+            if queue.reuse
+                && let Some(bytes) = shared.reusable(&full, modified)
+            {
+                return FolderSize::Known { bytes, fresh: true };
+            }
+            let mut last = Instant::now();
+            for path in &plan.walk {
+                if cancel.load(Ordering::Relaxed) {
+                    return FolderSize::Unknown;
+                }
+                let size = iris_core::dirsize::dir_size_filtered(
+                    fs,
+                    path,
+                    SEED_DEPTH,
+                    cancel,
+                    &mut |sub| {
+                        if !cancel.load(Ordering::Relaxed) {
+                            ticket.store(
+                                key(&sub.path).into(),
+                                (!sub.size.partial).then_some(sub.size.bytes),
+                                sub.modified,
+                            );
+                        }
+                    },
+                    &mut |bytes| {
+                        if last.elapsed() >= Duration::from_millis(200)
+                            && !cancel.load(Ordering::Relaxed)
+                        {
+                            self.send(
+                                Arc::clone(name),
+                                FolderSize::Progress(plan.size.bytes + bytes),
+                                None,
+                            );
+                            last = Instant::now();
+                        }
+                    },
+                    &|path| queue.excluded.allows(path),
+                );
+                match size {
+                    Some(size) => plan.size += size,
+                    None if path == &full => {
+                        if !cancel.load(Ordering::Relaxed) {
+                            ticket.store(Arc::clone(&ticket.path), None, modified);
+                        }
+                        return FolderSize::Unknown;
+                    }
+                    None => plan.size.partial = true,
+                }
+            }
+        }
+        let bytes = plan.size.bytes;
+        if !cancel.load(Ordering::Relaxed) {
+            ticket.store(
+                Arc::clone(&ticket.path),
+                (!plan.size.partial).then_some(bytes),
+                modified,
+            );
+        }
+        drop(slot);
+        if plan.size.partial && bytes == 0 && plan.size.files == 0 {
+            FolderSize::Unknown
+        } else if plan.size.partial {
+            FolderSize::Partial(bytes)
+        } else {
+            FolderSize::Known { bytes, fresh: true }
+        }
+    }
+
+    fn run(
+        &mut self,
+        fs: &dyn iris_core::fs::Fs,
+        index: Option<&IndexService>,
+        shared: &Arc<SharedSizes>,
+    ) {
+        let queue = Arc::clone(&self.queue);
+        loop {
+            let names: Vec<_> = {
+                let mut todo = queue.todo.lock();
+                if todo.0.is_empty() {
+                    todo.1 = false;
+                    break;
+                }
+                todo.0.iter().map(|(name, _)| Arc::clone(name)).collect()
+            };
+            if queue.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let count = names.len();
+            let mut tickets = HashMap::with_capacity(count);
+            for name in names {
+                if queue.cancel.load(Ordering::Relaxed) {
+                    return self.finish();
+                }
+                tickets.insert(Arc::clone(&name), shared.ticket(&queue.dir.join(&*name)));
+            }
+            let mut plans = index.map_or_default(|svc| self.plans(svc, shared, tickets.keys()));
+            if !plans.is_empty() {
+                // Return complete index hits before a slow fallback holds up the list.
+                let mut todo = queue.todo.lock();
+                let batch = &mut todo.0.make_contiguous()[..count];
+                batch.sort_by_key(|(name, _)| plans.get(name).is_none_or(|p| !p.walk.is_empty()));
+                drop(todo);
+            }
+            #[cfg(not(test))]
+            let started = Instant::now();
+            for _ in 0..count {
+                if queue.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some((name, modified)) = queue.todo.lock().0.pop_front() else {
+                    break;
+                };
+                let Some(mut ticket) = tickets.remove(&name) else {
+                    // A duplicate request for the same row is covered by its first result.
+                    continue;
+                };
+                self.current = Some(Arc::clone(&name));
+                let plan = plans.remove(&name);
+                ticket.retry = plan.as_ref().is_some_and(|p| p.pending);
+                // Give navigation a chance to cancel before touching disk. Never race two
+                // scans for the same folder. One short delay per batch, not per row.
+                #[cfg(not(test))]
+                if queue.policy != SizePolicy::IndexOnly
+                    && queue.reuse
+                    && plan.as_ref().is_none_or(|p| !p.walk.is_empty())
+                    && let Some(wait) = Duration::from_millis(45).checked_sub(started.elapsed())
+                {
+                    std::thread::sleep(wait);
+                }
+                let result = self.measure(fs, &ticket, &name, modified, plan);
+                self.current = None;
+                if !queue.cancel.load(Ordering::Relaxed) {
+                    self.send(name, result, Some(ticket));
+                }
+            }
+        }
+        self.finish();
     }
 
     const fn finish(&mut self) {
@@ -289,13 +757,14 @@ impl Drop for SizeWorker {
             lost.len()
         );
         for name in lost {
-            self.send(name, None);
+            self.send(name, FolderSize::Unknown, None);
         }
     }
 }
 
 impl FolderSizes {
     fn stop(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         if let Some(queue) = self.queue.take() {
             queue.cancel.store(true, Ordering::Relaxed);
         }
@@ -314,6 +783,7 @@ impl FolderSizes {
         self.dir = None;
         self.stale = false;
         self.pending.clear();
+        self.provisional.clear();
         self.waiting.clear();
         self.seen.clear();
         self.tree_checked = None;
@@ -338,6 +808,10 @@ impl FolderSizes {
         (!self.sizes.is_empty()).then_some(self.rev)
     }
 
+    pub(super) const fn totals_revision(&self) -> (u64, u64) {
+        (self.rev, self.freshness)
+    }
+
     /// Current sizes (name -> bytes) for sorting.
     pub(crate) fn snapshot(&self) -> Arc<HashMap<Arc<str>, u64>> {
         Arc::clone(&self.sizes)
@@ -357,14 +831,14 @@ pub(crate) enum FolderSize {
     Unknown,
     /// Done; `fresh` means computed this time (or recently enough to reuse) rather than an old
     /// cached value
-    Known { bytes: u64, fresh: bool },
+    Known {
+        bytes: u64,
+        fresh: bool,
+    },
     /// Still computing (or waiting to be shown) with no old value
     Computing,
-}
-
-fn enabled(cx: &App) -> bool {
-    cx.try_global::<crate::settings::GlobalSettings>()
-        .is_some_and(|g| g.0.read(cx).settings.folder_sizes)
+    Progress(u64),
+    Partial(u64),
 }
 
 /// Subfolder names with their modified times, as listed.
@@ -372,7 +846,7 @@ type Subfolders = Vec<(Arc<str>, Option<SystemTime>)>;
 
 impl Explorer {
     pub(super) fn offers_size_calculation(&self, cx: &App) -> bool {
-        !enabled(cx)
+        self.size_policy(cx).is_none()
             && !self.search.mode
             && self.model.as_ref().is_some_and(|m| m.complete)
             && self.selection_totals().is_some_and(|t| t.unmeasured > 0)
@@ -409,7 +883,10 @@ impl Explorer {
                 reuse: false,
                 cancel: AtomicBool::new(false),
                 todo: Mutex::default(),
-                indexed: Mutex::default(),
+                job: self.folder_sizes.generation,
+                policy: SizePolicy::Smart,
+                manual: true,
+                excluded: Exclusions::default(),
             }));
         }
         self.folder_sizes
@@ -419,10 +896,27 @@ impl Explorer {
         cx.notify();
     }
 
+    fn size_policy(&self, cx: &App) -> Option<SizePolicy> {
+        let s = &cx
+            .try_global::<crate::settings::GlobalSettings>()?
+            .0
+            .read(cx)
+            .settings;
+        (s.folder_sizes
+            && !self.model.as_ref().is_some_and(|m| {
+                s.search_excluded
+                    .iter()
+                    .any(|p| iris_core::path::is_within(&m.path, p))
+            }))
+        .then_some(s.folder_size_policy)
+    }
+
     /// Before each render: once the current folder is listed, look up what is known and hand
     /// what isn't to the worker (the ones on screen, selected, or all when sorting by size).
     pub(super) fn sync_folder_sizes(&mut self, cx: &mut Context<Self>) {
-        let calculate = enabled(cx);
+        let mode = self.size_policy(cx);
+        let calculate = mode.is_some();
+        let policy = mode.unwrap_or_default();
         if calculate != self.folder_sizes.shared.is_some() {
             self.folder_sizes.shared = calculate.then(|| shared(cx));
         }
@@ -457,6 +951,11 @@ impl Explorer {
         };
         if self.folder_sizes.dir.as_deref() == Some(model.path.as_path())
             && !self.folder_sizes.stale
+            && self
+                .folder_sizes
+                .queue
+                .as_ref()
+                .is_some_and(|q| q.policy == policy && q.excluded.paths.iter().eq(exclusions(cx)))
         {
             self.refresh_changed_sizes();
             self.refresh_outdated_sizes(cx);
@@ -470,10 +969,12 @@ impl Explorer {
         if !self.media.update(cx, |m, _| m.media_allowed(&path)) {
             return;
         }
+        let excluded = Exclusions::new(cx);
         let dirs: Subfolders = model
             .entries
             .iter()
             .filter(|e| e.kind == EntryKind::Dir)
+            .filter(|e| excluded.allows_row(&path, &e.name))
             .map(|e| (Arc::clone(&e.name), e.modified))
             .collect();
         self.folder_sizes.checked_version = model.version;
@@ -481,6 +982,7 @@ impl Explorer {
         // F5 walks everything again; otherwise recent sizes are used as they are.
         let reuse = !std::mem::take(&mut self.folder_sizes.stale);
         let shared = shared(cx);
+        shared.configure(&excluded);
         // Read before the sizes are, so one marked meanwhile is seen at the next look.
         self.folder_sizes.outdated_seen = shared.outdated_rev.load(Ordering::Relaxed);
         let mut sizes = HashMap::new();
@@ -497,6 +999,7 @@ impl Explorer {
         self.folder_sizes.sizes = Arc::new(sizes);
         self.folder_sizes.rev += 1;
         self.folder_sizes.pending.clear();
+        self.folder_sizes.provisional.clear();
         self.folder_sizes.waiting = waiting;
         self.folder_sizes.seen = dirs.into_iter().collect();
         self.folder_sizes.tree_checked = None;
@@ -506,7 +1009,10 @@ impl Explorer {
             reuse,
             cancel: AtomicBool::new(false),
             todo: Mutex::default(),
-            indexed: Mutex::default(),
+            job: self.folder_sizes.generation,
+            policy,
+            manual: false,
+            excluded,
         }));
         self.track_expanded_folders(cx);
         // With previous values, sort by them first when sorting by size.
@@ -590,13 +1096,7 @@ impl Explorer {
 
     /// Moves `names` from waiting to the worker's queue, starting the worker if it is idle.
     fn request_sizes(&mut self, names: Vec<Arc<str>>, cx: &mut Context<Self>) {
-        let Some(queue) = self.folder_sizes.queue.clone() else {
-            return;
-        };
-        let indexed = queue.indexed.lock().clone();
-        let shared_cache = indexed.as_ref().map(|_| shared(cx));
         let mut todo: Subfolders = Vec::new();
-        let mut resolved = false;
         for name in names {
             if self
                 .folder_sizes
@@ -609,23 +1109,8 @@ impl Explorer {
             let Some(modified) = self.folder_sizes.waiting.remove(&name) else {
                 continue;
             };
-            if let Some(bytes) = indexed
-                .as_ref()
-                .and_then(|map| map.get(&name.to_lowercase()).copied())
-            {
-                if let Some(cache) = &shared_cache {
-                    cache.put(queue.dir.join(&*name), bytes, modified);
-                }
-                Arc::make_mut(&mut self.folder_sizes.sizes).insert(name, bytes);
-                resolved = true;
-            } else {
-                self.folder_sizes.pending.insert(Arc::clone(&name));
-                todo.push((name, modified));
-            }
-        }
-        if resolved {
-            self.folder_sizes.rev += 1;
-            self.ensure_sorted(cx);
+            self.folder_sizes.pending.insert(Arc::clone(&name));
+            todo.push((name, modified));
         }
         if todo.is_empty() {
             return;
@@ -647,29 +1132,83 @@ impl Explorer {
         }
     }
 
+    pub(super) fn forget_removed_sizes(&mut self, delta: &iris_core::Delta, cx: &mut App) {
+        let sizes = &mut self.folder_sizes;
+        let Some(dir) = sizes.dir.as_ref() else {
+            return;
+        };
+        let mut reset = false;
+        let mut changed = false;
+        let cache = shared(cx);
+        for name in &delta.removed {
+            if sizes.seen.contains_key(name)
+                || (sizes.manual
+                    && (sizes.pending.contains(name) || sizes.sizes.contains_key(name)))
+            {
+                cache.forget_branch(&dir.join(&**name));
+                reset = true;
+            }
+        }
+        // A watcher can coalesce deletion and recreation into a single upsert.
+        // A busy directory must not restart every other row's worker on each update.
+        for entry in &delta.upserts {
+            let name = &entry.name;
+            if !sizes.seen.contains_key(name) {
+                continue;
+            }
+            cache.forget_branch(&dir.join(&**name));
+            if entry.kind != EntryKind::Dir {
+                reset = true;
+                continue;
+            }
+            sizes.seen.insert(Arc::clone(name), entry.modified);
+            if !sizes.pending.contains(name) {
+                sizes.waiting.insert(Arc::clone(name), entry.modified);
+            }
+            changed = true;
+        }
+        if reset {
+            sizes.clear();
+        } else if changed {
+            sizes.freshness += 1;
+        }
+        if reset || changed {
+            cx.set_global(SizesOutdated);
+        }
+    }
+
     /// Listing changed (watcher saw adds or edits): recompute new subfolders and ones whose mtime
     /// changed.
     fn refresh_changed_sizes(&mut self) {
         let Some(model) = self.model.as_ref() else {
             return;
         };
-        if model.version == self.folder_sizes.checked_version || self.folder_sizes.computing() {
+        if model.version == self.folder_sizes.checked_version {
             return;
         }
         self.folder_sizes.checked_version = model.version;
+        let Some(queue) = &self.folder_sizes.queue else {
+            return;
+        };
         let changed: Subfolders = model
             .entries
             .iter()
             .filter(|e| e.kind == EntryKind::Dir)
             .filter(|e| self.folder_sizes.seen.get(&e.name) != Some(&e.modified))
+            .filter(|e| queue.excluded.allows_row(&model.path, &e.name))
             .map(|e| (Arc::clone(&e.name), e.modified))
             .collect();
         if changed.is_empty() {
             return;
         }
+        self.folder_sizes.freshness += 1;
         self.folder_sizes.seen.extend(changed.iter().cloned());
         // Like the rest: computed once on screen (or needed by the sort or the selection).
-        self.folder_sizes.waiting.extend(changed);
+        self.folder_sizes.waiting.extend(
+            changed
+                .into_iter()
+                .filter(|(name, _)| !self.folder_sizes.pending.contains(name)),
+        );
     }
 
     /// Sizes shown that went out of date since the last look (#1349): something changed deep
@@ -686,10 +1225,27 @@ impl Explorer {
         if rev == self.folder_sizes.outdated_seen {
             return;
         }
-        self.folder_sizes.outdated_seen = rev;
+        let previous = std::mem::replace(&mut self.folder_sizes.outdated_seen, rev);
+        let volume = crate::global_search::drive_of(&dir);
+        let changed = |revs: &HashMap<Option<char>, u64>| {
+            [None, volume]
+                .iter()
+                .any(|v| revs.get(v).is_some_and(|r| *r > previous))
+        };
+        let ready = {
+            let cache = shared.cache.lock();
+            if !changed(&cache.changes) {
+                return;
+            }
+            changed(&cache.ready)
+        };
+        let index_only = self
+            .folder_sizes
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.policy == SizePolicy::IndexOnly);
         let mut stale = Vec::new();
         {
-            let known = shared.known.lock();
             for (name, modified) in &self.folder_sizes.seen {
                 // Already being worked out, or waiting to be.
                 if self.folder_sizes.pending.contains(name)
@@ -697,12 +1253,22 @@ impl Explorer {
                 {
                     continue;
                 }
-                if known.get(&dir.join(&**name)).is_some_and(|k| k.outdated) {
+                let old = self.folder_sizes.sizes.get(name);
+                if (ready && index_only && old.is_none())
+                    || shared.lookup(&dir.join(&**name)).is_some_and(|k| {
+                        k.outdated
+                            || (k.unavailable && old.is_some())
+                            || (k.reusable(*modified) && old.is_some_and(|v| *v != k.bytes))
+                    })
+                {
                     stale.push((Arc::clone(name), *modified));
                 }
             }
         }
-        self.folder_sizes.waiting.extend(stale);
+        if !stale.is_empty() {
+            self.folder_sizes.freshness += 1;
+            self.folder_sizes.waiting.extend(stale);
+        }
     }
 
     /// The folders inside expanded folders (the Details view's tree, #1193) get sizes too, like
@@ -735,7 +1301,9 @@ impl Explorer {
             .iter()
             .filter(|e| e.kind == EntryKind::Dir && iris_core::tree::parent(&e.name).is_some())
         {
-            if self.folder_sizes.seen.get(&entry.name) == Some(&entry.modified) {
+            if self.folder_sizes.seen.get(&entry.name) == Some(&entry.modified)
+                || !queue.excluded.allows_row(&dir, &entry.name)
+            {
                 continue;
             }
             let name = Arc::clone(&entry.name);
@@ -760,11 +1328,7 @@ impl Explorer {
     /// folder, otherwise one by one by walking. Quits when the queue is empty.
     fn start_size_worker(&self, queue: Arc<SizeQueue>, cx: &mut App) {
         let fs = Arc::clone(&self.services.fs);
-        let index = if self.folder_sizes.manual {
-            None
-        } else {
-            crate::global_search::GlobalSearch::local_service(cx, &queue.dir)
-        };
+        let index = crate::global_search::GlobalSearch::local_service(cx, &queue.dir);
         let shared = shared(cx);
         // Made out here so that a thread that can't start reports its folders too.
         let mut worker = SizeWorker {
@@ -780,99 +1344,87 @@ impl Explorer {
             // suite saturates the CPU, and the tests wait on it with a wall-clock deadline.
             #[cfg(not(test))]
             crate::platform::sys::lower_io_priority();
-            let queue = Arc::clone(&worker.queue);
-            let path = &queue.dir;
-            let cancel = &queue.cancel;
-            // The index answers the whole folder in one pass once per queue, then reuses it across
-            // scroll pages.
-            let cached_indexed = queue.indexed.lock().clone();
-            let indexed: HashMap<String, u64> = if let Some(map) = cached_indexed {
-                map
-            } else {
-                let map: HashMap<String, u64> = index
-                    .and_then(|svc| svc.child_dir_sizes(path, cancel))
-                    .map_or_default(|sizes| {
-                        sizes
-                            .into_iter()
-                            .map(|(name, size)| (name.to_lowercase(), size.bytes))
-                            .collect()
-                    });
-                if !cancel.load(Ordering::Relaxed) {
-                    *queue.indexed.lock() = Some(map.clone());
-                }
-                map
-            };
-            loop {
-                let next = {
-                    let mut guard = queue.todo.lock();
-                    let next = guard.0.pop_front();
-                    if next.is_none() {
-                        guard.1 = false;
-                    }
-                    next
-                };
-                let Some((name, modified)) = next else {
-                    worker.finish();
-                    return;
-                };
-                if cancel.load(Ordering::Relaxed) {
-                    worker.finish();
-                    return;
-                }
-                worker.current = Some(Arc::clone(&name));
-                let full = path.join(&*name);
-                if let Some(&bytes) = indexed.get(&name.to_lowercase()) {
-                    shared.put(full, bytes, modified);
-                    worker.current = None;
-                    worker.send(name, Some(bytes));
-                    continue;
-                }
-                let Some(slot) = shared.walk_slot(cancel) else {
-                    worker.finish();
-                    return;
-                };
-                // Another tab may have just computed it.
-                let reused = queue
-                    .reuse
-                    .then(|| shared.reusable(&full, modified))
-                    .flatten();
-                let bytes = if reused.is_some() {
-                    reused
-                } else {
-                    let size = iris_core::dirsize::dir_size_tree(
-                        &*fs,
-                        &full,
-                        SEED_DEPTH,
-                        cancel,
-                        &mut |sub| shared.put(sub.path, sub.size.bytes, sub.modified),
-                    );
-                    if cancel.load(Ordering::Relaxed) {
-                        worker.finish();
-                        return;
-                    }
-                    if let Some(size) = size {
-                        shared.put(full, size.bytes, modified);
-                    }
-                    size.map(|s| s.bytes)
-                };
-                drop(slot);
-                worker.current = None;
-                worker.send(name, bytes);
-            }
+            worker.run(fs.as_ref(), index.as_deref(), &shared);
         });
+    }
+
+    // Wait for a quiet period without holding a worker thread or a walk slot.
+    // Keep a ticket live during the delay so further changes coalesce, even
+    // before this row has ever had a cache entry.
+    fn retry_size(&self, name: Arc<str>, cx: &mut Context<Self>) {
+        let Some(queue) = self.folder_sizes.queue.clone() else {
+            return;
+        };
+        let shared = shared(cx);
+        let path = queue.dir.join(&*name);
+        let mut watch = shared.ticket(&path);
+        cx.spawn(async move |this, cx| {
+            let mut delay = Duration::from_millis(500);
+            loop {
+                cx.background_executor().timer(delay).await;
+                if queue.cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if !watch.stale() {
+                    break;
+                }
+                watch = shared.ticket(&path);
+                delay = (delay * 2).min(Duration::from_secs(4));
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.folder_sizes.generation == queue.job
+                    && this.folder_sizes.pending.contains(&name)
+                {
+                    let modified = this.folder_sizes.seen.get(&name).copied().flatten();
+                    this.enqueue_sizes(vec![(name, modified)], cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn handle_folder_size(
         &mut self,
-        dir: &Path,
+        job: u64,
         name: Arc<str>,
-        bytes: Option<u64>,
+        size: FolderSize,
+        ticket: Option<&SizeTicket>,
         cx: &mut Context<Self>,
     ) {
-        if self.folder_sizes.dir.as_deref() != Some(dir) {
+        if self
+            .folder_sizes
+            .queue
+            .as_ref()
+            .is_none_or(|q| q.job != job)
+        {
+            return;
+        }
+        if ticket.is_some_and(SizeTicket::stale) {
+            // A change arrived while planning, walking, or waiting in the UI channel.
+            // Keep the row pending until a new snapshot answers it.
+            self.folder_sizes.provisional.remove(&name);
+            self.retry_size(name, cx);
+            cx.notify();
+            return;
+        }
+        if matches!(size, FolderSize::Progress(_)) {
+            self.folder_sizes.provisional.insert(name, size);
+            cx.notify();
             return;
         }
         self.folder_sizes.pending.remove(&name);
+        self.folder_sizes.freshness += 1;
+        self.folder_sizes.provisional.remove(&name);
+        let bytes = match size {
+            FolderSize::Known { bytes, .. } => Some(bytes),
+            FolderSize::Partial(_) => {
+                self.folder_sizes
+                    .provisional
+                    .insert(Arc::clone(&name), size);
+                None
+            }
+            _ => None,
+        };
         let before = self.folder_sizes.sizes.get(&name).copied();
         if before != bytes {
             // Same as the last value: leave it so no re-sort is needed.
@@ -954,6 +1506,9 @@ impl Explorer {
         }
         let pending = self.folder_sizes.pending.contains(name)
             || self.folder_sizes.waiting.contains_key(name);
+        if let Some(&size) = self.folder_sizes.provisional.get(name) {
+            return size;
+        }
         match self.folder_sizes.sizes.get(name) {
             Some(&bytes) => FolderSize::Known {
                 bytes,
@@ -990,17 +1545,112 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
+    fn removing_a_branch_retires_seeded_totals_and_pending_descendants() {
+        let shared = Arc::new(SharedSizes::default());
+        let root = Path::new(r"C:\Folder");
+        let sub = root.join("sub");
+        let sibling = Path::new(r"C:\Folder2");
+        for path in [root, &sub, sibling] {
+            shared.put(path, 10, None);
+        }
+        let stale = shared.ticket(&sub);
+        shared.forget_branch(root);
+        stale.store(Arc::clone(&stale.path), Some(10), None);
+        assert!(shared.get(root).is_none());
+        assert!(shared.get(&sub).is_none());
+        assert_eq!(shared.reusable(sibling, None), Some(10));
+    }
+
+    #[test]
+    fn stale_plan_cannot_replace_a_newer_total_or_seed_descendants() {
+        let shared = Arc::new(SharedSizes::default());
+        let path = Path::new(r"C:\Folder");
+        let sub = path.join("sub");
+        shared.put(path, 10, None);
+        let previous = shared.ticket(path);
+        assert!(shared.outdate_with_ancestors(Path::new(r"c:\FOLDER\sub")));
+        assert!(previous.stale());
+        assert_eq!(shared.reusable(path, None), None);
+        let next = shared.ticket(path);
+        next.store(Arc::clone(&next.path), Some(99), None);
+        previous.store(Arc::clone(&previous.path), Some(10), None);
+        previous.store(key(&sub).into(), Some(1), None);
+        assert_eq!(shared.reusable(Path::new(r"c:\folder"), None), Some(99));
+        assert!(shared.get(&sub).is_none());
+        drop(previous);
+        assert!(!next.stale());
+        drop(next);
+        assert!(shared.cache.lock().active.is_empty());
+    }
+
+    #[test]
+    fn partial_and_unknown_results_retire_an_old_exact_value() {
+        let fs = iris_core::fake::FakeFs::new();
+        let shared = Arc::new(SharedSizes::default());
+        let path = Path::new(r"C:\Folder");
+        let worker = SizeWorker {
+            queue: Arc::new(SizeQueue {
+                job: 1,
+                policy: SizePolicy::Smart,
+                manual: false,
+                excluded: Exclusions::default(),
+                dir: PathBuf::from(r"C:\"),
+                reuse: false,
+                cancel: AtomicBool::new(false),
+                todo: Mutex::default(),
+            }),
+            tx: flume::unbounded().0,
+            started: true,
+            current: None,
+            finished: true,
+        };
+        let ticket = shared.ticket(path);
+        let name = Arc::from("Folder");
+        shared.put(path, 10, None);
+        let mut partial = FolderSizePlan::default();
+        partial.size.bytes = 5;
+        partial.size.partial = true;
+        assert_eq!(
+            worker.measure(&*fs, &ticket, &name, None, Some(partial)),
+            FolderSize::Partial(5)
+        );
+        assert!(shared.get(path).is_none());
+        shared.put(path, 10, None);
+        assert_eq!(
+            worker.measure(&*fs, &ticket, &name, None, None),
+            FolderSize::Unknown
+        );
+        assert!(shared.get(path).is_none());
+        assert_eq!(shared.cache.lock().order.len(), 1);
+    }
+
+    #[test]
+    fn cache_evicts_one_old_key_without_duplicating_updates() {
+        let mut cache = Cache::default();
+        for i in 0..=CACHE_MAX {
+            let key: Arc<str> = i.to_string().into();
+            cache.store(Arc::clone(&key), Some(1), None);
+            cache.store(key, Some(2), None);
+        }
+        assert_eq!(cache.order.len(), CACHE_MAX);
+        assert_eq!(cache.known.len(), CACHE_MAX);
+        assert!(!cache.known.contains_key("0"));
+        assert_eq!(cache.known["1"].bytes, 2);
+    }
+
+    #[test]
     fn walks_are_limited_app_wide() {
         let shared = Arc::new(SharedSizes::default());
         let running = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(0));
         let threads: Vec<_> = (0..6)
-            .map(|_| {
+            .map(|i| {
                 let (shared, running, most) =
                     (Arc::clone(&shared), Arc::clone(&running), Arc::clone(&most));
                 std::thread::spawn(move || {
                     let never = AtomicBool::new(false);
-                    let _slot = shared.walk_slot(&never).unwrap();
+                    let path = PathBuf::from(i.to_string());
+                    let _slot = shared.walk_slot(&path, &never).unwrap();
                     let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                     most.fetch_max(now, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(50));
@@ -1014,18 +1664,44 @@ mod tests {
         assert_eq!(most.load(Ordering::SeqCst), WALKS_AT_ONCE);
 
         // A waiting walk gives up once its folder is left.
-        let held: Vec<_> = (0..WALKS_AT_ONCE)
-            .map(|_| shared.walk_slot(&AtomicBool::new(false)).unwrap())
+        let paths = [Path::new("a"), Path::new("b")];
+        let held: Vec<_> = paths
+            .iter()
+            .map(|p| shared.walk_slot(p, &AtomicBool::new(false)).unwrap())
             .collect();
-        assert!(shared.walk_slot(&AtomicBool::new(true)).is_none());
+        assert!(
+            shared
+                .walk_slot(Path::new("c"), &AtomicBool::new(true))
+                .is_none()
+        );
         drop(held);
+    }
+
+    #[test]
+    fn concurrent_tabs_share_the_same_walk() {
+        let shared = SharedSizes::default();
+        let reads = AtomicUsize::new(0);
+        let path = Path::new(r"C:\folder");
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let _slot = shared.walk_slot(path, &AtomicBool::new(false)).unwrap();
+                    if shared.reusable(path, None).is_none() {
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(15));
+                        shared.put(path, 10, None);
+                    }
+                });
+            }
+        });
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn changes_outdate_the_folder_and_its_ancestors() {
         let shared = SharedSizes::default();
         for p in [r"C:\u", r"C:\u\a", r"C:\u\a\b", r"C:\u\c"] {
-            shared.put(PathBuf::from(p), 1, None);
+            shared.put(Path::new(p), 1, None);
         }
         shared.outdate_with_ancestors(Path::new(r"C:\u\a\b"));
         // Walked again, but the last value is still there to show.

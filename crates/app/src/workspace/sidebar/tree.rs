@@ -2,6 +2,9 @@
 //! subfolders listed on a background thread, and the tree following the current folder
 //! (#241).
 
+mod probes;
+use probes::{Hint, Probes};
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -122,8 +125,8 @@ pub(crate) struct Tree {
     /// Index in the places list right after the collapsed folder row (recorded during render).
     collapse_after: std::cell::Cell<Option<usize>>,
     children: std::collections::HashMap<PathBuf, TreeChildren>,
-    /// Folders a background check found to have no subfolders (no chevron in the tree).
-    leaf: HashSet<PathBuf>,
+    reading: std::collections::HashMap<PathBuf, Arc<AtomicBool>>,
+    probes: Probes,
     /// The hiding rules the lists above were made under.
     hiding: Hiding,
 }
@@ -134,7 +137,11 @@ impl Tree {
             return None;
         }
         self.hiding = now;
-        self.leaf.clear();
+        for (_, cancel) in self.reading.drain() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.probes.cancel();
+        self.probes.hints.clear();
         let open: Vec<PathBuf> = self.open.union(&self.fav_open).cloned().collect();
         self.children
             .retain(|path, _| self.open.contains(path) || self.fav_open.contains(path));
@@ -155,7 +162,8 @@ impl Tree {
         if from == to {
             return;
         }
-        for paths in [&mut self.open, &mut self.fav_open, &mut self.leaf] {
+        self.probes.renamed(from, now);
+        for paths in [&mut self.open, &mut self.fav_open] {
             let moved: Vec<PathBuf> = paths.iter().filter_map(|p| now(p)).collect();
             paths.retain(|p| !p.starts_with(from));
             paths.extend(moved);
@@ -191,11 +199,6 @@ impl Tree {
         self.children.get(path)
     }
 
-    /// A background check found that `path` has no subfolders.
-    pub(crate) fn is_leaf(&self, path: &Path) -> bool {
-        self.leaf.contains(path)
-    }
-
     /// The row's cue, if `path` in the tree under the favorites (`favorite`) or This PC was just
     /// toggled.
     fn cue_of(&self, path: &Path, favorite: bool) -> Option<&crate::motion::Cue> {
@@ -221,8 +224,24 @@ impl Tree {
             &mut self.open
         };
         if open.remove(path) {
+            self.probes.cancel();
             // Do not preserve expanded state of any descendant folders under the collapsed folder.
             open.retain(|p| !is_descendant_of(p, path));
+            self.children.retain(|dir, children| {
+                children.is_some()
+                    || !dir.starts_with(path)
+                    || self.open.contains(dir)
+                    || self.fav_open.contains(dir)
+            });
+            self.reading.retain(|dir, cancel| {
+                let keep = !dir.starts_with(path)
+                    || self.open.contains(dir)
+                    || self.fav_open.contains(dir);
+                if !keep {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                keep
+            });
             let (removed, tail) = self
                 .children
                 .get(path)
@@ -257,6 +276,7 @@ impl Tree {
 
     /// Closes `dir` under This PC again once following no longer needs it open.
     fn follow_close(&mut self, dir: &Path) {
+        self.probes.cancel();
         self.open.remove(dir);
     }
 
@@ -271,30 +291,37 @@ impl Tree {
         !listed
     }
 
-    /// `dir`'s subfolders arrived; `leaves` are those of them with no subfolders of their own.
-    fn listed(&mut self, dir: PathBuf, dirs: Vec<PathBuf>, leaves: Vec<PathBuf>) {
+    /// A new listing replaces evidence from the previous contents and hiding rules.
+    fn listed(&mut self, dir: PathBuf, dirs: Vec<PathBuf>) {
         const TREE_CHILDREN_CAP: usize = 512;
-        const TREE_LEAF_CAP: usize = 2048;
+        self.probes.cancel();
+        if dirs.is_empty() {
+            self.open.remove(&dir);
+            self.fav_open.remove(&dir);
+        }
+        self.probes.remember(
+            dir.clone(),
+            if dirs.is_empty() {
+                Hint::Empty
+            } else {
+                Hint::Branch
+            },
+        );
         for child in &dirs {
-            self.leaf.remove(child);
+            self.probes.hints.remove(child);
         }
-        if self.leaf.len().saturating_add(leaves.len()) > TREE_LEAF_CAP {
-            let open = &self.open;
-            let fav_open = &self.fav_open;
-            self.leaf.retain(|p| {
-                p.parent()
-                    .is_some_and(|parent| open.contains(parent) || fav_open.contains(parent))
-            });
-            if self.leaf.len().saturating_add(leaves.len()) > TREE_LEAF_CAP {
-                self.leaf.clear();
-            }
-        }
-        self.leaf.extend(leaves);
-        if self.children.len() >= TREE_CHILDREN_CAP && !self.children.contains_key(&dir) {
+        // toggle and follow insert a placeholder before the answer arrives.
+        if self.children.len() >= TREE_CHILDREN_CAP {
             let open = &self.open;
             let fav_open = &self.fav_open;
             self.children
                 .retain(|p, _| open.contains(p) || fav_open.contains(p));
+        }
+        if self.children.len() >= TREE_CHILDREN_CAP
+            && !self.open.contains(&dir)
+            && !self.fav_open.contains(&dir)
+        {
+            return;
         }
         // A background refresh must not restart either animation.
         self.children.insert(dir, Some(dirs.into()));
@@ -424,12 +451,18 @@ impl Sidebar {
         }
         // Shared, not borrowed: the rows under it are drawn with the window's context.
         let children = self.tree.children(path).cloned();
-        // No chevron when the node was listed with no children, or a background check found no subfolders,
-        // so users do not expand a folder only to find it empty.
+        // Never contact a saved location or a drive merely to draw its root.
+        // Under an expanded location only confirmed branches get an arrow.
+        let hint = self.tree.probes.hints.get(path).copied();
+        let nested = depth != 0 && !favorite && !locked_drive && !expanded;
+        let check = nested && hint.is_none();
         let leaf = favorite
             || locked_drive
-            || matches!(&children, Some(Some(list)) if list.is_empty())
-            || self.tree.is_leaf(path);
+            || if nested {
+                hint != Some(Hint::Branch)
+            } else {
+                !expanded && matches!(&children,Some(Some(list)) if list.is_empty())
+            };
         // An expanded folder can draw hundreds of rows on every frame: the row's handlers share
         // one copy of its path, and copy it again only when they fire.
         let shared: Rc<Path> = Rc::from(path);
@@ -503,16 +536,11 @@ impl Sidebar {
                         .child(glide.mark(row_look()))
                 })
                 .when(!here, |d| d.hover(|s| s.bg(theme::sidebar_hover())))
-                .when(favorite, |d| d.child(div().size(theme::s_20()).flex_none()))
-                .when(!favorite, |d| {
+                .when(leaf,|d|d.child(div().size(theme::s_20()).flex_none()
+                    .when(check, |slot|slot.child(self.tree.probes.marker(Rc::clone(&shared),cx)))))
+                .when(!leaf, |d| {
                     d.child(Self::tree_chevron(
-                        Rc::clone(&shared),
-                        depth,
-                        favorite,
-                        expanded,
-                        leaf,
-                        cue,
-                        cx,
+                        Rc::clone(&shared), depth, favorite, expanded, cue, cx,
                     ))
                 })
                 .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
@@ -789,7 +817,6 @@ impl Sidebar {
         depth: usize,
         favorite: bool,
         expanded: bool,
-        leaf: bool,
         cue: Option<u64>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -829,17 +856,15 @@ impl Sidebar {
             .items_center()
             .justify_center()
             .rounded(theme::r_4())
-            .when(!leaf, |d| {
-                d.hover(|s| s.bg(theme::wash_strong()))
-                    .child(glyph)
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(SidebarEvent::ToggleFolder {
-                            path: path.to_path_buf(),
-                            favorite,
-                        });
-                    }))
-            })
+            .hover(|s| s.bg(theme::wash_strong()))
+            .child(glyph)
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SidebarEvent::ToggleFolder {
+                    path: path.to_path_buf(),
+                    favorite,
+                });
+            }))
     }
 
     /// This PC: user folders and all drives, all expandable (network drives go under Network).
@@ -1004,48 +1029,34 @@ impl Sidebar {
     }
 }
 
-/// Whether `dir` has at least one subfolder the file list would show. Stops at the first one.
-fn has_subfolder(fs: &dyn iris_core::Fs, dir: &Path, hiding: Hiding) -> bool {
-    fs.read_dir(dir).is_ok_and(|iter| {
-        iter.filter_map(Result::ok)
-            .any(|e| e.is_dir_like() && !hiding.conceals(&e))
-    })
-}
-
-/// Subfolders of `dir` in the tree's order, and which of them have no subfolder of their own (only
-/// checked when `local`: network paths can be slow). Runs on a background thread.
+/// Stream one level and sort on the existing keys. Visible rows are checked after layout.
 fn list_subfolders(
     fs: &dyn iris_core::Fs,
     dir: &Path,
-    local: bool,
     hiding: Hiding,
-) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut dirs: Vec<PathBuf> = match fs.read_dir(dir) {
-        Ok(iter) => iter
-            .filter_map(Result::ok)
-            .filter(|e| e.is_dir_like() && !hiding.conceals(e))
-            .map(|e| iris_core::remote::canonical(dir.join(&*e.name)))
-            .take(TREE_MAX_CHILDREN)
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    // Same case-insensitive natural order as the file list.
-    dirs.sort_by(|a, b| {
-        iris_core::sort::natural_cmp(
-            &display_name(a).to_lowercase(),
-            &display_name(b).to_lowercase(),
-        )
+    cancel: &AtomicBool,
+) -> Option<Vec<PathBuf>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut names = Vec::new();
+    let result = fs.scan_folders(dir, &mut |folder| {
+        if let Some(e) = folder
+            && !hiding.conceals(&e)
+        {
+            names.push((e.sort_key, e.name));
+        }
+        names.len() < TREE_MAX_CHILDREN && !cancel.load(Ordering::Relaxed)
     });
-    // Subfolders without nested folders get no chevron.
-    let leaves = if local {
-        dirs.iter()
-            .filter(|d| !has_subfolder(fs, d, hiding))
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    (dirs, leaves)
+    if cancel.load(Ordering::Relaxed) || result.is_err() {
+        return None;
+    }
+    names.sort_by(|a, b| iris_core::sort::natural_cmp(&a.0, &b.0));
+    let dirs: Vec<_> = names
+        .into_iter()
+        .map(|(_, name)| iris_core::remote::canonical(dir.join(&*name)))
+        .collect();
+    Some(dirs)
 }
 
 /// The places listed under This PC. Network drives go under Network, unless Network is hidden
@@ -1230,8 +1241,12 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn refresh_tree_folder(&mut self, dir: &Path, cx: &mut Context<Self>) {
-        let known = self.sidebar.update(cx, |s, _| {
-            s.tree.leaf.remove(dir) || s.tree.children.contains_key(dir)
+        let known = self.sidebar.update(cx, |s, cx| {
+            s.tree.probes.cancel();
+            if s.tree.probes.hints.remove(dir).is_some() {
+                cx.notify();
+            }
+            s.tree.children.contains_key(dir)
         });
         if known {
             self.list_tree_folder(dir.to_owned(), cx);
@@ -1240,23 +1255,36 @@ impl Workspace {
 
     fn list_tree_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let fs = Arc::clone(&self.services.fs);
-        let shell = Arc::clone(&self.services.shell);
         let hiding = Hiding::of(&SettingsStore::global(cx).read(cx).settings);
-        let (tx, rx) = flume::bounded::<(Vec<PathBuf>, Vec<PathBuf>)>(1);
+        let (tx, rx) = flume::bounded(1);
         let dir = path.clone();
+        let token = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&token);
         let spawned = std::thread::Builder::new()
             .name("tree".into())
             .spawn(move || {
-                let local = shell.is_local_disk(&dir);
-                let _ = tx.send(list_subfolders(fs.as_ref(), &dir, local, hiding));
+                if !cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(list_subfolders(fs.as_ref(), &dir, hiding, &cancel));
+                }
             });
         if spawned.is_err() {
             return;
         }
+        self.sidebar.update(cx, |s, _| {
+            if let Some(previous) = s.tree.reading.insert(path.clone(), Arc::clone(&token)) {
+                previous.store(true, Ordering::Relaxed);
+            }
+        });
         cx.spawn(async move |this, cx| {
-            if let Ok((dirs, leaves)) = rx.recv_async().await {
+            if let Ok(listing) = rx.recv_async().await {
                 let _ = this.update(cx, |this, cx| {
-                    this.tree_listed(path, dirs, leaves, hiding, cx);
+                    if token.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    this.sidebar.update(cx, |s, _| s.tree.reading.remove(&path));
+                    if let Some(dirs) = listing {
+                        this.tree_listed(path, dirs, hiding, cx);
+                    }
                 });
             }
         })
@@ -1280,15 +1308,13 @@ impl Workspace {
         &mut self,
         dir: PathBuf,
         dirs: Vec<PathBuf>,
-        leaves: Vec<PathBuf>,
         hiding: Hiding,
         cx: &mut Context<Self>,
     ) {
         if Hiding::of(&SettingsStore::global(cx).read(cx).settings) != hiding {
             return;
         }
-        self.sidebar
-            .update(cx, |s, _| s.tree.listed(dir, dirs, leaves));
+        self.sidebar.update(cx, |s, _| s.tree.listed(dir, dirs));
         cx.notify();
     }
 
@@ -1321,9 +1347,8 @@ impl Workspace {
         self.sidebar
             .update(cx, |s, _| s.follow_cancel = Some(Arc::clone(&cancel)));
         let fs = Arc::clone(&self.services.fs);
-        let shell = Arc::clone(&self.services.shell);
         let hiding = Hiding::of(&SettingsStore::global(cx).read(cx).settings);
-        let (tx, rx) = flume::unbounded::<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)>();
+        let (tx, rx) = flume::unbounded::<(PathBuf, Vec<PathBuf>)>();
         let spawned = std::thread::Builder::new()
             .name("tree-follow".into())
             .spawn(move || {
@@ -1331,9 +1356,13 @@ impl Workspace {
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    let local = shell.is_local_disk(&dir);
-                    let (dirs, leaves) = list_subfolders(fs.as_ref(), &dir, local, hiding);
-                    if tx.send((dir, dirs, leaves)).is_err() {
+                    let Some(dirs) = list_subfolders(fs.as_ref(), &dir, hiding, &cancel) else {
+                        continue;
+                    };
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if tx.send((dir, dirs)).is_err() {
                         return;
                     }
                 }
@@ -1342,10 +1371,10 @@ impl Workspace {
             return;
         }
         cx.spawn(async move |this, cx| {
-            while let Ok((dir, dirs, leaves)) = rx.recv_async().await {
+            while let Ok((dir, dirs)) = rx.recv_async().await {
                 if this
                     .update(cx, |this, cx| {
-                        this.tree_listed(dir, dirs, leaves, hiding, cx);
+                        this.tree_listed(dir, dirs, hiding, cx);
                     })
                     .is_err()
                 {
@@ -1523,11 +1552,12 @@ mod tests {
         let new = PathBuf::from("new");
         tree.open.insert(old.clone());
         tree.fav_open.insert(old.clone());
-        tree.listed(old.clone(), vec![old.join("sub")], vec![old.join("sub")]);
+        tree.listed(old.clone(), vec![old.join("sub")]);
+        tree.probes.remember(old.join("sub"), Hint::Empty);
         tree.renamed(&old, &new);
         assert!(tree.is_open(&new, false) && tree.is_open(&new, true));
         assert!(!tree.is_open(&old, false) && !tree.is_open(&old, true));
-        assert!(tree.is_leaf(&new.join("sub")));
+        assert!(tree.probes.hints.get(&new.join("sub")) == Some(&Hint::Empty));
         assert_eq!(
             tree.children(&new).unwrap().as_deref().unwrap(),
             [new.join("sub")]
@@ -1589,7 +1619,7 @@ mod tests {
         crate::motion::force_for_test(true);
         assert!(tree.toggle(root, false));
         let serial = tree.cue_of(root, false).unwrap().serial();
-        tree.listed(root.to_owned(), vec![root.join("reports")], vec![]);
+        tree.listed(root.to_owned(), vec![root.join("reports")]);
         crate::motion::force_for_test(false);
         assert_ne!(serial, 0);
         assert_eq!(tree.cue_of(root, false).unwrap().serial(), serial);
@@ -1615,4 +1645,46 @@ mod tests {
             assert!(tree.is_open(sibling, favorite));
         }
     }
+}
+
+#[test]
+fn collapsed_branches_do_not_accumulate() {
+    let mut tree = Tree::default();
+    for i in 0..1024 {
+        let p = PathBuf::from(format!(r"C:\dirs\{i}"));
+        tree.toggle(&p, false);
+        tree.listed(p.clone(), vec![p.join("sub")]);
+        tree.toggle(&p, false);
+    }
+
+    assert!(tree.children.len() <= 512);
+}
+#[test]
+fn expanding_a_large_folder_reads_only_one_level() {
+    let fs = iris_core::fake::FakeFs::new();
+    let root = Path::new(r"C:\collection");
+    fs.insert_dir(
+        root,
+        (0..500)
+            .map(|i| {
+                iris_core::Entry::new(format!("dir{i}"), iris_core::EntryKind::Dir, 0, None, 0x10)
+            })
+            .collect(),
+    );
+    for i in 0..500 {
+        fs.insert_dir(root.join(format!("dir{i}")), vec![]);
+    }
+    let dirs = list_subfolders(
+        fs.as_ref(),
+        root,
+        Hiding::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    assert_eq!(dirs.len(), 500);
+    assert!(
+        list_subfolders(fs.as_ref(), root, Hiding::default(), &AtomicBool::new(true)).is_none()
+    );
+    assert_eq!(fs.read_dir_calls(), 1);
 }

@@ -1000,6 +1000,8 @@ impl PreviewPane {
         let PreviewBody::Pdf(view) = &mut preview.body else {
             return;
         };
+        self.previewer.pdf_request = self.previewer.pdf_request.wrapping_add(1);
+        let request = self.previewer.pdf_request;
         if let Some(render) =
             self.previewer
                 .pdf_cache
@@ -1019,7 +1021,11 @@ impl PreviewPane {
         let tx = self.events_tx.clone();
         spawn_thread("pdf-page", move || {
             let data = load_pdf(shell.as_ref(), &path, page, target);
-            let _ = tx.send(AppEvent::Preview { generation, data });
+            let _ = tx.send(AppEvent::PdfTurn {
+                generation,
+                request,
+                data,
+            });
         });
         cx.notify();
     }

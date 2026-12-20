@@ -133,7 +133,11 @@ impl Index {
                         }
                         size = seen.size;
                         mtime = u32::try_from(seen.modified).unwrap_or(u32::MAX);
-                        attrs = seen.attributes();
+                        attrs = seen.stored_attrs();
+                        // A stat of the folder does not establish coverage of its children.
+                        if seen.is_dir {
+                            attrs |= self.attrs[i] & super::INCOMPLETE;
+                        }
                         drop_children =
                             was_dir && flags & (FLAG_DIR | FLAG_LINK | FLAG_PRUNED) != FLAG_DIR;
                         if flags != node.flags()
@@ -224,9 +228,14 @@ impl Index {
                     flags |= FLAG_PRUNED;
                 }
                 let mtime = u32::try_from(seen.modified).unwrap_or(u32::MAX);
-                let Some(new) =
-                    out.push_item(parent, &t.name, flags, seen.size, mtime, seen.attributes())
-                else {
+                let Some(new) = out.push_item(
+                    parent,
+                    &t.name,
+                    flags,
+                    seen.size,
+                    mtime,
+                    seen.stored_attrs(),
+                ) else {
                     unplaced.push(t.path.clone());
                     continue;
                 };

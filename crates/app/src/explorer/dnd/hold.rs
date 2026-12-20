@@ -64,6 +64,12 @@ pub(crate) fn hold_temp_drop(paths: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
     hold_in(paths, &temp, &drops_root(&temp))
 }
 
+/// Archive and open-with consumers own their staged files, without a pending transfer.
+pub(crate) fn stage_temp_drop(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let temp = std::env::temp_dir();
+    stage(paths, &temp, &drops_root(&temp), false).0
+}
+
 /// Whether any of `paths` is in the temp folder, where such a program puts what it lets be
 /// dragged out, to delete it once the drop returns (see the module docs).
 pub(crate) fn in_temp_folder<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
@@ -84,9 +90,8 @@ fn drops_root(temp: &Path) -> PathBuf {
 pub(crate) fn new_drop_folder() -> std::io::Result<PathBuf> {
     let root = drops_root(&std::env::temp_dir());
     prune(&root);
-    let dir = next_folder(&root);
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    std::fs::create_dir_all(&root)?;
+    private_folder(&root)
 }
 
 fn next_folder(root: &Path) -> PathBuf {
@@ -98,14 +103,17 @@ fn next_folder(root: &Path) -> PathBuf {
 }
 
 fn hold_in(paths: Vec<PathBuf>, temp: &Path, root: &Path) -> (Vec<PathBuf>, bool) {
+    stage(paths, temp, root, true)
+}
+
+fn stage(paths: Vec<PathBuf>, temp: &Path, root: &Path, track: bool) -> (Vec<PathBuf>, bool) {
     let volatile = |p: &Path| is_within(p, temp) && !is_within(p, root);
     if !paths.iter().any(|p| volatile(p)) {
         return (paths, false);
     }
     prune(root);
-    let dir = next_folder(root);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::warn!("can't hold dropped temp files in {}: {e}", dir.display());
+    if let Err(e) = std::fs::create_dir_all(root) {
+        log::warn!("can't hold dropped temp files in {}: {e}", root.display());
         return (paths, false);
     }
     let mut dropped = Vec::new();
@@ -113,6 +121,10 @@ fn hold_in(paths: Vec<PathBuf>, temp: &Path, root: &Path) -> (Vec<PathBuf>, bool
         .into_iter()
         .map(|path| {
             let (true, Some(name)) = (volatile(&path), path.file_name()) else {
+                return path;
+            };
+            // Each item owns a fresh parent. Preserve the leaf for conflict resolution.
+            let Ok(dir) = private_folder(root) else {
                 return path;
             };
             let held = dir.join(name);
@@ -142,8 +154,21 @@ fn hold_in(paths: Vec<PathBuf>, temp: &Path, root: &Path) -> (Vec<PathBuf>, bool
     // A transfer client can mix temporary paths with originals. Moving the
     // whole batch on a copy-only drop would remove those originals.
     let held_all = dropped.len() == paths.len() && dropped.iter().all(Dropped::is_held);
-    DROPPED.lock().extend(dropped);
+    if track {
+        DROPPED.lock().extend(dropped);
+    }
     (paths, held_all)
+}
+
+fn private_folder(root: &Path) -> std::io::Result<PathBuf> {
+    loop {
+        let dir = next_folder(root);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// What [`settle`] leaves for the look at the copies once the transfer is done
@@ -318,14 +343,14 @@ fn keep_spare(items: &[Dropped]) -> Option<Spare> {
     if !items.iter().any(Dropped::is_held) {
         return None;
     }
-    let dir = next_folder(&drops_root(&std::env::temp_dir()));
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::info!("can't keep dropped files in {}: {e}", dir.display());
-        return None;
-    }
-    for item in items.iter().filter(|item| item.is_held()) {
+    let root = drops_root(&std::env::temp_dir());
+    let dir = std::fs::create_dir_all(&root)
+        .and_then(|()| private_folder(&root))
+        .ok()?;
+    for (i, item) in items.iter().filter(|item| item.is_held()).enumerate() {
         if let Some(name) = item.at.file_name()
-            && let Err(e) = link_tree(&item.at, &dir.join(name))
+            && let Err(e) = std::fs::create_dir(dir.join(i.to_string()))
+                .and_then(|()| link_tree(&item.at, &dir.join(i.to_string()).join(name)))
         {
             log::info!("can't keep {}: {e}", item.at.display());
         }
@@ -415,24 +440,8 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
 /// filled (a drop in another Iris, or a test run beside this one).
 const OTHERS_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Removes held-drop folders that finished transfers left empty (with empty folders inside).
-/// Anything still holding files stays: its transfer may still run, or have failed. Another
-/// process's folders go only once they are old, since an empty one may be a drop in progress.
+/// Only remove an empty wrapper. Even an empty folder inside can be the user's payload.
 fn prune(root: &Path) {
-    fn remove_if_empty(dir: &Path) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        let mut empty = true;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if !(is_dir && remove_if_empty(&path)) {
-                empty = false;
-            }
-        }
-        empty && std::fs::remove_dir(dir).is_ok()
-    }
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -447,7 +456,7 @@ fn prune(root: &Path) {
             .and_then(|m| m.modified())
             .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > OTHERS_GRACE));
         if ours || old {
-            remove_if_empty(&entry.path());
+            let _ = std::fs::remove_dir(entry.path());
         }
     }
 }
@@ -619,6 +628,25 @@ mod tests {
     }
 
     /// Nothing in the temp folder: nothing happens, not even the folder of Iris's own.
+    #[test]
+    fn staging_duplicate_names_preserves_both_and_registers_no_transfer() {
+        let (temp, _guard) = scratch("same-name");
+        let root = temp.join("Iris drops");
+        let paths = ["one", "two"].map(|text| {
+            let dir = temp.join(text);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("shared.txt");
+            std::fs::write(&file, text).unwrap();
+            file
+        });
+        let (held, all) = stage(paths.to_vec(), &temp, &root, false);
+        assert!(all);
+        assert_ne!(held[0], held[1]);
+        assert_eq!(std::fs::read(&held[0]).unwrap(), b"one");
+        assert_eq!(std::fs::read(&held[1]).unwrap(), b"two");
+        assert!(take_dropped(&held).is_empty());
+    }
+
     #[test]
     fn drops_from_elsewhere_are_untouched() {
         let (base, _guard) = scratch("elsewhere");

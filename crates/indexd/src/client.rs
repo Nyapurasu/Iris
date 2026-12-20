@@ -431,6 +431,10 @@ impl ServiceJournal {
 }
 
 impl Journal for ServiceJournal {
+    fn profiles(&self) -> Option<iris_core::dirsize::Profiles> {
+        profiles()
+    }
+
     fn cursor(&self, root: &Path) -> Option<Cursor> {
         let root = root.to_path_buf();
         let custom = self.custom.clone();

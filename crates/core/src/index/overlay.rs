@@ -2,7 +2,7 @@
 //! query results.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -18,6 +18,83 @@ use crate::index_query::{NameMatch, Query};
 pub(super) enum Masks {
     Linear(std::sync::Arc<[u32]>),
     Blocks(std::sync::Arc<[[u64; 32]]>),
+}
+
+type Buckets = BTreeMap<(String, u8), Vec<(bool, usize)>>;
+
+/// Slots are stable across updates and appends. Repair swapped slots in place.
+/// Bulk pruning and copy-on-write snapshots discard this derived table.
+#[derive(Default, Debug)]
+pub(super) struct ByParent(std::sync::OnceLock<Buckets>);
+
+impl Clone for ByParent {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+fn prefix(dir: &Path) -> String {
+    let mut key = crate::path::key(dir);
+    #[cfg(not(windows))]
+    {
+        key = key.to_lowercase();
+    }
+    if !key.ends_with(std::path::MAIN_SEPARATOR) {
+        key.push(std::path::MAIN_SEPARATOR);
+    }
+    key
+}
+
+// A large batch may consist entirely of siblings of the folder being queried.
+// Split each parent into small groups. Collisions are checked against the full key.
+fn bucket(path: &Path) -> (String, u8) {
+    let parent = path.parent().map_or_else(String::new, prefix);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let group = name
+        .to_lowercase()
+        .bytes()
+        .fold(0u8, |h, byte| h.wrapping_mul(31).wrapping_add(byte));
+    (parent, group)
+}
+
+impl ByParent {
+    fn append(&mut self, path: &Path, added: bool, slot: usize) {
+        if let Some(map) = self.0.get_mut() {
+            map.entry(bucket(path)).or_default().push((added, slot));
+        }
+    }
+
+    // Keep a delete/recreate pair from rebuilding the whole volume's lookup.
+    fn swapped<T>(
+        &mut self,
+        paths: &indexmap::IndexMap<PathBuf, T>,
+        path: &Path,
+        added: bool,
+        slot: usize,
+    ) {
+        let Some(map) = self.0.get_mut() else { return };
+        let group = bucket(path);
+        if let Some(items) = map.get_mut(&group) {
+            items.retain(|&item| item != (added, slot));
+            if items.is_empty() {
+                map.remove(&group);
+            }
+        }
+        if let Some((moved, _)) = paths.get_index(slot) {
+            if let Some(pair) = map
+                .get_mut(&bucket(moved))
+                .and_then(|v| v.iter_mut().find(|p| **p == (added, paths.len())))
+            {
+                pair.1 = slot;
+            } else {
+                self.reset();
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.0.take();
+    }
 }
 
 fn mask(path: &Path) -> u32 {
@@ -111,22 +188,52 @@ impl Overlay {
 
     /// Reports the result of a background stat: still there (`Some`) or gone (`None`).
     pub fn record(&mut self, path: PathBuf, seen: Option<Seen>) {
+        self.rolling
+            .changing(&path, self.seen(&path), self.removed.contains_key(&path));
         self.seq += 1;
-        if let Some(seen) = seen {
-            self.removed.remove(&path);
-            if self.added.insert(path, (seen, self.seq)).is_none() {
+        if let Some(mut seen) = seen {
+            if seen.is_dir && self.seen(&path).is_some_and(Seen::incomplete) {
+                seen.attrs |= super::INCOMPLETE;
+            }
+            if let Some((slot, _, _)) = self.removed.swap_remove_full(&path) {
+                self.by_parent.swapped(&self.removed, &path, false, slot);
+            }
+            let (slot, old) = self.added.insert_full(path, (seen, self.seq));
+            if old.is_none() {
                 self.masks.take();
+                if let Some((p, _)) = self.added.get_index(slot) {
+                    self.by_parent.append(p, true, slot);
+                }
             }
         } else {
-            if self.added.swap_remove(&path).is_some() {
+            if let Some((slot, _, _)) = self.added.swap_remove_full(&path) {
                 self.masks.take();
+                self.by_parent.swapped(&self.added, &path, true, slot);
             }
-            self.removed.insert(path, self.seq);
+            let (slot, old) = self.removed.insert_full(path, self.seq);
+            if old.is_none()
+                && let Some((p, _)) = self.removed.get_index(slot)
+            {
+                self.by_parent.append(p, false, slot);
+            }
+        }
+    }
+
+    pub(crate) fn mark_incomplete(&mut self, dir: &Path) {
+        self.rolling.changing(dir, self.seen(dir), false);
+        if let Some((seen, seq)) = self.added.get_mut(dir)
+            && seen.is_dir
+        {
+            self.seq += 1;
+            *seq = self.seq;
+            seen.attrs |= super::INCOMPLETE;
         }
     }
 
     pub(crate) fn exclude(&mut self, rules: &super::BuildRules) {
         self.masks.take();
+        self.by_parent.reset();
+        self.rolling.reset();
         self.added.retain(|path, _| !rules.is_inside_excluded(path));
         for path in &rules.excluded {
             self.record(crate::path::unverbatim(path), None);
@@ -179,6 +286,8 @@ impl Overlay {
     pub fn prune_before_outside(&mut self, seq: u64, roots: &[PathBuf]) {
         let kept = |path: &Path| roots.iter().any(|root| path.starts_with(root));
         self.masks.take();
+        self.by_parent.reset();
+        self.rolling.reset();
         self.added.retain(|p, (_, s)| *s > seq || kept(p));
         self.removed.retain(|p, s| *s > seq || kept(p));
         self.shrink();
@@ -213,10 +322,11 @@ impl Overlay {
     /// Drops the removal records of `paths`, which the index doesn't have.
     pub fn forget_removed(&mut self, paths: &[PathBuf]) {
         if !paths.is_empty() {
+            self.by_parent.reset();
             self.reset_serialization();
         }
         for path in paths {
-            self.removed.remove(path);
+            self.removed.swap_remove(path);
         }
         self.removed.shrink_to_fit();
     }
@@ -235,12 +345,15 @@ impl Overlay {
     pub fn prune_merged(&mut self, seq: u64, keep: &[PathBuf]) {
         let keep: HashSet<&PathBuf> = keep.iter().collect();
         self.masks.take();
+        self.by_parent.reset();
+        self.rolling.reset();
         self.added.retain(|p, (_, s)| *s > seq || keep.contains(p));
         self.removed.retain(|_, s| *s > seq);
         self.shrink();
     }
 
     pub(crate) fn reset_serialization(&mut self) {
+        self.rolling.reset();
         self.seq += 1;
         self.reset_at = self.seq;
     }
@@ -283,12 +396,13 @@ impl Overlay {
 
     pub(crate) fn forget_paths(&mut self, paths: &[PathBuf], through: u64) {
         self.masks.take();
+        self.by_parent.reset();
         for path in paths {
             if self.added.get(path).is_some_and(|(_, s)| *s <= through) {
                 self.added.swap_remove(path);
             }
             if self.removed.get(path).is_some_and(|s| *s <= through) {
-                self.removed.remove(path);
+                self.removed.swap_remove(path);
             }
         }
         if !paths.is_empty() {
@@ -315,7 +429,7 @@ impl Overlay {
             w.write_all(&bytes)?;
             // Hidden in the low bit, cloud placeholder in the next, the attribute byte above.
             let attrs = u8::from(seen.hidden) | (u8::from(seen.cloud) << 1) | (seen.attrs << 2);
-            w.write_all(&[u8::from(seen.is_dir), attrs])?;
+            w.write_all(&[seen.stored_kind(), attrs])?;
             w.write_all(&seen.size.to_le_bytes())?;
             w.write_all(&seen.modified.to_le_bytes())?;
         }
@@ -368,7 +482,7 @@ impl Overlay {
                 is_dir: flags[0] != 0,
                 hidden: flags[1] & 1 != 0,
                 cloud: flags[1] & 2 != 0,
-                attrs: flags[1] >> 2,
+                attrs: (flags[1] >> 2) | if flags[0] == 2 { super::INCOMPLETE } else { 0 },
                 size: u64_of(r)?,
                 modified: u64_of(r)?,
             };
@@ -389,6 +503,9 @@ impl Overlay {
     /// lock).
     #[must_use]
     pub fn under(&self, dir: &Path) -> Self {
+        if self.len() >= 1024 {
+            return self.scoped_by_parent(dir);
+        }
         let removed_above = dir
             .ancestors()
             .filter_map(|p| self.removed.get_key_value(p))
@@ -410,7 +527,91 @@ impl Overlay {
             seq: self.seq,
             reset_at: self.reset_at,
             masks: std::sync::OnceLock::default(),
+            by_parent: ByParent::default(),
+            rolling: super::rolling::Rolling::default(),
         }
+    }
+
+    fn buckets(&self) -> &Buckets {
+        self.by_parent.0.get_or_init(|| {
+            let mut map = Buckets::new();
+            for (i, path) in self.added.keys().enumerate() {
+                map.entry(bucket(path)).or_default().push((true, i));
+            }
+            for (i, path) in self.removed.keys().enumerate() {
+                map.entry(bucket(path)).or_default().push((false, i));
+            }
+            map
+        })
+    }
+
+    pub(super) fn has_size_alias(&self, path: &Path) -> bool {
+        let Some(siblings) = self.buckets().get(&bucket(path)) else {
+            return false;
+        };
+        let Some(name) = path.file_name() else {
+            return true;
+        };
+        siblings.iter().any(|&(added, slot)| {
+            let other = if added {
+                self.added.get_index(slot).map(|(p, _)| p)
+            } else {
+                self.removed.get_index(slot).map(|(p, _)| p)
+            };
+            other.is_some_and(|p| {
+                p != path
+                    && p.file_name().is_some_and(|n| {
+                        super::eq_ignore_case(&n.to_string_lossy(), &name.to_string_lossy())
+                    })
+            })
+        })
+    }
+
+    fn scoped_by_parent(&self, dir: &Path) -> Self {
+        let map = self.buckets();
+        let key = prefix(dir);
+        let mut slots = Vec::new();
+        // The record for dir itself belongs to its parent, unlike its descendants.
+        if let Some(siblings) = map.get(&bucket(dir)) {
+            for &(added, slot) in siblings {
+                let path = if added {
+                    self.added.get_index(slot).map(|(p, _)| p)
+                } else {
+                    self.removed.get_index(slot).map(|(p, _)| p)
+                };
+                if path.is_some_and(|p| prefix(p) == key) {
+                    slots.push((added, slot));
+                }
+            }
+        }
+        for (_, items) in map
+            .range((key.clone(), 0)..)
+            .take_while(|((k, _), _)| k.starts_with(&key))
+        {
+            slots.extend_from_slice(items);
+        }
+        // Keep insertion order within each map (in particular for case-only renames).
+        slots.sort_unstable();
+        let mut out = Self {
+            seq: self.seq,
+            reset_at: self.reset_at,
+            ..Self::default()
+        };
+        for (added, slot) in slots {
+            if added {
+                if let Some((path, record)) = self.added.get_index(slot) {
+                    out.added.insert(path.clone(), *record);
+                }
+            } else if let Some((path, seq)) = self.removed.get_index(slot) {
+                out.removed.insert(path.clone(), *seq);
+            }
+        }
+        for ancestor in dir.ancestors().skip(1) {
+            if let Some((path, seq)) = self.removed.get_key_value(ancestor) {
+                out.removed.insert(path.clone(), *seq);
+            }
+        }
+        out
     }
 
     /// Merges index results with added paths, dropping removed and duplicate ones. Modified

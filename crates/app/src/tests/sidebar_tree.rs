@@ -613,6 +613,56 @@ fn unpinning_the_current_folder_follows_it(cx: &mut TestAppContext) {
     assert!(expanded(&ws, cx, r"C:\"));
 }
 
+/// Only rows that reached the viewport get checked. Hidden directories do not
+/// count, and the first directory can be well past the first batch of files.
+#[gpui::test]
+fn only_visible_branches_get_chevrons(cx: &mut TestAppContext) {
+    let fs = fs();
+    fs.insert_dir(r"C:\a-empty", vec![]);
+    let files = || {
+        (0..64)
+            .map(|i| file(&format!("f{i}"), 1))
+            .collect::<Vec<_>>()
+    };
+    fs.insert_dir(r"C:\b-files", files());
+    fs.insert_dir(
+        r"C:\c-hidden",
+        vec![Entry::new("secret", EntryKind::Dir, 0, None, 0x12)],
+    );
+    fs.insert_dir(r"C:\d-nested", files());
+    fs.insert_dir(r"C:\d-nested\child", vec![]);
+    for i in 0..100 {
+        fs.insert_dir(format!(r"C:\z{i:03}"), vec![]);
+    }
+    fs.insert_dir(r"C:\z099\child", vec![]);
+    let (ws, cx) = window_following(cx, Arc::clone(&fs), r"C:\music", false);
+    change(cx, |s| s.show_hidden = false);
+    click_chevron(cx, r"chev-0-C:\");
+    settle(cx, "visible folders checked", |cx| {
+        cx.debug_bounds(r"chev-1-C:\d-nested").is_some()
+    });
+    for name in ["a-empty", "b-files", "c-hidden"] {
+        assert!(shows(cx, name));
+        let id: &'static str = format!(r"chev-1-C:\{name}").leak();
+        assert!(
+            cx.debug_bounds(id).is_none(),
+            "{name} has no visible subfolder"
+        );
+        assert_eq!(fs.listings_of(Path::new(r"C:\").join(name).as_path()), 1);
+    }
+    assert_eq!(fs.listings_of(Path::new(r"C:\z099")), 0);
+    change(cx, |s| s.show_hidden = true);
+    settle(cx, "hidden folder becomes visible", |cx| {
+        cx.debug_bounds(r"chev-1-C:\c-hidden").is_some()
+    });
+    let sidebar = ws.read_with(cx, |ws, _| ws.sidebar().clone());
+    sidebar.update(cx, |s, cx| s.scroll_places(s.places_overflow(), cx));
+    settle(cx, "newly visible branch checked", |cx| {
+        cx.debug_bounds(r"chev-1-C:\z099").is_some()
+    });
+    assert_eq!(fs.listings_of(Path::new(r"C:\z050")), 0);
+}
+
 /// A shortcut in Favorites leaves the regular This PC tree free to expand.
 #[gpui::test]
 fn a_favorite_row_has_no_chevron_but_its_twin_can_expand(cx: &mut TestAppContext) {

@@ -177,6 +177,8 @@ impl Explorer {
         let size = if entry.is_dir_like() {
             match self.folder_size(&entry.name) {
                 FolderSize::Known { bytes, .. } => format_size(bytes),
+                FolderSize::Partial(bytes) => format!("≥{}", format_size(bytes)),
+                FolderSize::Progress(bytes) => format!("~{}", format_size(bytes)),
                 FolderSize::Computing | FolderSize::Unknown => String::new(),
             }
         } else {

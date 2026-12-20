@@ -1,6 +1,6 @@
 //! Benchmarks, run by hand (`--ignored`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::Ordering;
 
@@ -59,6 +59,59 @@ fn index_overlay_speed() {
             println!(
                 "base={total} changes={live} term={term} main={main_time:?} overlay_first={first:?} overlay_median={:?}",
                 times[2]
+            );
+        }
+    }
+}
+
+/// Query the same folders before and after installing the index's children table.
+#[test]
+#[ignore = "benchmark; run manually"]
+#[expect(clippy::print_stdout, reason = "manual benchmark")]
+fn folder_size_subtree_speed() {
+    let mut index = Index {
+        roots: vec![PathBuf::from(r"C:\")],
+        ..Index::default()
+    };
+    let root = index.push(NO_PARENT, r"C:\", FLAG_DIR, 0, 0).unwrap();
+    let small = index.push(root, "small", FLAG_DIR, 0, 0).unwrap();
+    let large = index.push(root, "large", FLAG_DIR, 0, 0).unwrap();
+    for i in 0..10_000 {
+        let parent = if i < 10 { small } else { large };
+        let folder = index
+            .push(parent, &format!("dir{i}"), FLAG_DIR, 0, 0)
+            .unwrap();
+        for j in 0..100 {
+            index
+                .push(folder, &format!("file{j}.txt"), 0, 10, 0)
+                .unwrap();
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let overlay = Overlay::default();
+    for installed in [false, true] {
+        if installed {
+            index.index_children();
+        }
+        for (dir, bytes) in [
+            (r"C:\small", 10_000),
+            (r"C:\large", 9_990_000),
+            (r"C:\", 10_000_000),
+        ] {
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let start = std::time::Instant::now();
+                let sizes = index
+                    .child_dir_sizes(Path::new(dir), &overlay, &cancel)
+                    .unwrap();
+                samples.push(start.elapsed());
+                assert_eq!(sizes.iter().map(|s| s.size.bytes).sum::<u64>(), bytes);
+            }
+            let first = samples.remove(0);
+            samples.sort_unstable();
+            println!(
+                "{dir} children={installed} first {first:?}, warm median {:?}",
+                samples[5]
             );
         }
     }

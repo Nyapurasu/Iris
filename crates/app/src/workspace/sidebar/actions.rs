@@ -373,6 +373,11 @@ impl Workspace {
     /// whether to force it. After Windows' own eject the drive is either gone (ejected) or still
     /// there (its dialog was cancelled, which it doesn't report): only the first is said.
     fn eject_drive_by(&mut self, drive: PathBuf, windows: bool, cx: &mut Context<Self>) {
+        enum Outcome {
+            Removed,
+            Requested,
+            Unconfirmed,
+        }
         self.leave_drive(&drive, cx);
         let shell = Arc::clone(&self.active_view().read(cx).services.shell);
         let view = self.active_view().clone();
@@ -382,11 +387,24 @@ impl Workspace {
         crate::explorer::spawn_thread("eject", move || {
             // Give tabs time to drop their watchers on this drive.
             std::thread::sleep(std::time::Duration::from_millis(300));
+            let optical = shell.is_optical(&target);
             let result = if windows {
-                shell.eject_with_windows(&target).map(|()| !target.exists())
+                shell.eject_with_windows(&target)
             } else {
-                shell.eject_drive(&target).map(|()| true)
-            };
+                shell.eject_drive(&target)
+            }
+            .map(|()| {
+                // The optical verb can succeed while the driver still exposes the
+                // device. Opening the root to check can itself mount the volume.
+                if optical {
+                    log::info!("optical eject request accepted for {}", target.display());
+                    Outcome::Requested
+                } else if windows && target.exists() {
+                    Outcome::Unconfirmed
+                } else {
+                    Outcome::Removed
+                }
+            });
             let _ = tx.send(result);
         });
         cx.spawn(async move |this, cx| {
@@ -408,12 +426,16 @@ impl Workspace {
                     ))
                 );
                 let notice = match result {
-                    Ok(true) => {
+                    Ok(Outcome::Requested) => {
+                        this.reload_all_places(cx);
+                        t!("eject.requested", name = name).into_owned()
+                    }
+                    Ok(Outcome::Removed) => {
                         this.reload_all_places(cx);
                         t!("eject.done", name = name).into_owned()
                     }
                     // Windows' own dialog was cancelled: nothing happened.
-                    Ok(false) => return,
+                    Ok(Outcome::Unconfirmed) => return,
                     Err(error) => {
                         log::info!("eject {name} failed: {error}");
                         t!("eject.failed", name = name, error = error).into_owned()

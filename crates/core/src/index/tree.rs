@@ -31,6 +31,8 @@ pub(super) struct Children {
     blocked: HashSet<String>,
     // DFS entry and exclusive exit, indexed only by nonempty folder slot.
     intervals: Vec<(u32, u32)>,
+    /// Populated on demand, never serialized or shared across index generations.
+    totals: std::sync::OnceLock<super::sizes::FolderTotals>,
 }
 
 impl Children {
@@ -61,6 +63,7 @@ impl Children {
             roots,
             blocked: HashSet::new(),
             intervals: Vec::new(),
+            totals: std::sync::OnceLock::new(),
         };
         let folders = total as usize;
         let mut starts = vec![0u32; folders + 1];
@@ -116,12 +119,17 @@ impl Children {
     }
 
     /// Where folder `id` is among the folders with children, if it has any.
-    fn slot(&self, id: u32) -> Option<usize> {
+    pub(super) fn slot(&self, id: u32) -> Option<usize> {
         let id = id as usize;
         let word = *self.parents.get(id / 64)?;
         let bit = 1u64 << (id % 64);
         (word & bit != 0)
             .then(|| self.rank[id / 64] as usize + (word & (bit - 1)).count_ones() as usize)
+    }
+
+    pub(super) fn totals(&self) -> &super::sizes::FolderTotals {
+        self.totals
+            .get_or_init(|| super::sizes::FolderTotals::new(self.intervals.len()))
     }
 
     /// The children of node `id` (none for a file or an empty folder).

@@ -451,6 +451,195 @@ fn folder_sizes_from_the_index_match_a_walk() {
 }
 
 #[test]
+fn subtree_counts_match_the_linear_pass_with_live_changes() {
+    let fs = size_tree();
+    fs.insert_dir(r"C:\", vec![dir("w"), dir("unrelated")]);
+    fs.insert_dir(r"C:\unrelated", vec![sized("other", 1 << 40)]);
+    let cancel = AtomicBool::new(false);
+    let mut index = Index::build(
+        fs.as_ref(),
+        &[PathBuf::from(r"C:\")],
+        2,
+        &cancel,
+        &BuildProgress::default(),
+        &|| {},
+        true,
+    );
+    let mut overlay = Overlay::default();
+    overlay.record(PathBuf::from(r"C:\w\docs\old"), None);
+    overlay.record(PathBuf::from(r"C:\w\app\src\lib.rs"), None);
+    for path in [r"C:\w\app\src\main.rs", r"C:\w\new\a.txt", r"C:\w\top.txt"] {
+        overlay.record(
+            PathBuf::from(path),
+            Some(Seen {
+                is_dir: false,
+                hidden: false,
+                cloud: false,
+                attrs: 0,
+                size: 1 << 33,
+                modified: 0,
+            }),
+        );
+    }
+    let dir = Path::new(r"C:\w");
+    let counts = |index: &Index| {
+        (
+            index.child_dir_sizes(dir, &overlay, &cancel).unwrap(),
+            index.usage_below(dir, &overlay, 4096, &cancel).unwrap(),
+        )
+    };
+    let linear = counts(&index);
+    index.index_children();
+    assert_eq!(counts(&index), linear);
+    assert_eq!(
+        from_index(&index, &fs, r"C:\w", &overlay),
+        [
+            ("$Recycle.Bin".to_string(), 9, 1),
+            ("app".to_string(), (1 << 33) + 4017, 5),
+            ("docs".to_string(), 50, 1),
+            ("new".to_string(), 1 << 33, 1),
+        ]
+    );
+    cancel.store(true, Ordering::Relaxed);
+    assert!(index.child_dir_sizes(dir, &overlay, &cancel).is_none());
+}
+
+#[test]
+fn warm_directory_totals_ignore_stale_branches_and_do_not_cache_changes() {
+    let mut index = Index {
+        roots: vec![PathBuf::from(r"C:\")],
+        ..Index::default()
+    };
+    let root = index.push(NO_PARENT, r"C:\", FLAG_DIR, 0, 0).unwrap();
+    let a = index.push(root, "a", FLAG_DIR, 0, 0).unwrap();
+    let b = index.push(root, "b", FLAG_DIR, 0, 0).unwrap();
+    let nested = index.push(a, "nested", FLAG_DIR, 0, 0).unwrap();
+    index.push(nested, "old", 0, 1 << 34, 0).unwrap();
+    index.push(b, "untouched", 0, 19, 0).unwrap();
+    index.push(a, "same", 0, 1, 0).unwrap();
+    index.index_children();
+    let dir = Path::new(r"C:\");
+    let cancel = AtomicBool::new(false);
+    let sizes = |changes: &Overlay| {
+        index
+            .child_dir_sizes(dir, changes, &cancel)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.size.bytes, c.size.files))
+            .collect::<Vec<_>>()
+    };
+    let base = Overlay::default();
+    assert_eq!(sizes(&base), [((1 << 34) + 1, 2), (19, 1)]);
+    let mut changes = Overlay::default();
+    changes.record(PathBuf::from(r"C:\a\nested\old"), None);
+    changes.record(
+        PathBuf::from(r"C:\b\moved"),
+        Some(Seen::of(&sized("moved", 1 << 34))),
+    );
+    changes.record(
+        PathBuf::from(r"C:\a\same"),
+        Some(Seen::of(&sized("same", 50))),
+    );
+    assert_eq!(sizes(&changes), [(50, 1), ((1 << 34) + 19, 2)]);
+    changes.record(PathBuf::from(r"C:\a\nested"), None);
+    changes.record(PathBuf::from(r"C:\b\moved"), None);
+    assert_eq!(sizes(&changes), [(50, 1), (19, 1)]);
+    assert_eq!(sizes(&base), [((1 << 34) + 1, 2), (19, 1)]);
+    let selected = index
+        .requested_sizes(dir, &changes, &cancel, &|n| n == "b")
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].name, "b");
+    let mut replaced = Overlay::default();
+    let nested = PathBuf::from(r"C:\a\nested");
+    replaced.record(nested.join("new"), Some(Seen::of(&sized("new", 87))));
+    replaced.record(nested.clone(), Some(Seen::of(&sized("nested", 7))));
+    assert_eq!(sizes(&replaced), [(8, 2), (19, 1)]);
+    let link = Entry::new("nested", EntryKind::Link { is_dir: true }, 0, None, 0);
+    replaced.record(nested, Some(Seen::of(&link)));
+    assert_eq!(sizes(&replaced), [(1, 1), (19, 1)]);
+}
+
+#[test]
+fn incomplete_moved_tree_needs_one_walk_even_after_a_checkpoint_or_merge() {
+    let fs = size_tree();
+    let root = Path::new(r"C:\w");
+    let cancel = AtomicBool::new(false);
+    let index = Index::build(
+        &*fs,
+        &[root.to_owned()],
+        1,
+        &cancel,
+        &BuildProgress::default(),
+        &|| {},
+        false,
+    );
+    let mut delta = Overlay::default();
+    let path = root.join(r"docs\old");
+    let old = Seen::of(&dir("old"));
+    delta.record(path.clone(), Some(old));
+    delta.record(path.join("new"), Some(Seen::of(&sized("new", 99))));
+    delta.mark_incomplete(&path);
+    delta.record(path.clone(), Some(old));
+    let check = |base: &Index, overlay: &Overlay| {
+        let rows = base.child_dir_sizes(root, overlay, &cancel).unwrap();
+        let row = rows.iter().find(|row| row.name == "docs").unwrap();
+        assert_eq!(row.size.bytes, 50);
+        assert_eq!(row.unindexed, std::slice::from_ref(&path));
+    };
+    check(&index, &delta);
+    let mut data = Vec::new();
+    delta.write_records(&mut data, 0, u64::MAX).unwrap();
+    let restored = Overlay::read_records(&mut data.as_slice(), index.roots()).unwrap();
+    check(&index, &restored);
+    data.clear();
+    delta.write_to(&mut data).unwrap();
+    check(&index, &Overlay::read_from(&mut data.as_slice()).unwrap());
+    let merged = index
+        .merged(&restored, &BuildRules::default(), &cancel)
+        .unwrap();
+    check(&merged.index, &Overlay::default());
+}
+
+#[test]
+fn case_only_rename_keeps_files_and_uses_the_new_spelling() {
+    let fs = size_tree();
+    let root = Path::new(r"C:\w");
+    let cancel = AtomicBool::new(false);
+    let mut index = Index::build(
+        &*fs,
+        &[root.to_owned()],
+        1,
+        &cancel,
+        &BuildProgress::default(),
+        &|| {},
+        true,
+    );
+    index.index_children();
+    let mut overlay = Overlay::default();
+    overlay.record(root.join("docs"), None);
+    overlay.record(root.join("Docs"), Some(Seen::of(&dir("Docs"))));
+    overlay.record(root.join(r"absent\removed"), None);
+    let docs = || {
+        index
+            .child_dir_sizes(root, &overlay, &cancel)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.name == "Docs")
+            .unwrap()
+    };
+    assert_eq!(docs().size.bytes, 110);
+    overlay.record(
+        root.join(r"Docs\old\b.pdf"),
+        Some(Seen::of(&sized("b.pdf", 12))),
+    );
+    let rows = index.child_dir_sizes(root, &overlay, &cancel).unwrap();
+    let row = rows.iter().find(|row| row.name == "Docs").unwrap();
+    assert!(!rows.iter().any(|row| row.name == "absent"));
+    assert_eq!((row.size.bytes, row.size.files), (62, 2));
+}
+
+#[test]
 fn folder_sizes_follow_the_overlay() {
     let fs = size_tree();
     let index = Index::build(
@@ -504,4 +693,41 @@ fn folder_sizes_follow_the_overlay() {
             .is_none()
     );
     assert!(overlay.under(Path::new(r"C:\w\docs")).len() < overlay.len());
+}
+#[test]
+#[ignore = "benchmark; run manually"]
+#[expect(clippy::print_stdout, reason = "manual benchmark")]
+fn folder_size_overlay_speed() {
+    let root = Path::new(r"C:\");
+    let cancel = AtomicBool::new(false);
+    for n in [1000, 4000, 8000] {
+        let mut index = Index {
+            roots: vec![root.to_owned()],
+            ..Index::default()
+        };
+        let top = index.push(NO_PARENT, r"C:\", FLAG_DIR, 0, 0).unwrap();
+        let mut overlay = Overlay::default();
+        for k in 0..n {
+            let name = format!("d{k:05}");
+            let folder = index.push(top, &name, FLAG_DIR, 0, 0).unwrap();
+            index.push(folder, "f", 0, 1, 0).unwrap();
+            overlay.record(root.join(&name).join("f"), Some(Seen::of(&sized("f", 2))));
+        }
+        index.index_children();
+        for o in [&Overlay::default(), &overlay] {
+            let mut ts = vec![];
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                let vals = index.child_dir_sizes(root, o, &cancel).unwrap();
+                ts.push(t.elapsed());
+                assert_eq!(vals.len(), n);
+                assert!(
+                    vals.iter()
+                        .all(|v| v.size.bytes == if o.is_empty() { 1 } else { 2 })
+                );
+            }
+            ts.sort();
+            println!("rows={n}, changes={}, median={:?}", o.len(), ts[2]);
+        }
+    }
 }

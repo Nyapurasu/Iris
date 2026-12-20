@@ -624,6 +624,17 @@ pub(crate) struct WindowPlace {
     pub(crate) other: serde_json::Map<String, serde_json::Value>,
 }
 
+/// How automatic sizing obtains local folder sizes. The existing on/off preference
+/// remains independent, including for installations upgraded from earlier versions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SizePolicy {
+    #[default]
+    #[serde(alias = "all")]
+    IndexOnly,
+    Smart,
+}
+
 /// What back and forward move through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1531,6 +1542,7 @@ pub(crate) struct Settings {
     pub(crate) double_click_up: bool,
     /// Compute folder sizes in the background (local disks only).
     pub(crate) folder_sizes: bool,
+    pub(crate) folder_size_policy: SizePolicy,
     /// Let Windows host the registered Office preview handler for local documents.
     /// `None`: enabled automatically when an Office preview handler is installed on this PC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1803,7 +1815,8 @@ impl Default for Settings {
             verify_copies: false,
             external_copy: String::new(),
             double_click_up: false,
-            folder_sizes: false,
+            folder_sizes: true,
+            folder_size_policy: SizePolicy::default(),
             office_preview: None,
             hide_dotfiles: false,
             show_protected: false,

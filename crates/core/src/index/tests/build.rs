@@ -320,6 +320,33 @@ fn refresh_lists_only_folders_that_may_have_changed() {
     assert_eq!(size_of(&fresh, "a.txt"), Some(99));
 }
 
+#[test]
+fn incomplete_listing_survives_persistence_and_is_replaced_by_one_walk() {
+    let mut first = Listings::new(refresh_share(false));
+    first.broken = vec![at(r"\same")];
+    let (old, _, _) = walk_recorded(&first, None);
+    let mut bytes = Vec::new();
+    old.write_to(&mut bytes).unwrap();
+    let mut index = Index::read_from(&mut bytes.as_slice()).unwrap();
+    index.index_children();
+    let cancel = AtomicBool::new(false);
+    let mut delta = Overlay::default();
+    delta.record(
+        PathBuf::from(at(r"\SAME\a.txt")),
+        Some(Seen::of(&file("a.txt"))),
+    );
+    let root = Path::new(REFRESH_SHARE);
+    for _ in 0..2 {
+        let rows = index.child_dir_sizes(root, &delta, &cancel).unwrap();
+        let same = rows.iter().find(|row| row.name == "same").unwrap();
+        assert_eq!(same.size.bytes, 0);
+        assert_eq!(same.unindexed, [PathBuf::from(at(r"\same"))]);
+        let walked = crate::dirsize::dir_size(&first, &same.unindexed[0], &cancel).unwrap();
+        assert!(walked.partial);
+        assert_eq!(walked.bytes, 1);
+    }
+}
+
 /// A folder whose listing broke off partway isn't trusted to be skipped next time; neither
 /// are folders changes were seen in, folders that are reparse points (DFS links, which may
 /// never change their time) or folders changed close to the last walk (the server's clock
@@ -383,6 +410,18 @@ fn refresh_keeps_what_it_cannot_list() {
     let (new, _, progress) = walk_recorded(&offline, Some((&old, &[])));
     assert!(!Index::roots_failed(&progress));
     assert!(all_paths(&new).contains(&at(r"\parent\deep\d.txt")));
+    let cancel = AtomicBool::new(false);
+    let overlay = Overlay::default();
+    let rows = new
+        .child_dir_sizes(Path::new(REFRESH_SHARE), &overlay, &cancel)
+        .unwrap();
+    let parent = rows.iter().find(|row| row.name == "parent").unwrap();
+    assert_eq!(parent.size.bytes, 0);
+    assert_eq!(parent.unindexed, [PathBuf::from(at(r"\parent"))]);
+    assert!(
+        new.child_dir_sizes(Path::new(&at(r"\parent\deep")), &overlay, &cancel)
+            .is_none()
+    );
 
     let mut down = Listings::new(refresh_share(true));
     down.failing = vec![at("")];

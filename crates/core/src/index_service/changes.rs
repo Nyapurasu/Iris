@@ -125,29 +125,28 @@ impl Shared {
 
     /// With skip-build-dirs: the `node_modules`, Rust project's `target` and the like the path is
     /// inside (the outermost; the last segment itself is still recorded, so a path that is one
-    /// isn't inside it). `target` only counts next to a `Cargo.toml`; results are cached.
+    /// isn't inside it). Project-specific boundaries belong to the installed index.
     fn build_dir_of(&self, path: &Path) -> Option<PathBuf> {
+        self.build_dir_in(path.parent()?)
+    }
+
+    fn build_dir_in(&self, dir: &Path) -> Option<PathBuf> {
         if !self.opts.skip_build_dirs {
             return None;
         }
-        let parts: Vec<_> = path.components().collect();
         let mut prefix = PathBuf::new();
-        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        for part in dir.components() {
             let name = part.as_os_str().to_string_lossy().to_lowercase();
-            let build = crate::index::is_named_build_dir(&name)
-                || (name == "target" && {
-                    let known = self.cargo_targets.lock().get(&prefix).copied();
-                    known.unwrap_or_else(|| {
-                        let found = self.fs.stat(&prefix.join("Cargo.toml")).is_ok();
-                        let mut targets = self.cargo_targets.lock();
-                        if targets.len() >= 4096 {
-                            targets.clear();
-                        }
-                        targets.insert(prefix.clone(), found);
-                        found
-                    })
-                });
             prefix.push(part);
+            // Use exactly the boundary chosen when this snapshot was built. Rebuilding
+            // after a project change automatically replaces the decision.
+            let build = crate::index::is_named_build_dir(&name)
+                || (matches!(name.as_str(), "target" | "bin" | "obj")
+                    && self
+                        .index
+                        .read()
+                        .as_ref()
+                        .is_some_and(|i| i.blocked_folder(&prefix)));
             if build {
                 return Some(prefix);
             }
@@ -213,6 +212,16 @@ impl Shared {
         }
     }
 
+    pub(super) fn hidden_change(&self, path: &Path) -> bool {
+        if self.hidden_keys.is_empty() {
+            return false;
+        }
+        let path = crate::path::key(path);
+        self.hidden_keys
+            .iter()
+            .any(|p| crate::path::key_within(&path, p))
+    }
+
     pub(super) fn filter_changes(
         &self,
         paths: impl Iterator<Item = (PathBuf, bool)>,
@@ -224,7 +233,12 @@ impl Shared {
         let mut skipped = HashSet::new();
         let index = self.index.read().clone();
         let mut parents = HashMap::new();
-        let paths: Vec<_> = paths.collect();
+        // A hidden exclusion has no indexed subtotal to invalidate. Drop it before
+        // building the per-batch ancestry sets, even for journal backlog replay.
+        let paths: Vec<_> = paths.filter(|(p, _)| !self.hidden_change(p)).collect();
+        if paths.is_empty() {
+            return Vec::new();
+        }
         let touched: HashSet<_> = paths.iter().map(|(p, _)| p.as_path()).collect();
         let queued: Vec<(PathBuf, bool)> = paths
             .iter()
@@ -237,7 +251,9 @@ impl Shared {
                 };
                 // Exclusions may match the item itself; never share that result
                 // with its siblings when only the parent is the same.
-                if let Some(folder) = self.rules.excluded_folder_of(p) {
+                if !self.rules.hide_excluded
+                    && let Some(folder) = self.rules.excluded_folder_of(p)
+                {
                     skipped.insert(folder.to_owned());
                     return false;
                 }
@@ -279,6 +295,16 @@ impl Shared {
             let mut changes = self.skipped.lock();
             for folder in &skipped {
                 changes.mark(folder);
+            }
+            drop(changes);
+            if let Some(invalidate) = self.size_change.get() {
+                let mut notify = false;
+                for folder in &skipped {
+                    notify |= invalidate(folder);
+                }
+                if notify {
+                    (self.on_change)();
+                }
             }
         }
         queued
@@ -341,7 +367,13 @@ impl Shared {
         loop {
             std::thread::sleep(SETTLE);
             let positions = self.positions_before_taking();
-            let paths = std::mem::take(&mut *self.pending.lock());
+            let paths = {
+                let mut pending = self.pending.lock();
+                let batch = Arc::new(std::mem::take(&mut *pending));
+                *self.applying.lock() = Arc::clone(&batch);
+                drop(pending);
+                batch
+            };
             if paths.is_empty() {
                 self.applied_up_to(positions);
                 self.draining.store(false, Ordering::Release);
@@ -352,13 +384,41 @@ impl Shared {
                 continue;
             }
             let before = self.overlay.lock().seq();
-            if let Err(reason) = self.apply_paths(paths) {
+            let result = self.apply_paths(&paths);
+            if let Err(reason) = &result {
                 self.lost_batches.fetch_add(1, Ordering::Release);
-                self.request_build(reason);
+                self.request_build(*reason);
+            }
+            *self.applying.lock() = Arc::default();
+            let mut changed = false;
+            if let Some(invalidate) = self.size_change.get() {
+                // A replacement directory may have the same name and timestamp. Invalidate
+                // the row itself too, even if the journal never named its children.
+                let overlay = self.overlay.snapshot();
+                let touched: HashSet<_> = paths
+                    .iter()
+                    .filter_map(|(p, moved)| {
+                        if *moved || overlay.seen(p).is_some_and(|s| s.is_dir) {
+                            Some(p.as_path())
+                        } else {
+                            p.parent()
+                        }
+                    })
+                    .collect();
+                drop(overlay);
+                for dir in touched {
+                    changed |= invalidate(dir);
+                }
+            }
+            drop(paths);
+            if result.is_err() {
+                if changed {
+                    (self.on_change)();
+                }
                 continue;
             }
             self.applied_up_to(positions);
-            if before != self.overlay.lock().seq() {
+            if changed || before != self.overlay.lock().seq() {
                 (self.on_change)();
             }
             self.request_merge_if_due();
@@ -367,7 +427,9 @@ impl Shared {
 
     // A one-shot replay uses the same rename, deletion and moved-tree handling as live
     // notifications, but commits its cursor only after the whole batch has been applied.
-    pub(super) fn apply_paths(&self, mut paths: Vec<(PathBuf, bool)>) -> Result<(), Rebuild> {
+    pub(super) fn apply_paths(&self, batch: &[(PathBuf, bool)]) -> Result<(), Rebuild> {
+        // Sort references, keeping the paths shared with size queries throughout the batch.
+        let mut paths: Vec<_> = batch.iter().map(|(p, moved)| (p, *moved)).collect();
         paths.sort_unstable();
         // One record per path; if any was a move-in it counts as one (after sorting, true comes
         // last).
@@ -394,10 +456,10 @@ impl Shared {
             if self.stopped.load(Ordering::Relaxed) {
                 return Err(Rebuild::JournalGap);
             }
-            let entry = match self.fs.stat(&path) {
+            let entry = match self.fs.stat(path) {
                 Ok(entry) => entry,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    self.overlay.lock().record(path, None);
+                    self.overlay.lock().record(path.clone(), None);
                     continue;
                 }
                 // Access denied etc.: unknown, don't record.
@@ -405,10 +467,12 @@ impl Shared {
             };
             // Found under another spelling (the case changed, or a short 8.3 name): nothing is
             // left under this one, and the item is recorded under the name it has (#310).
-            let path = match self.fs.listed_name(&path) {
+            let renamed;
+            let path = match self.fs.listed_name(path) {
                 Some(listed) => {
                     self.overlay.lock().record(path.clone(), None);
-                    path.with_file_name(listed)
+                    renamed = path.with_file_name(listed);
+                    &renamed
                 }
                 None => path,
             };
@@ -417,17 +481,21 @@ impl Shared {
             }
             let walk = index_descends(&entry)
                 && (moved_in
-                    || self.overlay.lock().seen(&path).map_or_else(
-                        || index.as_ref().is_some_and(|i| i.blocked_folder(&path)),
+                    || self.overlay.lock().seen(path).map_or_else(
+                        || index.as_ref().is_some_and(|i| i.blocked_folder(path)),
                         Seen::blocked,
                     ));
             self.overlay
                 .lock()
                 .record(path.clone(), Some(Seen::of(&entry)));
             if index_descends(&entry) {
+                if self.build_dir_in(path).is_some() || self.rules.excludes(path) {
+                    self.overlay.lock().mark_incomplete(path);
+                    continue;
+                }
                 dirs.push(path.clone());
             }
-            if walk && !self.record_tree(&path, &mut dirs, &mut listed) {
+            if walk && !self.record_tree(path, &mut dirs, &mut listed) {
                 return Err(Rebuild::LargeMoveIn(MOVED_IN_MAX));
             }
         }
@@ -536,11 +604,20 @@ impl Shared {
         let mut stack = vec![dir.to_path_buf()];
         let mut count = 0usize;
         while let Some(dir) = stack.pop() {
+            if self.build_dir_in(&dir).is_some() || self.rules.excludes(&dir) {
+                self.overlay.lock().mark_incomplete(&dir);
+                continue;
+            }
             let Ok(iter) = self.fs.read_dir(&dir) else {
+                self.overlay.lock().mark_incomplete(&dir);
                 continue;
             };
             let names = listed.entry(dir.clone()).or_default();
-            for entry in iter.filter_map(Result::ok) {
+            for entry in iter {
+                let Ok(entry) = entry else {
+                    self.overlay.lock().mark_incomplete(&dir);
+                    break;
+                };
                 names.insert(entry.name.to_lowercase());
                 if self.stopped.load(Ordering::Relaxed) {
                     return true;
@@ -550,8 +627,14 @@ impl Shared {
                     return false;
                 }
                 let path = dir.join(&*entry.name);
+                if self.hidden_change(&path) {
+                    continue;
+                }
                 if !is_indexable(&self.opts.roots, &path) || self.skipped_folder_of(&path).is_some()
                 {
+                    if !matches!(entry.kind, crate::EntryKind::Link { .. }) {
+                        self.overlay.lock().mark_incomplete(&dir);
+                    }
                     continue;
                 }
                 if index_descends(&entry) {
@@ -600,15 +683,24 @@ impl Shared {
             if names.is_empty() || self.stopped.load(Ordering::Relaxed) {
                 continue;
             }
+            if self.overlay.lock().seen(dir).is_some_and(Seen::incomplete) {
+                continue;
+            }
             let here: HashSet<String> = if let Some(here) = listed.get(dir) {
                 here.clone()
             } else {
                 let Ok(iter) = self.fs.read_dir(dir) else {
+                    self.overlay.lock().mark_incomplete(dir);
                     continue;
                 };
-                iter.filter_map(Result::ok)
-                    .map(|e| e.name.to_lowercase())
-                    .collect()
+                let Ok(names) = iter
+                    .map(|e| e.map(|e| e.name.to_lowercase()))
+                    .collect::<io::Result<_>>()
+                else {
+                    self.overlay.lock().mark_incomplete(dir);
+                    continue;
+                };
+                names
             };
             let mut overlay = self.overlay.lock();
             for name in names {

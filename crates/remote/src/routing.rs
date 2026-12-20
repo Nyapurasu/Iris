@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iris_core::Entry;
-use iris_core::fs::{ChangeCallback, DirIter, Fs, SizeItem, WatchCallback, scan_sizes_by_listing};
+use iris_core::fs::{
+    ChangeCallback, DirIter, Fs, SizeItem, WatchCallback, scan_sizes_by_listing_until,
+};
 use iris_core::remote::RemoteUrl;
 
 use crate::hub::Remotes;
@@ -43,6 +45,17 @@ impl Fs for RoutingFs {
         }
     }
 
+    fn scan_folders(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(Option<Entry>) -> bool,
+    ) -> io::Result<()> {
+        if RemoteUrl::from_path(dir).is_some() {
+            return iris_core::fs::scan_folders_by_listing(self, dir, each);
+        }
+        self.local.scan_folders(dir, each)
+    }
+
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         match RemoteUrl::from_path(path) {
             Some(url) => Ok(self.remotes.stat(&url)?),
@@ -61,11 +74,15 @@ impl Fs for RoutingFs {
 
     /// A server only has its listing; a local folder is walked by the local file system's own
     /// (much cheaper) walk, as it was before the router.
-    fn scan_sizes(&self, dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
+    fn scan_sizes_until(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(SizeItem) -> bool,
+    ) -> io::Result<()> {
         if RemoteUrl::from_path(dir).is_some() {
-            return scan_sizes_by_listing(self, dir, each);
+            return scan_sizes_by_listing_until(self, dir, each);
         }
-        self.local.scan_sizes(dir, each)
+        self.local.scan_sizes_until(dir, each)
     }
 
     fn watch(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
@@ -182,10 +199,10 @@ mod tests {
         fn read_head(&self, _: &Path, _: u64) -> io::Result<Vec<u8>> {
             Err(unsupported())
         }
-        fn scan_sizes(
+        fn scan_sizes_until(
             &self,
             _: &Path,
-            each: &mut dyn FnMut(iris_core::fs::SizeItem),
+            each: &mut dyn FnMut(iris_core::fs::SizeItem) -> bool,
         ) -> io::Result<()> {
             each(iris_core::fs::SizeItem::File(7));
             Ok(())

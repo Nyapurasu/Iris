@@ -295,6 +295,7 @@ impl<'a> Reuse<'a> {
         entry.kind == EntryKind::Dir
             && entry.attributes & ATTR_REPARSE_POINT == 0
             && walked(&old.nodes[i])
+            && old.attrs[i] & super::INCOMPLETE == 0
             && mtime != 0
             && mtime < self.trusted_before
             && old.mtimes[i] == mtime
@@ -655,12 +656,14 @@ impl Index {
                 let entries = match listed {
                     Listing::Complete(entries) => entries,
                     Listing::Incomplete(entries) => {
+                        index.attrs.owned()[parent as usize] |= super::INCOMPLETE;
                         progress.unavailable.fetch_add(1, Ordering::Relaxed);
                         // Not all of it: never trust this folder's time to skip it next time.
                         index.mtimes.owned()[parent as usize] = 0;
                         entries
                     }
                     Listing::Failed(why) => {
+                        index.attrs.owned()[parent as usize] |= super::INCOMPLETE;
                         progress.unavailable.fetch_add(1, Ordering::Relaxed);
                         index.mtimes.owned()[parent as usize] = 0;
                         if let Some(&(_, root)) = root_ids.iter().find(|(id, _)| *id == parent) {
@@ -680,9 +683,11 @@ impl Index {
                 };
                 if full.load(Ordering::Relaxed) {
                     // Past the limit: only drain what was already queued.
+                    index.attrs.owned()[parent as usize] |= super::INCOMPLETE;
                     continue;
                 }
                 if rules.max_items.is_some_and(|max| index.len() >= max) {
+                    index.attrs.owned()[parent as usize] |= super::INCOMPLETE;
                     full.store(true, Ordering::Relaxed);
                     log::warn!(
                         "global search: {} has more than {} items, indexing stops there",
@@ -948,7 +953,12 @@ impl Index {
             let mtime = entry
                 .modified
                 .map_or(0, |t| u32::try_from(unix_secs(t)).unwrap_or(u32::MAX));
-            let attrs = attr_byte(entry.attributes);
+            let mut attrs = attr_byte(entry.attributes);
+            // A volume listing may include only the placeholder itself. Keep searchable
+            // names but require a metadata walk unless the listing actually supplies children.
+            if metadata_only && entry.kind == EntryKind::Dir && entry.is_cloud_placeholder() {
+                attrs |= super::INCOMPLETE;
+            }
             // An MFT stream already contains the names. No placeholder is opened.
             let enter = super::index_descends(entry)
                 || (metadata_only
@@ -1016,6 +1026,7 @@ impl Index {
                     ids.push(inside);
                 }
             } else {
+                index.attrs.owned()[parent as usize] &= !super::INCOMPLETE;
                 let entries: Vec<Entry> = group.iter().map(Listed::to_entry).collect();
                 // The parent path is only needed with exclusions (computed once per folder).
                 let parent_path = (!rules.excluded.is_empty()).then(|| index.path_of(parent));

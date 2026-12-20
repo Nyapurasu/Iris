@@ -114,7 +114,7 @@ impl Overlay {
                 .ok_or_else(bad_format)?;
             write_path(&mut dirs, bytes, path)?;
             bytes.extend([
-                u8::from(seen.is_dir),
+                seen.stored_kind(),
                 u8::from(seen.hidden) | (u8::from(seen.cloud) << 1) | (seen.attrs << 2),
             ]);
             bytes.extend(seen.size.to_le_bytes());
@@ -160,14 +160,14 @@ impl Overlay {
         for _ in 0..added {
             let path = read_path(input, &mut dirs, roots, &mut remaining)?;
             let [kind, flags] = number(input)?;
-            if kind > 1 {
+            if kind > 2 {
                 return Err(bad_format());
             }
             let seen = Seen {
                 is_dir: kind != 0,
                 hidden: flags & 1 != 0,
                 cloud: flags & 2 != 0,
-                attrs: flags >> 2,
+                attrs: (flags >> 2) | if kind == 2 { super::INCOMPLETE } else { 0 },
                 size: u64::from_le_bytes(number(input)?),
                 modified: u64::from_le_bytes(number(input)?),
             };

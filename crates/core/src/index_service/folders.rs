@@ -1,6 +1,7 @@
 //! What the service answers about a folder from the index while it covers the folder live:
 //! sizes (with the skipped folders' totals and what changed in them) and the items under it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,6 +9,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::IndexService;
 use crate::dirsize::Usage;
 use crate::index::{Index, Overlay};
+
+/// The part of one row covered by a synchronized snapshot and the remaining disk work.
+#[derive(Default)]
+pub struct FolderSizePlan {
+    /// Direct child name.
+    pub name: String,
+    /// Files already accounted for, excluding all paths in `walk`.
+    pub size: crate::dirsize::DirSize,
+    /// Only these subtrees need a directory listing.
+    pub walk: Vec<PathBuf>,
+    /// The journal is applying changes here. Retry after it settles without scanning.
+    pub pending: bool,
+}
 
 /// A count from the index taken apart ([`IndexService::split_count`]).
 struct Split {
@@ -29,8 +43,47 @@ impl IndexService {
 
     /// The index snapshot and overlay for `dir`, when the index follows its volume through the
     /// change journal and is caught up (complete and current). `None` otherwise.
-    fn live_index_for(&self, dir: &Path) -> Option<(Arc<Index>, Arc<Overlay>)> {
+    fn live_index_for(
+        &self,
+        dir: &Path,
+        mut skip: Option<&mut HashSet<String>>,
+        automatic: bool,
+    ) -> Option<(Arc<Index>, Arc<Overlay>)> {
         let shared = &self.shared;
+        // A pending edit in e.g. Users must not force a walk of every other folder on C:.
+        // Properties needs a complete count; the list can fall back one row at a time.
+        let base = crate::path::key(dir);
+        let mut uncovered = |path: &Path| {
+            let key = crate::path::key(path);
+            if crate::path::key_within(&base, &key) {
+                if automatic && let Some(skip) = skip.as_deref_mut() {
+                    // An empty name cannot be a row. All rows await this ancestor.
+                    skip.insert(String::new());
+                    return false;
+                }
+                return true;
+            }
+            if !crate::path::key_within(&key, &base) {
+                return false;
+            }
+            if let Some(skip) = skip.as_deref_mut()
+                && let Some(name) = Path::new(&key)
+                    .strip_prefix(&base)
+                    .ok()
+                    .and_then(|p| p.iter().next())
+            {
+                skip.insert(name.to_string_lossy().into_owned());
+                return false;
+            }
+            true
+        };
+        if shared.stopped.load(Ordering::Acquire)
+            || !automatic
+                && shared.rules.hide_excluded
+                && shared.rules.excluded.iter().any(|p| uncovered(p))
+        {
+            return None;
+        }
         let root = shared
             .opts
             .roots
@@ -42,12 +95,49 @@ impl IndexService {
         if !live {
             return None;
         }
-        self.folder_snapshot(dir)
+        // Take both queue stages and the published revision together. No disk reads or
+        // subtree traversal under these locks. A batch cannot disappear between stages.
+        let (index, overlay) = {
+            let pending = shared.pending.lock();
+            let applying = shared.applying.lock();
+            if shared.lost_batches.load(Ordering::Acquire) != 0
+                || pending.iter().any(|(p, _)| uncovered(p))
+                || applying.iter().any(|(p, _)| uncovered(p))
+            {
+                return None;
+            }
+            let snapshot = shared.read_snapshot();
+            drop(applying);
+            drop(pending);
+            snapshot
+        };
+        if dir
+            .ancestors()
+            .any(|p| overlay.seen(p).is_some_and(crate::index::Seen::incomplete))
+        {
+            return None;
+        }
+        let snapshot = (index?, overlay);
+        if shared
+            .rules
+            .max_items
+            .is_some_and(|max| snapshot.0.len() >= max)
+        {
+            return None;
+        }
+        Some(snapshot)
     }
 
     fn folder_snapshot(&self, dir: &Path) -> Option<(Arc<Index>, Arc<Overlay>)> {
         let (index, overlay) = self.shared.read_snapshot();
-        let index = index?;
+        Some(Self::scope_snapshot(dir, index?, overlay))
+    }
+
+    fn scope_snapshot(
+        dir: &Path,
+        index: Arc<Index>,
+        overlay: Arc<Overlay>,
+    ) -> (Arc<Index>, Arc<Overlay>) {
         // Avoid copying the whole volume for drive properties. For a small
         // subtree, release the shared revision before any slow size walk.
         let scoped = if index.roots() == [dir] {
@@ -55,7 +145,7 @@ impl IndexService {
         } else {
             Arc::new(overlay.under(dir))
         };
-        Some((index, scoped))
+        (index, scoped)
     }
 
     /// Everything below `dir` as [`crate::dirsize::usage`] would walk it (totals, categories,
@@ -78,13 +168,24 @@ impl IndexService {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(&crate::dirsize::Space),
     ) -> Option<crate::dirsize::Space> {
+        let profiles = profiles.or_else(|| self.service_profiles());
         if profiles.is_some_and(|p| p.hidden(dir)) {
             return None;
         }
-        let (index, overlay) = self.live_index_for(dir)?;
+        let (index, overlay) = self.live_index_for(dir, None, false)?;
+        let (index, overlay) = Self::scope_snapshot(dir, index, overlay);
         // Changes numbered so far: a walk of a skipped folder is kept unless it changes after.
         let since = self.shared.skipped.lock().seq;
-        let (direct, children) = index.usage_below(dir, &overlay, cluster, cancel)?;
+        let (mut direct, mut children) = index.usage_below(dir, &overlay, cluster, cancel)?;
+        if let Some(profiles) = profiles.filter(|p| p.way_down(dir).is_some()) {
+            Self::profile_walks(&index, dir, profiles, &mut children, cancel)?;
+            // Properties can check accessibility. Pure size planning must never enumerate.
+            direct.partial |= self
+                .shared
+                .fs
+                .read_dir(&profiles.dir)
+                .map_or(true, |mut entries| entries.any(|e| e.is_err()));
+        }
         let groups = children.len();
         let Split {
             known,
@@ -158,11 +259,6 @@ impl IndexService {
             space.usage += usage;
             space.children.push((dir.join(&child.name), usage.bytes));
         }
-        if let Some(profiles) = profiles
-            && let Some(way) = profiles.way_down(dir)
-        {
-            self.add_hidden_profiles(&index, profiles, &way, cluster, cancel, &mut space)?;
-        }
         Some(space)
     }
 
@@ -203,51 +299,59 @@ impl IndexService {
         }
     }
 
-    /// Walks the profile folders below a count (`way`: from it down to the profiles folder) that
-    /// the index holds nothing in, as the service lists other people's: what can be read counts
-    /// (`Default`), the rest makes it partial, as a walk would. Only for a count of the profiles
-    /// folder or above it (a drive), so others pay nothing. `None` when cancelled.
-    fn add_hidden_profiles(
-        &self,
+    fn service_profiles(&self) -> Option<&crate::dirsize::Profiles> {
+        self.shared
+            .profiles
+            .get_or_init(|| self.shared.opts.journal.as_ref()?.profiles())
+            .as_ref()
+    }
+
+    /// A private profile with no indexed children may contain accessible files. Both
+    /// Properties and list rows use the normal walk plan, under the caller's permissions.
+    fn profile_walks(
         index: &Index,
+        dir: &Path,
         profiles: &crate::dirsize::Profiles,
-        way: &[String],
-        cluster: u64,
+        children: &mut [crate::index::IndexedDirSize],
         cancel: &AtomicBool,
-        space: &mut crate::dirsize::Space,
     ) -> Option<()> {
-        let fs = self.shared.fs.as_ref();
-        let Ok(listed) = fs.read_dir(&profiles.dir) else {
+        let Some(way) = profiles.way_down(dir) else {
             return Some(());
         };
-        let hidden: Vec<PathBuf> = listed
-            .filter_map(Result::ok)
-            .filter(|e| e.kind == crate::entry::EntryKind::Dir && profiles.hides(&e.name))
-            .map(|e| profiles.dir.join(&*e.name))
-            .collect();
-        if hidden.is_empty() {
+        if way
+            .first()
+            .is_some_and(|name| !children.iter().any(|c| c.name.to_lowercase() == *name))
+        {
             return Some(());
         }
-        // In the index with nothing inside: listed without contents. (A folder that is really
-        // empty walks to nothing; one built by a walk has its contents and is left alone.)
-        for (path, inside) in index.children_of(&hidden, cancel) {
-            if !inside.is_empty() {
+        let mut hidden = Vec::new();
+        for (_, entries) in index.children_of(std::slice::from_ref(&profiles.dir), cancel) {
+            for (name, is_dir) in entries {
+                if is_dir && profiles.hides(&name) {
+                    hidden.push(profiles.dir.join(name));
+                }
+            }
+        }
+        for (path, contents) in index.children_of(&hidden, cancel) {
+            if !contents.is_empty() {
                 continue;
             }
-            let walked = crate::dirsize::usage(fs, &path, cluster, cancel, &mut |_| {})?;
-            let child = way
+            let name = way
                 .first()
                 .cloned()
-                .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            if let Some(child) = child
-                && let Some(slot) = space.children.iter_mut().find(|(p, _)| {
-                    p.file_name()
-                        .is_some_and(|n| n.to_string_lossy().to_lowercase() == child)
-                })
+                .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_lowercase()))?;
+            if let Some(row) = children.iter_mut().find(|c| c.name.to_lowercase() == name)
+                && !row
+                    .unindexed
+                    .iter()
+                    .any(|p| crate::path::is_within(&path, p))
+                && !row
+                    .skipped
+                    .iter()
+                    .any(|(p, _)| crate::path::is_within(&path, p))
             {
-                slot.1 += walked.usage.bytes;
+                row.unindexed.push(path);
             }
-            space.usage += walked.usage;
         }
         (!cancel.load(Ordering::Relaxed)).then_some(())
     }
@@ -264,42 +368,188 @@ impl IndexService {
         dir: &Path,
         cancel: &AtomicBool,
     ) -> Option<Vec<(String, crate::dirsize::DirSize)>> {
-        let shared = &self.shared;
-        let (index, overlay) = self.live_index_for(dir)?;
-        let sizes = index.child_dir_sizes(dir, &overlay, cancel)?;
+        let plans = self.size_plans(dir, cancel, &|_| true, true)?;
+        let mut out = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let mut size = plan.size;
+            for path in plan.walk {
+                match crate::dirsize::dir_size(self.shared.fs.as_ref(), &path, cancel) {
+                    Some(walked) => size += walked,
+                    None if cancel.load(Ordering::Relaxed) => return None,
+                    None => size.partial = true,
+                }
+            }
+            out.push((plan.name, size));
+        }
+        Some(out)
+    }
+
+    /// Computes only requested rows without doing any disk work. Callers can defer or
+    /// decline the remaining walks, and share their usual disk concurrency limit.
+    pub fn folder_size_plans(
+        &self,
+        dir: &Path,
+        cancel: &AtomicBool,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Option<Vec<FolderSizePlan>> {
+        self.size_plans(dir, cancel, wanted, false)
+    }
+
+    fn size_plans(
+        &self,
+        dir: &Path,
+        cancel: &AtomicBool,
+        wanted: &dyn Fn(&str) -> bool,
+        complete: bool,
+    ) -> Option<Vec<FolderSizePlan>> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut skip = HashSet::new();
+        let (index, overlay) = self.live_index_for(dir, (!complete).then_some(&mut skip), false)?;
+        let (index, overlay) = Self::scope_snapshot(dir, index, overlay);
+        let profiles = self.service_profiles();
+        if profiles.is_some_and(|p| p.hidden(dir)) {
+            return None;
+        }
+        let mut sizes = index.requested_sizes(dir, &overlay, cancel, &|name| {
+            wanted(name) && (skip.is_empty() || !skip.contains(&name.to_lowercase()))
+        })?;
+        if let Some(profiles) = profiles {
+            Self::profile_walks(&index, dir, profiles, &mut sizes, cancel)?;
+        }
+        Some(self.finish_plans(dir, sizes, &[]))
+    }
+
+    /// Automatic list rows only. Names are folded once by the caller. Explicit
+    /// omissions never force a disk fallback for their ancestors. Manual counts and
+    /// Properties still use the complete-count path.
+    pub fn automatic_folder_size_plans(
+        &self,
+        dir: &Path,
+        cancel: &AtomicBool,
+        names: &[&str],
+        exclusions: &[PathBuf],
+    ) -> Option<Vec<FolderSizePlan>> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let profiles = self.service_profiles();
+        if profiles.is_some_and(|p| p.hidden(dir)) {
+            return None;
+        }
+        let mut pending = HashSet::new();
+        let (index, overlay) = self.live_index_for(dir, Some(&mut pending), true)?;
+        let rules = &self.shared.rules;
+        let mut excluded: Vec<_> = exclusions
+            .iter()
+            .map(|p| crate::path::unverbatim(p))
+            .collect();
+        if rules.hide_excluded {
+            for path in &rules.excluded {
+                if !excluded.contains(path) {
+                    excluded.push(path.clone());
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(names.len());
+        let mut missing = HashSet::new();
+        let cached = overlay.rolling_sizes(&index, &excluded, cancel)?;
+        for &name in names {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let path = dir.join(name);
+            if excluded.iter().any(|p| crate::path::is_within(&path, p)) {
+                continue;
+            }
+            let mut row = FolderSizePlan {
+                name: name.to_owned(),
+                ..FolderSizePlan::default()
+            };
+            if pending.contains("") || pending.contains(name) {
+                row.pending = true;
+            } else if let Some(size) = cached.get(&path) {
+                row.size = size;
+                row.size.partial |= excluded.iter().any(|p| crate::path::is_within(p, &path));
+            } else {
+                missing.insert(name);
+                continue;
+            }
+            out.push(row);
+        }
+        drop(cached);
+        if missing.is_empty() {
+            return Some(out);
+        }
+        let (_, scoped) = Self::scope_snapshot(dir, Arc::clone(&index), Arc::clone(&overlay));
+        let mut sizes = index.filtered_sizes(
+            dir,
+            &scoped,
+            cancel,
+            &|name| missing.contains(name.to_lowercase().as_str()),
+            &excluded,
+        )?;
+        if let Some(profiles) = profiles {
+            Self::profile_walks(&index, dir, profiles, &mut sizes, cancel)?;
+        }
+        // Only pure index rows can be advanced with file deltas. A skipped subtotal
+        // has its own lifetime; filesystem walks must never enter the journal cache.
+        let mut cache = overlay.rolling_sizes(&index, &excluded, cancel)?;
+        for child in &sizes {
+            if child.skipped.is_empty() && child.unindexed.is_empty() && !child.size.partial {
+                cache.insert(&dir.join(&child.name), child.size);
+            }
+        }
+        drop(cache);
+        out.extend(self.finish_plans(dir, sizes, &excluded));
+        Some(out)
+    }
+
+    fn finish_plans(
+        &self,
+        dir: &Path,
+        sizes: Vec<crate::index::IndexedDirSize>,
+        excluded: &[PathBuf],
+    ) -> Vec<FolderSizePlan> {
         let mut out = Vec::with_capacity(sizes.len());
         for child in sizes {
             let mut size = child.size;
             // Skipped folders: their totals from the listing, or a walk's since they changed.
             let mut walk = child.unindexed;
-            {
-                let skipped = shared.skipped.lock();
+            if !excluded.is_empty() {
+                let row = dir.join(&child.name);
+                size.partial |= excluded.iter().any(|p| crate::path::is_within(p, &row));
+                walk.retain(|path| !excluded.iter().any(|p| crate::path::is_within(path, p)));
+            }
+            if !child.skipped.is_empty() {
+                let skipped = self.shared.skipped.lock();
                 for (path, recorded) in child.skipped {
+                    if excluded.iter().any(|p| crate::path::is_within(&path, p)) {
+                        continue;
+                    }
+                    if excluded.iter().any(|p| crate::path::is_within(p, &path)) {
+                        walk.push(path);
+                        continue;
+                    }
                     match skipped.usage(&path, &recorded, None) {
                         Some(counted) => {
                             size.bytes += counted.bytes;
                             size.files += counted.files;
+                            size.partial |= counted.partial;
                         }
                         None => walk.push(path),
                     }
                 }
             }
-            for path in &walk {
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                match crate::dirsize::dir_size(shared.fs.as_ref(), path, cancel) {
-                    Some(walked) => {
-                        size.bytes += walked.bytes;
-                        size.files += walked.files;
-                        size.partial |= walked.partial;
-                    }
-                    None => size.partial = true,
-                }
-            }
-            out.push((child.name, size));
+            out.push(FolderSizePlan {
+                name: child.name,
+                size,
+                walk,
+                pending: false,
+            });
         }
-        Some(out)
+        out
     }
 
     /// Every item below `dir` this index has, with the changes seen since its build, handed to

@@ -8054,6 +8054,28 @@ preview.office_loading:
   pt-BR: "Carregando visualização completa…"
   ru: "Загрузка полного предпросмотра…"
 
+settings.folder_size_smart:
+  en: "Smart"
+  zh-TW: "智慧計算"
+  zh-CN: "智能计算"
+  de: "Intelligent"
+  es: "Inteligente"
+  pt-BR: "Inteligente"
+  ja: "スマート"
+  fr: "Intelligent"
+  ru: "Умный режим"
+  ko: "스마트"
+settings.folder_size_index:
+  en: "Index only"
+  zh-TW: "僅用索引"
+  zh-CN: "仅用索引"
+  de: "Nur Index"
+  es: "Solo índice"
+  pt-BR: "Só índice"
+  ja: "インデックスのみ"
+  fr: "Index uniquement"
+  ru: "Только индекс"
+  ko: "색인만"
 settings.folder_sizes:
   en: "Automatically calculate folder sizes"
   zh-TW: "自動計算資料夾大小"
@@ -8066,16 +8088,16 @@ settings.folder_sizes:
   ru: "Автоматически вычислять размер папок"
   ko: "폴더 크기 자동 계산"
 settings.folder_sizes_desc:
-  en: "Local drives only"
-  zh-TW: "只計算本機磁碟"
-  zh-CN: "仅限本地磁盘"
-  de: Nur lokale Laufwerke
-  es: Solo unidades locales
-  pt-BR: Somente unidades locais
-  ja: ローカル ドライブのみ
-  fr: "Lecteurs locaux uniquement"
-  ru: "Только локальные диски"
-  ko: "로컬 드라이브만"
+  en: "Local drives only. Folders excluded from the search index are skipped. ≥ marks a partial size. Smart scans folders when the index is incomplete, which may increase CPU and disk usage."
+  zh-TW: "僅限本機磁碟。自動略過從搜尋索引排除的資料夾，≥ 表示僅計入部分內容。索引不完整時，智慧計算會掃描資料夾，可能增加 CPU 和磁碟使用量。"
+  zh-CN: "仅限本地磁盘。自动跳过从搜索索引中排除的文件夹，≥ 表示仅统计了部分内容。索引不完整时，智能计算会扫描文件夹，可能增加 CPU 和磁盘占用。"
+  de: "Nur lokale Laufwerke. Vom Suchindex ausgeschlossene Ordner werden übersprungen. ≥ kennzeichnet eine Teilgröße. Bei unvollständigem Index scannt der intelligente Modus Ordner. Dies kann die CPU- und Datenträgerauslastung erhöhen."
+  es: "Solo unidades locales. Se omiten las carpetas excluidas del índice de búsqueda. ≥ indica un tamaño parcial. Si el índice está incompleto, el modo inteligente examina carpetas y puede aumentar el uso de CPU y disco."
+  pt-BR: "Somente unidades locais. Pastas excluídas do índice de pesquisa são ignoradas. ≥ indica um tamanho parcial. Com o índice incompleto, o modo inteligente verifica pastas e pode aumentar o uso de CPU e disco."
+  ja: "ローカル ドライブのみ。検索インデックスから除外したフォルダーはスキップします。≥ は一部のみの集計を示します。インデックスが不完全な場合、スマートモードはフォルダーをスキャンするため、CPU とディスクの使用率が上がることがあります。"
+  fr: "Lecteurs locaux uniquement. Les dossiers exclus de l’index de recherche sont ignorés. ≥ indique une taille partielle. Si l’index est incomplet, le mode intelligent analyse les dossiers, ce qui peut solliciter davantage le processeur et le disque."
+  ru: "Только локальные диски. Папки, исключённые из поискового индекса, пропускаются. ≥ означает неполный размер. При неполном индексе умный режим сканирует папки. Это может увеличить нагрузку на процессор и диск."
+  ko: "로컬 드라이브만 해당합니다. 검색 색인에서 제외한 폴더는 건너뜁니다. ≥는 일부만 계산한 크기를 나타냅니다. 색인이 불완전하면 스마트 모드에서 폴더를 스캔하므로 CPU 및 디스크 사용량이 늘어날 수 있습니다."
 settings.about:
   en: About
   zh-TW: 關於
@@ -12899,6 +12921,17 @@ sidebar.eject:
   fr: "Éjecter"
   ru: "Извлечь"
   ko: "꺼내기"
+eject.requested:
+  en: "Sent an eject request for %{name} to Windows"
+  zh-TW: 已向 Windows 傳送退出 %{name} 的要求
+  zh-CN: 已向 Windows 发送弹出 %{name} 的请求
+  de: "Anfrage zum Auswerfen von %{name} an Windows gesendet"
+  es: "Se ha solicitado a Windows que expulse %{name}"
+  pt-BR: "Solicitação de ejeção de %{name} enviada ao Windows"
+  ja: "%{name} の取り出しを Windows に要求しました"
+  fr: "Demande d’éjection de %{name} envoyée à Windows"
+  ru: "Запрос на извлечение %{name} отправлен в Windows"
+  ko: "Windows에 %{name} 꺼내기를 요청했습니다"
 eject.done:
   en: "%{name} can be safely removed"
   zh-TW: 可以安全地移除 %{name} 了

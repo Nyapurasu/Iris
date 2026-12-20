@@ -77,19 +77,57 @@ pub(crate) fn free_name(name: &str, is_dir: bool, taken: &HashSet<String>) -> St
     }
 }
 
-/// Local size of a file or folder tree (links are not followed into).
-fn local_size(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if meta.is_dir() {
-        std::fs::read_dir(path).map_or(0, |rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| local_size(&e.path()))
-                .sum()
-        })
-    } else {
-        std::fs::metadata(path).map_or(0, |m| m.len())
+type RemoteMoves = Option<Vec<iris_remote::hub::MoveSource>>;
+
+#[derive(Default)]
+struct Uploads {
+    files: Vec<(PathBuf, u64, SystemTime)>,
+    folders: Vec<PathBuf>,
+}
+
+impl Uploads {
+    fn recycle(
+        self,
+        shell: &dyn Shell,
+        owner: Option<WindowRef>,
+        sink: &Sink<'_>,
+    ) -> Result<(), ShellError> {
+        let mut paths = Vec::with_capacity(self.files.len());
+        for (path, size, modified) in self.files {
+            if sink.cancelled() {
+                return Err(RemoteError::Cancelled.into());
+            }
+            let now = std::fs::symlink_metadata(&path).map_err(RemoteError::from)?;
+            if !now.is_file() || now.len() != size || now.modified().ok() != Some(modified) {
+                return Err(RemoteError::Server(
+                    "Source changed during transfer. Original kept.".into(),
+                )
+                .into());
+            }
+            paths.push(path);
+        }
+        if sink.cancelled()
+            || (!paths.is_empty()
+                && matches!(
+                    shell.file_op(
+                        &FileOp::Delete {
+                            paths,
+                            recycle: true
+                        },
+                        owner
+                    )?,
+                    OpOutcome::Cancelled
+                ))
+        {
+            return Err(RemoteError::Cancelled.into());
+        }
+        for folder in self.folders {
+            if sink.cancelled() {
+                return Err(RemoteError::Cancelled.into());
+            }
+            std::fs::remove_dir(folder).map_err(RemoteError::from)?;
+        }
+        Ok(())
     }
 }
 
@@ -99,31 +137,48 @@ fn upload_tree(
     local: &Path,
     url: &RemoteUrl,
     sink: &Sink<'_>,
-    moving: bool,
+    uploads: &mut Option<Uploads>,
 ) -> Result<(), RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
     }
     let meta = std::fs::symlink_metadata(local)?;
+    if meta.is_symlink()
+        && (uploads.is_some() || std::fs::metadata(local).is_ok_and(|m| m.is_dir()))
+    {
+        return skip_folder_link(uploads.is_some());
+    }
+    #[cfg(windows)]
+    if meta.is_dir() && std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return skip_folder_link(uploads.is_some());
+    }
     if meta.is_dir() {
         remotes.mkdir(url)?;
         let mut names = HashSet::new();
         for item in std::fs::read_dir(local)? {
+            if sink.cancelled() {
+                return Err(RemoteError::Cancelled);
+            }
             let item = item?;
             let name = item.file_name().to_string_lossy().into_owned();
             let child =
                 free_remote_child(remotes, url, &name, item.file_type()?.is_dir(), &mut names)?;
-            upload_tree(remotes, &item.path(), &child, sink, moving)?;
+            upload_tree(remotes, &item.path(), &child, sink, uploads)?;
+        }
+        if let Some(log) = uploads {
+            log.folders.push(local.to_owned());
         }
         sink.item_done();
         return Ok(());
     }
-    if meta.is_symlink() && std::fs::metadata(local).is_ok_and(|m| m.is_dir()) {
-        return skip_folder_link(moving);
-    }
     let mut file = std::fs::File::open(local)?;
-    let len = file.metadata()?.len();
+    let opened = file.metadata()?;
+    let len = opened.len();
+    sink.add_total(len);
     remotes.upload_file(local, url, &mut file, len, sink)?;
+    if let Some(log) = uploads {
+        log.files.push((local.to_owned(), len, opened.modified()?));
+    }
     sink.item_done();
     Ok(())
 }
@@ -135,20 +190,21 @@ fn download_tree(
     entry: &Entry,
     local: &Path,
     sink: &Sink<'_>,
-    moving: bool,
+    moves: &mut RemoteMoves,
 ) -> Result<(), RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
     }
+    let version = moves
+        .as_ref()
+        .map(|_| remotes.move_source(url, entry))
+        .transpose()?;
     match entry.kind {
         EntryKind::Dir => {
             std::fs::create_dir(local)?;
             let children = remotes.list(url)?;
             let mut taken = HashSet::new();
             for child in children {
-                if child.kind == EntryKind::File {
-                    sink.add_total(child.size);
-                }
                 let name = iris_remote::hub::local_name(&child.name);
                 let name = free_name(&name, child.is_dir_like(), &taken);
                 taken.insert(name.to_lowercase());
@@ -158,15 +214,18 @@ fn download_tree(
                     &child,
                     &local.join(name),
                     sink,
-                    moving,
+                    moves,
                 )?;
             }
         }
         // A folder link on the server is not followed (it may loop).
-        EntryKind::Link { is_dir: true } => return skip_folder_link(moving),
+        EntryKind::Link { is_dir: true } => return skip_folder_link(moves.is_some()),
         EntryKind::File | EntryKind::Link { is_dir: false } => {
-            download_file(remotes, url, local, sink, || Ok(false))?;
+            download_file(remotes, url, entry, local, sink, || Ok(false))?;
         }
+    }
+    if let (Some(log), Some(version)) = (moves, version) {
+        log.push(version);
     }
     sink.item_done();
     Ok(())
@@ -187,6 +246,7 @@ fn skip_folder_link(moving: bool) -> Result<(), RemoteError> {
 fn download_file(
     remotes: &Remotes,
     url: &RemoteUrl,
+    entry: &Entry,
     target: &Path,
     sink: &Sink<'_>,
     may_replace: impl FnOnce() -> Result<bool, RemoteError>,
@@ -195,7 +255,8 @@ fn download_file(
     let mut temp = tempfile::Builder::new()
         .prefix(".iris-transfer-")
         .tempfile_in(parent)?;
-    remotes.download_to(url, temp.as_file_mut(), sink)?;
+    sink.add_total(entry.size);
+    remotes.download_entry(url, entry, temp.as_file_mut(), sink)?;
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
     }
@@ -216,16 +277,23 @@ fn relay_tree(
     entry: &Entry,
     to: &RemoteUrl,
     sink: &Sink<'_>,
-    moving: bool,
+    moves: &mut RemoteMoves,
 ) -> Result<(), RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
     }
+    let version = moves
+        .as_ref()
+        .map(|_| remotes.move_source(from, entry))
+        .transpose()?;
     match entry.kind {
         EntryKind::Dir => {
             remotes.mkdir(to)?;
             let mut names = HashSet::new();
             for child in remotes.list(from)? {
+                if sink.cancelled() {
+                    return Err(RemoteError::Cancelled);
+                }
                 let target =
                     free_remote_child(remotes, to, &child.name, child.is_dir_like(), &mut names)?;
                 relay_tree(
@@ -234,19 +302,23 @@ fn relay_tree(
                     &child,
                     &target,
                     sink,
-                    moving,
+                    moves,
                 )?;
             }
         }
-        EntryKind::Link { is_dir: true } => return skip_folder_link(moving),
+        EntryKind::Link { is_dir: true } => return skip_folder_link(moves.is_some()),
         EntryKind::File | EntryKind::Link { is_dir: false } => {
             std::fs::create_dir_all(remotes.cache_dir())?;
             let mut file = tempfile::tempfile_in(remotes.cache_dir())?;
-            remotes.download_to(from, &mut file, sink)?;
+            sink.add_total(entry.size.saturating_mul(2));
+            remotes.download_entry(from, entry, &mut file, sink)?;
             let bytes = file.metadata()?.len();
             file.seek(SeekFrom::Start(0))?;
             remotes.upload_file(Path::new(""), to, &mut file, bytes, sink)?;
         }
+    }
+    if let (Some(log), Some(version)) = (moves, version) {
+        log.push(version);
     }
     sink.item_done();
     Ok(())
@@ -644,7 +716,7 @@ pub(crate) fn stage_local_copies(
         let name = free_name(&name, entry.is_dir_like(), &names);
         names.insert(name.to_lowercase());
         let local = dir.join(name);
-        download_tree(remotes, &url, &entry, &local, &sink, false)?;
+        download_tree(remotes, &url, &entry, &local, &sink, &mut None)?;
         if progress.bytes.load(Ordering::Relaxed) > max {
             return Err(RemoteError::TooLarge);
         }
@@ -1048,27 +1120,18 @@ impl RemoteShell {
     ) -> Result<(), ShellError> {
         let remotes = &*self.remotes;
         let sink = Sink(progress);
+        if sink.cancelled() {
+            return Err(RemoteError::Cancelled.into());
+        }
         let is_move = op.is_move();
         let (local, items): (Vec<Placed>, Vec<Placed>) = op
             .items
             .iter()
             .cloned()
             .partition(|item| remote(&item.source).is_none() && remote(&item.folder).is_none());
-        // Totals first, so the progress bar is right from the start.
-        for item in &items {
-            match remote(&item.source) {
-                None => sink.add_total(local_size(&item.source)),
-                Some(url) => {
-                    if let Ok(e) = remotes.stat(&url)
-                        && e.kind == EntryKind::File
-                    {
-                        sink.add_total(e.size);
-                    }
-                }
-            }
-        }
+        // Discover totals while walking the source once. Never stat a cancelled batch.
         let mut failed: Vec<ItemFailure> = Vec::new();
-        let mut moved_local = Vec::new();
+        let mut moved_local = is_move.then(Uploads::default);
         // Names in the folders copies beside themselves go into, read once.
         let mut names: HashMap<String, HashSet<String>> = HashMap::new();
         for item in &items {
@@ -1122,6 +1185,7 @@ impl RemoteShell {
                     Err(RemoteError::Exists)
                 }
             };
+            let mut moves = is_move.then(Vec::new);
             match (remote(&item.source), to_server, entry) {
                 (None, Some(folder), _) => {
                     let url = folder.join(&name);
@@ -1131,12 +1195,9 @@ impl RemoteShell {
                         &url,
                         None,
                         &sink,
-                        |temp| upload_tree(remotes, &item.source, temp, &sink, is_move),
+                        |temp| upload_tree(remotes, &item.source, temp, &sink, &mut moved_local),
                         may_replace,
                     )?;
-                    if is_move {
-                        moved_local.push(item.source.clone());
-                    }
                 }
                 (Some(from), Some(folder), Some(entry)) => {
                     let url = folder.join(&name);
@@ -1147,51 +1208,44 @@ impl RemoteShell {
                         &url,
                         rename.then_some(&from),
                         &sink,
-                        |temp| relay_tree(remotes, &from, &entry, temp, &sink, is_move),
+                        |temp| relay_tree(remotes, &from, &entry, temp, &sink, &mut moves),
                         may_replace,
                     )?;
                     if rename {
                         sink.item_done();
-                    } else if is_move {
+                    }
+                }
+                (Some(from), None, Some(entry)) => match entry.kind {
+                    EntryKind::Dir => {
+                        let stage = tempfile::Builder::new()
+                            .prefix(".iris-transfer-")
+                            .tempdir_in(&item.folder)
+                            .map_err(RemoteError::from)?;
+                        let tree = stage.path().join("new");
+                        download_tree(remotes, &from, &entry, &tree, &sink, &mut moves)?;
                         if sink.cancelled() {
                             return Err(RemoteError::Cancelled.into());
                         }
-                        remotes.delete(&from, &sink)?;
-                    }
-                }
-                (Some(from), None, Some(entry)) => {
-                    match entry.kind {
-                        EntryKind::Dir => {
-                            let stage = tempfile::Builder::new()
-                                .prefix(".iris-transfer-")
-                                .tempdir_in(&item.folder)
-                                .map_err(RemoteError::from)?;
-                            let tree = stage.path().join("new");
-                            download_tree(remotes, &from, &entry, &tree, &sink, is_move)?;
-                            if sink.cancelled() {
-                                return Err(RemoteError::Cancelled.into());
-                            }
-                            if may_replace()? {
-                                return Err(RemoteError::Exists.into());
-                            }
-                            std::fs::rename(tree, &target).map_err(RemoteError::from)?;
+                        if may_replace()? {
+                            return Err(RemoteError::Exists.into());
                         }
-                        EntryKind::Link { is_dir: true } => skip_folder_link(is_move)?,
-                        EntryKind::File | EntryKind::Link { is_dir: false } => {
-                            download_file(remotes, &from, &target, &sink, may_replace)?;
-                            sink.item_done();
-                        }
+                        std::fs::rename(tree, &target).map_err(RemoteError::from)?;
                     }
-                    if is_move {
-                        if sink.cancelled() {
-                            return Err(RemoteError::Cancelled.into());
+                    EntryKind::Link { is_dir: true } => skip_folder_link(is_move)?,
+                    EntryKind::File | EntryKind::Link { is_dir: false } => {
+                        if let Some(log) = &mut moves {
+                            log.push(remotes.move_source(&from, &entry)?);
                         }
-                        remotes.delete(&from, &sink)?;
+                        download_file(remotes, &from, &entry, &target, &sink, may_replace)?;
+                        sink.item_done();
                     }
-                }
+                },
                 // From here to here goes through the shell (`local`); a remote item that
                 // couldn't be read has failed above.
                 _ => {}
+            }
+            for source in moves.into_iter().flatten() {
+                remotes.remove_transferred(source, &sink)?;
             }
             if let Some(results) = progress
                 .item_results
@@ -1216,19 +1270,9 @@ impl RemoteShell {
                 Err(e) => return Err(e),
             }
         }
-        if !moved_local.is_empty() {
-            if sink.cancelled() {
-                return Err(RemoteError::Cancelled.into());
-            }
-            // Moved to a server: the local originals go to the Recycle Bin, so a mistake is
-            // recoverable.
-            self.inner.file_op(
-                &FileOp::Delete {
-                    paths: moved_local,
-                    recycle: true,
-                },
-                owner,
-            )?;
+        if let Some(uploads) = moved_local.filter(|u| !u.files.is_empty() || !u.folders.is_empty())
+        {
+            uploads.recycle(self.inner.as_ref(), owner, &sink)?;
             // Folders here whose items were moved one by one into folders of the same names on
             // the server; one that still holds anything stays. Folders on a server stay: a
             // delete there takes everything in them.
@@ -2173,7 +2217,7 @@ mod tests {
             &remotes.stat(&source).unwrap(),
             &target,
             &Sink(&progress),
-            false,
+            &mut None,
         )
         .unwrap();
         let mut files: Vec<_> = std::fs::read_dir(target)
@@ -2465,5 +2509,249 @@ mod tests {
             path: local,
             new_name: "b".into(),
         }));
+    }
+}
+
+#[cfg(test)]
+mod webdav_transfers {
+    use super::*;
+    use iris_remote::RemoteResult;
+    use iris_remote::dav::{Progress, Request, Transport};
+    use std::sync::atomic::AtomicBool;
+    #[derive(Default)]
+    struct Dav {
+        late: AtomicBool,
+        deleted_late: AtomicBool,
+        calls: Mutex<Vec<String>>,
+        tick: AtomicU64,
+        conflict: AtomicBool,
+    }
+    impl Transport for Dav {
+        fn send(
+            &self,
+            req: Request<'_>,
+            out: &mut dyn std::io::Write,
+            _: Progress<'_>,
+        ) -> RemoteResult<u16> {
+            self.calls
+                .lock()
+                .push(format!("{} {}", req.method, req.url));
+            match req.method {
+                "PROPFIND" => {
+                    let dir = |p: &str, prop: &str| {
+                        format!(
+                            "<response><href>{p}</href><propstat><prop>{prop}</prop><status>HTTP/1.1 200 OK</status></propstat></response>"
+                        )
+                    };
+                    let file = |p: &str| {
+                        dir(
+                            p,
+                            &format!(
+                                "<getetag>&quot;v1&quot;</getetag><getcontentlength>3</getcontentlength><getlastmodified>Sun, 06 Nov 1994 08:49:{:02} GMT</getlastmodified>",
+                                37 + self.tick.load(Ordering::Relaxed)
+                            ),
+                        )
+                    };
+                    let body = if req.url.ends_with("/photo.txt") {
+                        file("/photo.txt")
+                    } else if req.url.ends_with("/photo.jpg") {
+                        file("/photo.jpg")
+                    } else if req.url.ends_with("/old.txt") || req.url.ends_with("/first.txt") {
+                        file("/old.txt")
+                    } else {
+                        let mut body = dir("/docs/", "<resourcetype><collection/></resourcetype>");
+                        if req.headers.iter().any(|(k, v)| *k == "Depth" && v == "1") {
+                            body.push_str(&file("/docs/first.txt"));
+                            if self.late.load(Ordering::Relaxed) {
+                                body.push_str(&file("/docs/late.txt"));
+                            }
+                        }
+                        body
+                    };
+                    write!(out, "<multistatus xmlns='DAV:'>{body}</multistatus>")?;
+                    Ok(207)
+                }
+                "GET" => {
+                    if req.url.contains("/photo.") {
+                        let until = std::time::Instant::now() + Duration::from_secs(2);
+                        while self
+                            .calls
+                            .lock()
+                            .iter()
+                            .filter(|c| c.starts_with("GET "))
+                            .count()
+                            < 2
+                            && std::time::Instant::now() < until
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        out.write_all(if req.url.ends_with("jpg") {
+                            b"jpg"
+                        } else {
+                            b"txt"
+                        })?;
+                        return Ok(200);
+                    }
+                    self.late.store(true, Ordering::Relaxed);
+                    out.write_all(if self.tick.load(Ordering::Relaxed) == 0 {
+                        b"one"
+                    } else {
+                        b"two"
+                    })?;
+                    Ok(200)
+                }
+                "DELETE" => {
+                    assert!(
+                        req.headers
+                            .iter()
+                            .any(|(k, v)| *k == "If-Match" && v == "\"v1\"")
+                    );
+                    if self.conflict.load(Ordering::Relaxed) {
+                        return Ok(412);
+                    }
+                    if req.url.ends_with("/docs/") && self.late.swap(false, Ordering::Relaxed) {
+                        self.deleted_late.store(true, Ordering::Relaxed);
+                    }
+                    Ok(204)
+                }
+                _ => panic!("unexpected method"),
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_cache_reads_with_the_same_stem() {
+        let dir = tempfile::tempdir().unwrap();
+        let dav = Arc::new(Dav::default());
+        let r = hub(Arc::clone(&dav), dir.path());
+        let read = |name: &str| r.read(&remote(Path::new(name)).unwrap(), 100);
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| read("davs://example.invalid/photo.jpg"));
+            let second = scope.spawn(|| read("davs://example.invalid/photo.txt"));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+
+        assert_eq!(a.unwrap(), b"jpg");
+        assert_eq!(b.unwrap(), b"txt");
+    }
+    fn hub(dav: Arc<Dav>, cache: &Path) -> Arc<Remotes> {
+        Remotes::new(iris_remote::RemotesConfig {
+            known_hosts: None,
+            cache_dir: cache.to_owned(),
+            secrets: Arc::new(iris_remote::creds::NoSecrets),
+            transport: dav,
+            portable: Arc::new(iris_remote::mtp::NoDevices),
+        })
+    }
+
+    #[test]
+    fn cancelled_batch_skips_all_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let dav = Arc::new(Dav::default());
+        let shell = RemoteShell::new(
+            Arc::new(crate::tests::FakeShell::default()),
+            hub(Arc::clone(&dav), dir.path()),
+        );
+        let op = FileOp::Copy {
+            sources: (0..500)
+                .map(|i| PathBuf::from(format!("davs://example.invalid/f{i}.txt")))
+                .collect(),
+            dest: dir.path().to_owned(),
+        };
+        let progress = Arc::new(OpProgress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        let r = shell.file_op_tracked(&op, None, &progress).0;
+        let n = dav.calls.lock().len();
+
+        assert!(matches!(r, Ok(OpOutcome::Cancelled)));
+        assert_eq!(n, 0);
+    }
+    #[test]
+    fn moving_changing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let dav = Arc::new(Dav::default());
+        let shell = RemoteShell::new(
+            Arc::new(crate::tests::FakeShell::default()),
+            hub(Arc::clone(&dav), dir.path()),
+        );
+        let op = FileOp::Move {
+            sources: vec![PathBuf::from("davs://example.invalid/docs")],
+            dest: dir.path().to_owned(),
+        };
+        let r = shell
+            .file_op_tracked(&op, None, &Arc::new(OpProgress::default()))
+            .0;
+
+        assert!(matches!(r, Ok(OpOutcome::Done)));
+        assert_eq!(
+            std::fs::read(dir.path().join("docs/first.txt")).unwrap(),
+            b"one"
+        );
+        assert!(dav.late.load(Ordering::Relaxed));
+        assert!(
+            dav.calls
+                .lock()
+                .iter()
+                .any(|c| c.starts_with("DELETE ") && c.ends_with("first.txt"))
+        );
+        assert!(!dav.deleted_late.load(Ordering::Relaxed));
+    }
+    #[test]
+    fn move_keeps_the_published_copy_when_the_source_version_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dav = Arc::new(Dav::default());
+        dav.conflict.store(true, Ordering::Relaxed);
+        let shell = RemoteShell::new(
+            Arc::new(crate::tests::FakeShell::default()),
+            hub(Arc::clone(&dav), dir.path()),
+        );
+        let op = FileOp::Move {
+            sources: vec![PathBuf::from("davs://example.invalid/old.txt")],
+            dest: dir.path().to_owned(),
+        };
+        assert!(
+            shell
+                .file_op_tracked(&op, None, &Arc::new(OpProgress::default()))
+                .0
+                .is_err()
+        );
+        assert_eq!(std::fs::read(dir.path().join("old.txt")).unwrap(), b"one");
+        assert_eq!(
+            dav.calls
+                .lock()
+                .iter()
+                .filter(|c| c.starts_with("DELETE "))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn downloads_must_match_the_listed_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = hub(Arc::new(Dav::default()), dir.path());
+        let url = remote(Path::new("davs://example.invalid/old.txt")).unwrap();
+        for len in [2, 4] {
+            let entry = Entry::new("old.txt", EntryKind::File, len, None, 0);
+            let mut out = Vec::new();
+            assert!(
+                r.download_entry(&url, &entry, &mut out, &NoProgress)
+                    .is_err()
+            );
+            assert!(out.len() as u64 <= len);
+        }
+    }
+
+    #[test]
+    fn cache_with_one_second_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let dav = Arc::new(Dav::default());
+        let r = hub(Arc::clone(&dav), dir.path());
+        let u = remote(Path::new("davs://example.invalid/old.txt")).unwrap();
+        assert_eq!(&r.read(&u, 10).unwrap(), b"one");
+        dav.tick.store(1, Ordering::Relaxed);
+        let got = r.read(&u, 10).unwrap();
+
+        assert_eq!(&got, b"two");
     }
 }

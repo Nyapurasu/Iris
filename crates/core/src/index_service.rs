@@ -55,6 +55,7 @@ mod changes;
 mod checkpoint;
 mod delta;
 mod folders;
+pub use folders::FolderSizePlan;
 mod hot_folders;
 mod journal;
 mod left_out;
@@ -332,6 +333,8 @@ struct Shared {
     opts: IndexOptions,
     /// Build rules (from `opts`).
     rules: BuildRules,
+    /// Normalized once for the live change filter, including journal replay.
+    hidden_keys: Vec<String>,
     index: RwLock<Option<Arc<Index>>>,
     overlay: snapshot::Store,
     queries: AtomicUsize,
@@ -386,12 +389,14 @@ struct Shared {
     removals_looked_at: AtomicUsize,
     /// Rebuilds (walks or MFT listings) started so far.
     rebuilds: std::sync::atomic::AtomicU64,
-    /// Cache of which folders are Rust projects (their `target` is build output).
-    cargo_targets: Mutex<std::collections::HashMap<PathBuf, bool>>,
     /// Changed paths waiting for stat (`true`: moved-in folder, list its contents too).
     pending: Mutex<Vec<(PathBuf, bool)>>,
     last_scan: Mutex<Option<SystemTime>>,
     draining: AtomicBool,
+    /// Paths in the batch currently being applied. Transfer under the pending lock.
+    applying: Mutex<Arc<Vec<(PathBuf, bool)>>>,
+    size_change: std::sync::OnceLock<SizeChange>,
+    profiles: std::sync::OnceLock<Option<crate::dirsize::Profiles>>,
     /// Lost batches not yet covered by a successful walk. Never checkpoint
     /// a journal position past discarded work, even while the walk is deferred.
     lost_batches: AtomicUsize,
@@ -512,6 +517,11 @@ impl IndexService {
         let shared = Arc::new(Shared {
             fs,
             rules: opts.rules(),
+            hidden_keys: if opts.hide_excluded {
+                opts.excluded.iter().map(|p| crate::path::key(p)).collect()
+            } else {
+                Vec::new()
+            },
             opts,
             last_scan: Mutex::new(None),
             index: RwLock::new(None),
@@ -547,9 +557,11 @@ impl IndexService {
             merges: std::sync::atomic::AtomicU64::new(0),
             removals_looked_at: AtomicUsize::new(0),
             rebuilds: std::sync::atomic::AtomicU64::new(0),
-            cargo_targets: Mutex::new(std::collections::HashMap::new()),
             pending: Mutex::new(Vec::new()),
             draining: AtomicBool::new(false),
+            applying: Mutex::default(),
+            size_change: std::sync::OnceLock::new(),
+            profiles: std::sync::OnceLock::new(),
             lost_batches: AtomicUsize::new(0),
             watchers: Mutex::new(Vec::new()),
             journaled: Mutex::new(Vec::new()),
@@ -752,6 +764,11 @@ impl IndexService {
             .enqueue(paths.into_iter().map(|path| (path, false)), false);
     }
 
+    /// Connects a volume to the app-wide folder size cache on its first request.
+    pub fn observe_sizes(&self, invalidate: impl Fn(&Path) -> bool + Send + Sync + 'static) {
+        self.shared.size_change.get_or_init(|| Box::new(invalidate));
+    }
+
     /// Incomplete or unreadable listings in the last completed walk this session.
     pub fn unavailable_folders(&self) -> usize {
         self.shared.unavailable.load(Ordering::Acquire)
@@ -915,6 +932,8 @@ impl Drop for IndexService {
         self.stop();
     }
 }
+
+type SizeChange = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
 impl Shared {
     fn stop(self: &Arc<Self>) {

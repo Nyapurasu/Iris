@@ -112,6 +112,7 @@ impl Shared {
             .into_iter()
             .filter(|c| {
                 !c.transient
+                    || self.hidden_change(&c.path) // discarded by filter_changes without an index lookup
                     || (c.moved_in && !aliases.is_empty())
                     || aliases.contains(&crate::path::key(&c.path))
                     || index.contains_item(&c.path, &self.stopped)
@@ -163,7 +164,7 @@ impl Shared {
                     .map(|c| (c.path, c.moved_in)),
                 false,
             );
-            self.apply_paths(paths)?;
+            self.apply_paths(&paths)?;
             cursor
         };
         if self.stopped.load(Ordering::Acquire)

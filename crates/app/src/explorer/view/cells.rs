@@ -467,6 +467,8 @@ pub(in crate::explorer) fn size_text(
     if entry.is_dir_like() {
         match folder {
             FolderSize::Known { bytes, fresh } => (format_size(bytes), !fresh),
+            FolderSize::Partial(bytes) => (format!("≥{}", format_size(bytes)), true),
+            FolderSize::Progress(bytes) => (format!("~{}", format_size(bytes)), true),
             FolderSize::Computing => ("…".to_owned(), true),
             FolderSize::Unknown => (String::new(), false),
         }

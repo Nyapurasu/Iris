@@ -3,6 +3,62 @@
 use super::*;
 
 #[gpui::test]
+fn autostart_repairs_the_shortcut_when_settings_are_already_loaded(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (tx, writes) = flume::unbounded();
+    *shell.autostart_writes.lock() = Some(tx);
+    let services = Services {
+        fs: FakeFs::new(),
+        shell,
+        remotes: crate::remote_shell::test_remotes(),
+    };
+    cx.update(|cx| {
+        let store = crate::settings::SettingsStore::global(cx);
+        store.update(cx, |s, cx| {
+            s.update(|st| st.autostart = true, cx);
+            s.mark_loaded(cx);
+        });
+        crate::follow_settings::follow_autostart_setting(&store, &services, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(writes.recv_timeout(Duration::from_secs(3)), Ok(true));
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.autostart = false, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(writes.recv_timeout(Duration::from_secs(3)), Ok(false));
+}
+
+#[gpui::test]
+fn autostart_waits_for_settings_on_slow_reads(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (tx, writes) = flume::unbounded();
+    *shell.autostart_writes.lock() = Some(tx);
+    let services = Services {
+        fs: FakeFs::new(),
+        shell,
+        remotes: crate::remote_shell::test_remotes(),
+    };
+    let store = cx.update(|cx| {
+        let store = crate::settings::SettingsStore::global(cx);
+        crate::follow_settings::follow_autostart_setting(&store, &services, cx);
+        store
+    });
+    cx.run_until_parked();
+    assert!(writes.is_empty());
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.update(|st| st.autostart = true, cx);
+            s.mark_loaded(cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(writes.recv_timeout(Duration::from_secs(3)), Ok(true));
+}
+
+#[gpui::test]
 #[expect(
     clippy::too_many_lines,
     reason = "exercises opening video conversion from selected files and queueing presets"

@@ -53,7 +53,7 @@ impl Incoming {
                 held: Vec::new(),
             };
         }
-        let (staged, _) = crate::explorer::hold_temp_drop(paths.clone());
+        let staged = crate::explorer::stage_temp_drop(paths.clone());
         let held = paths
             .iter()
             .zip(&staged)

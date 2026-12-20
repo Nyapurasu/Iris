@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+    GetClientRect, GetWindowRect, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
 };
 use windows::core::BOOL;
 
@@ -67,6 +67,26 @@ pub(crate) fn monitors() -> Vec<Monitor> {
     let _ =
         unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM((&raw mut list) as isize)) };
     list
+}
+
+/// The standalone tray window can retain a native frame even without a title bar.
+/// Measure it on the target monitor, in the same physical pixels as SetWindowPos.
+pub(crate) fn frame_overhead(hwnd: isize) -> (i32, i32) {
+    let hwnd = HWND(hwnd as _);
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: outer is writable and an invalid handle returns an error.
+    if unsafe { GetWindowRect(hwnd, &raw mut outer) }.is_err() {
+        return (0, 0);
+    }
+    // SAFETY: client is writable and an invalid handle returns an error.
+    if unsafe { GetClientRect(hwnd, &raw mut client) }.is_err() {
+        return (0, 0);
+    }
+    (
+        (outer.right - outer.left - (client.right - client.left)).max(0),
+        (outer.bottom - outer.top - (client.bottom - client.top)).max(0),
+    )
 }
 
 /// Puts popup window `hwnd` at `frame` (physical screen pixels) and shows it, without activating

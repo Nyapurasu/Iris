@@ -108,6 +108,11 @@ pub type ListSink<'a> = &'a mut dyn FnMut(Vec<Listed>) -> bool;
 
 /// Source of change-journal positions, change streams and MFT listings for a volume root.
 pub trait Journal: Send + Sync + 'static {
+    /// Profile directories that the volume listing deliberately leaves empty.
+    fn profiles(&self) -> Option<crate::dirsize::Profiles> {
+        None
+    }
+
     /// Current journal position for this root; `None` if unsupported (no service, not NTFS).
     /// Connects to the service, so call it on a background thread.
     fn cursor(&self, root: &Path) -> Option<Cursor>;
@@ -148,6 +153,7 @@ mod fake {
 
     #[derive(Default)]
     struct State {
+        profiles: Option<crate::dirsize::Profiles>,
         journal: u64,
         /// (position, change)
         log: Vec<(i64, Change)>,
@@ -263,6 +269,11 @@ mod fake {
             s.listings.push((root, listing));
         }
 
+        /// Simulate the service's profile privacy filter.
+        pub fn set_profiles(&self, profiles: crate::dirsize::Profiles) {
+            self.state.lock().profiles = Some(profiles);
+        }
+
         /// Number of [`Journal::list`] calls so far.
         pub fn list_calls(&self) -> usize {
             self.state.lock().list_calls
@@ -300,6 +311,10 @@ mod fake {
     }
 
     impl Journal for FakeJournal {
+        fn profiles(&self) -> Option<crate::dirsize::Profiles> {
+            self.state.lock().profiles.clone()
+        }
+
         fn list(&self, root: &Path, sink: ListSink) -> io::Result<()> {
             let listing = {
                 let mut s = self.state.lock();

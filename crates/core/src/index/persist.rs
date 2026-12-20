@@ -20,11 +20,12 @@ use crate::journal::Cursor;
 /// in the pool (#217, [`SPELLED`]), and the folders the rules skip have their totals when the
 /// index was built from a listing (`skipped_ids`).
 /// 9 adds a byte after the magic for the name pool's spelling scheme. Version 8 is full pinyin.
+/// 10 marks incomplete listings. Earlier snapshots cannot distinguish them from complete ones.
+/// 11 also records omitted placeholder contents and skipped branches of incoming trees.
 ///
 /// [`FLAG_CLOUD`]: super::FLAG_CLOUD
 /// [`SPELLED`]: super::storage::SPELLED
-pub(super) const MAGIC: &[u8; 8] = b"IRISIDX9";
-const PINYIN_ONLY_MAGIC: &[u8; 8] = b"ARKEIDX8";
+pub(super) const MAGIC: &[u8; 8] = b"IRISID11";
 
 impl Index {
     /// Writes to `w`. Format (little-endian): header (version, build time, roots, journal
@@ -644,15 +645,10 @@ impl Layout {
             pos = end;
             Ok(out)
         };
-        let spelling = match take(8)? {
-            magic if magic == MAGIC => {
-                crate::Transliteration::from_byte(take(1)?[0]).ok_or_else(bad_format)?
-            }
-            magic if magic == PINYIN_ONLY_MAGIC => {
-                crate::Transliteration::new(Some(crate::SearchSpelling::Pinyin), false, false)
-            }
-            _ => return Err(bad_format()),
-        };
+        if take(8)? != MAGIC {
+            return Err(bad_format());
+        }
+        let spelling = crate::Transliteration::from_byte(take(1)?[0]).ok_or_else(bad_format)?;
         let u64_at = |s: &[u8]| {
             let mut a = [0u8; 8];
             a.copy_from_slice(s);

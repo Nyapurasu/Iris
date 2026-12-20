@@ -142,15 +142,12 @@ fn follow(before: &[(PathBuf, u32)], now: &[(PathBuf, u32)], told: bool, cx: &mu
         "the drives changed (notice: {told}): {} now, gone: {gone:?}",
         now.len()
     );
-    let removed = !gone.is_empty();
     for root in gone {
         // A drive that gets this letter later is watched as any other.
         iris_core::watches::forget_volume(root);
         crate::workspace::leave_drive_everywhere(root, cx);
     }
-    // A list started by the notification may have seen the old drive. Once we record
-    // its removal here, later checks see no change, so refresh again on confirmation.
-    if !told || removed {
-        crate::follow_settings::drives_changed(cx);
-    }
+    // A list started by the notice may still see the old state, including an
+    // empty optical device just before the next image becomes readable.
+    crate::follow_settings::drives_changed(cx);
 }

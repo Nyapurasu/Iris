@@ -150,6 +150,12 @@ fn is_virtual_disk_bus(bus: STORAGE_BUS_TYPE) -> bool {
     [BusTypeFileBackedVirtual, BusTypeVirtual].contains(&bus)
 }
 
+/// Use the same positive bus identification as the eject plan. An empty
+/// physical drive on a SCSI adapter must remain available.
+pub(super) fn virtual_optical(handle: &Handle) -> bool {
+    bus_type(handle).is_some_and(is_virtual_disk_bus)
+}
+
 /// Whether a `DRIVE_FIXED` volume on `bus` can be ejected (external bus or mounted VHD/VHDX).
 fn is_ejectable_fixed_bus(bus: STORAGE_BUS_TYPE) -> bool {
     is_external_bus(bus) || is_virtual_disk_bus(bus)

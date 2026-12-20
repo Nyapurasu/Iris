@@ -5,6 +5,34 @@ use crate::fake::FakeFs;
 use crate::fs::Fs;
 
 #[test]
+fn directory_lookup_tracks_adds_removals_replacement_and_pruning() {
+    let mut changes = Overlay::default();
+    let dir = Path::new(r"C:\work");
+    let info = Seen::of(&file("old"));
+    for i in 0..1500 {
+        changes.record(PathBuf::from(format!(r"C:\worker\{i}")), Some(info));
+    }
+    changes.record(dir.to_owned(), Some(Seen::of(&super::dir("work"))));
+    let old = dir.join("old");
+    let new = dir.join(r"sub\new");
+    changes.record(old.clone(), Some(info));
+    let seq = changes.seq();
+    assert_eq!(changes.under(Path::new(r"c:\WORK")).len(), 2);
+    changes.record(new.clone(), None);
+    assert!(changes.under(dir).is_removed(&new));
+    changes.record(old.clone(), None);
+    changes.record(new.clone(), Some(info));
+    let subset = changes.under(dir);
+    assert_eq!(subset.len(), 3);
+    assert!(subset.is_removed(&old));
+    assert_eq!(subset.seen(&new), Some(info));
+    changes.forget_removed(&[old]);
+    assert_eq!(changes.under(dir).len(), 2);
+    changes.prune_before(seq);
+    assert_eq!(changes.under(dir).len(), 1);
+}
+
+#[test]
 fn index_overlay_cached_candidates_match_linear_checks_and_track_mutations() {
     use crate::index::search::{Needle, char_mask};
     let mut changes = Overlay::default();

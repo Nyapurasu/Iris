@@ -3,7 +3,7 @@
 //! Runs on a background thread through `Fs` ([`Fs::scan_sizes`], which on the real file system
 //! reads directories without building an entry per file). Links and junctions are not followed
 //! (no double counting, no cycles). Cloud placeholders count their recorded size without
-//! triggering a download. Checks for cancellation once per directory.
+//! triggering a download. Checks for cancellation even within a single large directory.
 
 use std::ops::AddAssign;
 use std::path::{Path, PathBuf};
@@ -46,25 +46,51 @@ pub struct SubSize {
 type SubDir = (PathBuf, Option<SystemTime>);
 
 /// Adds one directory's files to `total` and returns its subfolders. `None` if unreadable.
-fn scan(fs: &dyn Fs, dir: &Path, total: &mut DirSize) -> Option<Vec<SubDir>> {
+fn scan(
+    fs: &dyn Fs,
+    dir: &Path,
+    total: &mut DirSize,
+    cancel: &AtomicBool,
+    allow: &dyn Fn(&Path) -> bool,
+) -> Option<Vec<SubDir>> {
     let mut dirs = Vec::new();
-    fs.scan_sizes(dir, &mut |item| match item {
-        SizeItem::File(bytes) => {
-            total.bytes += bytes;
-            total.files += 1;
+    fs.scan_sizes_until(dir, &mut |item| {
+        match item {
+            SizeItem::File(bytes) => {
+                total.bytes += bytes;
+                total.files += 1;
+            }
+            SizeItem::Dir { name, modified } => {
+                let child = dir.join(name);
+                if allow(&child) {
+                    dirs.push((child, modified));
+                } else {
+                    total.partial = true;
+                }
+            }
+            SizeItem::Unreadable => total.partial = true,
+            // Links are skipped; the target is counted wherever it lives.
+            SizeItem::Link | SizeItem::Skip => {}
         }
-        SizeItem::Dir { name, modified } => dirs.push((dir.join(name), modified)),
-        SizeItem::Unreadable => total.partial = true,
-        // Links are skipped; the target is counted wherever it lives.
-        SizeItem::Link | SizeItem::Skip => {}
+        !cancel.load(Ordering::Relaxed)
     })
     .ok()?;
-    Some(dirs)
+    (!cancel.load(Ordering::Relaxed)).then_some(dirs)
 }
 
 /// Total size of all files under `path`. `None` if cancelled or `path` itself is unreadable.
 pub fn dir_size(fs: &dyn Fs, path: &Path, cancel: &AtomicBool) -> Option<DirSize> {
     crate::fs::debug_assert_not_ui_thread("dir_size", path);
+    walk_size(fs, path, cancel, &mut |_| {}, &|_| true)
+}
+
+fn walk_size(
+    fs: &dyn Fs,
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+    allow: &dyn Fn(&Path) -> bool,
+) -> Option<DirSize> {
     let mut total = DirSize::default();
     let mut stack: Vec<PathBuf> = vec![path.to_path_buf()];
     let mut first = true;
@@ -72,14 +98,15 @@ pub fn dir_size(fs: &dyn Fs, path: &Path, cancel: &AtomicBool) -> Option<DirSize
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        match scan(fs, &dir, &mut total) {
+        match scan(fs, &dir, &mut total, cancel, allow) {
             Some(dirs) => stack.extend(dirs.into_iter().map(|(path, _)| path)),
             None if first => return None,
             None => total.partial = true,
         }
+        progress(total.bytes);
         first = false;
     }
-    Some(total)
+    (!cancel.load(Ordering::Relaxed)).then_some(total)
 }
 
 /// Like [`dir_size`], and also reports the totals of the subfolders up to `depth` levels below
@@ -92,17 +119,57 @@ pub fn dir_size_tree(
     cancel: &AtomicBool,
     found: &mut dyn FnMut(SubSize),
 ) -> Option<DirSize> {
+    dir_size_progress(fs, path, depth, cancel, found, &mut |_| {})
+}
+
+/// Like [`dir_size_tree`], reporting the cumulative bytes after each directory listing.
+pub fn dir_size_progress(
+    fs: &dyn Fs,
+    path: &Path,
+    depth: usize,
+    cancel: &AtomicBool,
+    found: &mut dyn FnMut(SubSize),
+    progress: &mut dyn FnMut(u64),
+) -> Option<DirSize> {
+    dir_size_filtered(fs, path, depth, cancel, found, progress, &|_| true)
+}
+
+/// Like [`dir_size_progress`], leaving disallowed subtrees unopened. Omitting
+/// a subtree makes all of its ancestors partial, including seeded subtotals.
+pub fn dir_size_filtered(
+    fs: &dyn Fs,
+    path: &Path,
+    depth: usize,
+    cancel: &AtomicBool,
+    found: &mut dyn FnMut(SubSize),
+    progress: &mut dyn FnMut(u64),
+    allow: &dyn Fn(&Path) -> bool,
+) -> Option<DirSize> {
     crate::fs::debug_assert_not_ui_thread("dir_size_tree", path);
+    if !allow(path) {
+        return None;
+    }
     if depth == 0 {
-        return dir_size(fs, path, cancel);
+        return walk_size(fs, path, cancel, progress, allow);
     }
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     let mut total = DirSize::default();
-    let dirs = scan(fs, path, &mut total)?;
+    let dirs = scan(fs, path, &mut total, cancel, allow)?;
+    progress(total.bytes);
     for (dir, modified) in dirs {
-        match dir_size_tree(fs, &dir, depth - 1, cancel, found) {
+        match dir_size_filtered(
+            fs,
+            &dir,
+            depth - 1,
+            cancel,
+            found,
+            &mut |n| {
+                progress(total.bytes + n);
+            },
+            allow,
+        ) {
             Some(size) => {
                 total += size;
                 found(SubSize {
@@ -115,7 +182,7 @@ pub fn dir_size_tree(
             None => total.partial = true,
         }
     }
-    Some(total)
+    (!cancel.load(Ordering::Relaxed)).then_some(total)
 }
 
 /// What a Properties window shows for folders: sizes and counts, found as the walk goes.
@@ -1415,5 +1482,12 @@ mod tests {
         let listed = real.stat(&root.join("a")).unwrap().modified;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].size.bytes, found[0].modified), (3200, listed));
+        let mut visited = 0;
+        real.scan_sizes_until(&root, &mut |_| {
+            visited += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(visited, 1, "stop before reading the rest of a directory");
     }
 }

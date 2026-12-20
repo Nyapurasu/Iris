@@ -11,9 +11,14 @@ use std::path::Path;
 
 use iris_core::wide;
 use windows::Win32::Devices::Cdrom::IOCTL_CDROM_READ_TOC;
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+use windows::Win32::Storage::FileSystem::{
+    FILE_DEVICE_CD_ROM, FILE_DEVICE_DVD, FILE_DEVICE_TYPE, GetDriveTypeW, GetVolumeInformationW,
+};
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Ioctl::IOCTL_STORAGE_CHECK_VERIFY;
+use windows::Win32::System::Ioctl::{
+    DEVICE_MEDIA_INFO, IOCTL_STORAGE_CHECK_VERIFY, IOCTL_STORAGE_CHECK_VERIFY2,
+    IOCTL_STORAGE_GET_MEDIA_TYPES_EX, MEDIA_CURRENTLY_MOUNTED,
+};
 use windows::core::PCWSTR;
 
 use crate::disc::{DiscMedia, DriveFacts};
@@ -28,16 +33,143 @@ const TOC_BYTES: usize = 4 + 100 * 8;
 pub(super) fn filter_drives(drives: &mut Vec<(char, u32)>) {
     filter_with(drives, |optical| {
         let (tx, rx) = std::sync::mpsc::channel();
+        let shell = tx.clone();
+        let letters = optical.clone();
         crate::spawn_thread("optical-visibility", move || {
-            let _ = tx.send(this_pc(&optical));
+            let _ = shell.send(Visibility::Shell(this_pc(&letters)));
         });
-        rx.recv_timeout(std::time::Duration::from_millis(900))
-            .ok()
-            .flatten()
+        // The Shell can still list an empty virtual device, or block in an
+        // extension. Keep the two answers independent, with one shared deadline.
+        crate::spawn_thread("optical-media", move || {
+            for c in optical {
+                if empty_virtual(c) {
+                    let _ = tx.send(Visibility::Empty(c));
+                }
+            }
+        });
+        let start = std::time::Instant::now();
+        let limit = std::time::Duration::from_millis(900);
+        let mut result = Snapshot::default();
+        while let Ok(answer) = rx.recv_timeout(limit.saturating_sub(start.elapsed())) {
+            match answer {
+                Visibility::Shell(letters) => result.visible = letters,
+                Visibility::Empty(c) => result.empty.push(c),
+            }
+        }
+        result
     });
 }
 
-fn filter_with(drives: &mut Vec<(char, u32)>, read: impl FnOnce(Vec<char>) -> Option<Vec<char>>) {
+enum Visibility {
+    Shell(Option<Vec<char>>),
+    Empty(char),
+}
+
+#[derive(Default)]
+struct Snapshot {
+    visible: Option<Vec<char>>,
+    empty: Vec<char>,
+}
+
+/// GET_MEDIA_TYPES with room for the variable-length array.
+#[repr(C)]
+#[derive(Default)]
+struct MediaTypes {
+    device: u32,
+    count: u32,
+    media: [DEVICE_MEDIA_INFO; 32],
+}
+
+impl MediaTypes {
+    /// GetDriveTypeW reports DRIVE_CDROM for DVDs too, but this IOCTL
+    /// distinguishes the two. Check every entry in a complete response.
+    fn none_mounted(&self, bytes: usize) -> bool {
+        let Some(media) = self.media.get(..self.count as usize) else {
+            return false;
+        };
+        if !matches!(
+            FILE_DEVICE_TYPE(self.device),
+            FILE_DEVICE_CD_ROM | FILE_DEVICE_DVD
+        ) || media.is_empty()
+            || bytes < std::mem::offset_of!(Self, media) + size_of_val(media)
+        {
+            return false;
+        }
+        media.iter().all(|entry| {
+            // SAFETY: each complete optical entry uses the removable disk member.
+            let flags = unsafe { entry.DeviceSpecific.RemovableDiskInfo.MediaCharacteristics };
+            flags & MEDIA_CURRENTLY_MOUNTED == 0
+        })
+    }
+}
+
+/// NOT_READY can mean spin-up as well as an empty drive.
+fn no_mounted_media(handle: &Handle) -> bool {
+    let mut types = MediaTypes::default();
+    let mut bytes = 0;
+    // SAFETY: synchronous call, with a writable buffer of the given size.
+    let query = unsafe {
+        DeviceIoControl(
+            *handle.0,
+            IOCTL_STORAGE_GET_MEDIA_TYPES_EX,
+            None,
+            0,
+            Some((&raw mut types).cast()),
+            size_of::<MediaTypes>() as u32,
+            Some(&raw mut bytes),
+            None,
+        )
+    };
+    if let Err(error) = query {
+        return error.code() == windows::Win32::Foundation::ERROR_NO_MEDIA_IN_DRIVE.to_hresult();
+    }
+    types.none_mounted(bytes as usize)
+}
+
+fn virtual_media_gone(code: windows::core::HRESULT, no_media: impl FnOnce() -> bool) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_DEVICE_NOT_CONNECTED, ERROR_NO_MEDIA_IN_DRIVE, ERROR_NOT_READY,
+    };
+    code == ERROR_DEVICE_NOT_CONNECTED.to_hresult()
+        || code == ERROR_NO_MEDIA_IN_DRIVE.to_hresult()
+        || (code == ERROR_NOT_READY.to_hresult() && no_media())
+}
+
+fn empty_virtual(c: char) -> bool {
+    let Some(handle) = open(&format!(r"\\.\{c}:")) else {
+        log::info!("{c}: optical device unavailable for media check");
+        return false;
+    };
+    // Avoid spinning up physical drives and avoid guessing from model names.
+    if !super::eject::virtual_optical(&handle) {
+        return false;
+    }
+    let mut returned = 0;
+    // SAFETY: synchronous query on a live handle. VERIFY2 needs no data
+    // buffers and does not require mounting a filesystem to read the drive.
+    let Err(err) = (unsafe {
+        DeviceIoControl(
+            *handle.0,
+            IOCTL_STORAGE_CHECK_VERIFY2,
+            None,
+            0,
+            None,
+            0,
+            Some(&raw mut returned),
+            None,
+        )
+    }) else {
+        return false;
+    };
+    let code = err.code();
+    // Not ready can mean the drive is still spinning up. Access errors and
+    // unsupported IOCTLs say nothing about the media either.
+    let omit = virtual_media_gone(code, || no_mounted_media(&handle));
+    log::info!("{c}: optical media check {code:?}, omit={omit}");
+    omit
+}
+
+fn filter_with(drives: &mut Vec<(char, u32)>, read: impl FnOnce(Vec<char>) -> Snapshot) {
     let optical: Vec<_> = drives
         .iter()
         .filter_map(|&(c, kind)| {
@@ -53,16 +185,20 @@ fn filter_with(drives: &mut Vec<(char, u32)>, read: impl FnOnce(Vec<char>) -> Op
     if optical.is_empty() {
         return;
     }
-    let Some(visible) = read(optical.clone()).filter(|letters| !letters.is_empty()) else {
-        log::debug!("This PC unavailable, keeping logical drives");
-        return;
-    };
+    let snapshot = read(optical.clone());
+    let visible = snapshot.visible.filter(|letters| !letters.is_empty());
     drives.retain(|&(c, _)| {
-        if !optical.contains(&c) || visible.contains(&c) {
+        if !optical.contains(&c) {
             return true;
         }
-        log::info!("{c}: optical drive omitted by This PC");
-        false
+        if visible
+            .as_ref()
+            .is_some_and(|letters| !letters.contains(&c))
+        {
+            log::info!("{c}: optical drive omitted by This PC");
+            return false;
+        }
+        !snapshot.empty.contains(&c)
     });
 }
 
@@ -198,11 +334,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn optical_media_list_distinguishes_empty_and_mounted_dvds() {
+        // Two records, 72 bytes, as returned by a virtual DVD drive.
+        for device in [FILE_DEVICE_DVD, FILE_DEVICE_CD_ROM] {
+            let mut types = MediaTypes {
+                device: device.0,
+                count: 2,
+                ..Default::default()
+            };
+            types.media[0]
+                .DeviceSpecific
+                .RemovableDiskInfo
+                .MediaCharacteristics = 4;
+            types.media[1]
+                .DeviceSpecific
+                .RemovableDiskInfo
+                .MediaCharacteristics = 8;
+            assert!(types.none_mounted(72));
+            assert!(!types.none_mounted(71));
+            for i in 0..2 {
+                types.media[i]
+                    .DeviceSpecific
+                    .RemovableDiskInfo
+                    .MediaCharacteristics = MEDIA_CURRENTLY_MOUNTED | 4;
+                assert!(!types.none_mounted(72));
+                types.media[i]
+                    .DeviceSpecific
+                    .RemovableDiskInfo
+                    .MediaCharacteristics = 4;
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_unrecognized_media_records_do_not_hide_drives() {
+        let mut types = MediaTypes {
+            device: FILE_DEVICE_DVD.0,
+            ..Default::default()
+        };
+        assert!(!types.none_mounted(8));
+        types.count = 33;
+        assert!(!types.none_mounted(size_of::<MediaTypes>()));
+        types.count = 1;
+        types.device = 0;
+        assert!(!types.none_mounted(40));
+    }
+
+    #[test]
+    fn not_ready_requires_independent_confirmation_on_a_virtual_drive() {
+        use windows::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_DEVICE_NOT_CONNECTED, ERROR_NO_MEDIA_IN_DRIVE,
+            ERROR_NOT_READY,
+        };
+        let absent = ERROR_NO_MEDIA_IN_DRIVE.to_hresult();
+        let busy = ERROR_NOT_READY.to_hresult();
+        assert!(virtual_media_gone(absent, || unreachable!()));
+        assert!(!virtual_media_gone(busy, || false));
+        assert!(virtual_media_gone(busy, || true));
+        assert!(!virtual_media_gone(
+            ERROR_ACCESS_DENIED.to_hresult(),
+            || unreachable!()
+        ));
+        assert!(virtual_media_gone(
+            ERROR_DEVICE_NOT_CONNECTED.to_hresult(),
+            || unreachable!()
+        ));
+    }
+
+    #[test]
     fn this_pc_filters_only_missing_optical_letters() {
         let mut drives = vec![('C', 3), ('G', DRIVE_CDROM), ('H', DRIVE_CDROM), ('Z', 4)];
         filter_with(&mut drives, |letters| {
             assert_eq!(letters, ['G', 'H']);
-            Some(vec!['C', 'H'])
+            Snapshot {
+                visible: Some(vec!['C', 'H']),
+                empty: vec![],
+            }
         });
         assert_eq!(drives, [('C', 3), ('H', DRIVE_CDROM), ('Z', 4)]);
     }
@@ -212,8 +419,31 @@ mod tests {
         let mut drives = vec![('C', 3)];
         filter_with(&mut drives, |_| panic!("no optical drive"));
         drives.push(('G', DRIVE_CDROM));
-        filter_with(&mut drives, |_| None);
-        filter_with(&mut drives, |_| Some(vec![]));
+        filter_with(&mut drives, |_| Snapshot::default());
+        filter_with(&mut drives, |_| Snapshot {
+            visible: Some(vec![]),
+            empty: vec![],
+        });
         assert_eq!(drives, [('C', 3), ('G', DRIVE_CDROM)]);
+    }
+
+    #[test]
+    fn empty_virtual_drive_can_outlive_its_disc_in_this_pc() {
+        let mounted = [('C', 3), ('G', DRIVE_CDROM), ('H', DRIVE_CDROM)];
+        for visible in [None, Some(vec!['C', 'G', 'H'])] {
+            let mut drives = mounted.to_vec();
+            filter_with(&mut drives, |_| Snapshot {
+                visible,
+                empty: vec!['G'],
+            });
+            assert_eq!(drives, [('C', 3), ('H', DRIVE_CDROM)]);
+        }
+        // The same letter can immediately be used by the next image.
+        let mut drives = mounted.to_vec();
+        filter_with(&mut drives, |_| Snapshot {
+            visible: Some(vec!['C', 'G', 'H']),
+            empty: vec![],
+        });
+        assert_eq!(drives, mounted);
     }
 }

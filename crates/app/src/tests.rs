@@ -277,6 +277,7 @@ impl FakeVideoHost {
 
 #[derive(Default)]
 pub(crate) struct FakeShell {
+    autostart_writes: Mutex<Option<flume::Sender<bool>>>,
     creation_stamp: Mutex<Option<crate::platform::types::CreationStamp>>,
     windows_creates: Mutex<Vec<bool>>,
     new_menu_items: Vec<crate::shell::ShellNewItem>,
@@ -692,6 +693,13 @@ impl FakeShell {
 }
 
 impl Shell for FakeShell {
+    fn set_autostart(&self, on: bool) -> Result<(), ShellError> {
+        if let Some(tx) = self.autostart_writes.lock().as_ref() {
+            let _ = tx.send(on);
+        }
+        Ok(())
+    }
+
     fn shell_new_items(&self) -> &[crate::shell::ShellNewItem] {
         &self.new_menu_items
     }
@@ -1866,6 +1874,16 @@ impl Shell for FakeShell {
         self.pdf_renders
             .lock()
             .push((path.to_path_buf(), page, max));
+        if path.ends_with("turn-failure.pdf") && page == 1 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            return Err(ShellError::Os(crate::shell::OsError::new(
+                1,
+                "transient render failure",
+            )));
+        }
+        if path.ends_with("turn-failure.pdf") && page == 2 {
+            std::thread::sleep(std::time::Duration::from_millis(220));
+        }
         let failing = *self.pdf_fails_with.lock();
         if let Some(code) = failing {
             return Err(ShellError::Os(crate::shell::OsError::new(

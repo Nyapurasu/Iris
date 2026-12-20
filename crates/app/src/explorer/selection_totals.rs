@@ -48,8 +48,8 @@ struct Stamp {
     version: u64,
     /// [`iris_core::Selection::revision`].
     selection: u64,
-    /// The folder sizes' revision (`None` while there are none).
-    sizes: Option<u64>,
+    /// Folder totals and their freshness can change independently.
+    sizes: (u64, u64),
 }
 
 /// The cached totals.
@@ -89,7 +89,7 @@ impl Explorer {
             generation: model.generation,
             version: model.version,
             selection: self.selection.revision(),
-            sizes: self.folder_sizes.revision(),
+            sizes: self.folder_sizes.totals_revision(),
         };
         if let Some(cached) = self
             .sel_totals
@@ -145,7 +145,7 @@ impl Explorer {
             if entry.is_dir_like() {
                 totals.dirs += 1;
                 // Folders count once their size is known.
-                if let FolderSize::Known { bytes, .. } = self.folder_size(&entry.name) {
+                if let FolderSize::Known { bytes, fresh: true } = self.folder_size(&entry.name) {
                     size += bytes;
                     any_size = true;
                 } else {

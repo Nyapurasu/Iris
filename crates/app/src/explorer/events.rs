@@ -157,8 +157,13 @@ impl Explorer {
             AppEvent::ExtractProgress { job, progress } => {
                 self.handle_extract_progress(job, progress, cx);
             }
-            AppEvent::FolderSize { dir, name, bytes } => {
-                self.handle_folder_size(&dir, name, bytes, cx);
+            AppEvent::FolderSize {
+                job,
+                name,
+                size,
+                ticket,
+            } => {
+                self.handle_folder_size(job, name, size, ticket.as_ref(), cx);
             }
             AppEvent::CompressDone {
                 job,
@@ -178,7 +183,8 @@ impl Explorer {
                 self.handle_extract_done(job, result, folder, undo, cx);
             }
             AppEvent::ArchiveJobDropped(job) => self.handle_archive_job_dropped(job, cx),
-            event @ (AppEvent::Preview { .. }
+            event @ (AppEvent::PdfTurn { .. }
+            | AppEvent::Preview { .. }
             | AppEvent::PanePdfPage(_)
             | AppEvent::PreviewText { .. }
             | AppEvent::PreviewCreated { .. }
@@ -294,6 +300,13 @@ impl Explorer {
         mut delta: iris_core::Delta,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|m| m.generation == generation && self.folder_sizes.of(&m.path))
+        {
+            self.forget_removed_sizes(&delta, cx);
+        }
         self.keep_localized_names(&mut delta);
         let back = self.selection_coming_back(&delta);
         // A merge is running: this one follows it, in order.

@@ -27,7 +27,7 @@ use crate::theme;
 const NEAR: u32 = 1;
 /// Pages rendered at the same time.
 const IN_FLIGHT: usize = 2;
-/// Most pages kept whatever the layout (very wide pages fit many to a frame).
+/// Upper bound including both prefetch margins and partially visible pages.
 const MAX_KEPT: usize = 10;
 /// Shortest slot, relative to its width, so banner-shaped pages don't put dozens in view.
 const MIN_SLOT_RATIO: f32 = 0.25;
@@ -120,7 +120,12 @@ fn aspect_of(page: &PdfPage) -> f32 {
 
 /// Height of a page slot `width` wide in a frame `frame_h` tall.
 fn slot_h(width: Pixels, frame_h: Pixels, aspect: f32) -> Pixels {
-    (width * aspect).max(width * MIN_SLOT_RATIO).min(frame_h)
+    // Even midway through a scroll the working set must fit the page cache.
+    let rows = (MAX_KEPT - 2 * NEAR as usize - 1) as f32;
+    (width * aspect)
+        .max(width * MIN_SLOT_RATIO)
+        .max(frame_h / rows)
+        .min(frame_h)
 }
 
 /// The slots `item_h` apart that a frame `frame_h` tall shows when scrolled `top` down.
@@ -410,6 +415,17 @@ impl PreviewPane {
         }
     }
 
+    /// Logical width of a page already received for the current slot, excluding stale images.
+    #[cfg(test)]
+    pub(crate) fn fresh_pdf_width_for_test(&self, page: u32) -> Option<Pixels> {
+        let PreviewBody::Pdf(view) = &self.preview.as_ref()?.body else {
+            return None;
+        };
+        view.pane
+            .fresh(page)
+            .then(|| px(view.pane.target.0 as f32 / self.props.screen.1))
+    }
+
     /// Pages the pane keeps rendered (tests).
     #[cfg(test)]
     pub(crate) fn pane_pdf_pages_for_test(&self) -> Option<Vec<u32>> {
@@ -426,6 +442,8 @@ mod tests {
 
     #[test]
     fn slots_follow_the_page_but_stay_in_the_frame() {
+        // A tall pane must fit both prefetch margins and fractional rows in the cache.
+        assert_eq!(slot_h(px(100.), px(1400.), 0.25), px(200.));
         // Portrait A4 in a short frame: the frame's height.
         assert_eq!(
             slot_h(

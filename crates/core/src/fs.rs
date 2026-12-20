@@ -105,6 +105,15 @@ pub enum SizeItem {
 pub trait Fs: Send + Sync + 'static {
     /// Starts listing. The iterator is consumed on a background thread.
     fn read_dir(&self, path: &Path) -> io::Result<DirIter>;
+    /// Stream one level for a folder tree. Files cost only a callback (None)
+    /// so callers can cancel or limit a probe even among millions of files.
+    fn scan_folders(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(Option<Entry>) -> bool,
+    ) -> io::Result<()> {
+        scan_folders_by_listing(self, dir, each)
+    }
     /// Stats a single entry without following symlinks.
     fn stat(&self, path: &Path) -> io::Result<Entry>;
     /// The name `path`'s item has in its folder, when it differs from the last part of `path`: a
@@ -153,7 +162,18 @@ pub trait Fs: Send + Sync + 'static {
     /// Lists `dir` for a folder size walk: calls `each` once per entry. Same entries as
     /// [`Fs::read_dir`]; the real file system skips building an [`Entry`] for each file.
     fn scan_sizes(&self, dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
-        scan_sizes_by_listing(self, dir, each)
+        self.scan_sizes_until(dir, &mut |item| {
+            each(item);
+            true
+        })
+    }
+    /// Like [`Fs::scan_sizes`], ending enumeration as soon as the callback returns false.
+    fn scan_sizes_until(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(SizeItem) -> bool,
+    ) -> io::Result<()> {
+        scan_sizes_by_listing_until(self, dir, each)
     }
     /// Watches a whole tree (recursive, used by the global search index). The default only
     /// watches one level, like [`Fs::watch`].
@@ -169,8 +189,35 @@ pub fn scan_sizes_by_listing<F: Fs + ?Sized>(
     dir: &Path,
     each: &mut dyn FnMut(SizeItem),
 ) -> io::Result<()> {
+    scan_sizes_by_listing_until(fs, dir, &mut |item| {
+        each(item);
+        true
+    })
+}
+
+/// Folder enumeration for providers without a specialized scan.
+pub fn scan_folders_by_listing<F: Fs + ?Sized>(
+    fs: &F,
+    dir: &Path,
+    each: &mut dyn FnMut(Option<Entry>) -> bool,
+) -> io::Result<()> {
+    for item in fs.read_dir(dir)? {
+        let entry = item?;
+        if !each(entry.is_dir_like().then_some(entry)) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Cancellable listing for file systems without a specialized size scan.
+pub fn scan_sizes_by_listing_until<F: Fs + ?Sized>(
+    fs: &F,
+    dir: &Path,
+    each: &mut dyn FnMut(SizeItem) -> bool,
+) -> io::Result<()> {
     for entry in fs.read_dir(dir)? {
-        each(match entry {
+        let item = match entry {
             Ok(e) => match e.kind {
                 EntryKind::File => SizeItem::File(e.size),
                 EntryKind::Dir => SizeItem::Dir {
@@ -180,7 +227,10 @@ pub fn scan_sizes_by_listing<F: Fs + ?Sized>(
                 EntryKind::Link { .. } => SizeItem::Link,
             },
             Err(_) => SizeItem::Unreadable,
-        });
+        };
+        if !each(item) {
+            break;
+        }
     }
     Ok(())
 }
@@ -331,7 +381,22 @@ impl Fs for RealFs {
     }
 
     #[cfg(windows)]
-    fn scan_sizes(&self, dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
+    fn scan_folders(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(Option<Entry>) -> bool,
+    ) -> io::Result<()> {
+        debug_assert_not_ui_thread("scan_folders", dir);
+        crate::winfs::scan_folders(dir, each)
+            .unwrap_or_else(|| scan_folders_by_listing(self, dir, each))
+    }
+
+    #[cfg(windows)]
+    fn scan_sizes_until(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(SizeItem) -> bool,
+    ) -> io::Result<()> {
         debug_assert_not_ui_thread("scan_sizes", dir);
         crate::winfs::scan_sizes(dir, each)
     }

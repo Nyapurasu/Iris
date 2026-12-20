@@ -891,6 +891,42 @@ pub(crate) fn read_dir(dir: &Path) -> Option<io::Result<crate::fs::DirIter>> {
 /// server, so a folder of a few hundred files comes back in one instead of a dozen. `None` where
 /// `volume` doesn't take them: std lists it, from then on.
 fn find_dir(pattern: &[u16], volume: String) -> Option<io::Result<crate::fs::DirIter>> {
+    Some(find_entries(pattern, volume)?.map(|entries| Box::new(entries) as crate::fs::DirIter))
+}
+
+/// The sidebar only needs directories. Avoid decoding, allocating and sorting
+/// file names, and stop without converting any more batches when collapsed.
+pub(crate) fn scan_folders(
+    dir: &Path,
+    each: &mut dyn FnMut(Option<Entry>) -> bool,
+) -> Option<io::Result<()>> {
+    let pattern = wide(dir.join("*"));
+    let volume = volume_of(dir);
+    if pattern.len() > FIND_PATTERN_MAX + 1
+        || dir.as_os_str().encode_wide().any(|c| c == 0)
+        || no_large_fetch().lock().contains(&volume)
+    {
+        return None;
+    }
+    Some(find_entries(&pattern, volume)?.and_then(|mut entries| {
+        while entries.advance()? {
+            let item = if entries.data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+                None
+            } else {
+                let Some(entry) = entry_of(&entries.data, &mut entries.text) else {
+                    continue;
+                };
+                Some(entry)
+            };
+            if !each(item) {
+                break;
+            }
+        }
+        Ok(())
+    }))
+}
+
+fn find_entries(pattern: &[u16], volume: String) -> Option<io::Result<FindEntries>> {
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `pattern` is NUL-terminated; `data` is a WIN32_FIND_DATAW as FindExInfoBasic wants.
     let find = unsafe {
@@ -904,16 +940,21 @@ fn find_dir(pattern: &[u16], volume: String) -> Option<io::Result<crate::fs::Dir
         )
     };
     match find {
-        Ok(find) => Some(Ok(Box::new(FindEntries {
+        Ok(find) => Some(Ok(FindEntries {
             find: Some(Find(find)),
             data,
             first: true,
             text: Vec::new(),
-        }))),
+        })),
         Err(err) => match find_failure(win32_code(&err)) {
             // Nothing matched, as for the root of an empty drive (which has no `.`): std lists
             // that as empty too.
-            FindFailure::Empty => Some(Ok(Box::new(std::iter::empty()))),
+            FindFailure::Empty => Some(Ok(FindEntries {
+                find: None,
+                data,
+                first: false,
+                text: Vec::new(),
+            })),
             FindFailure::Error => Some(Err(err.into())),
             FindFailure::Unsupported => {
                 log::info!(
@@ -1022,19 +1063,37 @@ struct FindEntries {
 // SAFETY: a find handle may be used from any thread, one at a time (the iterator is not Sync).
 unsafe impl Send for FindEntries {}
 
+impl FindEntries {
+    fn advance(&mut self) -> io::Result<bool> {
+        let Some(find) = self.find.as_ref() else {
+            return Ok(false);
+        };
+        // SAFETY: valid find handle and output buffer.
+        if !std::mem::take(&mut self.first)
+                // SAFETY: the handle and output buffer are valid for this call.
+                && let Err(err) = unsafe { FindNextFileW(find.0, &raw mut self.data) }
+        {
+            self.find = None;
+            return if err.code() == ERROR_NO_MORE_FILES.to_hresult() {
+                Ok(false)
+            } else {
+                Err(err.into())
+            };
+        }
+
+        Ok(true)
+    }
+}
+
 impl Iterator for FindEntries {
     type Item = io::Result<crate::entry::Entry>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let find = self.find.as_ref()?;
-            // SAFETY: valid find handle and output buffer.
-            if !std::mem::take(&mut self.first)
-                // SAFETY: the handle and output buffer are valid for this call.
-                && let Err(err) = unsafe { FindNextFileW(find.0, &raw mut self.data) }
-            {
-                self.find = None;
-                return (err.code() != ERROR_NO_MORE_FILES.to_hresult()).then(|| Err(err.into()));
+            match self.advance() {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(e) => return Some(Err(e)),
             }
             if let Some(entry) = entry_of(&self.data, &mut self.text) {
                 return Some(Ok(entry));
@@ -1169,7 +1228,7 @@ pub(crate) fn listed_name(path: &Path) -> Option<OsString> {
 }
 
 /// Lists `dir` for a folder size walk (see [`crate::fs::Fs::scan_sizes`]).
-pub(crate) fn scan_sizes(dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
+pub(crate) fn scan_sizes(dir: &Path, each: &mut dyn FnMut(SizeItem) -> bool) -> io::Result<()> {
     let pattern = wide(dir.join("*"));
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `pattern` is NUL-terminated; `data` is a WIN32_FIND_DATAW as FindExInfoBasic wants.
@@ -1185,7 +1244,9 @@ pub(crate) fn scan_sizes(dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Resu
     }?;
     let find = Find(find);
     loop {
-        each(size_item(&data));
+        if !each(size_item(&data)) {
+            return Ok(());
+        }
         // SAFETY: valid find handle and output buffer.
         if let Err(err) = unsafe { FindNextFileW(find.0, &raw mut data) } {
             return if err.code() == ERROR_NO_MORE_FILES.to_hresult() {
@@ -1325,6 +1386,35 @@ mod tests {
         std_list.sort();
         assert_eq!(ours.len(), 5);
         assert_eq!(ours, std_list);
+        let mut folders = Vec::new();
+        let mut files = 0;
+        scan_folders(&dir, &mut |item| {
+            if let Some(entry) = item {
+                folders.push(key(&entry));
+            } else {
+                files += 1;
+            }
+            true
+        })
+        .unwrap()
+        .unwrap();
+        folders.sort();
+        assert_eq!(files, 2);
+        assert_eq!(
+            folders,
+            ours.iter()
+                .filter(|e| e.1 != EntryKind::File)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+        let mut calls = 0;
+        scan_folders(&dir, &mut |_| {
+            calls += 1;
+            false
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(calls, 1);
         let mut found: Vec<_> = find_dir(&wide(dir.join("*")), volume_of(&dir))
             .unwrap()
             .unwrap()

@@ -86,7 +86,7 @@ fn index_pruned_descendants_are_filtered_and_the_folder_can_return() {
     fs.add_entry(root, Entry::new("InFlight", EntryKind::Dir, 0, None, 0));
     let paths = shared.filter_changes([(folder.clone(), false)].into_iter(), true);
     assert_eq!(paths.len(), 1);
-    shared.apply_paths(paths).unwrap();
+    shared.apply_paths(&paths).unwrap();
     assert_eq!(found(&svc, "payload"), [child.display().to_string()]);
     shared.request_build(Rebuild::Restored);
     wait("restored", || ready(&svc) && svc.merges() == 1);

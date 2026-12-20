@@ -3,7 +3,8 @@
 //!
 //! Iris's directory watchers keep a handle on their folder, and Windows refuses to remove or lock
 //! a volume with open handles. A hidden window on its own thread holds a query-only handle to the
-//! root of every local drive and registers it for device notifications. Before a removal
+//! root of each non-system fixed or removable drive. Optical drives use volume and Shell
+//! broadcasts so listing an image alone never pins its root. Before a removal
 //! (`DBT_DEVICEQUERYREMOVE`) or a lock (`GUID_IO_VOLUME_LOCK`) goes ahead, Windows asks that
 //! window first: it closes its own handle and every watcher on the drive
 //! (`iris_core::watches::release_volume`, which waits until the handles are gone) before
@@ -13,8 +14,8 @@
 //! (`crates/app/src/drive_check.rs`, #1782).
 //!
 //! The same window is registered for the shell's folder rename notices (`SHCNE_RENAMEFOLDER`), so
-//! a tab can follow its folder, or one above it, to the new name (#690). Only renames are asked
-//! for: nothing is delivered for ordinary file changes, and nothing is polled.
+//! a tab can follow its folder, or one above it, to the new name (#690). Media and drive
+//! changes arrive here too, even when the virtual drive keeps the same letter.
 //!
 //! The same window hears when a phone or other portable device is plugged in or pulled out
 //! (`GUID_DEVINTERFACE_WPD`), so This PC lists it (#292).
@@ -30,9 +31,11 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING,
 };
+use windows::Win32::System::Ioctl::GUID_DEVINTERFACE_CDROM;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
+    SHCNE_DRIVEADD, SHCNE_DRIVEREMOVED, SHCNE_MEDIAINSERTED, SHCNE_MEDIAREMOVED,
     SHCNE_RENAMEFOLDER, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock,
     SHChangeNotification_Unlock, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetPathFromIDListW,
 };
@@ -48,12 +51,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Owned, PCWSTR, w};
 
-/// The shell's folder rename notice, delivered to the hidden window.
-const WM_FOLDER_RENAMED: u32 = WM_APP + 1;
+/// The shell's notifications, delivered to the hidden window.
+const WM_SHELL_CHANGE: u32 = WM_APP + 1;
+const DRIVE_EVENTS: u32 =
+    SHCNE_DRIVEADD.0 | SHCNE_DRIVEREMOVED.0 | SHCNE_MEDIAINSERTED.0 | SHCNE_MEDIAREMOVED.0;
 
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
-const DRIVE_CDROM: u32 = 5;
 
 /// `GUID_DEVINTERFACE_WPD`: portable devices (phones, cameras) over Windows Portable Devices.
 const WPD_INTERFACE: windows::core::GUID =
@@ -184,7 +188,7 @@ impl Watcher {
         let path = wide(format!("{letter}:\\"));
         // SAFETY: path is NUL-terminated; only reads mount information.
         let kind = unsafe { GetDriveTypeW(PCWSTR(path.as_ptr())) };
-        matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_CDROM)
+        matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED)
     }
 
     /// Opens a query-only handle to the drive root and registers it. `None` when the drive has
@@ -363,7 +367,15 @@ fn on_device_change(wparam: WPARAM, lparam: LPARAM) {
             }
         } else if header.dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE {
             if matches!(kind, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
-                let _ = watcher.events.send(DriveEvent::Phones);
+                // SAFETY: Windows supplied an interface notification. Read the
+                // fixed GUID only, without accessing the variable-length name.
+                let interface = unsafe { &*(lparam.0 as *const DEV_BROADCAST_DEVICEINTERFACE_W) };
+                let event = if interface.dbcc_classguid == GUID_DEVINTERFACE_CDROM {
+                    DriveEvent::Changed
+                } else {
+                    DriveEvent::Phones
+                };
+                let _ = watcher.events.send(event);
             }
         } else if header.dbch_devicetype == DBT_DEVTYP_HANDLE {
             // SAFETY: the header says this is a DEV_BROADCAST_HANDLE.
@@ -405,9 +417,9 @@ fn path_of(pidl: *const ITEMIDLIST) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
 }
 
-/// `SHCNE_RENAMEFOLDER` with new delivery: `wparam` is the notice's handle, `lparam` the id of
+/// Shell notices with new delivery: `wparam` is the notice's handle, `lparam` the id of
 /// the process that sent it.
-fn on_folder_renamed(wparam: WPARAM, lparam: LPARAM) {
+fn on_shell_change(wparam: WPARAM, lparam: LPARAM) {
     let mut pidls: *mut *mut ITEMIDLIST = std::ptr::null_mut();
     let mut event = 0i32;
     // SAFETY: the handle and process id come from the shell with this message; `pidls` and
@@ -423,7 +435,18 @@ fn on_folder_renamed(wparam: WPARAM, lparam: LPARAM) {
     if lock.is_invalid() {
         return;
     }
-    if !pidls.is_null() {
+    if event.cast_unsigned() & DRIVE_EVENTS != 0 {
+        // Media notices only have one PIDL. Re-read rather than assuming the
+        // device disappeared along with its disc.
+        WATCHER.with(|cell| {
+            if let Ok(watcher) = cell.try_borrow()
+                && let Some(watcher) = watcher.as_ref()
+            {
+                log::info!("shell drive notice {event:#x}");
+                let _ = watcher.events.send(DriveEvent::Changed);
+            }
+        });
+    } else if event.cast_unsigned() & SHCNE_RENAMEFOLDER.0 != 0 && !pidls.is_null() {
         // SAFETY: a rename notice carries two lists, the old item and the new one, valid while
         // the notice is locked.
         let old = unsafe { *pidls };
@@ -452,8 +475,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         // TRUE: never deny a removal (BROADCAST_QUERY_DENY); Iris only gets out of the way.
         return LRESULT(1);
     }
-    if msg == WM_FOLDER_RENAMED {
-        on_folder_renamed(wparam, lparam);
+    if msg == WM_SHELL_CHANGE {
+        on_shell_change(wparam, lparam);
         return LRESULT(0);
     }
     // SAFETY: default handling for every other message of our own window.
@@ -514,25 +537,30 @@ fn run(events: flume::Sender<DriveEvent>) -> windows::core::Result<()> {
         watcher.watch(letter);
     }
     log::info!("watching {} drives for removal", watcher.volumes.len());
-    let phones = DEV_BROADCAST_DEVICEINTERFACE_W {
-        dbcc_size: u32::try_from(size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>()).unwrap_or(0),
-        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
-        dbcc_classguid: WPD_INTERFACE,
-        ..DEV_BROADCAST_DEVICEINTERFACE_W::default()
-    };
-    // SAFETY: hwnd is this thread's window; the filter lives through the call. The registration
-    // lasts as long as the window (the process).
-    if let Err(err) = unsafe {
-        RegisterDeviceNotificationW(
-            HANDLE(hwnd.0),
-            (&raw const phones).cast(),
-            DEVICE_NOTIFY_WINDOW_HANDLE,
-        )
-    } {
-        log::info!("portable devices: no plug-in notices: {err}");
+    for (class, name) in [
+        (WPD_INTERFACE, "portable devices"),
+        (GUID_DEVINTERFACE_CDROM, "optical drives"),
+    ] {
+        let interface = DEV_BROADCAST_DEVICEINTERFACE_W {
+            dbcc_size: u32::try_from(size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>()).unwrap_or(0),
+            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+            dbcc_classguid: class,
+            ..DEV_BROADCAST_DEVICEINTERFACE_W::default()
+        };
+        // SAFETY: hwnd is this thread's window; the filter lives through the call. The registration
+        // lasts as long as the window (the process).
+        if let Err(err) = unsafe {
+            RegisterDeviceNotificationW(
+                HANDLE(hwnd.0),
+                (&raw const interface).cast(),
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+        } {
+            log::info!("{name}: no plug-in notices: {err}");
+        }
     }
     WATCHER.set(Some(watcher));
-    // Folder renames anywhere (a null list is the desktop, so everything under it).
+    // Folder renames and drive events anywhere under the desktop.
     let everywhere = SHChangeNotifyEntry {
         pidl: std::ptr::null_mut(),
         fRecursive: true.into(),
@@ -543,14 +571,14 @@ fn run(events: flume::Sender<DriveEvent>) -> windows::core::Result<()> {
         SHChangeNotifyRegister(
             hwnd,
             SHCNRF_ShellLevel | SHCNRF_NewDelivery,
-            SHCNE_RENAMEFOLDER.0.cast_signed(),
-            WM_FOLDER_RENAMED,
+            (SHCNE_RENAMEFOLDER.0 | DRIVE_EVENTS).cast_signed(),
+            WM_SHELL_CHANGE,
             1,
             &raw const everywhere,
         )
     };
     if id == 0 {
-        log::info!("folder renames: no shell notices");
+        log::info!("folder renames and drives: no shell notices");
     }
     let mut msg = MSG::default();
     // SAFETY: standard message loop for this thread's window.

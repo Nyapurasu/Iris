@@ -227,7 +227,7 @@ pub(crate) struct GlobalSearch {
     pub(crate) revision: u64,
     // Changes only when a new snapshot can actually answer a query.
     pub(crate) results_version: u64,
-    stamps: Vec<(usize, u64, usize)>,
+    stamps: Vec<(usize, u64, usize, bool)>,
     live_refresh: Option<Task<()>>,
     legacy_checked: bool,
     pub(crate) paused: Vec<String>,
@@ -948,10 +948,29 @@ impl GlobalSearch {
             .iter()
             .flat_map(Local::services)
             .chain(self.net.iter().filter_map(|n| n.service.as_ref()))
-            .map(|s| s.searchable_version())
+            .map(|s| {
+                let (id, version, partial) = s.searchable_version();
+                (id, version, partial, s.status().live)
+            })
             .collect();
         if stamps == self.stamps {
             return;
+        }
+        for (i, slot) in self.service.iter().flat_map(|s| &s.slots).enumerate() {
+            let stamp = &stamps[i];
+            if stamp.3
+                && self
+                    .stamps
+                    .get(i)
+                    .is_none_or(|old| !old.3 || old.0 != stamp.0)
+            {
+                let volume = if slot.id.is_empty() {
+                    None
+                } else {
+                    drive_of(&slot.root)
+                };
+                crate::explorer::sizes::index_ready(volume, cx);
+            }
         }
         let live_only = stamps.len() == self.stamps.len()
             && stamps
@@ -982,6 +1001,7 @@ impl GlobalSearch {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        crate::explorer::sizes::publish_size_changes(cx);
         if self.rebuild_when_ready
             && let Some(service) = &self.service
             && !service.status().busy
@@ -1803,7 +1823,7 @@ impl DriveTarget {
 }
 
 /// Drive letter of a path (`C:\Users` to `C`).
-fn drive_of(path: &std::path::Path) -> Option<char> {
+pub(crate) fn drive_of(path: &std::path::Path) -> Option<char> {
     use std::path::{Component, Prefix};
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;

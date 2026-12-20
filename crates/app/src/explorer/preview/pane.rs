@@ -399,6 +399,7 @@ pub(crate) struct Previewer {
     pub(super) zoom: Zoom,
     /// Recently rendered PDF pages, so paging back and moving between files is instant.
     pub(super) pdf_cache: PdfCache,
+    pub(super) pdf_request: u64,
     /// The previewed video's or audio file's details, and the read they came from.
     pub(super) media: Option<(u64, iris_core::media_info::MediaDetails)>,
     /// The video Quick Look plays (#37), and the sound the next one starts with.
@@ -431,6 +432,7 @@ impl Previewer {
     pub(super) fn new() -> Self {
         Self {
             generation: 0,
+            pdf_request: 0,
             task: None,
             cancel_read: None,
             zoom: Zoom::default(),

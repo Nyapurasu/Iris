@@ -142,11 +142,29 @@ fn flip_or_clamp(at: i32, len: i32, start: i32, end: i32) -> i32 {
 #[cfg(windows)]
 pub fn position_menu(window: &Window, at: (i32, i32), size: gpui::Size<Pixels>) {
     let monitor = monitor_at(&monitors(), at.0, at.1);
-    let width = phys(size.width.into(), monitor.scale).min(monitor.work.width());
-    let height = phys(size.height.into(), monitor.scale).min(monitor.work.height());
-    if let Some(hwnd) = hwnd_of(window) {
-        move_popup(hwnd, place_at(at, (width, height), monitor.work));
+    let Some(hwnd) = hwnd_of(window) else { return };
+    let frame = |extra| menu_frame(at, monitor, size, extra);
+    // Move the hidden window first if its native frame has to change DPI.
+    if (window.scale_factor() - monitor.scale).abs() > f32::EPSILON {
+        crate::win_popup::size_popup(hwnd, frame((0, 0)));
     }
+    move_popup(hwnd, frame(crate::win_popup::frame_overhead(hwnd)));
+}
+
+#[cfg(any(windows, test))]
+fn menu_frame(
+    at: (i32, i32),
+    monitor: Monitor,
+    client: Size<Pixels>,
+    extra: (i32, i32),
+) -> ScreenRect {
+    let width = phys(client.width.into(), monitor.scale)
+        .saturating_add(extra.0)
+        .min(monitor.work.width());
+    let height = phys(client.height.into(), monitor.scale)
+        .saturating_add(extra.1)
+        .min(monitor.work.height());
+    place_at(at, (width, height), monitor.work)
 }
 
 /// A menu opened at `at` (a right-click): its top-left corner there, flipped left or up only
@@ -1342,6 +1360,21 @@ mod tests {
         assert!(PopupVisibility::reveal(&reopened));
         assert!(!PopupVisibility::reveal(&old));
         assert!(old.get() == Dismissed && reopened.get() == Visible);
+    }
+
+    #[test]
+    fn tray_client_size_excludes_native_borders_at_high_dpi() {
+        let monitor = Monitor {
+            bounds: WORK,
+            work: WORK,
+            scale: 1.75,
+        };
+        let client = gpui::size(gpui::px(168.), gpui::px(109.));
+        // The 24 x 12 frame overhead is already in physical pixels.
+        let frame = super::menu_frame((1620, 900), monitor, client, (24, 12));
+        assert_eq!(frame, ScreenRect::new(1302, 697, 318, 203));
+        let borderless = super::menu_frame((1620, 900), monitor, client, (0, 0));
+        assert_eq!(borderless, ScreenRect::new(1620, 709, 294, 191));
     }
 
     #[test]

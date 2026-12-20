@@ -23,6 +23,18 @@ fn wait_page(cx: &mut VisualTestContext, view: &Entity<Explorer>, page: u32) {
 }
 
 #[gpui::test]
+fn stale_pdf_failure_cannot_cancel_a_newer_turn(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("turn-failure.pdf", 100)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_keystrokes("down space");
+    wait_page(cx, &view, 0);
+    cx.simulate_keystrokes("right right");
+    wait_page(cx, &view, 2);
+}
+
+#[gpui::test]
 fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\p", vec![file("a.pdf", 100), file("b.txt", 5)]);
@@ -579,6 +591,15 @@ fn missing_shelf_items_are_marked_and_skipped(cx: &mut TestAppContext) {
     );
 }
 
+/// The left border takes one pixel from the list, but the render target uses
+/// the pane width less its two margins.
+fn wait_for_pdf_width(cx: &mut VisualTestContext, view: &Entity<Explorer>, pane: gpui::Pixels) {
+    let expected = pane - crate::theme::s_16() * 2.;
+    wait_until_app(cx, view, "first PDF page at the final width", |v, cx| {
+        v.preview.read(cx).fresh_pdf_width_for_test(0) == Some(expected)
+    });
+}
+
 /// Dragging the preview pane's left edge resizes it (and its PDF page) and saves the width for
 /// every window; double clicking the edge goes back to the automatic width.
 #[gpui::test]
@@ -586,8 +607,7 @@ fn dragging_the_preview_edge_resizes_and_saves_it(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
-    let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\p");
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     cx.simulate_resize(gpui::size(px(1500.), px(800.)));
     // Through settings, like the toolbar button: saving the width writes settings too, which
@@ -617,7 +637,13 @@ fn dragging_the_preview_edge_resizes_and_saves_it(cx: &mut TestAppContext) {
     };
     // Automatic: 22 % of the window.
     assert_eq!(width(&view, cx), px(330.));
-    let first = shell.pdf_renders.lock().last().map(|(_, _, size)| *size);
+    let frame_width = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("pane-pdf-pages")
+            .expect("the page list is drawn")
+            .size
+            .width
+    };
+    let first = frame_width(cx);
 
     // The edge is where the list ends. Grab it 3 px in and drag 100 px to the left.
     let edge = view.update(cx, |v, _| v.list_bounds_for_test()).right();
@@ -645,12 +671,11 @@ fn dragging_the_preview_edge_resizes_and_saves_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(saved(cx), Some(430));
     assert_eq!(crate::prefs::preview_width(), Some(px(430.)));
-    // The PDF page is rendered again for the wider frame.
-    wait_until(cx, &view, "pdf re-rendered", |_| {
-        shell.pdf_renders.lock().last().map(|(_, _, size)| *size) != first
-    });
-    let wider = shell.pdf_renders.lock().last().map(|(_, _, size)| size.0);
-    assert!(wider > first.map(|size| size.0), "{first:?} → {wider:?}");
+    // The initial page, neighboring pages and intermediate drag sizes can arrive in
+    // any order. Check the first page accepted for the final frame, not the last request.
+    let wider = frame_width(cx);
+    assert_eq!(wider, first + px(100.));
+    wait_for_pdf_width(cx, &view, px(430.));
 
     // Way past the list's minimum: the list keeps its room.
     let edge = view.update(cx, |v, _| v.list_bounds_for_test()).right();
@@ -689,6 +714,8 @@ fn dragging_the_preview_edge_resizes_and_saves_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(saved(cx), None);
     assert_eq!(width(&view, cx), px(330.));
+    assert_eq!(frame_width(cx), first);
+    wait_for_pdf_width(cx, &view, px(330.));
 }
 
 /// Slide on screen and slide count in Quick Look.

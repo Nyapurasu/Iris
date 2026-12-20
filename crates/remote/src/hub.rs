@@ -38,6 +38,30 @@ pub trait TransferSink {
     fn add_bytes(&self, n: u64);
 }
 
+/// Reject growth before it consumes unbounded scratch space. The caller
+/// checks the remaining bytes as well, so truncated downloads cannot publish.
+struct ExactDownload<'a> {
+    output: &'a mut dyn io::Write,
+    remaining: u64,
+}
+
+impl io::Write for ExactDownload<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Remote file grew during transfer",
+            ));
+        }
+        let n = self.output.write(bytes)?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
+
 /// Ignores progress, never cancels.
 pub struct NoProgress;
 
@@ -70,6 +94,15 @@ struct FtpSlot {
     legacy: bool,
 }
 
+/// One source recorded before a cross-filesystem move, removed only after publication.
+pub struct MoveSource {
+    url: RemoteUrl,
+    size: u64,
+    modified: Option<SystemTime>,
+    directory: bool,
+    tag: Option<String>,
+}
+
 /// All remote servers (see the module docs).
 pub struct Remotes {
     /// Runs SSH; `None` only if the OS refused the worker threads (SFTP then reports an error).
@@ -79,6 +112,7 @@ pub struct Remotes {
     transport: Arc<dyn Transport>,
     portable: Arc<dyn Portable>,
     cache_dir: PathBuf,
+    fetching: Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<()>>>>,
     /// Passwords typed this session, by origin.
     session: Mutex<HashMap<String, String>>,
     /// SFTP key files, by origin.
@@ -133,6 +167,7 @@ impl Remotes {
             transport: config.transport,
             portable: config.portable,
             cache_dir: config.cache_dir,
+            fetching: Mutex::default(),
             session: Mutex::default(),
             key_files: Mutex::default(),
             insecure: Mutex::default(),
@@ -491,6 +526,72 @@ impl Remotes {
         })
     }
 
+    /// Capture the version before reading. Collections on WebDAV have no empty-only delete.
+    pub fn move_source(&self, url: &RemoteUrl, entry: &Entry) -> RemoteResult<MoveSource> {
+        if url.is_root() || url.scheme.is_mtp() || matches!(entry.kind, EntryKind::Link { .. }) {
+            return Err(RemoteError::Denied);
+        }
+        let directory = entry.kind == EntryKind::Dir;
+        let tag = if !directory && url.scheme.is_dav() {
+            Some(self.dav(url).move_tag(&url.path, entry)?)
+        } else {
+            if !directory && entry.modified.is_none() {
+                return Err(RemoteError::Server(
+                    "Unknown source version. Use Copy instead.".into(),
+                ));
+            }
+            None
+        };
+        Ok(MoveSource {
+            url: url.clone(),
+            size: entry.size,
+            modified: entry.modified,
+            directory,
+            tag,
+        })
+    }
+
+    /// Never walk the source tree again. A late arrival must survive the move.
+    pub fn remove_transferred(
+        &self,
+        source: MoveSource,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
+        let MoveSource {
+            url,
+            size,
+            modified,
+            directory,
+            tag,
+        } = source;
+        if sink.cancelled() {
+            return Err(RemoteError::Cancelled);
+        }
+        if let Some(tag) = tag {
+            return self.dav(&url).delete_version(&url.path, tag);
+        }
+        if url.scheme.is_dav() {
+            return Ok(());
+        }
+        let now = if url.scheme.is_ftp() {
+            self.with_ftp(&url, true, |c| c.mutation_entry(&url))?
+        } else {
+            self.stat(&url)?
+        };
+        if (directory && now.kind != EntryKind::Dir)
+            || (!directory
+                && (now.kind != EntryKind::File || now.size != size || now.modified != modified))
+        {
+            return Err(RemoteError::Server(
+                "Source changed during transfer. Original kept.".into(),
+            ));
+        }
+        if sink.cancelled() {
+            return Err(RemoteError::Cancelled);
+        }
+        self.remove_one(&url, directory)
+    }
+
     /// Deletes permanently (folders with everything in them). There is no recycle bin on a
     /// server: the caller must have confirmed.
     pub fn delete(&self, url: &RemoteUrl, sink: &dyn TransferSink) -> RemoteResult<()> {
@@ -522,7 +623,6 @@ impl Remotes {
         if sink.cancelled() {
             return Err(RemoteError::Cancelled);
         }
-        let path = url.path.clone();
         // A link is removed itself, never followed into.
         if entry.kind == EntryKind::Dir {
             for child in self.list(url)? {
@@ -534,20 +634,23 @@ impl Remotes {
                 };
                 self.delete_tree(&inside, &child, sink)?;
             }
-            if url.scheme.is_ftp() {
-                return self.with_ftp(url, true, |c| c.remove(url, true));
-            }
-            return self.with_sftp_once(url, |c| {
-                let path = path.clone();
-                async move { c.remove_dir(&path).await }
-            });
         }
+        self.remove_one(url, entry.kind == EntryKind::Dir)
+    }
+
+    fn remove_one(&self, url: &RemoteUrl, directory: bool) -> RemoteResult<()> {
         if url.scheme.is_ftp() {
-            return self.with_ftp(url, true, |c| c.remove(url, false));
+            return self.with_ftp(url, true, |c| c.remove(url, directory));
         }
         self.with_sftp_once(url, |c| {
-            let path = path.clone();
-            async move { c.remove_file(&path).await }
+            let path = url.path.clone();
+            async move {
+                if directory {
+                    c.remove_dir(&path).await
+                } else {
+                    c.remove_file(&path).await
+                }
+            }
         })
     }
 
@@ -566,6 +669,33 @@ impl Remotes {
             let _ = std::fs::remove_file(dest);
         }
         result
+    }
+
+    /// Stream exactly the listed number of bytes. Link listings describe the
+    /// link itself, so an explicit copy of a link cannot use its listed length.
+    pub fn download_entry(
+        &self,
+        url: &RemoteUrl,
+        entry: &Entry,
+        out: &mut dyn io::Write,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
+        if entry.kind != EntryKind::File {
+            return self.download_to(url, out, sink);
+        }
+        let mut bounded = ExactDownload {
+            output: out,
+            remaining: entry.size,
+        };
+        self.download_to(url, &mut bounded, sink)?;
+        if bounded.remaining != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Remote file was shorter than listed",
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// Streams one file into `out`, in order, as it arrives. Stops when `sink` says cancel or
@@ -693,6 +823,23 @@ impl Remotes {
     /// A local copy of a remote file in the download cache, fetched only if the server's copy
     /// changed (size or time). For previews and for opening in other apps.
     pub fn fetch(&self, url: &RemoteUrl, max: u64) -> RemoteResult<PathBuf> {
+        // Separate server names that fold to the same Windows leaf. Serialize
+        // only identical downloads, and recheck metadata after waiting.
+        let digest = sha2::Sha256::digest(url.to_string().as_bytes());
+        let dir = self.cache_dir.join(iris_core::format::hex(&digest[..8]));
+        let slot = {
+            let mut slots = self.fetching.lock();
+            slots.retain(|_, s| s.strong_count() != 0);
+            let weak = slots.entry(dir.clone()).or_default();
+            let handle = weak.upgrade().unwrap_or_else(|| {
+                let slot = Arc::new(Mutex::new(()));
+                *weak = Arc::downgrade(&slot);
+                slot
+            });
+            drop(slots);
+            handle
+        };
+        let _guard = slot.lock();
         let entry = self.stat(url)?;
         if entry.is_dir_like() {
             return Err(RemoteError::Server("not a file".into()));
@@ -700,10 +847,6 @@ impl Remotes {
         if entry.size > max {
             return Err(RemoteError::TooLarge);
         }
-        let parent = url.parent().unwrap_or_else(|| url.clone());
-        let digest = sha2::Sha256::digest(parent.to_string().as_bytes());
-        let folder = iris_core::format::hex(&digest[..8]);
-        let dir = self.cache_dir.join(folder);
         std::fs::create_dir_all(&dir)?;
         let local = dir.join(local_name(&entry.name));
         if let Ok(meta) = std::fs::metadata(&local)
@@ -713,15 +856,21 @@ impl Remotes {
             mark_used(&local);
             return Ok(local);
         }
-        let part = local.with_extension("arke-part");
-        self.download_file(url, &part, &NoProgress)?;
-        if let Some(time) = entry.modified
-            && let Ok(file) = std::fs::File::options().write(true).open(&part)
+        let mut part = tempfile::NamedTempFile::new_in(&dir)?;
+        self.download_entry(url, &entry, part.as_file_mut(), &NoProgress)?;
+        let latest = self.stat(url)?;
+        if latest.kind != entry.kind
+            || latest.modified != entry.modified
+            || latest.size != entry.size
         {
-            let _ = file.set_modified(time);
+            return Err(RemoteError::Server(
+                "Remote file changed during download".into(),
+            ));
         }
-        let _ = std::fs::remove_file(&local);
-        std::fs::rename(&part, &local)?;
+        if let Some(time) = entry.modified {
+            part.as_file().set_modified(time)?;
+        }
+        part.persist(&local).map_err(|e| e.error)?;
         Ok(local)
     }
 
@@ -767,13 +916,10 @@ fn child_url(parent: &RemoteUrl, name: &str) -> Option<RemoteUrl> {
     inside.then_some(child)
 }
 
-/// File times match (servers and FAT keep whole seconds).
+/// Only reuse a known, unchanged timestamp.
 fn same_time(a: Option<SystemTime>, b: Option<SystemTime>) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => {
-            let d = a.duration_since(b).unwrap_or_else(|e| e.duration());
-            d < Duration::from_secs(2)
-        }
+        (Some(a), Some(b)) => a == b,
         // Unknown on the server: always fetch again.
         _ => false,
     }
@@ -848,9 +994,10 @@ mod tests {
     }
 
     #[test]
-    fn times_match_within_a_second_or_two() {
+    fn changed_times_never_reuse_an_old_copy() {
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
-        assert!(same_time(Some(t), Some(t + Duration::from_millis(900))));
+        assert!(same_time(Some(t), Some(t)));
+        assert!(!same_time(Some(t), Some(t + Duration::from_millis(900))));
         assert!(!same_time(Some(t), Some(t + Duration::from_secs(5))));
         assert!(!same_time(Some(t), None));
     }

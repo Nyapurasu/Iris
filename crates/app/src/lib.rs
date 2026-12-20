@@ -315,6 +315,11 @@ fn app_main(mut args: Args) {
     }
     let launched_unix_ms = unix_ms_now();
     crashlog::init();
+    if args.embedding {
+        log::info!("launch: folder COM activation");
+    } else if args.background {
+        log::info!("launch: --background");
+    }
     // Before any window or the jump list: they go by Iris's AppUserModelID, and a window pinned to
     // the taskbar starts a plain Iris, not this process's command line (#589).
     platform::sys::take_taskbar_identity();

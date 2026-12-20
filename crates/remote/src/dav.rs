@@ -118,6 +118,8 @@ pub struct DavItem {
     pub size: u64,
     /// `getlastmodified`.
     pub modified: Option<SystemTime>,
+    /// Validator for conditional requests. Weak tags cannot guard a move.
+    pub etag: Option<String>,
 }
 
 impl DavItem {
@@ -172,13 +174,14 @@ pub fn parse_multistatus(xml: &str) -> RemoteResult<Vec<DavItem>> {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0),
             modified: text("getlastmodified").and_then(parse_http_date),
+            etag: text("getetag").map(str::to_owned),
         });
     }
     Ok(items)
 }
 
 const PROPFIND_BODY: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"#;
+<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/></d:prop></d:propfind>"#;
 
 /// Whether `host` is this computer (Basic auth over http is allowed there).
 fn is_loopback(host: &str) -> bool {
@@ -320,6 +323,51 @@ impl DavClient {
             .filter(|item| item.path != own)
             .map(DavItem::to_entry)
             .collect())
+    }
+
+    pub(crate) fn move_tag(&self, path: &str, entry: &Entry) -> RemoteResult<String> {
+        self.propfind(path, "0")?
+            .into_iter()
+            .next()
+            .filter(|item| {
+                !item.is_dir && item.size == entry.size && item.modified == entry.modified
+            })
+            .and_then(|item| item.etag)
+            .filter(|tag| {
+                tag.len() >= 2
+                    && tag.starts_with('"')
+                    && tag.ends_with('"')
+                    && tag[1..tag.len() - 1]
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() && b != b'"')
+            })
+            .ok_or_else(|| {
+                RemoteError::Server(
+                    "Source changed or has no strong WebDAV ETag. Use Copy instead.".into(),
+                )
+            })
+    }
+
+    pub(crate) fn delete_version(&self, path: &str, tag: String) -> RemoteResult<()> {
+        let status = self.send(
+            "DELETE",
+            path,
+            false,
+            vec![("If-Match", tag)],
+            Body::Empty,
+            &mut io::sink(),
+            &mut |_| true,
+        )?;
+        match status {
+            200 | 204 => Ok(()),
+            412 => Err(RemoteError::Server(
+                "Source changed during transfer. Original kept.".into(),
+            )),
+            201..=299 => Err(RemoteError::Server(
+                "Server did not confirm source removal.".into(),
+            )),
+            _ => self.status(status),
+        }
     }
 
     /// One item (PROPFIND depth 0).
