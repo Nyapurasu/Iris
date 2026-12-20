@@ -128,7 +128,12 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 st.office_preview = Some(!st.use_office_preview());
             }),
         ),
-        folder_sizes_card(s, ui),
+        card(
+            Icon::Folder,
+            t!("settings.folder_sizes"),
+            Some(t!("settings.folder_sizes_desc")),
+            folder_size_choice(s, ui),
+        ),
         card(
             Icon::Trash,
             t!("settings.confirm_recycle"),
@@ -277,31 +282,26 @@ fn thumbnail_controls(
         .into_any_element()
 }
 
-fn folder_sizes_card(s: &Settings, ui: &Ui) -> AnyElement {
+fn folder_size_choice(s: &Settings, ui: &Ui) -> AnyElement {
     use crate::settings::SizePolicy;
-    card(
-        Icon::Folder,
-        t!("settings.folder_sizes"),
-        Some(t!("settings.folder_sizes_desc")),
-        choice(
-            "folder-sizes",
-            &[
-                (None, t!("onboarding.off")),
-                (
-                    Some(SizePolicy::IndexOnly),
-                    t!("settings.folder_size_index"),
-                ),
-                (Some(SizePolicy::Smart), t!("settings.folder_size_smart")),
-            ],
-            s.folder_sizes.then_some(s.folder_size_policy),
-            |st, policy| {
-                st.folder_sizes = policy.is_some();
-                if let Some(policy) = policy {
-                    st.folder_size_policy = policy;
-                }
-            },
-            ui,
-        ),
+    choice(
+        "folder-sizes",
+        &[
+            (None, t!("onboarding.off")),
+            (
+                Some(SizePolicy::IndexOnly),
+                t!("settings.folder_size_index"),
+            ),
+            (Some(SizePolicy::Smart), t!("settings.folder_size_smart")),
+        ],
+        s.folder_sizes.then_some(s.folder_size_policy),
+        |st, policy| {
+            st.folder_sizes = policy.is_some();
+            if let Some(policy) = policy {
+                st.folder_size_policy = policy;
+            }
+        },
+        ui,
     )
 }
 
