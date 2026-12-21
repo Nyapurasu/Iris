@@ -271,7 +271,11 @@ impl Reply {
                 for c in changes {
                     // Old clients treat any nonzero value as a possible directory
                     // move and re-stat it. They still receive every original path.
-                    w.u8(u8::from(c.moved_in) | (u8::from(c.transient) << 1));
+                    // Old readers mask off unknown bits. Old writers never
+                    // set bit 2, so their moves take the normal directory walk.
+                    w.u8(u8::from(c.moved_in)
+                        | (u8::from(c.transient) << 1)
+                        | (u8::from(c.paired) << 2));
                     w.path(&c.path);
                 }
             }
@@ -321,6 +325,7 @@ impl Reply {
                         path,
                         moved_in,
                         transient,
+                        paired: flags & 4 != 0,
                     });
                 }
                 Self::Changes { changes, cursor }
@@ -423,11 +428,13 @@ mod tests {
                         path: PathBuf::from(r"C:\Users\me\報告.docx"),
                         moved_in: false,
                         transient: true,
+                        paired: false,
                     },
                     Change {
                         path: odd,
                         moved_in: true,
                         transient: false,
+                        paired: true,
                     },
                 ],
                 cursor,

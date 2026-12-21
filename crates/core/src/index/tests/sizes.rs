@@ -731,3 +731,51 @@ fn folder_size_overlay_speed() {
         }
     }
 }
+
+#[test]
+fn streaming_merge_drops_unused_names_and_preserves_shared_entries() {
+    let fs = FakeFs::new();
+    let root = Path::new(r"C:\w");
+    fs.insert_dir(root, vec![dir("keep"), dir("delete")]);
+    for folder in ["keep", "delete"] {
+        let mut entries: Vec<_> = (0..4200)
+            .map(|n| sized(&format!("{folder}-{n}"), n))
+            .collect();
+        entries.push(sized("\u{4e2d}\u{6587}.txt", 5));
+        fs.insert_dir(root.join(folder), entries);
+    }
+    let cancel = AtomicBool::new(false);
+    let index = Index::build(
+        &*fs,
+        &[root.to_owned()],
+        1,
+        &cancel,
+        &BuildProgress::default(),
+        &|| {},
+        false,
+    );
+    let mut delta = Overlay::default();
+    delta.record(root.join("delete"), None);
+    delta.record(root.join("KEEP"), Some(Seen::of(&dir("KEEP"))));
+    delta.record(
+        root.join(r"KEEP\new.txt"),
+        Some(Seen::of(&sized("new.txt", 3))),
+    );
+    let rules = BuildRules::default();
+    let (plan, missing, _) = index.plan_merge(&delta, &rules, &cancel).unwrap();
+    assert!(missing.is_empty());
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    let in_memory = plan.materialize();
+    let mut expected = Vec::new();
+    in_memory.write_to(&mut expected).unwrap();
+    assert_eq!(bytes.len(), expected.len());
+    assert!(bytes == expected);
+    let restored = Index::read_from(&mut bytes.as_slice()).unwrap();
+    assert!(restored.name_bytes() < index.name_bytes() * 3 / 5);
+    assert!(!restored.names.contains("delete-"));
+    assert!(restored.names.contains("\u{4e2d}\u{6587}.txt"));
+    assert!(restored.names.contains("new.txt"));
+    assert!(restored.names.contains("KEEP"));
+    assert_eq!(restored.len(), 4204);
+}

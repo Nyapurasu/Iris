@@ -45,6 +45,7 @@ use crate::path::key as path_key;
 use storage::{Column, Names, name_entry, push_name};
 use tree::Children;
 
+pub(crate) use merge::MergePlan;
 pub use merge::Merged;
 pub use persist::{IndexHeader, Readahead};
 pub(crate) use search::{PathMatcher, split_query};

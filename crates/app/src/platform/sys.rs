@@ -131,7 +131,7 @@ pub(crate) use super::windows::eject::eject_with_shell_verb;
 #[cfg(windows)]
 pub(crate) use super::windows::take_virtual_drop;
 #[cfg(windows)]
-pub(crate) use super::windows::{clipboard_thread, drop_thread};
+pub(crate) use super::windows::{cancel_source_calls, clipboard_thread, drop_thread};
 // Drags from other programs: what a drop where the cursor is would do, shown on the cursor (while
 // a drag move is handled), and whether the drag's source allows an effect (true with no such drag)
 #[cfg(windows)]
@@ -179,7 +179,7 @@ pub(crate) use super::windows::{long_tempdir, profile_label};
 
 // Iris's process: what the system needs as it starts and before it ends
 #[cfg(windows)]
-pub(crate) use super::windows::before_quit;
+pub(crate) use super::windows::{before_background, before_quit};
 // The platform's one-shot helper commands of iris.exe (`None`: not one of them)
 #[cfg(windows)]
 pub(crate) use super::windows::fast_recycle::warm_up as warm_up_recycle_bin;

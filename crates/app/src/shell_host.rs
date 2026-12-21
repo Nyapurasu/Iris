@@ -72,6 +72,7 @@ const SPARE_ARG: &str = "--spare";
 /// when the host got to it ([`WholeReads::deadline`]).
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Id of the line a host sends once it has warmed up; requests are numbered from 1.
+const NOTE_REPLY: u64 = u64::MAX - 3;
 const WARM_REPLY: u64 = 0;
 /// Id of the line a host sends, unasked, about a whole menu it has been reading for
 /// [`STUCK_AFTER`] ([`Reply::Stuck`]).
@@ -205,6 +206,9 @@ enum Reply {
         phase: String,
         modules: Vec<String>,
     },
+    /// A line of the host's log (sent as [`NOTE_REPLY`], unasked): the host has no log file of
+    /// its own (#1877).
+    Note(String),
 }
 
 /// One reply on the wire. Errors cross the process boundary as their display text and come
@@ -223,6 +227,7 @@ pub(crate) fn run() {
         spare::begin();
     }
     idle::watch();
+    notes::install();
     serve(
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
@@ -248,6 +253,7 @@ where
 {
     let (out_tx, writer) = start_writer(output);
     let send_reply = reply_sender(out_tx.clone());
+    notes::send_with(send_reply.clone());
     let (tx, rx) = flume::unbounded::<HostRequest>();
     start_reader(input, tx, send_reply.clone());
     let watch = watch_whole_reads(send_reply.clone());
@@ -330,6 +336,7 @@ where
         }
     }
     // Write what is queued, then stop the writer (extension threads still running are dropped).
+    notes::stop();
     let _ = out_tx.send(None);
     if let Some(writer) = writer {
         let _ = writer.join();
@@ -415,6 +422,101 @@ fn reply_sender(
         if let Ok(mut line) = serde_json::to_string(reply) {
             line.push('\n');
             let _ = out_tx.send(Some(line));
+        }
+    }
+}
+
+/// The host's log. It has no file of its own, so while it serves Iris ([`serve`]) its lines go to
+/// Iris as [`Reply::Note`], and Iris writes them to its log: what a menu command did in the host
+/// shows there (#1877). Lines from before or after are dropped.
+mod notes {
+    use parking_lot::Mutex;
+
+    use super::{HostReply, NOTE_REPLY, Reply};
+
+    type Sink = Box<dyn Fn(&HostReply) + Send>;
+
+    /// Where lines go while requests are served.
+    static SINK: Mutex<Option<Sink>> = Mutex::new(None);
+
+    struct Forward;
+
+    static FORWARD: Forward = Forward;
+
+    impl log::Log for Forward {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Info
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            let Some(note) = note(record) else {
+                return;
+            };
+            if let Some(send) = SINK.lock().as_ref() {
+                send(&note);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// The line Iris is sent for `record`: info and above, with where it comes from.
+    pub(super) fn note(record: &log::Record<'_>) -> Option<HostReply> {
+        (record.level() <= log::Level::Info).then(|| HostReply {
+            id: NOTE_REPLY,
+            result: Ok(Reply::Note(format!(
+                "{} {}: {}",
+                record.level(),
+                record.target(),
+                record.args()
+            ))),
+        })
+    }
+
+    /// Makes this process's log the host's: once, as the host starts.
+    pub(super) fn install() {
+        if log::set_logger(&FORWARD).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+    }
+
+    /// Lines go out with `send` from now on.
+    pub(super) fn send_with(send: impl Fn(&HostReply) + Send + 'static) {
+        *SINK.lock() = Some(Box::new(send));
+    }
+
+    /// Lines are dropped from now on.
+    pub(super) fn stop() {
+        SINK.lock().take();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Info and above go to Iris with their level and source; debug lines stay out.
+        #[test]
+        fn info_lines_become_notes() {
+            let sent = note(
+                &log::Record::builder()
+                    .args(format_args!("send to Desktop: taken"))
+                    .level(log::Level::Info)
+                    .target("menu")
+                    .build(),
+            )
+            .expect("an info line is sent");
+            assert_eq!(sent.id, NOTE_REPLY);
+            assert!(
+                matches!(&sent.result, Ok(Reply::Note(text)) if text == "INFO menu: send to Desktop: taken"),
+                "{sent:?}"
+            );
+            let debug = note(
+                &log::Record::builder()
+                    .args(format_args!("detail"))
+                    .level(log::Level::Debug)
+                    .build(),
+            );
+            assert!(debug.is_none());
         }
     }
 }
@@ -1114,6 +1216,29 @@ enum SpawnError {
     Thread(#[source] std::io::Error),
 }
 
+/// Diagnostics are unsolicited and must never satisfy a pending request.
+fn host_diagnostic(reply: &HostReply) -> bool {
+    match reply.id {
+        NOTE_REPLY => {
+            if let Ok(Reply::Note(text)) = &reply.result {
+                log::info!("menu host: {text}");
+            }
+        }
+        STUCK_REPLY => {
+            if let Ok(Reply::Stuck {
+                secs,
+                phase,
+                modules,
+            }) = &reply.result
+            {
+                log::info!("{}", describe_stuck(*secs, phase, modules));
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Starts a host. A `spare` warms up with the kinds of items in `learned`.
 fn spawn_host(spare: bool, learned: Learned) -> Result<Host, SpawnError> {
     // ARKE_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
@@ -1168,15 +1293,7 @@ fn spawn_host(spare: bool, learned: Learned) -> Result<Host, SpawnError> {
                             warm.store(true, Ordering::Release);
                             continue;
                         }
-                        if reply.id == STUCK_REPLY {
-                            if let Ok(Reply::Stuck {
-                                secs,
-                                phase,
-                                modules,
-                            }) = reply.result
-                            {
-                                log::info!("{}", describe_stuck(secs, &phase, &modules));
-                            }
+                        if host_diagnostic(&reply) {
                             continue;
                         }
                         // Before the waiter hears: it looks at what the host has answered.

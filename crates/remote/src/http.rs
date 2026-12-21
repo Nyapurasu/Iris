@@ -432,6 +432,33 @@ pub fn redirect_target(from: &str, location: &str) -> Option<(String, bool)> {
     Some((target, same))
 }
 
+/// A WebDAV write may be replayed only at the same resource with
+/// a trailing slash. Compare paths after validating the origin, since
+/// relative Location headers may make the default port explicit.
+fn follow_redirect(method: &str, status: u16, url: &str, location: &str) -> Option<String> {
+    if !(300..400).contains(&status) {
+        return None;
+    }
+    let (target, true) = redirect_target(url, location)? else {
+        return None;
+    };
+    if matches!(method, "GET" | "HEAD" | "PROPFIND") {
+        return Some(target);
+    }
+    if !matches!(method, "MOVE" | "DELETE" | "MKCOL") || !matches!(status, 301 | 302 | 307 | 308) {
+        return None;
+    }
+    let source = split_url(url)?;
+    let dest = split_url(&target)?;
+    if source.path.ends_with('/')
+        || source.path.contains(['?', '#'])
+        || dest.path.strip_suffix('/') != Some(source.path.as_ref())
+    {
+        return None;
+    }
+    Some(target)
+}
+
 impl WinHttp {
     /// Opens the session (no network access yet).
     pub fn new() -> RemoteResult<Self> {
@@ -461,14 +488,11 @@ impl Transport for WinHttp {
         let mut redirects = 0;
         loop {
             let (status, location) = self.once(method, &url, &headers, &mut body, out, progress)?;
-            let again = matches!(method, "GET" | "HEAD" | "PROPFIND")
-                && !matches!(body, Body::Stream { .. })
-                && redirects < MAX_REDIRECTS;
             let next = location
-                .filter(|_| again && (300..400).contains(&status))
-                .and_then(|location| redirect_target(&url, &location));
+                .filter(|_| redirects < MAX_REDIRECTS && !matches!(body, Body::Stream { .. }))
+                .and_then(|location| follow_redirect(method, status, &url, &location));
             match next {
-                Some((next, true)) => {
+                Some(next) => {
                     url = next;
                     redirects += 1;
                 }
@@ -553,6 +577,29 @@ mod tests {
 
     /// A redirect is followed to an http(s) URL or a path on the same server, never from https to
     /// http; the sign-in goes along only to the same scheme, host and port.
+    #[test]
+    fn writes_follow_only_same_origin_directory_slashes() {
+        let url = "https://nas.example.com/dav/folder";
+        for method in ["MOVE", "DELETE", "MKCOL"] {
+            assert!(follow_redirect(method, 301, url, "/dav/folder/").is_some());
+            assert!(
+                follow_redirect(method, 308, url, "https://NAS.example.com:443/dav/folder/")
+                    .is_some()
+            );
+            for location in [
+                "/dav/other/",
+                "//other.example.com/dav/folder/",
+                "/dav/folder/?x=1",
+                "https://nas.example.com:444/dav/folder/",
+            ] {
+                assert!(follow_redirect(method, 307, url, location).is_none());
+            }
+            assert!(follow_redirect(method, 303, url, "/dav/folder/").is_none());
+        }
+        assert!(follow_redirect("PUT", 301, url, "/dav/folder/").is_none());
+        assert!(follow_redirect("PROPFIND", 302, url, "/dav/other/").is_some());
+    }
+
     #[test]
     fn where_a_redirect_goes() {
         let from = "https://nas.example.com/dav/a/";

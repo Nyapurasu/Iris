@@ -173,12 +173,25 @@ impl Shared {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
+        self.enqueue_batch(paths, live, false);
+    }
+
+    pub(super) fn enqueue_batch(
+        self: &Arc<Self>,
+        paths: impl Iterator<Item = (PathBuf, bool)>,
+        live: bool,
+        paired: bool,
+    ) {
         let queued = self.filter_changes(paths, live);
         if queued.is_empty() {
             return;
         }
         let too_many = {
             let mut pending = self.pending.lock();
+            self.pending_pair.store(
+                paired && pending.is_empty() && queued.len() == 2,
+                Ordering::Relaxed,
+            );
             pending.extend(queued);
             if pending.len() > OVERLAY_MAX {
                 pending.sort_unstable();
@@ -367,12 +380,13 @@ impl Shared {
         loop {
             std::thread::sleep(SETTLE);
             let positions = self.positions_before_taking();
-            let paths = {
+            let (paths, paired) = {
                 let mut pending = self.pending.lock();
                 let batch = Arc::new(std::mem::take(&mut *pending));
                 *self.applying.lock() = Arc::clone(&batch);
+                let paired = self.pending_pair.swap(false, Ordering::Relaxed);
                 drop(pending);
-                batch
+                (batch, paired)
             };
             if paths.is_empty() {
                 self.applied_up_to(positions);
@@ -384,7 +398,7 @@ impl Shared {
                 continue;
             }
             let before = self.overlay.lock().seq();
-            let result = self.apply_paths(&paths);
+            let result = self.apply_paths(&paths, paired);
             if let Err(reason) = &result {
                 self.lost_batches.fetch_add(1, Ordering::Release);
                 self.request_build(*reason);
@@ -425,9 +439,65 @@ impl Shared {
         }
     }
 
+    /// Both endpoints must still describe the journal move. Ambiguous
+    /// coverage, rules or outstanding edits take the ordinary walk.
+    fn reuse_move(&self, batch: &[(PathBuf, bool)]) -> Option<()> {
+        let [(old, false), (new, true)] = batch else {
+            return None;
+        };
+        if self.lost_batches.load(Ordering::Acquire) != 0
+            || (self.building.load(Ordering::Acquire) && self.opts.update.listens())
+            || self.stopped.load(Ordering::Relaxed)
+            || same(old, new)
+            || path_move(old, new).is_some()
+            || !self
+                .opts
+                .roots
+                .iter()
+                .any(|root| old.starts_with(root) && new.starts_with(root))
+            || self.build_dir_in(new).is_some()
+            || self.rules.excluded.iter().any(|p| {
+                [old, new]
+                    .iter()
+                    .any(|dir| same(dir, p) || path_move(dir, p).is_some())
+            })
+            || self.fs.stat(old).err()?.kind() != io::ErrorKind::NotFound
+            || self.fs.listed_name(new).is_some()
+        {
+            return None;
+        }
+        let entry = self.fs.stat(new).ok()?;
+        if !index_descends(&entry) {
+            return None;
+        }
+        let (base, overlay) = self.read_snapshot();
+        let index = base?;
+        if overlay.paths().any(|p| {
+            [old, new]
+                .iter()
+                .any(|dir| same(dir, p) || path_move(dir, p).is_some())
+        }) {
+            return None;
+        }
+        // A large directory can take time to stage. Readers continue using
+        // the previous snapshot and never observe a half-renamed tree.
+        let mut staged = (*overlay).clone();
+        staged.record(old.clone(), None);
+        staged.record(new.clone(), Some(Seen::of(&entry)));
+        index.moved_children(old, new, &self.stopped, &mut staged)?;
+        self.publish_move(&index, &overlay, staged)
+    }
+
     // A one-shot replay uses the same rename, deletion and moved-tree handling as live
     // notifications, but commits its cursor only after the whole batch has been applied.
-    pub(super) fn apply_paths(&self, batch: &[(PathBuf, bool)]) -> Result<(), Rebuild> {
+    pub(super) fn apply_paths(
+        &self,
+        batch: &[(PathBuf, bool)],
+        paired: bool,
+    ) -> Result<(), Rebuild> {
+        if paired && self.reuse_move(batch).is_some() {
+            return Ok(());
+        }
         // Sort references, keeping the paths shared with size queries throughout the batch.
         let mut paths: Vec<_> = batch.iter().map(|(p, moved)| (p, *moved)).collect();
         paths.sort_unstable();

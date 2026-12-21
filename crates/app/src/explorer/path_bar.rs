@@ -228,9 +228,25 @@ pub(super) struct PathBar {
     bookmark_closing: Option<crate::motion::Leaving<BookmarkClosing>>,
     /// Last painted bounds of the address bar star button.
     star_bounds: PathBounds,
+    /// The width the slot gets in the frame being drawn, worked out from the row's layout (see
+    /// [`Self::room`]); `None` while the row is squeezed or not measured yet.
+    ahead: std::cell::Cell<Option<Pixels>>,
 }
 
 impl PathBar {
+    /// The room the breadcrumbs fit in: the slot's width this frame when the row's layout says
+    /// it, else the one measured on the frame before. The measured width is a frame late
+    /// when the row's info changes with the folder (going up selects the folder left, which
+    /// swaps the buttons), which made the levels fold wrongly for a frame (#2129).
+    pub(super) fn room(&self) -> Pixels {
+        self.ahead.get().unwrap_or_else(|| self.slot.get())
+    }
+
+    /// Records the slot's width for this frame from the row's layout, or forgets it.
+    pub(super) fn set_ahead(&self, width: Option<Pixels>) {
+        self.ahead.set(width);
+    }
+
     pub(super) fn new(input: Entity<TextInput>) -> Self {
         Self {
             input,
@@ -242,6 +258,7 @@ impl PathBar {
             home: None,
             virtual_label: "home.title",
             slot: SlotWidth::default(),
+            ahead: std::cell::Cell::new(None),
             bookmark: None,
             bookmark_serial: 0,
             bookmark_closing: None,
@@ -814,7 +831,7 @@ impl Explorer {
         let total = crumbs.len();
         // Too narrow even for "… › current folder" (a split pane or narrow window): keep just the
         // current folder (#620). Up still goes up.
-        let slot = self.path_bar.slot.get();
+        let slot = self.path_bar.room();
         if total > 1 && slot > px(0.) && slot < theme::scaled_px(140.) {
             let hidden = crumbs[..total - 1].to_vec();
             let current = crumbs.into_iter().last();
@@ -865,7 +882,7 @@ impl Explorer {
         compact: bool,
         window: &Window,
     ) -> Option<std::ops::Range<usize>> {
-        let slot = self.path_bar.slot.get();
+        let slot = self.path_bar.room();
         if slot <= px(0.) {
             return None;
         }
@@ -1079,7 +1096,7 @@ impl Explorer {
                     .a11y_on_click(edit_path(cx.entity().downgrade()))
                     .flex_1()
                     .min_w(
-                        if Self::narrow_path_slot(self.path_bar.slot.get(), compact) {
+                        if Self::narrow_path_slot(self.path_bar.room(), compact) {
                             theme::s_8()
                         } else {
                             path_blank_min()

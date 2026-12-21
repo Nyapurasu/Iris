@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::storage::{Column, Names, push_name};
+use super::storage::{NAME_CHUNK, entry_name, push_name};
 use super::{
     BuildRules, FLAG_CLOUD, FLAG_DIR, FLAG_HIDDEN, FLAG_LINK, FLAG_PRUNED, Index, NAME_MAX,
     NO_PARENT, Node, Overlay, SKIPPED_WORDS, Seen, is_named_build_dir, is_skipped_dir,
@@ -17,8 +17,6 @@ pub struct Merged {
     pub index: Index,
     /// Recorded paths whose folder isn't in the index; they stay overlay records.
     pub unplaced: Vec<PathBuf>,
-    /// Nodes actually added, removed or modified (excluding redundant notifications).
-    pub(crate) changed: usize,
 }
 
 impl Index {
@@ -31,16 +29,29 @@ impl Index {
     /// The result keeps the walk time plus one second: it stays as stale as the walk for volumes
     /// that miss changes while Iris is closed, yet sorts after the index it came from, so the
     /// newer file is loaded and old checkpoints don't apply to it.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one pass over the index, then one over the adds"
-    )]
     pub fn merged(
         &self,
         overlay: &Overlay,
         rules: &BuildRules,
         cancel: &AtomicBool,
     ) -> Option<Merged> {
+        let (plan, unplaced, _) = self.plan_merge(overlay, rules, cancel)?;
+        Some(Merged {
+            index: plan.materialize(),
+            unplaced,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the index, then one over the adds"
+    )]
+    pub(crate) fn plan_merge(
+        &self,
+        overlay: &Overlay,
+        rules: &BuildRules,
+        cancel: &AtomicBool,
+    ) -> Option<(MergePlan<'_>, Vec<PathBuf>, usize)> {
         if self.spelling != rules.spelling {
             return None;
         }
@@ -58,12 +69,8 @@ impl Index {
             skipped_build_dirs: self.skipped_build_dirs,
             excluded_hash: rules.fingerprint(),
             spelling: self.spelling,
-            names: Names::Owned(String::with_capacity(self.names.len() + added * 16)),
             ..Self::default()
         };
-        out.names.push_str(&self.names);
-        out.name_marks = Column::Owned(self.name_marks.to_vec());
-        out.name_count = self.name_count;
         out.nodes.owned().reserve(self.nodes.len() + added);
         out.sizes.owned().reserve(self.nodes.len() + added);
         out.mtimes.owned().reserve(self.nodes.len() + added);
@@ -153,7 +160,9 @@ impl Index {
                             if t.name.len() > NAME_MAX {
                                 return None;
                             }
-                            name_start = u32::try_from(out.names.len()).ok()?;
+                            // Old offsets are four-byte aligned. Tag the new pool until
+                            // the old references have been relocated.
+                            name_start = u32::try_from(out.names.len()).ok()? | 1;
                             push_name(
                                 &mut out.names,
                                 &mut out.name_marks,
@@ -195,6 +204,9 @@ impl Index {
                 }
             }
         }
+        drop(new_id);
+        drop(on_trie);
+        let retained = out.nodes.len();
         // Added paths not in the index yet, in trie order (a folder before its contents).
         let mut unplaced = Vec::new();
         for (r, trie) in tries.iter().enumerate() {
@@ -243,12 +255,136 @@ impl Index {
                 changed += 1;
             }
         }
-        Some(Merged {
-            index: out,
+        Some((
+            MergePlan::new(&self.names, out, retained, cancel)?,
             unplaced,
             changed,
+        ))
+    }
+}
+
+/// The new names come first. Existing names stay in the source mapping until
+/// the cache writer emits them. The private index cannot be queried until
+/// those names have been appended or the completed file has been mapped.
+pub(crate) struct MergePlan<'a> {
+    index: Index,
+    source: &'a str,
+    live: Vec<u64>,
+    bytes: usize,
+}
+
+impl<'a> MergePlan<'a> {
+    fn new(
+        source: &'a str,
+        mut index: Index,
+        retained: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Self> {
+        // One bit per possible name offset. A rank directory needs just one
+        // word per 256 bytes, even when many nodes share the same spelling.
+        let mut live = vec![0u64; source.len().div_ceil(256)];
+        for node in &index.nodes[..retained] {
+            if node.name & 1 == 0 {
+                let offset = node.name as usize;
+                live[offset / 256] |= 1 << (offset / 4 % 64);
+            }
+        }
+        let mut ranks = Vec::with_capacity(live.len());
+        let count = live.iter().map(|block| block.count_ones() as usize).sum();
+        let mut offsets = Vec::with_capacity(count);
+        let mut bytes = index.names.len();
+        for (block, &bits) in live.iter().enumerate() {
+            if block.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            ranks.push(u32::try_from(offsets.len()).ok()?);
+            for start in starts(block, bits) {
+                let next = entry_name(source, start)?.1;
+                let offset = u32::try_from(bytes).ok()?;
+                offsets.push(offset);
+                if index.name_count.is_multiple_of(NAME_CHUNK) {
+                    index.name_marks.push(offset);
+                }
+                index.name_count += 1;
+                bytes = bytes.checked_add(next - start)?;
+            }
+        }
+        for node in &mut index.nodes.owned()[..retained] {
+            if node.name & 1 != 0 {
+                node.name &= !1;
+            } else {
+                let offset = node.name as usize;
+                let block = offset / 256;
+                let earlier = (1u64 << (offset / 4 % 64)) - 1;
+                let rank = ranks[block] + (live[block] & earlier).count_ones();
+                node.name = offsets[rank as usize];
+            }
+        }
+        // Without deletions the old pool is already contiguous. Stream it
+        // in a single write, without parsing each name again.
+        if bytes - index.names.len() == source.len() {
+            live = Vec::new();
+        }
+        Some(Self {
+            index,
+            source,
+            live,
+            bytes,
         })
     }
+
+    pub(crate) fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub(crate) fn with_cursors(mut self, cursors: Vec<Option<crate::journal::Cursor>>) -> Self {
+        self.index = self.index.with_cursors(cursors);
+        self
+    }
+
+    pub(crate) fn materialize(mut self) -> Index {
+        self.index
+            .names
+            .reserve_exact(self.bytes - self.index.names.len());
+        for part in parts(self.source, &self.live) {
+            self.index.names.push_str(part);
+        }
+        self.index
+    }
+
+    pub(crate) fn write_to(&self, writer: &mut impl std::io::Write) -> std::io::Result<()> {
+        self.index
+            .write_with_names(writer, self.bytes, parts(self.source, &self.live))
+    }
+}
+
+fn starts(block: usize, mut bits: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
+        }
+        let at = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        Some(block * 256 + at * 4)
+    })
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "each bit was checked against this immutable source in MergePlan::new"
+)]
+fn parts<'a>(source: &'a str, live: &'a [u64]) -> impl Iterator<Item = &'a str> {
+    live.is_empty().then_some(source).into_iter().chain(
+        live.iter()
+            .enumerate()
+            .flat_map(|(block, &bits)| starts(block, bits))
+            .map(move |at| {
+                let end = entry_name(source, at)
+                    .expect("validated during merge planning")
+                    .1;
+                &source[at..end]
+            }),
+    )
 }
 
 /// Stat results describe the current item, including replacement of a link by a directory.

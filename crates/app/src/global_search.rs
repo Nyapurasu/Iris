@@ -10,9 +10,12 @@
 //! - With the optional background service (`iris-indexd`) installed, NTFS drives update live from
 //!   the USN journal and changes made while closed are caught up on next start. Install/remove goes
 //!   through UAC.
-//! - Network locations (SMB, mapped drives) aren't indexed by default, since walking a NAS keeps
-//!   its disks and the network busy. Each one is opted in from the sidebar context menu
-//!   (`Settings::search_network`) and gets its own index and cache file, so a slow or offline share
+//! - Network locations (SMB shares, mapped drives) are indexed too while "add network drives and
+//!   recently opened shares automatically" is on (`Settings::search_network_auto`, the default),
+//!   except WebDAV ones (SharePoint libraries and the like): walking those whole gets the
+//!   connection dropped (#1592), so they only join when added by hand. Each location can be opted
+//!   in or out from the sidebar context menu (`Settings::search_network`,
+//!   `Settings::search_network_excluded`) and gets its own index and cache file, so a slow or offline share
 //!   never holds up local drives. Unreachable shares use the last cache (no rebuild, results stay)
 //!   and are probed again when Iris regains focus. Full rewalks happen at most daily; otherwise the
 //!   watcher keeps them current. A share reached both through a mapped drive and as
@@ -533,10 +536,8 @@ impl GlobalSearch {
                 Vec::new()
             };
             // Where a mapped drive points comes from Windows' own record, no network access.
-            one_walk_per_share(settings.searched_network(&drives), |root| {
-                use iris_core::net::NetProbe as _;
-                real.then(|| crate::platform::sys::SystemNetProbe.unc(root))
-                    .flatten()
+            one_walk_per_share(settings.searched_network(&drives, network_target), |root| {
+                real.then(|| network_target(root)).flatten()
             })
         } else {
             Vec::new()
@@ -1913,11 +1914,18 @@ pub(crate) fn is_searched(st: &crate::settings::Settings, path: &std::path::Path
 }
 
 fn auto_covered(st: &crate::settings::Settings, path: &std::path::Path) -> bool {
-    st.search_network_auto
-        && (st.net_places.iter().any(|p| p == path)
-            || crate::platform::sys::network_drive_roots()
-                .iter()
-                .any(|p| p == path))
+    st.auto_covers(
+        path,
+        &crate::platform::sys::network_drive_roots(),
+        network_target,
+    )
+}
+
+/// Where a network location points (`\\server\share\...`), from Windows' own record; no network
+/// access. What tells a mapped drive on a WebDAV server from one on a file server.
+pub(crate) fn network_target(path: &std::path::Path) -> Option<PathBuf> {
+    use iris_core::net::NetProbe as _;
+    crate::platform::sys::SystemNetProbe.unc(path)
 }
 
 /// Add to or remove from "this PC" search (sidebar and folder context menus). Auto-added locations

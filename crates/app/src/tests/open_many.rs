@@ -46,9 +46,9 @@ fn different_programs_make_different_groups_in_first_seen_order() {
 }
 
 #[test]
-fn files_in_different_folders_are_not_grouped() {
+fn files_in_different_folders_with_the_same_handler_are_grouped() {
     let groups = open_groups(&paths(&[r"C:\v\a.mp4", r"C:\w\b.mp4"]), by_extension);
-    assert_eq!(groups, [paths(&[r"C:\v\a.mp4"]), paths(&[r"C:\w\b.mp4"])]);
+    assert_eq!(groups, [paths(&[r"C:\v\a.mp4", r"C:\w\b.mp4"])]);
 }
 
 #[test]

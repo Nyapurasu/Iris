@@ -484,6 +484,59 @@ impl Index {
             .any(|&child| eq_ignore_case(self.name(&self.nodes[child as usize]), &name))
     }
 
+    /// Reuse only fully covered directories. Walk child IDs in memory and
+    /// stage a normal overlay so checkpoints and old readers need no new format.
+    pub(crate) fn moved_children(
+        &self,
+        old: &Path,
+        new: &Path,
+        cancel: &AtomicBool,
+        moved: &mut Overlay,
+    ) -> Option<()> {
+        let children = self.children.as_ref()?;
+        let root = self.resolve(old, cancel)?;
+        if self.path_of(root) != old || self.contains_item(new, cancel) {
+            return None;
+        }
+        let mut stack = vec![(root, new.to_owned())];
+        while let Some((id, dir)) = stack.pop() {
+            let i = id as usize;
+            if self.nodes[i].flags() & (FLAG_DIR | FLAG_PRUNED | FLAG_LINK) != FLAG_DIR
+                || self.attrs[i] & super::INCOMPLETE != 0
+            {
+                return None;
+            }
+            for &child in children.of_folder(id) {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let i = child as usize;
+                let node = &self.nodes[i];
+                let flags = node.flags();
+                if flags & FLAG_LINK != 0 {
+                    return None;
+                }
+                let path = dir.join(self.name(node));
+                let is_dir = flags & FLAG_DIR != 0;
+                if is_dir {
+                    stack.push((child, path.clone()));
+                }
+                moved.record(
+                    path,
+                    Some(Seen {
+                        is_dir,
+                        hidden: flags & FLAG_HIDDEN != 0,
+                        cloud: is_cloud_file(flags),
+                        attrs: self.attrs[i],
+                        size: self.size(i),
+                        modified: u64::from(self.mtimes[i]),
+                    }),
+                );
+            }
+        }
+        Some(())
+    }
+
     /// Node of `dir` (any letter case), if the index has its contents. With the children table it
     /// goes down from the root by name; without, one pass over the nodes up to `dir`'s.
     pub(crate) fn resolve(&self, dir: &Path, cancel: &AtomicBool) -> Option<u32> {

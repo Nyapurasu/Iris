@@ -91,9 +91,15 @@ impl RecycleBin {
                 .flat_map(|r| cols.clone().map(move |c| (r, c)))
                 .filter_map(|(r, c)| self.item_at(r * self.columns + c))
             {
-                selected.insert(ix);
-                cursor = Some(ix);
+                if selected.insert(ix) {
+                    cursor = Some(ix);
+                } else {
+                    selected.remove(&ix);
+                }
             }
+        }
+        if cursor.is_some_and(|ix| !selected.contains(&ix)) {
+            cursor = selected.last().copied();
         }
         self.selected = selected;
         self.selected_bytes.take();

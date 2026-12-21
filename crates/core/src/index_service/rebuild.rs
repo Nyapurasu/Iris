@@ -482,15 +482,10 @@ impl Shared {
         let seq = overlay.seq();
         self.merging.store(true, Ordering::Release);
         (self.on_change)();
-        let merged = index.merged(&overlay, &self.rules, &self.stopped);
+        let merged = index.plan_merge(&overlay, &self.rules, &self.stopped);
         let recorded = overlay.len();
         drop(overlay);
-        let Some(crate::index::Merged {
-            index: mut merged,
-            unplaced,
-            changed,
-        }) = merged
-        else {
+        let Some((mut merged, unplaced, changed)) = merged else {
             self.merging.store(false, Ordering::Release);
             return false;
         };
@@ -523,8 +518,7 @@ impl Shared {
             return true;
         }
         let saving = self.saving.lock();
-        let (mut merged, replaced) = self.save_and_map(merged);
-        if self.opts.cache.is_some() && merged.heap_bytes() > 0 {
+        let Some((mut merged, replaced)) = self.save_plan(merged) else {
             drop(saving);
             // The existing cache and its delta remain a usable pair. Do not prune
             // changes on a failed write or advance the durable journal position.
@@ -533,7 +527,7 @@ impl Shared {
                 .finished(0, 0, recorded, Instant::now());
             self.finish_merge();
             return true;
-        }
+        };
         merged.index_children();
         {
             let mut overlay = self.overlay.lock();

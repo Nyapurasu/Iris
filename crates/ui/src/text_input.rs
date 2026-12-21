@@ -158,6 +158,7 @@ pub struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    ime_caret: Option<Bounds<Pixels>>,
     last_layout: Option<ShapedLine>,
     /// Inline file names wrap visually, but Enter still commits a single file name.
     filename: Option<FilenameMode>,
@@ -270,6 +271,14 @@ const MASK: &str = "•";
 
 impl EventEmitter<InputEvent> for TextInput {}
 
+fn same_prefix_len(laid_out: &str, now: &str) -> usize {
+    laid_out
+        .char_indices()
+        .zip(now.chars())
+        .find(|((_, was), is)| was != is)
+        .map_or_else(|| laid_out.len().min(now.len()), |((at, _), _)| at)
+}
+
 impl TextInput {
     /// A field Tab stops at, on a page that moves through its controls with Tab (Settings, #322;
     /// see `keynav.rs`).
@@ -290,6 +299,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            ime_caret: None,
             last_layout: None,
             filename: None,
             last_filename: None,
@@ -332,6 +342,74 @@ impl TextInput {
     /// Whether the password is visible on screen.
     pub const fn password_revealed(&self) -> bool {
         self.password_revealed
+    }
+
+    fn note_ime_caret(&mut self, focused: bool, bounds: Bounds<Pixels>) -> bool {
+        let caret = if focused {
+            let marked = self
+                .marked_range
+                .as_ref()
+                .map(|range| self.range_to_utf16(range));
+            let selection = UTF16Selection {
+                range: self.range_to_utf16(&self.selected_range),
+                reversed: self.selection_reversed,
+            };
+            gpui::PlatformInputHandler::compute_ime_candidate_bounds(marked, &selection, |range| {
+                self.ime_bounds(&range, bounds)
+            })
+        } else {
+            None
+        };
+        let moved = caret.is_some() && caret != self.ime_caret;
+        self.ime_caret = caret;
+        moved
+    }
+
+    fn ime_bounds(
+        &self,
+        range_utf16: &Range<usize>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        // IMEs ask for the caret before any text is committed. The placeholder's layout
+        // does not describe that caret.
+        let left = bounds.left() - self.scroll_x;
+        if self.content.is_empty() {
+            return Some(Bounds::from_corners(
+                point(left, bounds.top()),
+                point(left, bounds.bottom()),
+            ));
+        }
+        let range = self.range_from_utf16(range_utf16);
+        // Between an IME edit and paint, only the common prefix is still laid out.
+        let drawn = if self.displays_mask() {
+            SharedString::from(MASK.repeat(self.content.chars().count()))
+        } else {
+            self.content.clone()
+        };
+        let clamp = |text: &str| {
+            let limit = same_prefix_len(text, &drawn);
+            self.display_offset(range.start).min(limit)..self.display_offset(range.end).min(limit)
+        };
+        if let Some(layout) = &self.last_filename {
+            let range = clamp(&layout.line.text);
+            let start = layout.position(range.start);
+            let end = layout.position(range.end);
+            let width = if start.y == end.y {
+                (end.x - start.x).max(px(0.))
+            } else {
+                caret_width()
+            };
+            return Some(Bounds::new(
+                bounds.origin + start,
+                size(width, layout.height),
+            ));
+        }
+        let last_layout = self.last_layout.as_ref()?;
+        let range = clamp(&last_layout.text);
+        Some(Bounds::from_corners(
+            point(left + last_layout.x_for_index(range.start), bounds.top()),
+            point(left + last_layout.x_for_index(range.end), bounds.bottom()),
+        ))
     }
 
     fn displays_mask(&self) -> bool {
@@ -1244,40 +1322,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        // IMEs ask for the caret before any text is committed. The placeholder's layout
-        // does not describe that caret.
-        let left = bounds.left() - self.scroll_x;
-        if self.content.is_empty() {
-            return Some(Bounds::from_corners(
-                point(left, bounds.top()),
-                point(left, bounds.bottom()),
-            ));
-        }
-        let range = self.range_from_utf16(&range_utf16);
-        if let Some(layout) = &self.last_filename {
-            if layout.line.text != self.content {
-                return None;
-            }
-            let start = layout.position(range.start);
-            let end = layout.position(range.end);
-            let width = if start.y == end.y {
-                (end.x - start.x).max(px(0.))
-            } else {
-                caret_width()
-            };
-            return Some(Bounds::new(
-                bounds.origin + start,
-                size(width, layout.height),
-            ));
-        }
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
-        }
-        Some(Bounds::from_corners(
-            point(left + last_layout.x_for_index(range.start), bounds.top()),
-            point(left + last_layout.x_for_index(range.end), bounds.bottom()),
-        ))
+        self.ime_bounds(&range_utf16, bounds)
     }
 
     fn selection_bounds_for_range(
@@ -1795,10 +1840,15 @@ impl Element for TextElement {
             {
                 window.paint_quad(cursor);
             }
-            self.input.update(cx, |input, _| {
+            let focused = focus_handle.is_focused(window);
+            let moved = self.input.update(cx, |input, _| {
                 input.last_filename = Some(Box::new(layout));
                 input.last_bounds = Some(bounds);
+                input.note_ime_caret(focused, bounds)
             });
+            if moved {
+                window.invalidate_character_coordinates();
+            }
             return;
         }
         let Some(line) = prepaint.line.take() else {
@@ -1834,11 +1884,16 @@ impl Element for TextElement {
             }
         });
 
-        self.input.update(cx, |input, _cx| {
+        let focused = focus_handle.is_focused(window);
+        let moved = self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
             input.scroll_x = scroll_x;
+            input.note_ime_caret(focused, bounds)
         });
+        if moved {
+            window.invalidate_character_coordinates();
+        }
     }
 }
 
@@ -2307,6 +2362,29 @@ mod scroll_tests {
                 assert_eq!(caret.bottom(), bounds.bottom());
             });
         });
+    }
+
+    #[gpui::test]
+    fn ime_uses_the_last_drawn_prefix_while_composing(cx: &mut gpui::TestAppContext) {
+        for wrap in [false, true] {
+            let (input, view) = cx.add_window_view(|_, cx| {
+                let mut input = TextInput::new("", cx);
+                if wrap {
+                    input.edit_filename(Some(px(90.)));
+                }
+                input.set_text("a".repeat(40) + "\u{4e2d}", cx);
+                input
+            });
+            view.run_until_parked();
+            view.update(|_, cx| {
+                input.update(cx, |input, cx| {
+                    let bounds = input.last_bounds.unwrap();
+                    let before = input.ime_bounds(&(40..40), bounds).unwrap();
+                    input.set_text("a".repeat(40) + "\u{4e00}x", cx);
+                    assert_eq!(input.ime_bounds(&(42..42), bounds), Some(before));
+                });
+            });
+        }
     }
 
     #[gpui::test]

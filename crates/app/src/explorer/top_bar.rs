@@ -247,7 +247,7 @@ impl Explorer {
         let fold = self.row_layout(false, window);
         // A path bar squeezed narrow (as laid out on the last frame) keeps only the current
         // folder.
-        let slot = self.path_bar.slot.get();
+        let slot = self.path_bar.room();
         let compact = fold.squeezed && slot > px(0.) && slot < path_compact_below();
         // The path bar is a stop of its own: built before the row's buttons are recorded.
         let path = settings_search.unwrap_or_else(|| self.render_path_slot(compact, window, cx));

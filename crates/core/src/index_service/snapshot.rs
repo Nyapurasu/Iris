@@ -22,6 +22,26 @@ impl super::Shared {
         (index, Arc::clone(&overlay))
     }
 
+    /// Publish a staged directory move only if both inputs are still current.
+    pub(super) fn publish_move(
+        &self,
+        index: &Arc<crate::index::Index>,
+        before: &Arc<Overlay>,
+        after: Overlay,
+    ) -> Option<()> {
+        let mut current = self.overlay.0.lock();
+        if !Arc::ptr_eq(&current, before)
+            || !Arc::ptr_eq(self.index.read().as_ref()?, index)
+            || self.stopped.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        *current = Arc::new(after);
+        drop(current);
+        self.overlay.1.fetch_add(1, Ordering::Release);
+        Some(())
+    }
+
     /// A merge swaps the main index and prunes the overlay under the same
     /// lock. Take both together so a reader never combines two generations.
     pub(super) fn read_snapshot(&self) -> (Option<Arc<crate::index::Index>>, Arc<Overlay>) {

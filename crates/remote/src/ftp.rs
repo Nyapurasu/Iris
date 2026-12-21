@@ -300,11 +300,12 @@ impl Client {
             directory: None,
         };
         let greeting = reply(&mut client.control)?;
-        if greeting.0 == 120 {
-            reply(&mut client.control)?.expect(&[220])?;
+        let greeting = if greeting.0 == 120 {
+            reply(&mut client.control)?
         } else {
-            greeting.expect(&[220])?;
-        }
+            greeting
+        };
+        greeting.expect(&[220, 230])?;
         if url.scheme == Scheme::Ftps {
             client.command("AUTH TLS")?.expect(&[234])?;
             let tls = Tls::new(&url.host)?;
@@ -314,13 +315,15 @@ impl Client {
             client.control = BufReader::new(tls.wrap(tcp)?);
             client.tls = Some(tls);
         }
-        let login = client.command(&format!("USER {user}"))?;
-        if login.0 == 331 {
-            client
-                .command(&format!("PASS {password}"))?
-                .expect(&[230, 202])?;
-        } else {
-            login.expect(&[230])?;
+        if greeting.0 != 230 || client.tls.is_some() {
+            let login = client.command(&format!("USER {user}"))?;
+            if login.0 == 331 {
+                client
+                    .command(&format!("PASS {password}"))?
+                    .expect(&[230, 202])?;
+            } else {
+                login.expect(&[230])?;
+            }
         }
         if client.tls.is_some() {
             client.command("PBSZ 0")?.expect(&[200])?;
@@ -672,6 +675,29 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn already_signed_in_greeting_skips_credentials() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url =
+            RemoteUrl::parse_input(&format!("ftp://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut reader = BufReader::new(listener.accept().unwrap().0);
+            reader
+                .get_mut()
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            reader.get_mut().write_all(b"230 Ready!\r\n").unwrap();
+            for command in ["TYPE I", "OPTS UTF8 ON"] {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), command);
+                reader.get_mut().write_all(b"200 OK\r\n").unwrap();
+            }
+        });
+        let _client = Client::connect(&url, None, false, false).unwrap();
+        server.join().unwrap();
+    }
 
     fn unique_store_reply(start: &'static str, end: &'static str, expected: Option<&str>) {
         use std::net::TcpListener;

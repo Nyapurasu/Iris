@@ -140,7 +140,21 @@ fn finish(
     if record.len() != 64 {
         return Err(io::Error::other("invalid update record"));
     }
-    let current = digest(exe)?;
+    let current = match digest(exe) {
+        Ok(current) => current,
+        Err(error) if !healthy && error.kind() == io::ErrorKind::NotFound => {
+            // The new image disappeared between the swap and confirmation.
+            // Only the backup recorded for this update can take its place.
+            if digest(&old).is_ok_and(|hash| hash == record[..32])
+                && update::restore_missing(exe).is_ok()
+            {
+                return fs::remove_file(path);
+            }
+            recover(exe);
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     if current != record[32..] {
         if healthy && current == record[..32] {
             // An interrupted swap already put the old version back.
@@ -191,6 +205,35 @@ mod tests {
             assert!(!old.exists() && !path.exists());
         }
     }
+    #[test]
+    fn a_vanished_image_restores_only_its_own_backup() {
+        for matches in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("iris.exe");
+            let old = update::old_path(&exe);
+            let path = dir.path().join("pending");
+            fs::write(&old, b"original").unwrap();
+            fs::write(&path, [digest(&old).unwrap(), [0; 32]].concat()).unwrap();
+            if !matches {
+                fs::write(&old, b"other").unwrap();
+            }
+            let mut recovered = false;
+            let result = finish(&exe, &path, false, |_| {
+                recovered = true;
+                true
+            });
+            assert_eq!(result.is_ok(), matches);
+            assert_eq!(recovered, !matches);
+            assert_eq!(path.exists(), !matches);
+            if matches {
+                assert_eq!(fs::read(&exe).unwrap(), b"original");
+            } else {
+                assert!(!exe.exists());
+                assert_eq!(fs::read(&old).unwrap(), b"other");
+            }
+        }
+    }
+
     #[test]
     fn a_missing_backup_recovers_only_on_failed_start() {
         let dir = tempfile::tempdir().unwrap();

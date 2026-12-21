@@ -1387,7 +1387,7 @@ fn stage_and_move_virtual(
 /// Writes a drop of virtual files into `stage`, then moves what was written into `dest`.
 /// Background thread with COM.
 fn move_virtual_drop(
-    drop: crate::platform::VirtualDrop,
+    mut drop: crate::platform::VirtualDrop,
     stage: &Path,
     dest: PathBuf,
     env: &JobEnv,
@@ -1395,6 +1395,8 @@ fn move_virtual_drop(
     follow: &mut OpFollowUp,
 ) -> Result<OpOutcome, ShellError> {
     use std::sync::atomic::Ordering;
+    // Told once the items are where they were going, as File Explorer tells it (#1705).
+    let feedback = drop.feedback();
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         drop.extract(stage, progress)
     }))
@@ -1436,6 +1438,16 @@ fn move_virtual_drop(
         ran.unwrap_or_else(|err| (Err(err.into()), None, false, None, None));
     if matches!(result, Ok(OpOutcome::Done)) {
         progress.done.store(written, Ordering::Relaxed);
+        // A skipped conflict also returns Done, but leaves the staged
+        // item in place. A handoff cannot confirm the eventual outcome.
+        if extracted.failed.is_none()
+            && !handed_off
+            && !progress.cancel.load(Ordering::Relaxed)
+            && let Some(feedback) = feedback
+            && std::fs::read_dir(stage).is_ok_and(|mut entries| entries.next().is_none())
+        {
+            feedback.copied();
+        }
     }
     if let (Some(names), Some((_, arrive))) = (landed, follow.arrive.as_mut()) {
         *arrive = names;
@@ -2147,7 +2159,18 @@ impl Explorer {
                         // The clipboard's data object may be a proxy to the program that copied
                         // the files, so OLE stays up on this thread until they are written.
                         let _ole = crate::platform::sys::clipboard_thread();
-                        match shell.clipboard_virtual_files() {
+                        // The program that copied them may describe them and hand over their contents
+                        // only as slowly as it fetches them from another computer: Cancel reaches it
+                        // meanwhile (#1705). Dropped before OLE is.
+                        let read = {
+                            let _calls = crate::platform::sys::cancel_source_calls(&progress);
+                            shell.clipboard_virtual_files()
+                        };
+                        match read {
+                            // Whatever the cancelled calls left is let go of.
+                            _ if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) => {
+                                Ok(OpOutcome::Cancelled)
+                            }
                             Err(e) => Err(e),
                             Ok(None)
                                 if dest.is_absolute() && !iris_core::remote::is_remote(&dest) =>

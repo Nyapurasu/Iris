@@ -21,7 +21,9 @@ use super::load::{gzip_summary, shows_pixel_size};
 use super::pane::{
     PANE_IMAGE_RATIO, PreviewEvent, PreviewPane, archive_summary, media_placeholder,
 };
-use super::zoom::{DOC_ZOOM_NORMAL, actual_size, fit_rect, shown_rect};
+use super::zoom::{
+    DOC_ZOOM_NORMAL, actual_size, fit_rect, pinch_notches, shown_rect, wheel_notches,
+};
 use super::{PageTurn, PdfView, Preview, PreviewBody};
 use crate::a11y::A11yExt as _;
 use crate::media::{MediaKey, MediaStore};
@@ -1170,6 +1172,31 @@ impl PreviewPane {
         });
     }
 
+    fn capture_pinch(pinched: gpui::Entity<Self>, bounds: Bounds<Pixels>, window: &mut Window) {
+        window.on_mouse_event(move |e: &gpui::PinchEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !bounds.contains(&e.position) {
+                return;
+            }
+            let scale = window.scale_factor();
+            let used = pinched.update(cx, |this, cx| {
+                if !this.props.look_open
+                    || (this.neighbors_visible
+                        && this
+                            .neighbor_bounds
+                            .get()
+                            .is_some_and(|b| b.contains(&e.position)))
+                {
+                    return false;
+                }
+                this.look_zoom_wheel(e.position, pinch_notches(e.delta), scale, cx);
+                true
+            });
+            if used {
+                cx.stop_propagation();
+            }
+        });
+    }
+
     /// Invisible layer over Quick Look's stage taking Ctrl+wheel (zoom) and, on PDFs and slides,
     /// the wheel at a page's end (page turns) before the content scrolls (capture phase).
     pub(super) fn look_wheel_capture(cx: &mut Context<Self>) -> AnyElement {
@@ -1228,6 +1255,7 @@ impl PreviewPane {
                         });
                     }
                 });
+                Self::capture_pinch(this.clone(), bounds, window);
                 window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || !bounds.contains(&e.position) {
                         return;
@@ -1254,7 +1282,7 @@ impl PreviewPane {
                             return false;
                         }
                         if e.modifiers.control {
-                            this.look_zoom_wheel(e.position, delta.y / (line * 3.), scale, cx);
+                            this.look_zoom_wheel(e.position, wheel_notches(delta.y, line), scale, cx);
                             return true;
                         }
                         this.look_wheel_pages(delta, cx)
@@ -1550,7 +1578,7 @@ impl PreviewPane {
             // make one zoom step.
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                 let line = crate::theme::scaled_px(20.);
-                let notches = e.delta.pixel_delta(line).y / (line * 3.);
+                let notches = wheel_notches(e.delta.pixel_delta(line).y, line);
                 this.wheel_zoom(e.position, notches, window.scale_factor(), cx);
                 cx.stop_propagation();
             }));

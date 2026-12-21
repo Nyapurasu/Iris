@@ -12,6 +12,12 @@ use super::{
 use crate::index::RootFailure;
 use crate::journal::{Change, Cursor, Journal, JournalEvent};
 
+// Check adjacency before coalescing or filtering anything. Other events
+// could refer to an edit inside the moved tree under either spelling.
+fn isolated_pair(changes: &[Change]) -> bool {
+    matches!(changes,[old,new] if new.paired && new.moved_in && !old.moved_in && !old.transient && !new.transient)
+}
+
 /// Wait before rebuilding after a journal gap that came back `repeats` times lately.
 pub(super) fn gap_wait(repeats: usize) -> Duration {
     if repeats == 0 {
@@ -158,13 +164,14 @@ impl Shared {
             from
         } else {
             let (changes, cursor) = self.read_until(journal.as_ref(), root, from, target)?;
+            let paired = isolated_pair(&changes);
             let paths = self.filter_changes(
                 self.coalesce_moves(changes)
                     .into_iter()
                     .map(|c| (c.path, c.moved_in)),
                 false,
             );
-            self.apply_paths(&paths)?;
+            self.apply_paths(&paths, paired)?;
             cursor
         };
         if self.stopped.load(Ordering::Acquire)
@@ -224,6 +231,7 @@ impl Shared {
                                         path,
                                         moved_in,
                                         transient: false,
+                                        paired: false,
                                     }
                                 }));
                                 changes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -404,11 +412,13 @@ impl Shared {
         }
         match event {
             JournalEvent::Changed { changes, cursor } => {
-                self.enqueue(
+                let paired = isolated_pair(&changes);
+                self.enqueue_batch(
                     self.coalesce_moves(changes)
                         .into_iter()
                         .map(|c| (c.path, c.moved_in)),
                     caught_up.load(Ordering::Relaxed),
+                    paired,
                 );
                 // Queue first, then record the position, so a checkpoint sees pending work and
                 // never skips it.

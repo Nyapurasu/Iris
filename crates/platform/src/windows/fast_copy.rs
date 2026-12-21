@@ -172,6 +172,12 @@ pub(crate) fn from_wsl(path: &Path) -> bool {
     }
 }
 
+/// A long path the Shell could not copy. Keep the usual destination,
+/// stream and cloud checks, including on rotational disks.
+pub(crate) fn retry_long(sources: &[PathBuf], dest: &Path, progress: &OpProgress) -> Copied {
+    copy_with(sources, dest, progress, false, true)
+}
+
 /// [`copy`]; `ssd_only: false` takes drives with a seek penalty too (tests, which may run on any
 /// disk). `local`: items on local drives are taken too (fast copy is on); items from WSL always
 /// are.

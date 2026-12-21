@@ -104,6 +104,24 @@ pub fn is_remote(path: &Path) -> bool {
     path.to_str().is_some_and(|s| split_scheme(s).is_some())
 }
 
+/// A path as the log shows it: a remote location without the user name in its address, since a log
+/// is shared (Report a problem) and `https://alice@host/dir` names who signed in where. Everything
+/// else prints as it is, so this costs a local path no more than `Path::display` does.
+pub struct Logged<'a>(pub &'a Path);
+
+impl fmt::Display for Logged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(text) = self.0.to_str()
+            && split_scheme(text).is_some()
+            && let Some(url) = RemoteUrl::from_path(self.0)
+            && url.user.is_some()
+        {
+            return write!(f, "{}", RemoteUrl { user: None, ..url });
+        }
+        write!(f, "{}", self.0.display())
+    }
+}
+
 /// `scheme://rest` -> (scheme, rest). Also accepts `scheme:\\rest`, which is what a URL becomes
 /// after a round trip through Windows path normalization.
 fn split_scheme(s: &str) -> Option<(Scheme, &str)> {
@@ -398,6 +416,18 @@ mod tests {
         assert_eq!(u.host, "host");
     }
 
+    #[test]
+    fn log_omits_remote_usernames() {
+        for url in [
+            "ftp://alice@files/docs",
+            "https://alice@files/docs",
+            "sftp://alice@files/docs",
+        ] {
+            let shown = Logged(Path::new(url)).to_string();
+            assert_eq!(shown, url.replace("alice@", ""));
+        }
+        assert_eq!(Logged(Path::new(r"C:\a@b")).to_string(), r"C:\a@b");
+    }
     #[test]
     fn ftp_locations() {
         let ftp = url("ftp://alice@NAS:21/docs");

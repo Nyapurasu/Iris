@@ -32,6 +32,9 @@ pub struct Change {
     /// Intermediate name in a confirmed same-file rename chain. Older services
     /// never set this hint. Consumers must still invalidate any existing result.
     pub transient: bool,
+    /// This directory arrived from the immediately preceding path in this
+    /// batch, as established by matching journal file reference numbers.
+    pub paired: bool,
 }
 
 /// Event delivered to a [`Journal::follow`] callback.
@@ -202,6 +205,7 @@ mod fake {
                 path: path.into(),
                 moved_in,
                 transient: false,
+                paired: false,
             };
             let (followers, cursor) = {
                 let mut s = self.state.lock();

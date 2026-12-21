@@ -31,6 +31,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::HSTRING;
 
+/// Whether the Windows copy engine can't take `path` (a `\\?\` form or not) at all: it is past
+/// `MAX_PATH`. The one place that decides it: what the engine fails on for it is copied by Iris
+/// itself, after the engine ran (`fileops/perform.rs`, `fast_copy::copy_too_long`, #1905).
+pub fn engine_cannot_take(path: &Path) -> bool {
+    over_max_path(&unverbatim(path))
+}
+
 /// The 8.3 short form of `path`, which must exist; `None` when it has none that differs (8.3
 /// names are off on its volume) or can't be read.
 pub fn short_form(path: &Path) -> Option<PathBuf> {
@@ -215,6 +222,16 @@ fn tell_shell(event: windows::Win32::UI::Shell::SHCNE_ID, path: &Path, new: Opti
 mod tests {
     use super::*;
     use std::fs;
+
+    /// #1905: the engine can't take a source or a copy past `MAX_PATH`, written either way.
+    #[test]
+    fn the_engine_cant_take_paths_past_the_limit() {
+        let name = "n".repeat(iris_core::path::NAME_MAX);
+        let long = PathBuf::from(format!(r"C:\src\{name}"));
+        assert!(engine_cannot_take(&long));
+        assert!(engine_cannot_take(&verbatim(&long)));
+        assert!(!engine_cannot_take(Path::new(r"C:\src\a.txt")));
+    }
 
     /// A folder under %TEMP% whose path inside goes past `MAX_PATH`: `deep` is two levels of
     /// long names below it. Deleted afterwards; only it is ever touched.

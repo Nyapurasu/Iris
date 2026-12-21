@@ -277,17 +277,33 @@ fn a_virtual_drop_with_nothing_in_it_says_so(cx: &mut TestAppContext) {
 /// drop: written to a folder of Iris's own, moved into the current folder, listed as a copy (#221).
 #[gpui::test]
 fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
+    check_clipboard_delivery(cx, true);
+}
+
+#[gpui::test]
+fn a_partial_paste_does_not_report_success_to_the_source(cx: &mut TestAppContext) {
+    check_clipboard_delivery(cx, false);
+}
+
+fn check_clipboard_delivery(cx: &mut TestAppContext, complete: bool) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\a", vec![]);
     let shell = Arc::new(FakeShell::default());
     let moved: Arc<Mutex<Vec<Moved>>> = Arc::default();
     {
         let moved = Arc::clone(&moved);
+        let delivered = tempfile::tempdir().unwrap();
         *shell.on_op.lock() = Some(Box::new(move |op| {
             if let FileOp::Move { sources, .. } = op {
                 for source in sources {
                     let name = source.file_name().unwrap().to_string_lossy().into_owned();
-                    moved.lock().push((name, std::fs::read(source).unwrap()));
+                    let bytes = std::fs::read(source).unwrap();
+                    // Move out of staging just as the Shell would. A skipped
+                    // item remains there even if the operation returned Done.
+                    if complete || name == "report.txt" {
+                        std::fs::rename(source, delivered.path().join(&name)).unwrap();
+                    }
+                    moved.lock().push((name, bytes));
                 }
             }
         }));
@@ -300,6 +316,7 @@ fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
         FakeItem::memory("report.txt", b"hello"),
         FakeItem::stream("big.bin", 3000),
     ]);
+    let seen = source.seen();
     *shell.virtual_clipboard.lock() = Some(FakeClipboardData(source.data()));
     assert!(shell.clipboard_has_files(), "Paste is offered");
     cx.simulate_keystrokes("ctrl-v");
@@ -320,6 +337,10 @@ fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
         ]
     );
     assert!(!sources[0].parent().unwrap().exists());
+    if !complete {
+        assert!(seen.told.lock().is_empty());
+        return;
+    }
     let (verb, undo) = cx.update(|_, cx| {
         let last = crate::explorer::UndoHistory::last(cx).unwrap();
         (last.verb, last.undo.clone())
@@ -333,6 +354,11 @@ fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
         ])
     );
     view.update(cx, |v, _| assert_eq!(v.error, None));
+    // #1705: the program that copied them is told they were copied once they landed, as File
+    // Explorer tells it (`Performed DropEffect`, `Logical Performed DropEffect`).
+    let copy = ::windows::Win32::System::Ole::DROPEFFECT_COPY.0;
+    let told: Vec<u32> = seen.told.lock().iter().map(|(_, effect)| *effect).collect();
+    assert_eq!(told, [copy, copy]);
 }
 
 /// Files listed on disk (`CF_HDROP`) paste the way they always did, even when virtual files

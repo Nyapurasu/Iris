@@ -86,7 +86,7 @@ fn index_pruned_descendants_are_filtered_and_the_folder_can_return() {
     fs.add_entry(root, Entry::new("InFlight", EntryKind::Dir, 0, None, 0));
     let paths = shared.filter_changes([(folder.clone(), false)].into_iter(), true);
     assert_eq!(paths.len(), 1);
-    shared.apply_paths(&paths).unwrap();
+    shared.apply_paths(&paths, false).unwrap();
     assert_eq!(found(&svc, "payload"), [child.display().to_string()]);
     shared.request_build(Rebuild::Restored);
     wait("restored", || ready(&svc) && svc.merges() == 1);
@@ -191,6 +191,7 @@ fn index_transient_aliases_never_hide_an_existing_file() {
                 path: Path::new(r"C:\").join(n),
                 moved_in: false,
                 transient: n != "after",
+                paired: false,
             })
             .to_vec()
     };
@@ -419,4 +420,90 @@ fn index_sections_do_not_hide_same_names_outside_a_removed_subtree() {
             .count(),
         2
     );
+}
+
+#[test]
+fn paired_move_reuses_children_beyond_walk_limit_and_survives_restart() {
+    let (_, cache, _tmp) = temp_cache("paired-move");
+    let fs = FakeFs::new();
+    let root = Path::new(r"C:\");
+    let old = root.join("old");
+    let into = root.join("other");
+    let new = into.join("new");
+    let folder = |name| Entry::new(name, EntryKind::Dir, 0, None, 0);
+    fs.insert_dir(root, vec![folder("old"), folder("other")]);
+    fs.insert_dir(&into, vec![]);
+    let files: Vec<_> = (0..=MOVED_IN_MAX)
+        .map(|n| Entry::new(format!("payload{n}"), EntryKind::File, 7, None, 0))
+        .collect();
+    fs.insert_dir(&old, files.clone());
+    let svc = cached(&cache, &fs);
+    fs.remove(root, "old");
+    fs.remove_dir(&old);
+    fs.add_entry(&into, folder("new"));
+    fs.insert_dir(&new, files);
+    let before = fs.read_dir_calls();
+    let batch = [(old, false), (new.clone(), true)];
+    svc.shared.apply_paths(&batch, true).unwrap();
+    assert_eq!(fs.read_dir_calls(), before);
+    assert_eq!(
+        svc.search("payload", Clock::default(), 100, false).len(),
+        MOVED_IN_MAX + 1
+    );
+    assert_eq!(
+        found(&svc, "payload10"),
+        [new.join("payload10").display().to_string()]
+    );
+    svc.save_changes();
+    drop(svc);
+    let svc = cached(&cache, &fs);
+    assert_eq!(
+        found(&svc, "payload10"),
+        [new.join("payload10").display().to_string()]
+    );
+    assert_eq!(fs.read_dir_calls(), before);
+}
+
+#[test]
+fn removing_an_exclusion_without_a_watcher_only_reads_the_reinstated_folder() {
+    let (_, cache, _tmp) = temp_cache("restore-scope");
+    let fs = FakeFs::new();
+    let games = PathBuf::from(r"C:\Games");
+    fs.insert_dir(
+        r"C:\",
+        vec![
+            Entry::new("Games", EntryKind::Dir, 0, None, 0),
+            Entry::new("Work", EntryKind::Dir, 0, None, 0),
+        ],
+    );
+    fs.insert_dir(
+        &games,
+        vec![Entry::new("level.dat", EntryKind::File, 2, None, 0)],
+    );
+    fs.insert_dir(
+        r"C:\Work",
+        vec![Entry::new("report.doc", EntryKind::File, 7, None, 0)],
+    );
+    let options = |excluded| IndexOptions {
+        excluded,
+        hide_excluded: true,
+        refresh_after: Some(Duration::from_hours(24)),
+        ..opts(Some(cache.clone()))
+    };
+    let initial = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, options(vec![games]), || {});
+    wait("initial", || ready(&initial));
+    assert!(found(&initial, "level").is_empty());
+    let reads = fs.read_dir_calls();
+    let mut next = options(vec![]);
+    next.update.realtime = false;
+    let svc = IndexService::start_with_previous(
+        Arc::clone(&fs) as Arc<dyn Fs>,
+        next,
+        Some(Arc::new(initial)),
+        || {},
+    );
+    wait("restore", || ready(&svc) && svc.merges() > 0);
+    assert_eq!(found(&svc, "level"), [r"C:\Games\level.dat"]);
+    assert_eq!(found(&svc, "report"), [r"C:\Work\report.doc"]);
+    assert_eq!(fs.read_dir_calls(), reads + 1);
 }

@@ -280,6 +280,9 @@ fn engine_settled(
         elevate,
     );
     HIDE_PROGRESS.set(false);
+    if !elevate && matches!(op.op, FileOp::Copy { .. }) && done.0.is_err() {
+        return super::long_retry::complete(op, done, progress);
+    }
     done
 }
 

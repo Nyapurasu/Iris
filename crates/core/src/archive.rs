@@ -7,6 +7,26 @@ use std::sync::atomic::AtomicBool;
 /// Versioned Windows ABI for the official archive component.
 #[cfg(windows)]
 pub mod wire;
+#[test]
+fn preview_path_stays_on_one_line() {
+    assert_eq!(one_line("a\r\nb\nc"), "a  b c");
+    assert!(matches!(
+        one_line("folder/name"),
+        std::borrow::Cow::Borrowed(_)
+    ));
+}
+
+/// Keep archive names on one preview row without changing the stored path.
+pub fn one_line(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.chars().any(char::is_control) {
+        name.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .into()
+    } else {
+        name.into()
+    }
+}
 
 /// Archive format, detected from the file name.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

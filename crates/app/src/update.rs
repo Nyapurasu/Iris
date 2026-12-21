@@ -656,12 +656,38 @@ fn swap_in(new_exe: &Path, exe: &Path) -> Result<(), UpdateError> {
     let staged = staged.into_temp_path();
     let old = old_path(exe);
     std::fs::rename(exe, &old).map_err(UpdateError::Replace)?;
-    if let Err(e) = std::fs::rename(&staged, exe) {
-        if let Err(undo) = std::fs::rename(&old, exe) {
+    finish_swap(&staged, exe)
+}
+
+fn finish_swap(staged: &Path, exe: &Path) -> Result<(), UpdateError> {
+    let installed = std::fs::rename(staged, exe).and_then(|()| std::fs::metadata(exe).map(|_| ()));
+    if let Err(e) = installed {
+        if let Err(undo) = restore_missing(exe) {
             log::error!("update: could not put the previous version back: {undo}");
         }
         return Err(UpdateError::Replace(e));
     }
+    Ok(())
+}
+
+/// Restore without overwriting a file that appeared during recovery.
+/// A hard link works even while the old image is mapped. On volumes
+/// without links, stage a complete copy and publish it without clobbering.
+pub(crate) fn restore_missing(exe: &Path) -> std::io::Result<()> {
+    let old = old_path(exe);
+    if let Err(error) = std::fs::hard_link(&old, exe) {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        let Some(parent) = exe.parent() else {
+            return Err(error);
+        };
+        let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::copy(&mut std::fs::File::open(&old)?, &mut staged)?;
+        staged.as_file().sync_all()?;
+        staged.persist_noclobber(exe).map_err(|e| e.error)?;
+    }
+    let _ = std::fs::remove_file(old);
     Ok(())
 }
 
@@ -1691,6 +1717,21 @@ mod tests {
         );
         assert_eq!(keep_pending(&dir, &v("0.7.0"), ""), None, "all went in");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failed_swap_restores_the_original_without_overwriting_another_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("iris.exe");
+        let missing = dir.path().join("missing");
+        std::fs::write(old_path(&exe), b"original").unwrap();
+        assert!(finish_swap(&missing, &exe).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"original");
+        std::fs::write(old_path(&exe), b"backup").unwrap();
+        std::fs::write(&exe, b"unrelated").unwrap();
+        assert!(finish_swap(&missing, &exe).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"unrelated");
+        assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"backup");
     }
 
     /// The new exe goes in by two renames after the copy, the old one stays as `.old`.

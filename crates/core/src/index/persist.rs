@@ -39,6 +39,15 @@ impl Index {
     ///
     /// [`pool_entry`]: super::storage::pool_entry
     pub fn write_to(&self, w: &mut impl Write) -> io::Result<()> {
+        self.write_with_names(w, self.names.len(), std::iter::empty())
+    }
+
+    pub(super) fn write_with_names<'a>(
+        &self,
+        w: &mut impl Write,
+        name_bytes: usize,
+        extra: impl Iterator<Item = &'a str>,
+    ) -> io::Result<()> {
         let mut w = Counting { w, pos: 0 };
         w.put(MAGIC)?;
         w.put(&[self.spelling.byte()])?;
@@ -69,7 +78,7 @@ impl Index {
                 None => w.put(&[0; 17])?,
             }
         }
-        w.put(&(self.names.len() as u64).to_le_bytes())?;
+        w.put(&(name_bytes as u64).to_le_bytes())?;
         w.put(&(self.nodes.len() as u64).to_le_bytes())?;
         w.put(&(self.big_ids.len() as u64).to_le_bytes())?;
         w.put(&(self.name_count as u64).to_le_bytes())?;
@@ -77,6 +86,9 @@ impl Index {
         w.put(&(self.skipped_ids.len() as u64).to_le_bytes())?;
         w.align()?;
         w.put(self.names.as_bytes())?;
+        for name in extra {
+            w.put(name.as_bytes())?;
+        }
         w.align()?;
         // Write in pieces instead of allocating hundreds of MB at once.
         let mut buf = Vec::with_capacity(64 * 1024 * 8);

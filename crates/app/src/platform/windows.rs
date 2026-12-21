@@ -533,6 +533,17 @@ pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
     }
 }
 
+/// Post clipboard rendering while the owner is still responsive.
+pub(crate) fn before_background() {
+    fileops::render_clipboard_in_background();
+}
+
+pub(crate) fn cancel_source_calls(
+    progress: &std::sync::Arc<crate::shell::OpProgress>,
+) -> virtual_drop::CancelsCalls {
+    virtual_drop::CancelsCalls::on(progress)
+}
+
 /// What Windows needs before Iris's process ends: Iris's windows leave the shell's window
 /// list (#319), and clipboard formats nobody asked for yet are made now, or they die with
 /// Iris.
@@ -1126,9 +1137,10 @@ impl Shell for WinShell {
             !iris_core::fs::is_ui_thread(),
             "open_many must not run on the UI thread"
         );
-        // Files that open with the same program, in one folder, go to it in one call (#747). What
-        // starts by itself (programs, scripts, shortcuts), and paths past `MAX_PATH` (which
-        // `open` shortens), open one by one as before.
+        // Files that open with the same program go to it in one call (#747), from whichever
+        // folders they are in (search results, #1979). What starts by itself (programs, scripts,
+        // shortcuts), and paths past `MAX_PATH` (which `open` shortens), open one by one as
+        // before.
         let groups = crate::shell::open_groups(paths, |path| {
             if crate::shell::runs_itself(path)
                 || crate::home::recent_excluded(path)
@@ -1146,25 +1158,23 @@ impl Shell for WinShell {
                 }
                 continue;
             }
-            match open_together::open_together(&group) {
-                Ok(()) => {
-                    for path in group.iter().filter(|p| records_as_recent(p)) {
-                        // As in `open`: File Explorer lists the files it opens in Recent items.
-                        let file = wide(path.as_os_str());
-                        // SAFETY: file is a NUL-terminated wide path that lives past the call.
-                        unsafe {
-                            SHAddToRecentDocs(SHARD_PATHW.0 as u32, Some(file.as_ptr().cast()));
-                        }
-                    }
+            if open_group(&group) {
+                continue;
+            }
+            // Files from several folders that couldn't go together: each folder's files in one
+            // call, as before #1979, so they never fare worse than they did.
+            let folders = crate::shell::open_groups(&group, |p| p.parent().map(Path::to_path_buf));
+            // One folder: that is what was just tried.
+            let several = folders.len() > 1;
+            for part in folders {
+                if several && part.len() > 1 && open_group(&part) {
+                    continue;
                 }
-                Err(error) => {
-                    // No default verb for all of them (or the Shell refused): one by one, as
-                    // before, so each gets its own error or "Open with" prompt.
-                    log::debug!("open together failed, opening one by one: {error:?}");
-                    for path in &group {
-                        if let Err(error) = self.open(path, sort) {
-                            failed.push((path.clone(), error));
-                        }
+                // No default verb for all of them (or the Shell refused): one by one, as
+                // before, so each gets its own error or "Open with" prompt.
+                for path in &part {
+                    if let Err(error) = self.open(path, sort) {
+                        failed.push((path.clone(), error));
                     }
                 }
             }
@@ -3247,6 +3257,23 @@ fn previous_version_class(path: &Path) -> Option<Vec<u16>> {
     let mut dotted = std::ffi::OsString::from(".");
     dotted.push(path.extension()?);
     Some(wide(&dotted))
+}
+
+/// Hands `files` to their program in one call (`open_together`) and, when it went, lists them in
+/// Recent items as `open` does. False, with nothing started, when they couldn't go together.
+fn open_group(files: &[PathBuf]) -> bool {
+    if let Err(error) = open_together::open_together(files) {
+        log::debug!("could not open {} files together: {error:?}", files.len());
+        return false;
+    }
+    log::info!("opened {} files together", files.len());
+    for path in files.iter().filter(|p| records_as_recent(p)) {
+        // As in `open`: File Explorer lists the files it opens in Recent items.
+        let file = wide(path.as_os_str());
+        // SAFETY: file is a NUL-terminated wide path that lives past the call.
+        unsafe { SHAddToRecentDocs(SHARD_PATHW.0 as u32, Some(file.as_ptr().cast())) };
+    }
+    true
 }
 
 /// Whether a file Iris just opened goes into the Shell's recent documents: not folders and not

@@ -391,6 +391,8 @@ struct Shared {
     rebuilds: std::sync::atomic::AtomicU64,
     /// Changed paths waiting for stat (`true`: moved-in folder, list its contents too).
     pending: Mutex<Vec<(PathBuf, bool)>>,
+    /// Read and written under the pending lock. Cleared when batches mix.
+    pending_pair: AtomicBool,
     last_scan: Mutex<Option<SystemTime>>,
     draining: AtomicBool,
     /// Paths in the batch currently being applied. Transfer under the pending lock.
@@ -558,6 +560,7 @@ impl IndexService {
             removals_looked_at: AtomicUsize::new(0),
             rebuilds: std::sync::atomic::AtomicU64::new(0),
             pending: Mutex::new(Vec::new()),
+            pending_pair: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             applying: Mutex::default(),
             size_change: std::sync::OnceLock::new(),
@@ -658,9 +661,6 @@ impl IndexService {
                             (shared.on_change)();
                         }
                     }
-                    if let Some(restored) = restored.filter(|paths| !paths.is_empty()) {
-                        shared.restore_directories(restored);
-                    }
                 } else if shared.opts.update.schedule != ScanSchedule::Never {
                     // Scheduled-only mode also catches up when a volume first comes online.
                     // Reconfiguring an existing snapshot need not trigger a fresh walk.
@@ -684,6 +684,10 @@ impl IndexService {
                 } else {
                     shared.building.store(false, Ordering::Release);
                     (shared.on_change)();
+                }
+                // An explicit change of scope applies even without a live watcher.
+                if let Some(restored) = restored.filter(|paths| !paths.is_empty()) {
+                    shared.restore_directories(restored);
                 }
                 drop(shared);
                 // Periodic staleness check while running; deferred rebuilds are retried.

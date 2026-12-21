@@ -96,9 +96,18 @@ actions!(
 const CONTEXT: &str = "RecycleBin";
 /// The key context of the error message while the keyboard is on its Close (#795).
 const TOAST_CONTEXT: &str = "RecycleToast";
-/// Hide the original location column below this window width
-fn from_column_from() -> gpui::Pixels {
-    crate::theme::scaled_px(980.)
+/// The narrowest the Name column is left when the other columns are shown (#1948).
+fn name_min() -> gpui::Pixels {
+    crate::theme::scaled_px(200.)
+}
+
+fn rows_fixed() -> gpui::Pixels {
+    theme::s_8() * 2.
+        + theme::s_12() * 6.
+        + theme::icon()
+        + crate::prefs::modified_width()
+        + crate::prefs::size_width()
+        + theme::col_location()
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -1415,7 +1424,9 @@ impl Render for RecycleBin {
             self.columns = columns;
             self.reveal_cursor();
         }
-        let wide = window.viewport_size().width >= from_column_from();
+        // The original location column shows while the list leaves Name its minimum beside it,
+        // however wide the window is: a sidebar or a dragged column takes room too (#1948).
+        let wide = self.list_bounds.get().size.width >= name_min() + rows_fixed();
         let body = if let Some(error) = self.error.clone().filter(|_| self.items.is_empty()) {
             message(Icon::Trash, error, None)
         } else if self.shows_loading() {
@@ -2037,6 +2048,7 @@ impl RecycleBin {
         let label: SharedString = label.to_string().into();
         let cell = div()
             .id(SharedString::from(format!("recycle-header-{column:?}")))
+            .debug_selector(move || format!("recycle-header-{column:?}"))
             .a11y_column_header(label.clone(), active.then_some(self.sort.1))
             .flex()
             .h_full()

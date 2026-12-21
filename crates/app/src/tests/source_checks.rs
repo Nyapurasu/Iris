@@ -1110,6 +1110,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "shell helper process: the last one's handle; never drawn",
     ),
     (
+        "shell_host.rs SINK",
+        "Forwards shell host diagnostics to the log. No view reads it.",
+    ),
+    (
         "shell_host.rs SPARE_STARTING",
         "shell helper process: a spare starting; never drawn",
     ),

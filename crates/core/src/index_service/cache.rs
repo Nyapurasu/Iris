@@ -31,7 +31,7 @@ impl Shared {
             .lock()
             .clone_from(&previous.cache_file.lock());
         *self.last_full_walk.lock() = *previous.last_full_walk.lock();
-        let restored = previous
+        let restored: Vec<_> = previous
             .rules
             .excluded
             .iter()
@@ -47,12 +47,18 @@ impl Shared {
         } else if self.rules.hide_excluded {
             let mut overlay = Arc::unwrap_or_clone(snapshot);
             overlay.exclude(&self.rules);
-            let merged = index.merged(&overlay, &self.rules, &self.stopped)?;
+            let (plan, unplaced, _) = index.plan_merge(&overlay, &self.rules, &self.stopped)?;
             let seq = overlay.seq();
-            overlay.prune_merged(seq, &merged.unplaced);
+            overlay.prune_merged(seq, &unplaced);
+            // Publishing the new fingerprint before filling reinstated paths
+            // would leave a permanently incomplete cache after an interruption.
+            let next = if restored.is_empty() {
+                self.save_plan(plan)?.0
+            } else {
+                plan.materialize()
+            };
             *self.overlay.lock() = overlay;
-            let (index, _) = self.save_and_map(merged.index);
-            self.set_index(index);
+            self.set_index(next);
         } else {
             return None;
         }
@@ -163,6 +169,37 @@ impl Shared {
         (self.on_change)();
     }
 
+    /// Keep the previous cache and checkpoint on any failure.
+    pub(super) fn save_plan(
+        &self,
+        plan: crate::index::MergePlan<'_>,
+    ) -> Option<(Index, Option<PathBuf>)> {
+        let Some(path) = &self.opts.cache else {
+            return Some((plan.materialize(), None));
+        };
+        let target = if self.cache_file.lock().as_deref() == Some(path.as_path()) {
+            alt_path(path)
+        } else {
+            path.clone()
+        };
+        let result = save_with(&target, |w| plan.write_to(w)).and_then(|()| Index::open(&target));
+        match result {
+            Ok(mapped)
+                if mapped.len() == plan.len() && mapped.spelling() == self.rules.spelling =>
+            {
+                Some((mapped, self.cache_file.lock().replace(target)))
+            }
+            Ok(_) => {
+                log::warn!("merged index read back differently");
+                None
+            }
+            Err(err) => {
+                log::warn!("cannot save merged index {}: {err}", target.display());
+                None
+            }
+        }
+    }
+
     /// Writes `index` to the cache file not currently mapped and maps it instead (the in-memory
     /// copy can then go). Returns the index to use and the file it replaces.
     pub(super) fn save_and_map(&self, index: Index) -> (Index, Option<PathBuf>) {
@@ -249,6 +286,13 @@ pub(super) fn usable_caches(
 
 /// Publish only after the file contents have reached disk.
 pub(super) fn save(path: &Path, index: &Index) -> io::Result<()> {
+    save_with(path, |w| index.write_to(w))
+}
+
+fn save_with(
+    path: &Path,
+    write: impl FnOnce(&mut io::BufWriter<std::fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
     static SAVE_ID: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -258,7 +302,7 @@ pub(super) fn save(path: &Path, index: &Index) -> io::Result<()> {
     let file = std::fs::File::create_new(&tmp)?;
     let result = (|| {
         let mut w = io::BufWriter::new(file);
-        index.write_to(&mut w)?;
+        write(&mut w)?;
         io::Write::flush(&mut w)?;
         w.get_ref().sync_all()?;
         drop(w);

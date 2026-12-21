@@ -141,7 +141,12 @@ pub(crate) fn to_changes(
     let mut arrived = HashMap::<u128, usize>::new();
     let mut departing = HashMap::<u128, usize>::new();
     let mut reused = std::collections::HashSet::new();
+    // Never infer a move from two similar paths. Only consecutive, visible
+    // directory records with a nonzero, identical FRN may form a pair.
+    let mut previous = None;
+    let mut pairs = Vec::new();
     for rec in records {
+        let old = previous.take();
         if rec.reason & INTERESTING == 0 {
             continue;
         }
@@ -168,6 +173,7 @@ pub(crate) fn to_changes(
                 path,
                 moved_in,
                 transient: false,
+                paired: false,
             });
             out.len() - 1
         });
@@ -184,6 +190,9 @@ pub(crate) fn to_changes(
             arrived.remove(&rec.frn);
             departing.remove(&rec.frn);
         } else if rename == REASON_RENAME_OLD_NAME {
+            if rec.is_dir() && existing.is_none() {
+                previous = Some((rec.frn, i));
+            }
             if arrived.remove(&rec.frn) == Some(i) {
                 departing.insert(rec.frn, i);
             } else {
@@ -193,6 +202,9 @@ pub(crate) fn to_changes(
             if existing.is_some() {
                 reused.insert(i);
             }
+            if moved_in && existing.is_none() && old == Some((rec.frn, i.saturating_sub(1))) {
+                pairs.push(i);
+            }
             if let Some(mid) = departing.remove(&rec.frn)
                 && mid != i
             {
@@ -201,6 +213,11 @@ pub(crate) fn to_changes(
             arrived.insert(rec.frn, i);
         } else if existing.is_some() {
             reused.insert(i);
+        }
+    }
+    for i in pairs {
+        if !reused.contains(&(i - 1)) && !reused.contains(&i) && !out[i].transient {
+            out[i].paired = true;
         }
     }
     for i in reused {
@@ -276,21 +293,45 @@ mod tests {
                     path: PathBuf::from(r"C:\Users\Me\Docs\a.txt"),
                     moved_in: false,
                     transient: false,
+                    paired: false,
                 },
                 Change {
                     path: PathBuf::from(r"C:\Moved"),
                     moved_in: true,
                     transient: false,
+                    paired: false,
                 },
                 Change {
                     path: PathBuf::from(r"C:\file-rename.txt"),
                     moved_in: false,
                     transient: false,
+                    paired: false,
                 },
             ]
         );
         drop(resolve);
         assert_eq!(lookups, 3, "each folder is looked up once");
+    }
+
+    #[test]
+    fn only_an_unambiguous_directory_pair_can_reuse_the_index() {
+        let pair = |frn, reuse| {
+            let mut events = vec![
+                rec(10, 5, REASON_RENAME_OLD_NAME, true, "old"),
+                rec(frn, 5, REASON_RENAME_NEW_NAME, true, "new"),
+            ];
+            if reuse {
+                events.push(rec(11, 5, REASON_FILE_CREATE, true, "old"));
+            }
+            to_changes(
+                &events,
+                &mut Cached::new(|_| Some(PathBuf::from(r"C:\"))),
+                &privacy(),
+            )
+        };
+        assert!(pair(10, false)[1].paired);
+        assert!(!pair(11, false)[1].paired);
+        assert!(!pair(10, true)[1].paired);
     }
 
     #[test]

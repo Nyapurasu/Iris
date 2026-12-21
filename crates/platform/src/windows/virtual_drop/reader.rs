@@ -249,6 +249,8 @@ struct Shared {
     stop: AtomicBool,
     /// The thread has let go of everything and is ending.
     done: AtomicBool,
+    /// The log said a read is slow ([`Link::watch`]).
+    slow_said: AtomicBool,
     /// The read being made.
     reading: Mutex<Reading>,
 }
@@ -280,6 +282,7 @@ impl Link {
             signal: Signal::new()?,
             stop: AtomicBool::new(false),
             done: AtomicBool::new(false),
+            slow_said: AtomicBool::new(false),
             reading: Mutex::new(Reading::default()),
         });
         let (asks, asked) = flume::unbounded();
@@ -334,6 +337,18 @@ impl Link {
             return;
         }
         let mut reading = self.shared.reading.lock();
+        // Said once a drop: a source that stalls shows in the log, not only as a job that waits
+        // (#1705). It is waited for all the same, as File Explorer waits; Cancel ends it.
+        if let Some((since, _)) = reading.current
+            && since.elapsed() >= super::SLOW_SOURCE
+            && !self.shared.slow_said.swap(true, Ordering::Relaxed)
+        {
+            log::info!(
+                "a read of a file from the program it comes from hasn't come back in {:?}; \
+                 waiting for it (Cancel stops it)",
+                super::SLOW_SOURCE
+            );
+        }
         if let Some((since, len)) = reading.current
             && len > FIRST_CHUNK
             && since.elapsed() >= RECOVER_AFTER
@@ -388,7 +403,7 @@ impl Link {
 /// Cancels the call thread `id` is making into another process or apartment, if any. Callers
 /// name the source thread while its handle is held open (see [`Link`]), so the id is no other
 /// thread's.
-fn cancel_call(id: u32) {
+pub(super) fn cancel_call(id: u32) {
     // Ignored: it fails when the thread isn't calling out, and then there is nothing to cancel.
     // SAFETY: plain call; fails harmlessly when the thread isn't calling out.
     let _ = unsafe { CoCancelCall(id, 0) };
@@ -654,8 +669,9 @@ fn seek_to(stream: &IStream, pos: u64) -> Result<(), HRESULT> {
     unsafe { stream.Seek(pos, STREAM_SEEK_SET, None) }.map_err(|e| e.code())
 }
 
-/// Makes this thread's calls cancellable (`CoCancelCall`); undone when it ends (`serve`).
-fn enable_cancellation() -> bool {
-    // SAFETY: plain call on this thread, paired in `serve`.
+/// Makes this thread's calls cancellable (`CoCancelCall`); undone when it ends (`serve`), or when
+/// the guard that asked drops (`CancelsCalls`).
+pub(super) fn enable_cancellation() -> bool {
+    // SAFETY: plain call on this thread, paired in `serve` or `CancelsCalls`.
     unsafe { CoEnableCallCancellation(None) }.is_ok()
 }

@@ -143,6 +143,8 @@ pub(super) struct RowSlots {
     rest: super::path_bar::SlotWidth,
     /// What the row's layout was last logged with (`iris::fold` at debug level, #528).
     logged: Cell<Option<FoldLogged>>,
+    /// The measured row width is usable after a frame without squeezing.
+    measured_row: Cell<bool>,
 }
 
 impl RowSlots {
@@ -153,6 +155,7 @@ impl RowSlots {
             tools: super::path_bar::SlotWidth::default(),
             rest: super::path_bar::SlotWidth::default(),
             logged: Cell::new(None),
+            measured_row: Cell::new(false),
         }
     }
 }
