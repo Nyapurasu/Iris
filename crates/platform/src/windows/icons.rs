@@ -24,6 +24,9 @@ use windows::core::{Owned, PCWSTR};
 use crate::windows::fileops::Com;
 use iris_core::wide;
 
+mod folder;
+pub use folder::{folder_thumbnail, folder_thumbnail_cached};
+
 /// `GetDriveTypeW` results (WinBase.h).
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
@@ -256,10 +259,11 @@ fn cache_first(
 ) -> Option<Thumbnail> {
     let generate = SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT;
     let cached = request(generate | SIIGBF_INCACHEONLY);
-    if let Some(cached) = &cached
-        && cached.width.max(cached.height) >= min_side
+    if cached
+        .as_ref()
+        .is_some_and(|t| t.width.max(t.height) >= min_side)
     {
-        return Some(cached.clone());
+        return cached;
     }
     request(generate).or(cached)
 }
@@ -385,7 +389,7 @@ fn bitmap_buffer_len(raw_width: i32, raw_height: i32) -> Option<(u32, u32, usize
 /// any while many more have colour at alpha 0: a type's icon built from an old-style resource
 /// can come back with a stray pixel or two of alpha, and trusting that drew the whole icon
 /// transparent except for a dot.
-fn bgra_premultiplied_to_rgba(mut buf: Vec<u8>, mask: Option<&[u8]>) -> Vec<u8> {
+fn bgra_premultiplied_to_rgba(buf: Vec<u8>, mask: Option<&[u8]>) -> Vec<u8> {
     let (mut with_alpha, mut hidden) = (0usize, 0usize);
     for p in buf.as_chunks::<4>().0 {
         if p[3] != 0 {
@@ -394,12 +398,17 @@ fn bgra_premultiplied_to_rgba(mut buf: Vec<u8>, mask: Option<&[u8]>) -> Vec<u8> 
             hidden += 1;
         }
     }
-    let has_alpha = with_alpha > hidden;
+    convert_bgra(buf, mask, with_alpha > hidden)
+}
+
+fn convert_bgra(mut buf: Vec<u8>, mask: Option<&[u8]>, has_alpha: bool) -> Vec<u8> {
     let mask = mask.filter(|m| m.len() == buf.len());
     for (i, p) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         p.swap(0, 2);
         if has_alpha {
-            if p[3] != 0 && p[3] != 255 {
+            if p[3] == 0 {
+                *p = [0; 4];
+            } else if p[3] != 255 {
                 let a = u16::from(p[3]);
                 for c in &mut p[..3] {
                     *c = (u16::from(*c) * 255 / a).min(255) as u8;

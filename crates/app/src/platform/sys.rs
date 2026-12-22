@@ -213,7 +213,9 @@ pub(crate) use super::windows::process::{in_helper_job, process_alive};
 // Thumbnails made in this process (`thumb_host.rs` runs these in its helper process): a video's,
 // as the system's file manager shows it, and a PDF page. Test builds fake what the host makes.
 #[cfg(all(windows, not(test)))]
-pub(crate) use super::windows::icons::shell_thumbnail as make_shell_thumbnail;
+pub(crate) use super::windows::icons::{
+    folder_thumbnail as make_folder_thumbnail, shell_thumbnail as make_shell_thumbnail,
+};
 #[cfg(all(windows, not(test)))]
 pub(crate) use super::windows::pdf::render_page as render_pdf_page;
 // A video's or audio file's details (frame size, length, bitrate) from the system's property

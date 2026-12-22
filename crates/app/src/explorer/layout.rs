@@ -81,6 +81,20 @@ pub(super) fn list_chrome() -> Pixels {
 pub(super) fn paper_margin() -> Pixels {
     theme::paper_gap()
 }
+
+/// Column count, inset and gap for the whole grid, including short and grouped rows.
+/// The overlay scrollbar fits in the right inset.
+pub(super) fn grid_columns(width: Pixels, cell: Pixels) -> (usize, Pixels, Pixels) {
+    let inset = theme::s_16();
+    let min_gap = theme::s_4();
+    let room = (width - inset * 2.).max(px(0.));
+    let cols = ((room + min_gap) / (cell + min_gap)).floor() as usize;
+    if cols < 2 {
+        return (1, ((width - cell) / 2.).max(px(0.)), px(0.));
+    }
+    let gap = (room - cell * cols as f32) / (cols - 1) as f32;
+    (cols, inset, gap)
+}
 /// Column view: narrowest a column can be dragged, and the bounds of fitting one to its names.
 pub(super) fn view_column_min() -> gpui::Pixels {
     crate::theme::scaled_px(160.)
@@ -377,6 +391,24 @@ pub(super) fn collapse_crumbs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_grid_distributes_spare_width_between_columns() {
+        for cell in [84., 116., 152., 220., 284.] {
+            for width in 320..=2048 {
+                let width = px(width as f32);
+                let (cols, left, gap) = grid_columns(width, px(cell));
+                let right = width - left - px(cell) * cols as f32 - gap * (cols - 1) as f32;
+                assert!((left - right).abs() < px(0.01));
+                if cols > 1 {
+                    assert_eq!(left, theme::s_16());
+                    assert!(gap >= theme::s_4());
+                } else {
+                    assert_eq!(gap, px(0.));
+                }
+            }
+        }
+    }
 
     fn input(bar: f32) -> FitInput {
         FitInput {

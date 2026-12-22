@@ -4012,6 +4012,15 @@ impl Explorer {
             }
         }
         changed.extend(follow.undone_in.iter().cloned());
+        // Drops into a closed subfolder do not have a watcher inside the destination.
+        // Version only the affected covers, including the source of a move or undo.
+        if !changed.is_empty() {
+            self.media.update(cx, |media, cx| {
+                for path in &changed {
+                    media.folder_preview_changed(path, cx);
+                }
+            });
+        }
         super::sizes::outdate(changed.into_iter(), cx);
         // Delete, copy and move change free space, so refresh the sidebar capacity bars.
         self.refresh_disk_space();

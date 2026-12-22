@@ -83,19 +83,22 @@ impl Explorer {
         &self,
         entries: &[Entry],
         range: std::ops::Range<usize>,
-        size: f32,
+        tile: Option<crate::theme::Tile>,
         cx: &mut Context<Self>,
     ) -> Vec<Option<Arc<gpui::RenderImage>>> {
         use crate::media::MediaKey;
         let keys = entries[range.start.min(entries.len())..range.end.min(entries.len())]
             .iter()
             .map(|entry| {
+                let size = f32::from(tile.map_or_else(crate::theme::icon, |t| {
+                    if entry.is_dir_like() { t.image } else { t.icon }
+                }));
                 let key = if entry.is_dir_like() {
                     MediaKey::windows_folder(size, self.measured.ui_scale)
                 } else {
                     MediaKey::windows_type(entry.extension(), size, self.measured.ui_scale)
                 };
-                (key, None)
+                (if tile.is_some() { key.grid_icon() } else { key }, None)
             })
             .collect::<Vec<_>>();
         let id = cx.entity_id();

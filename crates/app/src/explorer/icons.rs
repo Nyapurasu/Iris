@@ -11,6 +11,8 @@
 //!   pixels than shown.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Pixels, ScrollDelta, ScrollEvent, Window, prelude::*, px};
@@ -55,6 +57,9 @@ pub(crate) struct IconZoom {
     /// Ctrl+wheel movement not yet worth a whole step (touchpads send small amounts).
     wheel: f32,
     pub(super) cached_source: Option<ZoomTarget>,
+    /// Freeze the chosen texture keys, not copies of the bitmaps. The media
+    /// store pins only the entries drawn by the current frame.
+    pub(super) zoom_keys: HashMap<Arc<str>, Option<crate::media::MediaKey>>,
     pub(super) zoom_anchor: Option<usize>,
     settle: Option<gpui::Task<()>>,
     pub(super) thumbnail_scroll: ThumbnailScroll,
@@ -285,11 +290,29 @@ pub(crate) fn zoom(view: ViewMode, size: IconSize, steps: i32) -> Option<ZoomTar
 }
 
 impl Explorer {
+    /// Use the laid-out list itself. A collapsed, animated or absent sidebar does
+    /// not necessarily take the nominal sidebar width. Estimate only before paint.
+    pub(super) fn grid_width(&self) -> Pixels {
+        let width = self.list_bounds.get().size.width;
+        if width > px(0.) {
+            width
+        } else {
+            self.measured.pane_width - super::layout::paper_margin()
+        }
+    }
+
     /// The grid's tile metrics at the current icon size. Compact density draws the rows of tiles
     /// closer together, like File Explorer's compact view (#438): the tile loses the room left
     /// under its two name lines (they still fit).
     pub(crate) fn tile(&self) -> theme::Tile {
-        let tile = self.icons.size.tile();
+        let mut tile = self.icons.size.tile();
+        // A very narrow split can be smaller than one tile at the chosen zoom.
+        let room = self.grid_width() - theme::s_16() * 2.;
+        if room < tile.w {
+            tile.w = room.max(theme::s_16());
+            tile.image = tile.image.min(tile.w - theme::s_8());
+            tile.icon = tile.icon.min(tile.image);
+        }
         if self.display.density == crate::settings::Density::Compact {
             theme::Tile {
                 h: tile.h - theme::s_4(),
@@ -302,6 +325,7 @@ impl Explorer {
 
     /// The user picked an icon size: show Icons at that size and remember it for this folder.
     pub(crate) fn pick_icon_size(&mut self, size: IconSize, cx: &mut Context<Self>) {
+        self.finish_zoom();
         if self.view_mode == ViewMode::Icons && self.icons.size == size {
             return;
         }
@@ -387,6 +411,14 @@ impl Explorer {
         let Some(target) = zoom(self.view_mode, self.icons.size, steps) else {
             return;
         };
+        self.zoom_to(target, cx);
+    }
+
+    /// Slider and wheel gestures share the original image set and a single settle timer.
+    pub(super) fn zoom_to(&mut self, target: ZoomTarget, cx: &mut Context<Self>) {
+        if self.grid_active() && target == ZoomTarget::Icons(self.icons.size) {
+            return;
+        }
         let anchor = if self.selection.is_empty() {
             self.zoom_top_item()
         } else {
@@ -415,10 +447,17 @@ impl Explorer {
         }
         // The folder view changes in memory immediately. Its store debounces the disk save.
         self.remember_folder_view(cx);
+        let dragging = std::rc::Rc::clone(&self.view_options.slider_drag);
         self.icons.settle = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(125))
-                .await;
+            // Pausing with the mouse button down is still the same gesture.
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(125))
+                    .await;
+                if !dragging.get() {
+                    break;
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 this.finish_zoom();
                 cx.notify();
@@ -430,6 +469,7 @@ impl Explorer {
     pub(super) fn finish_zoom(&mut self) {
         self.icons.settle = None;
         self.icons.cached_source = None;
+        self.icons.zoom_keys.clear();
     }
 
     fn zoom_top_item(&self) -> Option<usize> {

@@ -52,9 +52,11 @@ const MAX_REPLY_BYTES: u64 = 32 * 1024 * 1024;
 /// What a request asks the host to make.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 enum Kind {
-    /// The Windows Shell thumbnail of a file or folder.
+    /// The Windows Shell thumbnail of a file.
     #[default]
     Video,
+    /// A native directory cover with its Windows folder margins restored.
+    Folder,
     /// First page of a PDF, from the Windows PDF renderer.
     Pdf,
     /// A video's or audio file's details, from the property system; no picture.
@@ -141,6 +143,8 @@ pub(crate) fn run() {
 fn make(kind: Kind, path: &Path, max_side: u32) -> Option<Thumbnail> {
     match kind {
         Kind::Video => crate::platform::sys::make_shell_thumbnail(path, max_side),
+        Kind::Folder => crate::platform::sys::make_folder_thumbnail(path, max_side)
+            .and_then(|cover| crate::media::fit_icon(cover, max_side)),
         Kind::Pdf => crate::platform::sys::render_pdf_page(path, 0, (max_side, max_side))
             .inspect_err(|e| {
                 if matches!(e,crate::shell::PlatformError::Os(os) if os.is_class_not_registered()) {
@@ -316,6 +320,16 @@ pub(crate) fn shell_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumb
     ask(
         &mut STATE.get_or_init(Mutex::default).lock(),
         Kind::Video,
+        path,
+        max_side,
+    )
+}
+
+/// Use the existing host and worker limit for folders too.
+pub(crate) fn folder_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumbnail>, HostError> {
+    ask(
+        &mut STATE.get_or_init(Mutex::default).lock(),
+        Kind::Folder,
         path,
         max_side,
     )

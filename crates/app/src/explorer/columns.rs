@@ -443,8 +443,6 @@ impl Explorer {
                         entry,
                         images.get(ix - start).cloned().flatten(),
                         theme::icon(),
-                        theme::icon(),
-                        self.measured.ui_scale,
                     ))
                     .child(
                         div()

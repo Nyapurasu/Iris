@@ -219,6 +219,146 @@ fn view_options_flyout(cx: &mut TestAppContext) {
     assert_eq!(view.update(cx, |v, _| v.selection.len()), 1);
 }
 
+#[gpui::test]
+fn grid_resizes_with_even_edges_and_empty_gaps(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\gaps", 11);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\gaps");
+    wait_until(cx, &view, "load", loaded(r"C:\gaps"));
+    cx.simulate_keystrokes("ctrl-shift-1");
+    for width in [1000., 1150., 1320.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (bounds, cols, tile) = view.update(cx, |v, _| {
+            (v.list_bounds_for_test(), v.measured.grid_cols, v.tile())
+        });
+        let first = cx.debug_bounds("tile-visual-0").unwrap().center();
+        let second = cx.debug_bounds("tile-visual-1").unwrap().center();
+        let stride = second.x - first.x;
+        let left = first.x - tile.w / 2. - bounds.left();
+        let last = cx
+            .debug_bounds(
+                [
+                    "tile-visual-2",
+                    "tile-visual-3",
+                    "tile-visual-4",
+                    "tile-visual-5",
+                ][cols - 3],
+            )
+            .unwrap()
+            .center();
+        let right = bounds.right() - last.x - tile.w / 2.;
+        assert!((left - crate::theme::s_16()).abs() <= px(1.), "{left:?}");
+        assert!(
+            (left - right).abs() <= px(1.),
+            "{width}: {left:?} {right:?}"
+        );
+        let gap = first.x + stride / 2.;
+        let from = point(gap, first.y);
+        let to = point(gap, first.y + px(24.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        assert!(view.update(cx, |v, _| v.selection.is_empty()));
+    }
+}
+
+/// Track the GPUI image element itself, not just the tile surrounding it.
+#[gpui::test]
+fn folder_zoom_keeps_one_texture_across_wheel_and_slider_pauses(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let path = r"C:\zoom-covers";
+    fs.insert_dir(path, vec![dir("Photos")]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), path);
+    wait_until(cx, &view, "load", loaded(path));
+    cx.simulate_keystrokes("ctrl-shift-2");
+    let wait_cover = |cx: &mut VisualTestContext| -> &'static str {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let image = view.update(cx, |v, cx| {
+                let entries = v.view()?;
+                let media = v.media.read(cx);
+                let key =
+                    media.grid_picture(Path::new(path), &entries[0], v.thumbnail_px(), true)?;
+                media.get(&key)
+            });
+            if let Some(image) = image {
+                return Box::leak(format!("entry-image-{}", image.id.0).into_boxed_str());
+            }
+            assert!(Instant::now() < deadline, "cover did not load");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let check = |cx: &mut VisualTestContext, id: &'static str| {
+        let actual = cx.debug_bounds(id).expect("original image still drawn");
+        let side = view.update(cx, |v, _| v.tile().image);
+        assert_eq!(actual.size, gpui::size(side, side));
+        side
+    };
+    let first = wait_cover(cx);
+    let mut side = check(cx, first);
+    for step in [1., 1., 1., 1., 1., -1., -1., 1.] {
+        ctrl_wheel(cx, &view, step);
+        let next = check(cx, first);
+        assert_eq!(next > side, step > 0.);
+        side = next;
+        assert_eq!(shell.folder_thumbs.lock().len(), 1);
+    }
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    assert_eq!(check(cx, first), side);
+    // A real wheel can pause longer than the settle delay between *every*
+    // tick. Cross the medium/large threshold in both directions.
+    for step in [-1., -1., -1., -1., -1., -1., 1., 1., 1., 1., 1., 1., 1., 1.] {
+        ctrl_wheel(cx, &view, step);
+        let next = check(cx, first);
+        assert_eq!(next > side, step > 0.);
+        side = next;
+        cx.executor().advance_clock(Duration::from_millis(180));
+        cx.run_until_parked();
+        assert_eq!(check(cx, first), side);
+        assert_eq!(shell.folder_thumbs.lock().len(), 1);
+    }
+    assert_eq!(
+        loaded_media(&view, cx)
+            .iter()
+            .filter(|(_, kind)| *kind == MediaKind::FolderPreview)
+            .count(),
+        1
+    );
+    let options = cx.debug_bounds("view-options").unwrap().center();
+    cx.simulate_click(options, Modifiers::none());
+    cx.run_until_parked();
+    let slider = cx.debug_bounds("vo-icon-slider").unwrap();
+    let at = |fraction| {
+        point(
+            slider.left() + slider.size.width * fraction,
+            slider.center().y,
+        )
+    };
+    cx.simulate_mouse_down(at(0.5), gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    for f in [0.7, 0.9, 0.4, 0.2, 0.5] {
+        cx.simulate_mouse_move(at(f), gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(175));
+        cx.run_until_parked();
+        check(cx, first);
+        assert_eq!(shell.folder_thumbs.lock().len(), 1);
+    }
+    cx.simulate_mouse_up(at(0.5), gpui::MouseButton::Left, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(175));
+    cx.run_until_parked();
+    check(cx, first);
+    assert_eq!(shell.folder_thumbs.lock().len(), 1);
+}
+
 /// Thumbnails are decoded at a size that matches the icon size.
 #[gpui::test]
 fn thumbnails_follow_the_icon_size(cx: &mut TestAppContext) {

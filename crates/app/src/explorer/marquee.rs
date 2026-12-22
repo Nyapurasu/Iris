@@ -336,9 +336,11 @@ impl Explorer {
         let left = self.measured.grid_left;
         let tile = self.tile();
         let row = |y: Pixels| ((y - top) / tile.h).floor();
-        let col = |x: Pixels| ((x - left) / tile.w).floor();
+        let gap = self.measured.grid_gap;
+        let col = |x: Pixels| ((x - left) / (tile.w + gap)).floor();
         let (r0, r1) = (row(y0).max(0.), row(y1));
-        let (c0, c1) = (col(x0).max(0.), col(x1).min((cols - 1) as f32));
+        // Starting in a gap skips the preceding tile. Ending there skips the next.
+        let (c0, c1) = (col(x0 + gap).max(0.), col(x1).min((cols - 1) as f32));
         let mut hits: Vec<usize> = Vec::new();
         // Grouped grid works per cell: find the cell rows that overlap the box.
         if let Some(groups) = self.grid_groups() {
@@ -446,9 +448,15 @@ impl Explorer {
     /// Marquee layer over the list: measures the list, registers drag events, draws the box.
     pub(super) fn render_marquee(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let bounds = Rc::clone(&self.list_bounds);
+        let grid = self.grid_active();
         let this = cx.entity();
         let capture = canvas(
-            move |b, _, _| bounds.set(b),
+            move |b, window, _| {
+                let old = bounds.replace(b);
+                if grid && old.size.width != b.size.width {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
             move |_, (), window, _| {
                 let target = this.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {

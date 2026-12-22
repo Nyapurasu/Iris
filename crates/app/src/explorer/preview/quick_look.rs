@@ -490,7 +490,7 @@ impl PreviewPane {
                     return div().h(neighbor_row_height()).into_any_element();
                 };
                 let name = &entry.name;
-                let icon = file_visual(&entry, &path, images.next().flatten(), side, scale);
+                let icon = file_visual(&entry, &path, images.next().flatten(), side);
                 let current = selected == Some(index);
                 let row = div()
                     .w_full()
@@ -905,7 +905,7 @@ impl PreviewPane {
                 media.read(cx).window_icon(&keys)
             }
         });
-        file_visual(&preview.entry, &preview.path, image, side, scale)
+        file_visual(&preview.entry, &preview.path, image, side)
     }
 
     /// Quick Look title bar: file icon, name over a details line (type, size, modified...), then
@@ -1644,10 +1644,9 @@ fn file_visual(
     path: &std::path::Path,
     image: Option<Arc<RenderImage>>,
     side: Pixels,
-    scale: f32,
 ) -> AnyElement {
     if image.is_some() {
-        return super::super::view::cells::entry_visual(entry, image, side, side, scale);
+        return super::super::view::cells::entry_visual(entry, image, side);
     }
     kind_icon(known_kind(path, entry), side)
 }

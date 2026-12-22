@@ -3,10 +3,11 @@
 //! - Thumbnails: up to 3 background threads read via `Fs::read` and decode with
 //!   `iris_core::thumbs` (a loader's threads start with work and end after a while without any,
 //!   `iris_core::loader`).
-//!   Each result is also kept compressed ([`iris_core::thumb_cache`]) in memory and on disk, so
+//!   File results are also kept compressed ([`iris_core::thumb_cache`]) in memory and on disk, so
 //!   seeing it again costs a 0.1–0.2 ms decode instead of reading the original.
 //! - Design files get their embedded preview when available. Windows can supply thumbnails for
 //!   media, documents, selected project formats and folders through the thumbnail host.
+//!   Folder previews use the shared Windows cache and a bounded decoded working set only.
 //! - System icons: 1 background thread (COM STA), only for `.exe`, `.lnk`, `.ico`, and folders'
 //!   custom icons from their `desktop.ini` (#274).
 //! - Both only on local fixed drives (cached per drive letter; the check itself runs in the
@@ -59,8 +60,10 @@ const RESOURCE_ICON_PREFIX: &str = "*resource.";
 const CACHE_BUDGET: usize = 16 * 1024 * 1024;
 const WINDOWS_TYPE_ICON_BUDGET: usize = 2 * 1024 * 1024;
 const WINDOWS_PATH_ICON_BUDGET: usize = 6 * 1024 * 1024;
-/// Compressed thumbnails in memory: 5–15 KB each, so several thousand.
-const COMPRESSED_BUDGET: usize = 48 * 1024 * 1024;
+// Split the existing 48 MiB allowance. Windows owns the compressed folder
+// copies, so only files need room in the in-process compressed cache.
+const FOLDER_BUDGET: usize = 32 * 1024 * 1024;
+const COMPRESSED_BUDGET: usize = 48 * 1024 * 1024 - FOLDER_BUDGET;
 /// The disk cache folder's cap (`%LOCALAPPDATA%\Iris\thumbs`): tens of thousands of thumbnails.
 const DISK_CAP: u64 = 256 * 1024 * 1024;
 /// Time per frame for decoding compressed thumbnails on the UI thread (the rest go to the loader).
@@ -445,6 +448,29 @@ impl MediaKey {
         Self::windows_icon(PathBuf::new(), WindowsIconSource::Folder, logical, scale)
     }
 
+    /// Keep a bounded set of physical sizes while zooming. Details and chrome still
+    /// request pixel-exact small icons. Intermediate buckets limit high-DPI overhead.
+    pub(crate) fn grid_icon(mut self) -> Self {
+        debug_assert!(matches!(self.kind, MediaKind::WindowsIcon { .. }));
+        // Keep the same resource frame for stock AND desktop.ini folders.
+        // Otherwise a size change can briefly replace a custom icon with a cover.
+        if matches!(
+            self.kind,
+            MediaKind::WindowsIcon {
+                source: WindowsIconSource::Folder | WindowsIconSource::FolderPath,
+                ..
+            }
+        ) {
+            self.px = MAX_ICON_PX;
+            return self;
+        }
+        self.px = [16, 24, 32, 48, 64, 96, 128, 192]
+            .into_iter()
+            .find(|&edge| edge >= self.px)
+            .unwrap_or(MAX_ICON_PX);
+        self
+    }
+
     pub(crate) fn windows_drive(remote: bool, logical: f32, scale: f32) -> Self {
         let source = if remote {
             WindowsIconSource::NetworkDrive
@@ -668,6 +694,13 @@ impl MediaKey {
             MediaKind::RegisteredThumbnail
         } else {
             return None;
+        };
+        // One frame per directory version, including across pauses between
+        // wheel ticks. Windows can return different artwork for other tiers.
+        let px = if kind == MediaKind::FolderPreview {
+            MAX_ICON_PX
+        } else {
+            px
         };
         Some(Self {
             path,
@@ -1007,6 +1040,10 @@ fn load_shell_thumbnail(
     key: &MediaKey,
     render: impl FnOnce(&Path, u32) -> Result<Option<Thumbnail>, crate::shell::ShellError>,
 ) -> Result<Option<Thumbnail>, crate::shell::ShellError> {
+    if key.kind == MediaKind::FolderPreview {
+        // No Iris compressed or disk copy. Only misses need the thumbnail host.
+        return render(&key.path, key.px);
+    }
     let mut error = None;
     let image = thumb_cache().load(&key.thumb_key(), || {
         render(&key.path, key.px.max(1)).unwrap_or_else(|err| {
@@ -1055,6 +1092,7 @@ pub(crate) struct MediaStore {
     services: Services,
     /// Decoded images; a `None` means loading failed (not retried until the file changes).
     decoded: Decoded<MediaKey, Arc<RenderImage>>,
+    folders: Decoded<MediaKey, Arc<RenderImage>>,
     windows_types: Decoded<MediaKey, Arc<RenderImage>>,
     windows_paths: Decoded<MediaKey, Arc<RenderImage>>,
     /// What each view on screen wants, by view and window.
@@ -1569,6 +1607,7 @@ impl MediaStore {
                 ..
             } => &self.windows_paths,
             MediaKind::WindowsIcon { .. } => &self.windows_types,
+            MediaKind::FolderPreview => &self.folders,
             _ => &self.decoded,
         }
     }
@@ -1800,6 +1839,7 @@ impl MediaStore {
         Self {
             services,
             decoded: Decoded::new(CACHE_BUDGET),
+            folders: Decoded::new(FOLDER_BUDGET),
             windows_types: Decoded::new(WINDOWS_TYPE_ICON_BUDGET),
             windows_paths: Decoded::new(WINDOWS_PATH_ICON_BUDGET),
             pins: Pins::default(),
@@ -1973,6 +2013,7 @@ impl MediaStore {
                 ..
             } => &mut self.windows_paths,
             MediaKind::WindowsIcon { .. } => &mut self.windows_types,
+            MediaKind::FolderPreview => &mut self.folders,
             _ => &mut self.decoded,
         };
         drop(cache.insert(key, image, pixels));
@@ -2013,6 +2054,7 @@ impl MediaStore {
     /// and the other-size pictures standing in for those still loading.
     fn evict(&mut self, cx: &mut App) {
         if !self.decoded.over_budget()
+            && !self.folders.over_budget()
             && !self.windows_types.over_budget()
             && !self.windows_paths.over_budget()
         {
@@ -2021,16 +2063,16 @@ impl MediaStore {
         let stand_ins: HashSet<MediaKey> = self
             .pins
             .pinned()
-            .filter(|key| !self.decoded.contains(key))
+            .filter(|key| !self.has_image(key))
             .filter_map(|key| self.stand_in(key))
             .collect();
         let pins = &self.pins;
         let icons = |key: &MediaKey| pins.is_pinned(key);
-        let images = self
-            .decoded
-            .evict(|key| pins.is_pinned(key) || stand_ins.contains(key));
+        let keep = |key: &MediaKey| pins.is_pinned(key) || stand_ins.contains(key);
+        let images = self.decoded.evict(keep);
         for image in images
             .into_iter()
+            .chain(self.folders.evict(keep))
             .chain(self.windows_types.evict(icons))
             .chain(self.windows_paths.evict(icons))
         {
@@ -2043,6 +2085,7 @@ impl MediaStore {
     /// Loaded thumbnails and icons (for the benchmark report).
     pub(crate) fn loaded_count(&self) -> usize {
         self.decoded.image_count()
+            + self.folders.image_count()
             + self.windows_types.image_count()
             + self.windows_paths.image_count()
     }
@@ -2053,6 +2096,7 @@ impl MediaStore {
         let mut v: Vec<_> = self
             .decoded
             .iter()
+            .chain(self.folders.iter())
             .chain(self.windows_types.iter())
             .chain(self.windows_paths.iter())
             .filter(|(_, img)| img.is_some())
@@ -2069,6 +2113,7 @@ impl MediaStore {
             .decoded
             .drain()
             .into_iter()
+            .chain(self.folders.drain())
             .chain(self.windows_types.drain())
             .chain(self.windows_paths.drain())
         {
@@ -2081,7 +2126,7 @@ impl MediaStore {
     /// Decoded bytes held (tests).
     #[cfg(test)]
     pub(crate) const fn decoded_bytes(&self) -> usize {
-        self.decoded.bytes()
+        self.decoded.bytes() + self.folders.bytes()
     }
 
     /// With no window open: frees decoded images and the in-memory compressed thumbnails. The
@@ -2100,11 +2145,16 @@ impl MediaStore {
         px: u32,
         preview_folders: bool,
     ) -> Option<MediaKey> {
-        let mut key = MediaKey::grid_picture(dir, entry, px, preview_folders)?;
+        let mut key = MediaKey::grid_picture(dir, entry, px, true)?;
         if key.kind == MediaKind::FolderPreview {
             key.modified = key
                 .modified
                 .max(self.folder_preview_changes.get(&key.path).copied());
+            // A small grid never starts new extractions. Keep previously
+            // visible covers through the large/medium transition, though.
+            if !preview_folders && self.folders.image(&key).is_none() {
+                return None;
+            }
         } else if key.kind == MediaKind::RegisteredThumbnail
             && self.thumbnail_handlers.get(entry.extension()) == Some(&false)
         {
@@ -2151,16 +2201,24 @@ impl MediaStore {
     /// thumbnail at the closest other size (after an icon size change the grid keeps its pictures
     /// instead of blinking to type icons).
     pub(crate) fn get_or_nearby(&self, key: &MediaKey) -> Option<Arc<RenderImage>> {
-        if self.cache(key).contains(key) {
-            return self.get(key);
+        self.get(key)
+            .or_else(|| self.stand_in(key).and_then(|other| self.get(&other)))
+    }
+
+    /// Pin the actual decoded key, including a lower tier still on screen
+    /// during a quality upgrade. Never ask the host for a missing zoom frame.
+    pub(crate) fn loaded_key(&self, key: MediaKey) -> Option<MediaKey> {
+        if self.has_image(&key) {
+            Some(key)
+        } else {
+            self.stand_in(&key)
         }
-        self.stand_in(key).and_then(|other| self.get(&other))
     }
 
     /// For a picture not loaded at its own size: the key of the same file's picture at the closest
     /// other size that is loaded.
     fn stand_in(&self, key: &MediaKey) -> Option<MediaKey> {
-        if !key.kind.is_picture() {
+        if !key.kind.is_picture() || key.kind == MediaKind::FolderPreview {
             return None;
         }
         let mut others = SOURCE_SIZES;
@@ -2171,7 +2229,7 @@ impl MediaStore {
             .filter(|&px| px != key.px)
             .find_map(|px| {
                 probe.px = px;
-                self.decoded.image(&probe).is_some().then(|| probe.clone())
+                self.has_image(&probe).then(|| probe.clone())
             })
     }
 
@@ -2248,7 +2306,10 @@ impl MediaStore {
             if self.sync_decode_elapsed + start.elapsed() > SYNC_DECODE {
                 break;
             }
-            if !key.kind.is_picture() || self.decoded.contains(key) {
+            if !key.kind.is_picture()
+                || key.kind == MediaKind::FolderPreview
+                || self.decoded.contains(key)
+            {
                 continue;
             }
             if let Some(thumb) = thumb_cache()
@@ -2261,7 +2322,16 @@ impl MediaStore {
         }
         self.sync_decode_elapsed += start.elapsed();
         if !load_shell {
-            keys.retain(|key| !key.kind.uses_thumbnail_host() || self.decoded.contains(key));
+            keys.retain_mut(|key| {
+                if !key.kind.uses_thumbnail_host() || self.cache(key).contains(key) {
+                    return true;
+                }
+                if let Some(loaded) = self.stand_in(key) {
+                    *key = loaded;
+                    return true;
+                }
+                false
+            });
         }
         self.pins.want(view, false, keys);
     }
@@ -2374,6 +2444,7 @@ impl MediaStore {
         // holds them, they are the last to go.
         for key in keys.iter().rev() {
             self.decoded.touch(key);
+            self.folders.touch(key);
             self.windows_types.touch(key);
             self.windows_paths.touch(key);
         }
@@ -2588,6 +2659,33 @@ mod icon_fit_tests {
             key(MediaKind::SystemIcon).with_icon_px(20),
             "each size is its own picture"
         );
+    }
+
+    #[test]
+    fn folder_covers_bypass_iris_compressed_and_disk_caches() {
+        let mut key = MediaKey::windows_folder(128., 1.);
+        key.kind = MediaKind::FolderPreview;
+        key.path = PathBuf::from(r"C:\folder-cache-bypass\Photos");
+        for color in [40, 90] {
+            let fresh = left_stripe(16, 1, [color, 20, 10, 255]);
+            let result = super::load_shell_thumbnail(&key, |path, px| {
+                assert_eq!(path, key.path);
+                assert_eq!(px, 128);
+                Ok(Some(fresh.clone()))
+            });
+            assert_eq!(result.unwrap(), Some(fresh));
+        }
+        assert!(super::thumb_cache().in_memory(&key.thumb_key()).is_none());
+    }
+
+    #[test]
+    fn grid_icon_buckets_reuse_sources_without_upscaling_below_the_cap() {
+        let folder = |side| MediaKey::windows_folder(side, 1.).grid_icon();
+        assert_eq!(folder(100.), folder(124.));
+        assert_eq!(folder(48.), folder(256.));
+        assert_eq!(folder(192.).px, 256);
+        assert_eq!(MediaKey::windows_type("txt", 88., 1.5).grid_icon().px, 192);
+        assert_eq!(MediaKey::windows_folder(192., 2.).grid_icon().px, 256);
     }
 
     #[test]

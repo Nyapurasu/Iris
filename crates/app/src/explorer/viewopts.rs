@@ -46,7 +46,7 @@ pub(crate) struct ViewOptions {
     open: bool,
     pub(super) motion: crate::motion::DropdownMotion<()>,
     /// The icon size slider is being dragged.
-    slider_drag: Rc<std::cell::Cell<bool>>,
+    pub(super) slider_drag: Rc<std::cell::Cell<bool>>,
 }
 
 impl ViewOptions {
@@ -121,6 +121,7 @@ impl Explorer {
         if !std::mem::take(&mut self.view_options.open) {
             return false;
         }
+        self.view_options.slider_drag.set(false);
         cx.notify();
         true
     }
@@ -335,7 +336,9 @@ impl Explorer {
         let this = cx.entity().downgrade();
         let on_slide: crate::slider::OnSlide = Rc::new(move |fraction, _, cx: &mut App| {
             let size = IconSize::from_fraction(fraction);
-            let _ = this.update(cx, |this, cx| this.pick_icon_size(size, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.zoom_to(super::icons::ZoomTarget::Icons(size), cx);
+            });
         });
         let glyph = |size: Pixels| {
             svg()

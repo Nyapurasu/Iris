@@ -423,6 +423,84 @@ fn large_grid_shows_shell_and_folder_previews(cx: &mut TestAppContext) {
     }
 }
 
+/// A smaller view can reuse the same decoded cover. Changing one directory must
+/// invalidate that directory's cover only, including previously empty folders.
+#[gpui::test]
+fn folder_grid_reuses_large_covers_and_invalidates_one_at_a_time(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let path = r"C:\grid-reuse";
+    let photos = Path::new(path).join("Photos");
+    let empty = Path::new(path).join("Empty");
+    let mut folders = vec![
+        Entry::new("Photos", EntryKind::Dir, 0, None, 0),
+        Entry::new("Empty", EntryKind::Dir, 0, None, 0),
+    ];
+    folders.extend((2..10_000).map(|i| Entry::new(format!("Z{i:05}"), EntryKind::Dir, 0, None, 0)));
+    fs.insert_dir(path, folders);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), path);
+    wait_until(cx, &view, "load", loaded(path));
+    cx.simulate_keystrokes("ctrl-shift-1");
+    let count = |path: &Path| {
+        shell
+            .folder_thumbs
+            .lock()
+            .iter()
+            .filter(|p| *p == path)
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&empty) == 0
+        || !loaded_media(&view, cx).contains(&(photos.clone(), MediaKind::FolderPreview))
+    {
+        assert!(Instant::now() < deadline, "initial folder covers");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cover = |cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| {
+            let media = v.media.read(cx);
+            let entries = v.view().unwrap();
+            let photo = entries.iter().find(|e| &*e.name == "Photos").unwrap();
+            let key = media
+                .grid_picture(Path::new(path), photo, v.thumbnail_px(), true)
+                .unwrap();
+            media.get(&key).expect("decoded folder cover")
+        })
+    };
+    let large = cover(cx);
+    cx.simulate_keystrokes("ctrl-shift-2");
+    cx.run_until_parked();
+    assert!(Arc::ptr_eq(&large, &cover(cx)), "no extra decoded copy");
+    view.update(cx, |v, cx| {
+        v.media
+            .update(cx, |m, cx| m.folder_preview_changed(&empty, cx));
+    });
+    while count(&empty) < 2 {
+        assert!(Instant::now() < deadline, "empty folder did not refresh");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(count(&photos), 1);
+    let visible = grid_page_capacity(&view, cx);
+    assert!(
+        shell.folder_thumbs.lock().len() <= visible + 1,
+        "one cover refreshed"
+    );
+    assert_eq!(count(&Path::new(path).join("Z05000")), 0);
+}
+
+/// Count partial rows as the virtual list does. The test host can occupy the
+/// whole display, including the space reserved for the sidebar in a workspace.
+fn grid_page_capacity(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> usize {
+    view.update(cx, |v, _| {
+        let rows = (v.list_bounds_for_test().size.height / v.tile().h).ceil() as usize;
+        v.measured.grid_cols * rows
+    })
+}
+
 /// A rapid jump withdraws the previous page's requests and waits for the new page to settle.
 #[gpui::test]
 fn registered_grid_previews_follow_the_settled_viewport(cx: &mut TestAppContext) {
@@ -457,7 +535,10 @@ fn registered_grid_previews_follow_the_settled_viewport(cx: &mut TestAppContext)
         }
     };
     wait_for(cx, &at_top);
-    assert!(shell.video_thumbs.lock().len() < 100);
+    let visible = grid_page_capacity(&view, cx);
+    let first_hidden = dir.join(format!("{visible:05}.custompreview"));
+    assert!(shell.video_thumbs.lock().len() <= visible);
+    assert!(!shell.video_thumbs.lock().contains(&first_hidden));
 
     cx.simulate_keystrokes("end");
     cx.run_until_parked();
@@ -475,7 +556,7 @@ fn registered_grid_previews_follow_the_settled_viewport(cx: &mut TestAppContext)
     cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
     wait_for(cx, &at_end);
     assert!(
-        shell.video_thumbs.lock().len() < 200,
+        shell.video_thumbs.lock().len() <= visible * 2,
         "only the two visible pages"
     );
     assert!(

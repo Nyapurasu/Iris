@@ -236,16 +236,13 @@ fn rename_balloon(problem: NameError) -> impl IntoElement {
     )
 }
 
-/// Item visual: thumbnail or system icon if available (thumbnails fill `image_size`), else the
-/// layered kind icon (`icon_size`).
+/// The view owns the drawing size, independently of the decoded frame's pixel count.
 pub(crate) fn entry_visual(
     entry: &Entry,
     image: Option<Arc<RenderImage>>,
-    image_size: Pixels,
     icon_size: Pixels,
-    scale: f32,
 ) -> AnyElement {
-    let visual = plain_visual(entry, image, image_size, icon_size, scale);
+    let visual = plain_visual(entry, image, icon_size);
     if entry.is_link() {
         // Symlinks and junctions get Explorer's shortcut arrow.
         return super::super::details::with_link_badge(visual, icon_size);
@@ -261,9 +258,7 @@ pub(crate) fn listed_visual_in(
     share: bool,
     entry: &Entry,
     image: Option<Arc<RenderImage>>,
-    image_size: Pixels,
     icon_size: Pixels,
-    scale: f32,
 ) -> AnyElement {
     if share {
         return crate::assets::tinted(Icon::NetDrive, icon_size, theme::text_muted());
@@ -277,27 +272,18 @@ pub(crate) fn listed_visual_in(
         }
         return visual;
     }
-    entry_visual(entry, image, image_size, icon_size, scale)
+    entry_visual(entry, image, icon_size)
 }
 
 /// The play mark on a video's frame in the icons view (#481): a small round badge in the
 /// picture's bottom-right corner, on the overlay surface like the app's other badges. `frame` is
 /// drawn contained in a `side` square, so the mark sits on the picture, not on the space beside
-/// it. `None` for an image drawn as an icon (a video's type icon, see `plain_visual`: `icon` is
-/// the icon size on a display scaled by `scale`), and on tiles smaller than large icons.
-pub(super) fn video_badge(
-    frame: &RenderImage,
-    side: Pixels,
-    icon: Pixels,
-    scale: f32,
-) -> Option<AnyElement> {
+/// it. The caller passes only actual frames, never the video's type icon.
+pub(super) fn video_badge(frame: &RenderImage, side: Pixels) -> Option<AnyElement> {
     let frame_size = frame.size(0);
     let (w, h) = (frame_size.width.0 as f32, frame_size.height.0 as f32);
     // Small and medium icons have no room for it beside the picture's own content.
-    if is_system_icon_image(frame_size.width.max(frame_size.height).0, icon, scale)
-        || h <= 0.
-        || side < theme::scaled_px(72.)
-    {
+    if h <= 0. || side < theme::scaled_px(72.) {
         return None;
     }
     let side_px = f32::from(side);
@@ -337,34 +323,15 @@ pub(crate) fn lists_shares(dir: Option<&Path>) -> bool {
     dir.and_then(iris_core::net::share_server).is_some()
 }
 
-/// Whether a picture `width` pixels wide is a system icon, which is asked for at the physical size
-/// the kind icon is drawn at ([`crate::media::icon_source_px`]), rather than a thumbnail, which
-/// is decoded at a bigger one.
-pub(super) fn is_system_icon_image(width: i32, icon_size: Pixels, scale: f32) -> bool {
-    u32::try_from(width)
-        .is_ok_and(|w| w <= crate::media::icon_source_px(f32::from(icon_size), scale))
-}
-
-fn plain_visual(
-    entry: &Entry,
-    image: Option<Arc<RenderImage>>,
-    image_size: Pixels,
-    icon_size: Pixels,
-    scale: f32,
-) -> AnyElement {
+fn plain_visual(entry: &Entry, image: Option<Arc<RenderImage>>, icon_size: Pixels) -> AnyElement {
     if let Some(image) = image {
-        // System icons are squares asked for at the size they are drawn at (the icon size on a
-        // display scaled by `scale`) and keep icon size; thumbnails are decoded bigger and fill
-        // the image area.
-        let frame_size = image.size(0);
-        let size =
-            if is_system_icon_image(frame_size.width.max(frame_size.height).0, icon_size, scale) {
-                icon_size
-            } else {
-                image_size
-            };
-        return img(image)
-            .size(size)
+        #[cfg(test)]
+        let id = image.id.0;
+        let visual = img(image);
+        #[cfg(test)]
+        let visual = visual.debug_selector(move || format!("entry-image-{id}"));
+        return visual
+            .size(icon_size)
             .flex_none()
             .rounded(theme::r_4())
             .object_fit(ObjectFit::Contain)
@@ -517,23 +484,4 @@ pub(super) fn cloud_badge(
                     .text_color(color),
             ),
     )
-}
-
-#[cfg(test)]
-mod icon_image_tests {
-    use super::is_system_icon_image;
-    use gpui::px;
-
-    #[test]
-    fn system_icons_are_told_from_thumbnails_by_the_size_they_were_asked_at() {
-        // A 64 px tile icon at 150% is a 96 px picture; the thumbnail beside it is 192.
-        assert!(is_system_icon_image(96, px(64.), 1.5));
-        assert!(!is_system_icon_image(192, px(64.), 1.5));
-        // At 100% the same icon is 64 px.
-        assert!(is_system_icon_image(64, px(64.), 1.));
-        assert!(!is_system_icon_image(96, px(64.), 1.));
-        // The largest icon frame is the limit.
-        assert!(is_system_icon_image(256, px(160.), 2.));
-        assert!(!is_system_icon_image(-1, px(64.), 1.));
-    }
 }

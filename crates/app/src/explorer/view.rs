@@ -100,6 +100,8 @@ pub(crate) struct Measured {
     pub(crate) grid_cols: usize,
     /// Left edge of the grid in list coordinates.
     pub(super) grid_left: Pixels,
+    /// Empty space between adjacent tiles, excluded from marquee selection.
+    pub(super) grid_gap: Pixels,
 }
 
 impl Measured {
@@ -117,7 +119,8 @@ impl Measured {
             header_x: Rc::default(),
             ui_scale: 1.,
             grid_cols: 1,
-            grid_left: theme::s_8(),
+            grid_left: theme::s_16(),
+            grid_gap: px(0.),
         }
     }
 }

@@ -36,6 +36,39 @@ use crate::press_guard::is_double_click;
 use crate::text_input::TextInput;
 use crate::theme;
 
+/// A cached system icon can be larger than its destination after zooming. Keep
+/// its source explicit so resizing never turns it into a thumbnail or a video.
+#[derive(Clone)]
+pub(crate) struct ListImage {
+    image: Arc<RenderImage>,
+    thumbnail: bool,
+}
+
+impl ListImage {
+    fn icon(image: Arc<RenderImage>) -> Self {
+        Self {
+            image,
+            thumbnail: false,
+        }
+    }
+}
+
+fn list_icon_keys(
+    dir: &Path,
+    entry: &Entry,
+    tile: Option<theme::Tile>,
+    scale: f32,
+) -> (MediaKey, Option<MediaKey>) {
+    let logical = tile.map_or_else(theme::icon, |t| t.image);
+    let (fallback, exact) =
+        MediaKey::windows_entry(entry, || dir.join(&*entry.name), f32::from(logical), scale);
+    if tile.is_some() {
+        (fallback.grid_icon(), exact.map(MediaKey::grid_icon))
+    } else {
+        (fallback, exact)
+    }
+}
+
 /// Empty space after the last row (about three rows) so a long, fully scrolled list still has room
 /// to right-click for the folder menu, click to deselect, or drop files into the folder.
 ///
@@ -54,11 +87,6 @@ fn tail_items(item: Pixels) -> usize {
     }
     // A handful at most (3 rows, or one tile row), so the cast can't truncate.
     (list_tail() / item).ceil() as usize
-}
-
-/// Scrollbar width (subtracted when computing grid columns)
-fn scrollbar_gutter() -> gpui::Pixels {
-    crate::theme::scaled_px(12.)
 }
 
 gpui::actions!(
@@ -521,7 +549,7 @@ impl Explorer {
             .filter_map(|ix| entries.get(ix).map(|entry| (ix, entry)))
             .enumerate()
             .map(|(k, (ix, entry))| {
-                let image = images.get(k).cloned().flatten();
+                let image = images.get(k).cloned().flatten().map(|item| item.image);
                 let is_cut = cut.get(k).copied().unwrap_or(false);
                 let rename_input = renaming
                     .as_ref()
@@ -560,8 +588,6 @@ impl Explorer {
                                     entry,
                                     image,
                                     theme::icon(),
-                                    theme::icon(),
-                                    self.measured.ui_scale,
                                 ),
                                 cx,
                             ))
@@ -594,14 +620,14 @@ impl Explorer {
         range: Range<usize>,
         thumbnails: bool,
         cx: &mut Context<Self>,
-    ) -> Vec<Option<Arc<RenderImage>>> {
+    ) -> Vec<Option<ListImage>> {
+        let tile = thumbnails.then(|| self.tile());
         if self.archive_location.is_some() {
-            let size = f32::from(if thumbnails {
-                self.tile().icon
-            } else {
-                theme::icon()
-            });
-            return self.archive_icons(entries, range, size, cx);
+            return self
+                .archive_icons(entries, range, tile, cx)
+                .into_iter()
+                .map(|image| image.map(ListImage::icon))
+                .collect();
         }
         self.folder_sizes_shown(entries, range.clone(), cx);
         self.cloud_items_shown(entries, range.clone(), cx);
@@ -614,19 +640,7 @@ impl Explorer {
             return self.zoom_images(entries, range, &dir, source, allowed, cx);
         }
         let thumb_px = (thumbnails && self.display.show_thumbnails).then(|| self.thumbnail_px());
-        let logical = f32::from(if thumbnails {
-            self.tile().icon
-        } else {
-            theme::icon()
-        });
-        self.windows_media(
-            entries,
-            range,
-            &dir,
-            thumb_px.filter(|_| allowed),
-            logical,
-            cx,
-        )
+        self.windows_media(entries, range, &dir, thumb_px.filter(|_| allowed), tile, cx)
     }
 
     fn windows_media(
@@ -635,25 +649,21 @@ impl Explorer {
         range: Range<usize>,
         dir: &Path,
         thumb_px: Option<u32>,
-        logical: f32,
+        tile: Option<theme::Tile>,
         cx: &mut Context<Self>,
-    ) -> Vec<Option<Arc<RenderImage>>> {
+    ) -> Vec<Option<ListImage>> {
         let range = range.start.min(entries.len())..range.end.min(entries.len());
         let keys: Vec<_> = entries[range.clone()]
             .iter()
-            .map(|entry| {
-                MediaKey::windows_entry(
-                    entry,
-                    || dir.join(&*entry.name),
-                    logical,
-                    self.measured.ui_scale,
-                )
-            })
+            .map(|entry| list_icon_keys(dir, entry, tile, self.measured.ui_scale))
             .collect();
         let view = cx.entity_id();
-        let mut images = self
+        let mut images: Vec<_> = self
             .media
-            .update(cx, |media, cx| media.window_icons(view, &keys, cx));
+            .update(cx, |media, cx| media.window_icons(view, &keys, cx))
+            .into_iter()
+            .map(|image| image.map(ListImage::icon))
+            .collect();
         if let Some(px) = thumb_px {
             let preview_folders = self.icons.size >= super::super::icons::IconSize::LARGE;
             let media = self.media.read(cx);
@@ -665,7 +675,12 @@ impl Explorer {
                     {
                         return None;
                     }
-                    media.grid_picture(dir, entry, px, preview_folders)
+                    media
+                        .grid_picture(dir, entry, px, preview_folders)
+                        .filter(|key| {
+                            !entry.is_dir_like()
+                                || crate::prefs::favorite_color(&key.path).is_none()
+                        })
                 })
                 .collect();
             let ahead = |index: usize| MediaKey::prefetched_picture(dir, &entries[index], px);
@@ -686,7 +701,10 @@ impl Explorer {
             let media = self.media.read(cx);
             for (image, picture) in images.iter_mut().zip(visible) {
                 if let Some(thumbnail) = picture.and_then(|picture| media.get_or_nearby(&picture)) {
-                    *image = Some(thumbnail);
+                    *image = Some(ListImage {
+                        image: thumbnail,
+                        thumbnail: true,
+                    });
                 }
             }
         }
@@ -694,23 +712,23 @@ impl Explorer {
     }
 
     fn zoom_images(
-        &self,
+        &mut self,
         entries: &[Entry],
         range: Range<usize>,
         dir: &Path,
         source: super::super::icons::ZoomTarget,
         local: bool,
         cx: &mut Context<Self>,
-    ) -> Vec<Option<Arc<RenderImage>>> {
+    ) -> Vec<Option<ListImage>> {
         use super::super::icons::ZoomTarget;
         let scale = self.measured.ui_scale;
-        let (logical, thumb_px, preview_folders) = match source {
-            ZoomTarget::Details => (f32::from(theme::icon()), None, false),
+        let (tile, thumb_px, preview_folders) = match source {
+            ZoomTarget::Details => (None, None, false),
             ZoomTarget::Icons(size) => {
                 let tile = size.tile();
                 let thumb = self.display.show_thumbnails && local;
                 (
-                    f32::from(tile.icon),
+                    Some(tile),
                     thumb.then(|| iris_core::thumbs::source_size(f32::from(tile.image), scale)),
                     size >= super::super::icons::IconSize::LARGE,
                 )
@@ -720,24 +738,29 @@ impl Explorer {
         let mut pinned = Vec::new();
         let mut output = Vec::with_capacity(range.len());
         for entry in range.filter_map(|index| entries.get(index)) {
-            let best = {
-                let picture =
-                    thumb_px.and_then(|px| media.grid_picture(dir, entry, px, preview_folders));
-                let (fallback, exact) =
-                    MediaKey::windows_entry(entry, || dir.join(&*entry.name), logical, scale);
-                let ordered = if entry.is_dir_like() {
-                    [exact, picture, Some(fallback)]
-                } else {
-                    [picture, exact, Some(fallback)]
-                };
-                ordered
-                    .into_iter()
-                    .flatten()
-                    .find_map(|key| media.get(&key).map(|image| (key, image)))
-            };
-            output.push(best.map(|(key, image)| {
-                pinned.push(key);
-                image
+            let best = self
+                .icons
+                .zoom_keys
+                .entry(Arc::clone(&entry.name))
+                .or_insert_with(|| {
+                    let picture =
+                        thumb_px.and_then(|px| media.grid_picture(dir, entry, px, preview_folders));
+                    let (fallback, exact) = list_icon_keys(dir, entry, tile, scale);
+                    let ordered = if entry.is_dir_like() {
+                        [exact, picture, Some(fallback)]
+                    } else {
+                        [picture, exact, Some(fallback)]
+                    };
+                    ordered
+                        .into_iter()
+                        .flatten()
+                        .find_map(|key| media.loaded_key(key))
+                });
+            output.push(best.as_ref().and_then(|key| {
+                let image = media.get(key)?;
+                let thumbnail = key.kind.is_picture();
+                pinned.push(key.clone());
+                Some(ListImage { image, thumbnail })
             }));
         }
         let view = cx.entity_id();
@@ -816,7 +839,6 @@ impl Explorer {
 
     /// The play mark on a video's frame, so it isn't taken for a photo (#481).
     fn play_mark(
-        &self,
         entry: &Entry,
         image: Option<&RenderImage>,
         shares: bool,
@@ -826,7 +848,7 @@ impl Explorer {
         let video = file_kind(entry) == FileKind::Video || maybe_transport_stream(entry);
         image
             .filter(|_| !shares && video)
-            .and_then(|frame| video_badge(frame, tile.image, tile.icon, self.measured.ui_scale))
+            .and_then(|frame| video_badge(frame, tile.image))
     }
 
     #[expect(
@@ -893,8 +915,17 @@ impl Explorer {
                             .as_ref()
                             .filter(|(name, _)| *name == entry.name)
                             .map(|(_, rename)| rename.clone());
-                        let image = images.next().flatten();
-                        let play = self.play_mark(entry, image.as_deref(), shares, tile);
+                        let item = images.next().flatten();
+                        let thumbnail = item.as_ref().is_some_and(|item| item.thumbnail);
+                        let image = item.map(|item| item.image);
+                        let play = Self::play_mark(
+                            entry,
+                            image.as_deref().filter(|_| thumbnail),
+                            shares,
+                            tile,
+                        );
+                        // Loading a preview changes only the pixels, never the layout.
+                        let side = tile.image;
                         let label = self.tile_label(ix, entry, rename_input, cx);
                         // Status badges share the corner opposite the selection checkbox.
                         let cloud = cloud_badge(ix, self.cloud.google_status(&entry.name));
@@ -945,9 +976,7 @@ impl Explorer {
                                         shares,
                                         entry,
                                         image,
-                                        tile.image,
-                                        tile.icon,
-                                        self.measured.ui_scale,
+                                        side,
                                     ))
                                     .children(play),
                             )
@@ -961,6 +990,7 @@ impl Explorer {
                 div()
                     .flex()
                     .pl(self.measured.grid_left)
+                    .gap(self.measured.grid_gap)
                     .children(tiles)
                     .into_any_element()
             })
@@ -968,17 +998,12 @@ impl Explorer {
     }
 
     fn grid_list(&mut self, len: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        // Pane width (preview pane already excluded) minus paper margin, list padding and
-        // scrollbar.
-        let avail = self.measured.pane_width
-            - layout::paper_margin()
-            - theme::s_32()
-            - scrollbar_gutter()
-            - layout::list_gutter();
         let tile = self.tile();
-        let cols = ((avail / tile.w).floor() as usize).max(1);
-        self.measured.grid_cols = cols;
-        self.measured.grid_left = ((avail - tile.w * cols as f32) / 2.).max(px(0.)) + theme::s_8();
+        (
+            self.measured.grid_cols,
+            self.measured.grid_left,
+            self.measured.grid_gap,
+        ) = layout::grid_columns(self.grid_width(), tile.w);
         if let Some(anchor) = self.icons.zoom_anchor.take() {
             self.icons.recenter = false;
             self.scroll_to_index(anchor, gpui::ScrollStrategy::Nearest);
@@ -1481,8 +1506,6 @@ impl Explorer {
                         entry,
                         image,
                         theme::icon(),
-                        theme::icon(),
-                        self.measured.ui_scale,
                     ))
                     .child(
                         div()

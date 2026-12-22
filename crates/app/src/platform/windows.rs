@@ -1673,6 +1673,24 @@ impl Shell for WinShell {
             .map_err(|e| ShellError::Host(e.to_string()))
     }
 
+    fn folder_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        // A local cache hit needs only a copy of the shared bitmap. Keep
+        // network paths and any extraction inside the time-limited host.
+        if !iris_core::fs::is_network_path(path)
+            && let Some(cover) =
+                iris_platform::windows::icons::folder_thumbnail_cached(path, max_side)
+        {
+            return Ok(crate::media::fit_icon(cover, max_side));
+        }
+        crate::thumb_host::folder_thumbnail(path, max_side)
+            .map_err(|e| ShellError::Host(e.to_string()))
+    }
+
     fn onedrive_thumbnail(
         &self,
         path: &Path,
