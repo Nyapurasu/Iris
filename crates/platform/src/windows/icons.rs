@@ -131,7 +131,7 @@ pub fn file_icon(path: &Path, size: u32) -> Option<Thumbnail> {
     let bitmap = unsafe { factory.GetImage(SIZE { cx: edge, cy: edge }, SIIGBF_ICONONLY) }.ok()?;
     // SAFETY: GetImage hands us ownership of the HBITMAP; deleted on drop, after it is read.
     let bitmap = unsafe { Owned::new(bitmap) };
-    bitmap_pixels(*bitmap)
+    shell_pixels(*bitmap)
 }
 
 /// Largest icon frame Windows keeps (the `.ico` format's largest).
@@ -220,7 +220,7 @@ pub fn shell_thumbnail(path: &Path, size: u32) -> Option<Thumbnail> {
         let bitmap = unsafe { factory.GetImage(SIZE { cx: edge, cy: edge }, flags) }.ok()?;
         // SAFETY: GetImage hands us ownership of the HBITMAP; deleted on drop, after it is read.
         let bitmap = unsafe { Owned::new(bitmap) };
-        bitmap_pixels(*bitmap)
+        shell_pixels(*bitmap)
     })
 }
 
@@ -244,7 +244,7 @@ pub fn shell_thumbnail_cached(path: &Path, size: u32) -> Option<Thumbnail> {
             .ok()?;
     // SAFETY: `GetImage` transfers ownership of the HBITMAP; deleted on drop after reading.
     let bitmap = unsafe { Owned::new(bitmap) };
-    bitmap_pixels(*bitmap)
+    shell_pixels(*bitmap)
 }
 
 /// Asks `request` for a thumbnail already in Windows' thumbnail cache first (instant), and only
@@ -290,9 +290,27 @@ fn cached_side_wanted(path: &Path, size: u32) -> u32 {
     }
 }
 
+/// Shell images share one conversion, whether obtained from the image factory
+/// or the thumbnail cache. Transparent pixels in a full-size frame can retain
+/// RGB that Windows clears when resizing. Only the alpha channel defines
+/// coverage. Legacy menu bitmaps and masked HICONs have a separate path.
+fn shell_pixels(bitmap: HBITMAP) -> Option<Thumbnail> {
+    let (width, height, depth, bgra) = bitmap_bgra(bitmap)?;
+    Some(Thumbnail {
+        width,
+        height,
+        rgba: shell_rgba(bgra, depth),
+    })
+}
+
+fn shell_rgba(bgra: Vec<u8>, depth: u16) -> Vec<u8> {
+    // GetDIBits also expands RGB sources to four bytes. Their spare byte is not alpha.
+    convert_bgra(bgra, None, depth == 32)
+}
+
 /// Reads an HBITMAP as straight-alpha RGBA.
 pub(crate) fn bitmap_pixels(bitmap: HBITMAP) -> Option<Thumbnail> {
-    let (width, height, bgra) = bitmap_bgra(bitmap)?;
+    let (width, height, _, bgra) = bitmap_bgra(bitmap)?;
     Some(Thumbnail {
         width,
         height,
@@ -304,17 +322,17 @@ pub(crate) fn bitmap_pixels(bitmap: HBITMAP) -> Option<Thumbnail> {
 /// transparent) as straight-alpha RGBA. Icons without an alpha channel (older ones, or a 32-bit
 /// bitmap whose alpha was never filled in) are cut out by the mask instead of coming out blank.
 pub(crate) fn icon_pixels(color: HBITMAP, mask: HBITMAP) -> Option<Thumbnail> {
-    let (width, height, bgra) = bitmap_bgra(color)?;
-    let mask = bitmap_bgra(mask).filter(|(w, h, _)| (*w, *h) == (width, height));
+    let (width, height, _, bgra) = bitmap_bgra(color)?;
+    let mask = bitmap_bgra(mask).filter(|(w, h, _, _)| (*w, *h) == (width, height));
     Some(Thumbnail {
         width,
         height,
-        rgba: bgra_premultiplied_to_rgba(bgra, mask.as_ref().map(|(_, _, m)| m.as_slice())),
+        rgba: bgra_premultiplied_to_rgba(bgra, mask.as_ref().map(|(_, _, _, m)| m.as_slice())),
     })
 }
 
-/// A bitmap's size and its 32-bit BGRA pixels, top-down.
-fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+/// A bitmap's size, source bit depth and 32-bit BGRA pixels, top-down.
+fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, u16, Vec<u8>)> {
     let mut bm = BITMAP::default();
     // SAFETY: bm is a correctly sized output buffer.
     let got = unsafe {
@@ -360,7 +378,7 @@ fn bitmap_bgra(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     // Ignored: nothing to do if releasing fails.
     // SAFETY: hdc came from GetDC above and is released once.
     unsafe { ReleaseDC(None, hdc) };
-    (lines != 0).then_some((width, height, buf))
+    (lines != 0).then_some((width, height, bm.bmBitsPixel, buf))
 }
 
 const MAX_BITMAP_DIM: u32 = 16_384;
@@ -568,6 +586,24 @@ mod tests {
         let flags = cache_only_thumbnail_flags();
         assert_eq!(flags & SIIGBF_INCACHEONLY, SIIGBF_INCACHEONLY);
         assert_eq!(flags & SIIGBF_THUMBNAILONLY, SIIGBF_THUMBNAILONLY);
+    }
+
+    #[test]
+    fn rgb_shell_bitmaps_have_no_alpha_byte() {
+        assert_eq!(shell_rgba(vec![10, 20, 30, 0], 24), [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn shell_alpha_survives_a_change_in_hidden_rgb_between_sizes() {
+        let mut resized = [0, 0, 0, 0].repeat(64);
+        let mut original = [1, 1, 1, 0].repeat(64);
+        for frame in [&mut original, &mut resized] {
+            frame[12..20].copy_from_slice(&[0, 80, 100, 128, 0, 120, 255, 255]);
+        }
+        let rgba = shell_rgba(original, 32);
+        assert_eq!(rgba, shell_rgba(resized, 32));
+        assert_eq!(&rgba[..4], &[0; 4]);
+        assert_eq!(&rgba[12..20], &[199, 159, 0, 128, 255, 120, 0, 255]);
     }
 
     #[test]

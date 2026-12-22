@@ -822,6 +822,9 @@ impl MediaKey {
             modified: self.modified,
             size: self.size,
             px: self.px,
+            // Earlier Shell frames may have been flattened and stored as JPEG.
+            // Leave photos and PDFs in the existing cache. Folder covers bypass it.
+            decoder_revision: u8::from(self.kind.uses_thumbnail_host()),
         }
     }
 

@@ -69,6 +69,8 @@ pub struct ThumbKey {
     pub size: u64,
     /// Longest side the thumbnail is decoded at.
     pub px: u32,
+    /// Decoder revision. Zero keeps the original key for unchanged decoders.
+    pub decoder_revision: u8,
 }
 
 impl ThumbKey {
@@ -84,6 +86,9 @@ impl ThumbKey {
         out.extend_from_slice(&nanos.to_le_bytes());
         out.extend_from_slice(&self.size.to_le_bytes());
         out.extend_from_slice(&self.px.to_le_bytes());
+        if self.decoder_revision != 0 {
+            out.push(self.decoder_revision);
+        }
         out
     }
 }
@@ -1126,7 +1131,17 @@ mod tests {
             modified: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             size: 1234,
             px,
+            decoder_revision: 0,
         }
+    }
+
+    #[test]
+    fn decoder_revision_separates_previously_flattened_thumbnails() {
+        let old = key("preview.svg", 256);
+        let mut new = old.clone();
+        new.decoder_revision = 1;
+        assert_ne!(old, new);
+        assert_eq!(new.bytes().strip_suffix(&[1]), Some(old.bytes().as_slice()));
     }
 
     /// A smooth gradient, like a photo (noise would compress badly and isn't what thumbnails are).

@@ -114,6 +114,35 @@ fn the_wrapped_shell_answers_like_the_local_one() {
     assert_eq!(recent, crate::shell::RecentFilesVisibility::Hidden);
 }
 
+#[test]
+fn wrapped_shell_routes_folder_covers_separately_from_file_thumbnails() {
+    let local = Arc::new(FakeShell::default());
+    let shell = crate::remote_shell::RemoteShell::new(
+        Arc::clone(&local) as Arc<dyn Shell>,
+        crate::remote_shell::test_remotes(),
+    );
+    let photos = Path::new(r"C:\Photos");
+    let cover = shell.folder_thumbnail(photos, 256).unwrap().unwrap();
+    assert_eq!((cover.width, cover.height), (256, 256));
+    assert!(
+        shell
+            .folder_thumbnail(Path::new(r"C:\Users"), 256)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        shell
+            .folder_thumbnail(Path::new("mtp://phone/Internal/Photos"), 256)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        *local.folder_thumbs.lock(),
+        [photos.to_path_buf(), PathBuf::from(r"C:\Users")]
+    );
+    assert!(local.video_thumbs.lock().is_empty());
+}
+
 #[gpui::test]
 fn network_protocol_switch_animates_from_the_visible_height(cx: &mut TestAppContext) {
     let fs = FakeFs::new();

@@ -1207,14 +1207,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// Windows' folder thumbnail. When it has none, the caller keeps the folder icon.
+    /// Windows' folder cover. Keep this distinct from file thumbnails, which can
+    /// return an opaque background for the same folder. None keeps the folder icon.
     fn folder_thumbnail(
         &self,
         path: &Path,
         max_side: u32,
-    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
-        self.shell_thumbnail(path, max_side)
-    }
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError>;
 
     /// A video's or audio file's details (frame size, length, bitrate), from the system's
     /// property handlers in a separate process, like [`Shell::shell_thumbnail`]. Background

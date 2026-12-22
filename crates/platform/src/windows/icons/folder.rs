@@ -1,5 +1,5 @@
 //! Read native folder covers on a background thread. Only the isolated host may extract.
-use super::{Com, PCWSTR, SHCreateItemFromParsingName, Thumbnail, bitmap_bgra, convert_bgra, wide};
+use super::{Com, PCWSTR, SHCreateItemFromParsingName, Thumbnail, shell_pixels, wide};
 use std::path::Path;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
@@ -60,14 +60,7 @@ fn lookup(cache: &IThumbnailCache, path: &Path, size: u32, mode: WTS_FLAGS) -> O
         let shared = shared?;
         // SAFETY: this HBITMAP is borrowed. Copy its pixels before releasing ISharedBitmap.
         let bitmap = unsafe { shared.GetSharedBitmap() }.ok()?;
-        let (width, height, bgra) = bitmap_bgra(bitmap)?;
-        // Shell folder covers may have arbitrary RGB in transparent pixels.
-        // Never infer opacity from their color as we do for legacy icons.
-        Some(Thumbnail {
-            width,
-            height,
-            rgba: convert_bgra(bgra, None, true),
-        })
+        shell_pixels(bitmap)
     };
     let first = read(size, mode)?;
     cover(first, |side| read(side, WTS_INCACHEONLY))
@@ -259,7 +252,7 @@ mod tests {
                 *p = [255, 255, 255, 0];
             }
         }
-        raw.rgba = convert_bgra(raw.rgba, None, true);
+        raw.rgba = super::super::shell_rgba(raw.rgba, 32);
         assert_eq!(cover(raw, |_| None), Some(bitmap(128, 8, 17, 112, 88)));
     }
 }

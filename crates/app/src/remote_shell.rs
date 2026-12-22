@@ -1639,6 +1639,16 @@ impl Shell for RemoteShell {
         }
         self.inner.shell_thumbnail(path, max_side)
     }
+    fn folder_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<iris_core::thumbs::Thumbnail>, ShellError> {
+        if remote(path).is_some() {
+            return Ok(None);
+        }
+        self.inner.folder_thumbnail(path, max_side)
+    }
     fn media_details(
         &self,
         path: &Path,
