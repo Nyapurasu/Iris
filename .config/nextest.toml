@@ -49,6 +49,12 @@ threads-required = 'num-test-threads'
 filter = 'package(iris-app) & test(=tests::search::live_filter_small_and_large_directories)'
 threads-required = 'num-test-threads'
 
+# The thumbnail cache test checks same-frame reuse within the production
+# 3 ms decode budget. Keep competing test processes off the CPU for this frame.
+[[profile.default.overrides]]
+filter = 'package(iris-app) & test(=tests::thumbnails::freed_thumbnails_come_back_from_the_compressed_copy_at_once)'
+threads-required = 'num-test-threads'
+
 # The decoder hands off rows to worker threads. Measure peak allocation without
 # unrelated test processes starving the workers and inflating their queued buffers.
 [[profile.default.overrides]]
