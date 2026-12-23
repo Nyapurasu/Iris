@@ -102,6 +102,13 @@ impl ScrollbarState {
 /// A scrollbar's state, shared between its owner and the element that draws it.
 pub type ScrollbarDrag = Rc<ScrollbarState>;
 
+/// Whether a view `viewport` long that scrolls by `max` at most needs a scrollbar. By less than
+/// half a pixel it doesn't scroll at all: that is what adding up scaled widths leaves over
+/// (with the interface at 90 %, a list that fits kept its bar) (#2210).
+fn scrolls(max: Pixels, viewport: Pixels) -> bool {
+    max >= px(0.5) && viewport > px(0.)
+}
+
 /// Thumb start and length along `axis` in the track, and the scroll range; `None` when no
 /// scrolling is needed.
 fn thumb(
@@ -111,7 +118,7 @@ fn thumb(
 ) -> Option<(Pixels, Pixels, Pixels)> {
     let max = handle.max_offset().along(axis);
     let viewport = handle.bounds().size.along(axis);
-    if max <= px(0.) || viewport <= px(0.) {
+    if !scrolls(max, viewport) {
         return None;
     }
     let room = track.size.along(axis);

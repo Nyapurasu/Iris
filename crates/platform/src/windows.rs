@@ -24,6 +24,7 @@ pub mod hotkey;
 pub mod http;
 pub mod icons;
 pub(crate) mod inuse;
+pub mod memory;
 
 /// Captures a foreground process observed holding a particular file, for tracking reused editors.
 pub fn foreground_file_process(
@@ -845,6 +846,31 @@ pub(super) fn reg_value_names(
         out.push(String::from_utf16_lossy(&buf[..len as usize]));
     }
     out
+}
+
+/// How many `ScrollDelta::Lines` GPUI reports for one wheel notch: Windows' "lines per notch"
+/// setting (`SPI_GETWHEELSCROLLLINES`, 3 by default), which GPUI multiplies a wheel delta by. A
+/// failed query counts as 3, the default. Asked each
+/// time: the user can change it while Iris runs. Reads one system parameter, fine on the UI thread.
+pub fn wheel_lines_per_notch() -> f32 {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut lines = 0u32;
+    // SAFETY: lines is a correctly sized out param.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&raw mut lines).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if asked.is_err() || lines == 0 {
+        3.
+    } else {
+        lines as f32
+    }
 }
 
 #[cfg(test)]

@@ -129,7 +129,7 @@ fn undo_with(
                 if stopped() {
                     return Ok(OpOutcome::Cancelled);
                 }
-                if put_back_directly(item, &mut refused) {
+                if put_back_directly(item, &mut refused, &stopped) {
                     continue;
                 }
                 queued += 1;
@@ -207,7 +207,11 @@ fn undo_with(
 /// volume is left to the engine, which copies. A name taken now is refused, never replaced, as the
 /// sink refuses it for the engine ([`guard`](super::guard)); that and any other failure go to
 /// `failed`.
-fn put_back_directly(item: &PutBack, failed: &mut Vec<ItemFailure>) -> bool {
+fn put_back_directly(
+    item: &PutBack,
+    failed: &mut Vec<ItemFailure>,
+    stopped: &dyn Fn() -> bool,
+) -> bool {
     use iris_core::failure::{FailReason, from_hresult};
     use iris_core::path::over_max_path;
     let now = Path::new(&item.now);
@@ -232,7 +236,11 @@ fn put_back_directly(item: &PutBack, failed: &mut Vec<ItemFailure>) -> bool {
         Err(error)
             if error.code() == windows::Win32::Foundation::ERROR_NOT_SAME_DEVICE.to_hresult() =>
         {
-            false
+            if let Err(error) = super::long_retry::move_long(now, &target, stopped, &mut Vec::new())
+            {
+                failed.push(ItemFailure::io(now.to_path_buf(), &error));
+            }
+            true
         }
         Err(error) => {
             let reason = from_hresult(error.code().0);

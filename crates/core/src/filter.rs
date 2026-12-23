@@ -82,8 +82,9 @@ pub fn entry_accepted(query: &Query, entry: &Entry) -> bool {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let is_dir = entry.is_dir_like();
-    // `content:` is still being typed (no text yet): files only, like when it has text.
-    if is_dir && query.content.is_some() {
+    // Text to find inside files: only files have any. `content:` with no text yet asks for nothing,
+    // and the list stays as it was.
+    if is_dir && query.content_needle().is_some() {
         return false;
     }
     query.accepts_with_shown(
@@ -506,11 +507,13 @@ mod tests {
             names(&filter_by_query(&list, &q("folder:")).unwrap()),
             ["photos"]
         );
-        // Content search keeps files only, even before the text is typed.
-        assert_eq!(
-            names(&filter_by_query(&list, &q("content:")).unwrap()).len(),
-            3
-        );
+        // Content search leaves the list as it is until its text is typed, then keeps files only.
+        for blank in ["content:", r#"content:"""#, r#"content:" ""#] {
+            let shown = filter_by_query(&list, &q(blank)).unwrap();
+            assert_eq!(names(&shown), names(&list), "{blank}");
+        }
+        assert!(!entry_accepted(&q("content:x"), &list[0]));
+        assert!(entry_accepted(&q("content:x"), &list[1]));
         // Unknown terms stay fuzzy name text (fzf syntax still works).
         assert_eq!(
             names(&filter_by_query(&list, &q("trip !notes")).unwrap()),

@@ -313,7 +313,10 @@ impl ContextMenu {
                     && let Some(row) = coming_row(key, ix)
                 {
                     found.push(row);
-                } else if whole_in && let Some(mut row) = coming_row(key, usize::MAX) {
+                } else if whole_in
+                    && !self.absent_pins.contains(key)
+                    && let Some(mut row) = coming_row(key, usize::MAX)
+                {
                     // Keep the position so late shell replies never shift a target
                     // under the pointer. A missing command cannot be invoked.
                     match &mut row {
@@ -613,6 +616,7 @@ impl Explorer {
         id: u32,
         position: Point<Pixels>,
         window: &Window,
+        items: Vec<std::path::PathBuf>,
     ) {
         let scale = window.scale_factor();
         let client = (
@@ -634,8 +638,10 @@ impl Explorer {
                 // "Pin to Quick Access" is one of these commands (#1735): read the pins now
                 // and once more a moment later, not only when the window is activated.
                 let _ = tx.send(AppEvent::ShellCommandDone);
+                let _ = tx.send(AppEvent::CloudPinned(items.clone()));
                 std::thread::sleep(crate::quick_access::AFTER_COMMAND_AGAIN);
                 let _ = tx.send(AppEvent::ShellCommandDone);
+                let _ = tx.send(AppEvent::CloudPinned(items));
             }
         });
     }

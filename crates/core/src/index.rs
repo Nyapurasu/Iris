@@ -359,7 +359,7 @@ pub struct IndexHit {
     pub modified: Option<SystemTime>,
     /// Matched byte ranges in the name, for highlighting.
     pub highlights: Vec<std::ops::Range<usize>>,
-    score: u32,
+    score: u64,
     /// A cloud placeholder file whose contents aren't on this device.
     cloud: bool,
     /// The attributes the Attributes column shows ([`attr_byte`]).
@@ -368,7 +368,7 @@ pub struct IndexHit {
 
 impl IndexHit {
     /// Match score (higher is better), used to sort when merging results from several indexes.
-    pub const fn score(&self) -> u32 {
+    pub const fn score(&self) -> u64 {
         self.score
     }
 
@@ -399,7 +399,7 @@ impl IndexHit {
             size,
             modified,
             highlights,
-            score,
+            score: score as u64,
             cloud: false,
             attrs: 0,
         }

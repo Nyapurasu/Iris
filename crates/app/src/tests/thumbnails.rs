@@ -971,6 +971,29 @@ fn customized_folders_show_their_own_icon(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
     let asked = shell.resource_icons.lock().clone();
+    // Replace desktop.ini with the view still open. The previous icon must
+    // remain on screen until the worker returns the replacement.
+    fs.set_content(
+        r"C:\art274\Team\desktop.ini",
+        b"[.ShellClassInfo]\r\nIconResource=new.ico,0\r\n".to_vec(),
+    );
+    cx.update(|_, cx| crate::media::MediaStore::reread_icons(cx));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !shell
+        .resource_icons
+        .lock()
+        .iter()
+        .any(|(path, _, _)| path.ends_with("new.ico"))
+    {
+        assert_eq!(drawn_paths(cx), expected);
+        assert!(
+            Instant::now() < deadline,
+            "the replacement icon was never requested"
+        );
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let cover_ico = PathBuf::from(r"C:\art274\Covers\cover.ico");
     assert!(
         asked
@@ -991,6 +1014,24 @@ fn customized_folders_show_their_own_icon(cx: &mut TestAppContext) {
                 && !file.starts_with(r"C:\Windows")),
         "neither a plain folder's desktop.ini nor Windows' own folder icon: {asked:?}"
     );
+
+    // An unreadable ini is temporary. A successful read without an icon is definitive.
+    fs.set_content(
+        r"C:\art274\Team\desktop.ini",
+        b"[.ShellClassInfo]\r\nLocalizedResourceName=Team\r\n".to_vec(),
+    );
+    cx.update(|_, cx| crate::media::MediaStore::reread_icons(cx));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while drawn_paths(cx) != expected[..1] {
+        assert!(
+            Instant::now() < deadline,
+            "removed folder icon stayed cached: {:?}",
+            drawn_paths(cx)
+        );
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     // Extra large icons: the icon at the tile's size, which fills it like a thumbnail.
     cx.simulate_keystrokes("ctrl-shift-1");
@@ -1060,4 +1101,14 @@ fn network_folders_do_not_open_files_for_system_icons(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(shell.icons.lock().is_empty());
+}
+
+#[gpui::test]
+fn icon_refresh_marks_cached_misses_stale_without_evicting_them(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\sample", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, shell, r"C:\sample");
+    wait_until(cx, &view, "load", loaded(r"C:\sample"));
+    cx.update(|_, cx| crate::media::MediaStore::check_lazy_icon_refresh(cx));
 }

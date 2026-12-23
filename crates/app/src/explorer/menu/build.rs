@@ -943,12 +943,19 @@ impl Explorer {
         // only listed, so nothing can be made in `\\server` itself.
         let new_in = single && *is_dir && iris_core::net::bare_server(path).is_none();
         let mut entries = vec![item(lab("open", t!("menu.open")), Some("Enter"), C::Open)];
-        if single && *is_dir {
+        if single
+            && (*is_dir
+                || path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+        {
             entries.push(item(
                 lab("open_tab", t!("menu.open_in_new_tab")),
                 Some("Ctrl+Enter"),
                 C::OpenInNewTab,
             ));
+        }
+        if single && *is_dir {
             entries.push(item(
                 lab("open_split", t!("menu.open_in_split")),
                 None,

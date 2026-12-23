@@ -344,6 +344,7 @@ impl Explorer {
                                 LIMIT,
                                 false,
                                 crate::global_search::SearchArea {
+                                    best: iris_core::index_query::BestBy::default(),
                                     folder: exclude,
                                     show_hidden: hidden,
                                     below_only: false,

@@ -35,9 +35,10 @@ use windows::Win32::System::Ioctl::GUID_DEVINTERFACE_CDROM;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    SHCNE_DRIVEADD, SHCNE_DRIVEREMOVED, SHCNE_MEDIAINSERTED, SHCNE_MEDIAREMOVED,
-    SHCNE_RENAMEFOLDER, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock,
-    SHChangeNotification_Unlock, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetPathFromIDListW,
+    SHCNE_ASSOCCHANGED, SHCNE_DRIVEADD, SHCNE_DRIVEREMOVED, SHCNE_MEDIAINSERTED,
+    SHCNE_MEDIAREMOVED, SHCNE_RENAMEFOLDER, SHCNE_RMDIR, SHCNE_UPDATEIMAGE, SHCNRF_NewDelivery,
+    SHCNRF_ShellLevel, SHChangeNotification_Lock, SHChangeNotification_Unlock, SHChangeNotifyEntry,
+    SHChangeNotifyRegister, SHGetPathFromIDListW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_CUSTOMEVENT, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE,
@@ -53,6 +54,7 @@ use windows::core::{Owned, PCWSTR, w};
 
 /// The shell's notifications, delivered to the hidden window.
 const WM_SHELL_CHANGE: u32 = WM_APP + 1;
+const ICON_EVENTS: u32 = SHCNE_UPDATEIMAGE.0 | SHCNE_ASSOCCHANGED.0;
 const DRIVE_EVENTS: u32 =
     SHCNE_DRIVEADD.0 | SHCNE_DRIVEREMOVED.0 | SHCNE_MEDIAINSERTED.0 | SHCNE_MEDIAREMOVED.0;
 
@@ -435,7 +437,15 @@ fn on_shell_change(wparam: WPARAM, lparam: LPARAM) {
     if lock.is_invalid() {
         return;
     }
-    if event.cast_unsigned() & DRIVE_EVENTS != 0 {
+    if event.cast_unsigned() & ICON_EVENTS != 0 {
+        WATCHER.with(|cell| {
+            if let Ok(watcher) = cell.try_borrow()
+                && let Some(watcher) = watcher.as_ref()
+            {
+                let _ = watcher.events.send(DriveEvent::Icons);
+            }
+        });
+    } else if event.cast_unsigned() & DRIVE_EVENTS != 0 {
         // Media notices only have one PIDL. Re-read rather than assuming the
         // device disappeared along with its disc.
         WATCHER.with(|cell| {
@@ -446,6 +456,17 @@ fn on_shell_change(wparam: WPARAM, lparam: LPARAM) {
                 let _ = watcher.events.send(DriveEvent::Changed);
             }
         });
+    } else if event.cast_unsigned() & SHCNE_RMDIR.0 != 0 && !pidls.is_null() {
+        // SAFETY: a removal carries one PIDL valid until the notification is unlocked.
+        if let Some(path) = path_of(unsafe { *pidls }) {
+            WATCHER.with(|cell| {
+                if let Ok(watcher) = cell.try_borrow()
+                    && let Some(watcher) = watcher.as_ref()
+                {
+                    let _ = watcher.events.send(DriveEvent::FolderRemoved(path));
+                }
+            });
+        }
     } else if event.cast_unsigned() & SHCNE_RENAMEFOLDER.0 != 0 && !pidls.is_null() {
         // SAFETY: a rename notice carries two lists, the old item and the new one, valid while
         // the notice is locked.
@@ -571,7 +592,7 @@ fn run(events: flume::Sender<DriveEvent>) -> windows::core::Result<()> {
         SHChangeNotifyRegister(
             hwnd,
             SHCNRF_ShellLevel | SHCNRF_NewDelivery,
-            (SHCNE_RENAMEFOLDER.0 | DRIVE_EVENTS).cast_signed(),
+            (SHCNE_RENAMEFOLDER.0 | SHCNE_RMDIR.0 | DRIVE_EVENTS | ICON_EVENTS).cast_signed(),
             WM_SHELL_CHANGE,
             1,
             &raw const everywhere,

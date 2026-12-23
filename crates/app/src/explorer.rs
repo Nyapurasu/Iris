@@ -57,12 +57,14 @@ mod frame;
 mod gestures;
 pub(crate) mod groups;
 mod icons;
+pub(crate) use dnd::keys_changed_mid_drag;
 pub(crate) mod late_files;
 mod layout;
 mod localized_names;
 mod markdown_view;
 pub(crate) mod marquee;
 mod navigation;
+pub(crate) use navigation::{PlacesTarget, reload_places_of};
 mod op_view;
 pub(crate) mod ops;
 pub(crate) use address::TabLocation;
@@ -107,7 +109,9 @@ pub(crate) use dnd::{
 };
 #[cfg(test)]
 pub(crate) use dnd::{ListDragStart, decide_for_test, drop_for_test, drop_hover_for_test};
-pub(crate) use icons::{IconSize, ZoomTarget, zoom as icon_zoom};
+pub(crate) use icons::{
+    IconSize, ZoomTarget, lines_per_notch, take_steps, wheel_notches, zoom as icon_zoom,
+};
 pub(crate) use layout::{SharedPreview, shared_preview};
 pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
 // The keys of a menu, which the window's own menus (`workspace/sidebar/menu.rs`) answer too.
@@ -520,6 +524,10 @@ pub(crate) enum AppEvent {
     },
     /// The shell hints that the items of this folder changed (`explorer/cloud.rs`).
     CloudFolderHint(PathBuf),
+    /// A command changed whether these items are kept on the device ("Always keep on this device",
+    /// "Free up space"): the ones in the folder shown are read again, as the sync client may change
+    /// their attributes without any notice reaching the watcher (`explorer/cloud.rs`).
+    CloudPinned(Vec<PathBuf>),
     /// Cloud provider states of the visible items read during this folder visit.
     CloudItems {
         dir: PathBuf,
@@ -634,6 +642,9 @@ pub(crate) enum ExplorerEvent {
     PageHidden {
         kind: NavKind,
     },
+    /// Refresh was asked (the button, F5, the menu) while the pane is on `page`: the workspace
+    /// refreshes what the tab shows, the page, as well as the folder under it.
+    RefreshPage(NavPage),
     /// Home picked from the path bar's drive menu: the workspace shows the Home page.
     OpenHome,
     /// A folder typed or picked in the path bar on the Home page (#479): the workspace opens it
@@ -1004,6 +1015,7 @@ pub(crate) struct Explorer {
     /// Items a recycle left because they are too big for the Recycle Bin, waiting to be asked
     /// about (the dialog needs a Window; asked during render, once no other dialog is open).
     pub(crate) too_big_ask: Option<(Vec<PathBuf>, ops::OpFollowUp)>,
+    no_bin_asks: std::collections::VecDeque<(Vec<PathBuf>, ops::OpFollowUp)>,
     /// A rename or new item refused for lack of permission, waiting to ask in its dialog whether
     /// to run it as administrator (#586).
     pub(crate) admin_ask: Option<crate::shell::FileOp>,
@@ -1365,6 +1377,7 @@ impl Explorer {
             renders: 0,
             confirm_dialog: confirm::ConfirmDialog::new(),
             too_big_ask: None,
+            no_bin_asks: std::collections::VecDeque::default(),
             admin_ask: None,
             properties_ask: Vec::new(),
             folder_sizes: sizes::FolderSizes::default(),

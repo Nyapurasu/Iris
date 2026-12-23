@@ -72,6 +72,34 @@ struct DirectWriteState {
     /// Locale text is laid out in. DirectWrite's font fallback picks fonts by it, so Han
     /// characters take the shapes of that locale (Arke: see `set_locale`).
     layout_locale: HSTRING,
+    /// Iris: the fallback for CJK punctuation and full-width forms when `layout_locale` is not a
+    /// CJK one (see `symbol_fallback`). `None` when the system's own fallback already serves
+    /// the locale.
+    symbol_fallback: Option<IDWriteFontFallback>,
+}
+
+/// Iris: the ranges of CJK punctuation and full-width forms: `（）：，。「」` in file names.
+/// Han characters are left to the system's fallback, which handles them under any locale.
+const SYMBOL_RANGES: [(u32, u32); 3] = [(0x3000, 0x303F), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF)];
+
+/// Iris: the CJK fonts that carry those characters, in the order tried.
+const SYMBOL_FAMILIES: [&str; 5] = [
+    "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
+    "Yu Gothic UI",
+    "Malgun Gothic",
+    "MS Gothic",
+];
+
+/// Iris: whether text laid out in `locale` needs [`DirectWriteState::symbol_fallback`]. With a
+/// Chinese, Japanese or Korean locale DirectWrite's own fallback picks a CJK font for these
+/// characters; with another (the English UI on an English system) it can pick a font that
+/// lacks them, and they are drawn as boxes (#2249).
+fn needs_symbol_fallback(locale: &str) -> bool {
+    let language = locale.split(['-', '_']).next().unwrap_or_default();
+    !["zh", "ja", "ko"]
+        .iter()
+        .any(|cjk| language.eq_ignore_ascii_case(cjk))
 }
 
 impl DirectWriteTextSystem {
@@ -117,6 +145,10 @@ impl DirectWriteTextSystem {
         };
 
         let layout_locale = components.locale.clone();
+        let symbol_fallback =
+            DirectWriteState::generate_symbol_fallback(&components.factory, &layout_locale)
+                .log_err()
+                .flatten();
         Ok(Self {
             components,
             state: RwLock::new(DirectWriteState {
@@ -128,6 +160,7 @@ impl DirectWriteTextSystem {
                 picked_faces: Vec::new(),
                 layout_line_scratch: Vec::new(),
                 layout_locale,
+                symbol_fallback,
             }),
         })
     }
@@ -218,6 +251,11 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         if state.layout_locale == wanted {
             return Ok(false);
         }
+        // The fallback depends on the locale only through `needs_symbol_fallback`.
+        state.symbol_fallback =
+            DirectWriteState::generate_symbol_fallback(&self.components.factory, &wanted)
+                .log_err()
+                .flatten();
         state.layout_locale = wanted;
         Ok(true)
     }
@@ -382,6 +420,27 @@ impl DirectWriteState {
             }
             let system_fallbacks = factory.GetSystemFontFallback()?;
             builder.AddMappings(&system_fallbacks)?;
+            Ok(Some(builder.CreateFontFallback()?))
+        }
+    }
+
+    /// Iris: a fallback that serves [`SYMBOL_RANGES`] from the CJK fonts first and everything else
+    /// as the system does, for a layout locale that is not CJK. Built once per locale change, not
+    /// per layout; text the font itself covers never reaches the fallback.
+    fn generate_symbol_fallback(
+        factory: &IDWriteFactory5,
+        locale: &HSTRING,
+    ) -> Result<Option<IDWriteFontFallback>> {
+        if !needs_symbol_fallback(&locale.to_string()) {
+            return Ok(None);
+        }
+        unsafe {
+            let builder = factory.CreateFontFallbackBuilder()?;
+            let ranges = SYMBOL_RANGES.map(|(first, last)| DWRITE_UNICODE_RANGE { first, last });
+            let families = SYMBOL_FAMILIES.map(HSTRING::from);
+            let family_ptrs = families.each_ref().map(|family| family.as_ptr());
+            builder.AddMapping(&ranges, &family_ptrs, None, None, None, 1.0)?;
+            builder.AddMappings(&factory.GetSystemFontFallback()?)?;
             Ok(Some(builder.CreateFontFallback()?))
         }
     }
@@ -558,6 +617,8 @@ impl DirectWriteState {
                     )?
                     .cast()?;
                 if let Some(ref fallbacks) = font_info.fallbacks {
+                    format.SetFontFallback(fallbacks)?;
+                } else if let Some(ref fallbacks) = self.symbol_fallback {
                     format.SetFontFallback(fallbacks)?;
                 }
 
@@ -1880,6 +1941,25 @@ mod tests {
     use windows::core::{IUnknown, Interface as _};
 
     #[test]
+    fn symbol_fallback_is_for_non_cjk_locales_only() {
+        use crate::direct_write::needs_symbol_fallback;
+        for locale in ["en-US", "en", "de-DE", "ru-RU", "pt-BR", ""] {
+            assert!(needs_symbol_fallback(locale), "{locale}");
+        }
+        for locale in [
+            "zh-CN",
+            "zh-TW",
+            "zh-Hant-HK",
+            "ja-JP",
+            "ko-KR",
+            "ZH-cn",
+            "ja",
+        ] {
+            assert!(!needs_symbol_fallback(locale), "{locale}");
+        }
+    }
+
+    #[test]
     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
         let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
         let text_system =
@@ -2053,7 +2133,11 @@ mod tests {
                 }
             }
         }
-        assert!(wrong.is_empty(), "{}", wrong[..wrong.len().min(30)].join("\n"));
+        assert!(
+            wrong.is_empty(),
+            "{}",
+            wrong[..wrong.len().min(30)].join("\n")
+        );
         // An address in the cache is that of a face still held, so no other can come to be there.
         let state = system.state.read();
         let held: std::collections::HashSet<usize> = state
@@ -2325,7 +2409,11 @@ mod tests {
             )?;
             assert_eq!(lines.len(), 1, "{text:?}");
             let line = &lines[0];
-            assert_eq!(line.wrap_boundaries.len(), 1, "{text:?} is not on two lines");
+            assert_eq!(
+                line.wrap_boundaries.len(),
+                1,
+                "{text:?} is not on two lines"
+            );
             let layout = &line.unwrapped_layout;
             let glyphs: Vec<_> = layout
                 .runs
@@ -2379,7 +2467,10 @@ mod tests {
                     assert_eq!(rightmost.index, 0, "{text:?}: row 0 doesn't start the name");
                 } else {
                     // The ellipsis ends the second row, at its left.
-                    assert_eq!(leftmost.index, ellipsis_ix, "{text:?}: the ellipsis isn't last");
+                    assert_eq!(
+                        leftmost.index, ellipsis_ix,
+                        "{text:?}: the ellipsis isn't last"
+                    );
                 }
             }
         }

@@ -725,7 +725,9 @@ impl Explorer {
             .display_path()
             .map_or_default(iris_core::path::breadcrumbs);
         for (label, path) in &mut crumbs {
-            if let Some(name) = crate::place_names::shown_name(&self.display.place_names, path) {
+            if let Some(name) = crate::place_names::shown_name(&self.display.place_names, path)
+                .or_else(|| self.localized.of(path).map(str::to_owned))
+            {
                 *label = name;
             }
         }

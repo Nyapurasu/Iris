@@ -852,6 +852,14 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "what the integration API reports of each window; never drawn",
     ),
     ("brand.rs LARGE", "the logo, decoded once; never changes"),
+    (
+        "crashlog.rs WHO",
+        "immutable identity for redacting log output",
+    ),
+    (
+        "explorer/menu/parts.rs ABSENT",
+        "hint for the next menu request only, live rows are updated through menu events",
+    ),
     ("crashlog.rs LOG_PATH", "where the crash log goes; set once"),
     (
         "crashlog.rs QUEUE",
@@ -1271,6 +1279,10 @@ fn shared_state_is_listed() {
 /// GPUI globals no view follows, each with why: not drawn, or drawn only when the window is
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
+    (
+        "workspace/follow_rename.rs PendingRenames",
+        "debounce state only, verified results update SettingsStore and refresh places",
+    ),
     (
         "drive_check.rs State",
         "drive snapshot and throttle for device notifications",

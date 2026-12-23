@@ -274,12 +274,6 @@ impl Tree {
         self.open.insert(dir.to_path_buf())
     }
 
-    /// Closes `dir` under This PC again once following no longer needs it open.
-    fn follow_close(&mut self, dir: &Path) {
-        self.probes.cancel();
-        self.open.remove(dir);
-    }
-
     /// Whether `dir` must be listed to show `next` under it; if so it is marked as being listed.
     /// Listed before with `next` there, nothing needs reading.
     fn wants_listing(&mut self, dir: &Path, next: &Path) -> bool {
@@ -346,21 +340,12 @@ impl Sidebar {
     }
 
     /// Expands or collapses a folder of the tree under the favorites (`favorite`) or under This
-    /// PC; either way the folder is the user's now, which following the current folder no longer
-    /// closes. Returns whether it opened without its subfolders listed yet.
+    /// PC. Returns whether it opened without its subfolders listed yet.
     pub(super) fn toggle_folder(&mut self, path: &Path, favorite: bool) -> bool {
-        if !favorite {
-            self.tree_auto.remove(path);
-        }
-        let opened = self.tree.toggle(path, favorite);
-        if !opened && !favorite {
-            self.tree_auto.retain(|p| !is_descendant_of(p, path));
-        }
-        opened
+        self.tree.toggle(path, favorite)
     }
 
-    /// Opens the tree under This PC down to `here` and closes what an earlier folder opened that
-    /// this one doesn't need. `mapped` says mapped drives are listed under This PC (Network is
+    /// Opens the tree under This PC down to `here` without closing earlier branches. `mapped` says mapped drives are listed under This PC (Network is
     /// hidden); `off` that following is off, or This PC is collapsed or hidden. Returns the
     /// folders on the way still to be listed, in order, or `None` when nothing changed: following
     /// is off, `here` was followed already with as many places, or it is a favorite shown as it
@@ -388,21 +373,9 @@ impl Sidebar {
             cancel.store(true, Ordering::Relaxed);
         }
         let chain = follow_chain(places, &here, mapped);
-        let stale: Vec<PathBuf> = self
-            .tree_auto
-            .iter()
-            .filter(|dir| !chain.contains(*dir))
-            .cloned()
-            .collect();
-        for dir in &stale {
-            self.tree_auto.remove(dir);
-            self.tree.follow_close(dir);
-        }
         let mut to_list = Vec::new();
         for (ix, dir) in chain.iter().enumerate() {
-            if self.tree.follow_open(dir) {
-                self.tree_auto.insert(dir.clone());
-            }
+            self.tree.follow_open(dir);
             let next = chain.get(ix + 1).unwrap_or(&here);
             if self.tree.wants_listing(dir, next) {
                 to_list.push(dir.clone());

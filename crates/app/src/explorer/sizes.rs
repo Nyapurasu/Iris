@@ -486,6 +486,7 @@ type Todo = VecDeque<(Arc<str>, Option<SystemTime>)>;
 /// and the rest are left for a new worker ([`Explorer::handle_folder_size`] starts one); if its
 /// thread couldn't start at all, they are all reported unknown.
 struct SizeWorker {
+    slow_root: Option<PathBuf>,
     queue: Arc<SizeQueue>,
     tx: flume::Sender<AppEvent>,
     /// The thread started.
@@ -586,7 +587,8 @@ impl SizeWorker {
                 }
                 return FolderSize::Unknown;
             }
-            slot = shared.walk_slot(&full, cancel);
+            // Serialize walks per slow volume. An SSD keeps the existing per-path parallelism.
+            slot = shared.walk_slot(self.slow_root.as_deref().unwrap_or(&full), cancel);
             if slot.is_none() || ticket.stale() {
                 return FolderSize::Unknown;
             }
@@ -1331,7 +1333,9 @@ impl Explorer {
         let index = crate::global_search::GlobalSearch::local_service(cx, &queue.dir);
         let shared = shared(cx);
         // Made out here so that a thread that can't start reports its folders too.
+        let shell = std::sync::Arc::clone(&self.services.shell);
         let mut worker = SizeWorker {
+            slow_root: None,
             queue,
             tx: self.events_tx.clone(),
             started: false,
@@ -1344,6 +1348,19 @@ impl Explorer {
             // suite saturates the CPU, and the tests wait on it with a wall-clock deadline.
             #[cfg(not(test))]
             crate::platform::sys::lower_io_priority();
+            let dir = &worker.queue.dir;
+            if !iris_core::remote::is_remote(dir)
+                && !iris_core::fs::is_network_path(dir)
+                && !shell.solid_state(dir)
+            {
+                // Partitions on one physical disk share a walk slot.
+                let device = shell.drive_key(dir);
+                worker.slow_root = if device.is_empty() {
+                    dir.ancestors().last().map(Path::to_path_buf)
+                } else {
+                    Some(PathBuf::from(device))
+                };
+            }
             worker.run(fs.as_ref(), index.as_deref(), &shared);
         });
     }
@@ -1589,6 +1606,7 @@ mod tests {
         let shared = Arc::new(SharedSizes::default());
         let path = Path::new(r"C:\Folder");
         let worker = SizeWorker {
+            slow_root: None,
             queue: Arc::new(SizeQueue {
                 job: 1,
                 policy: SizePolicy::Smart,

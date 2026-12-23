@@ -200,3 +200,18 @@ pub(crate) fn configure_acrylic_popup(hwnd: isize, dark: bool) {
 pub(crate) fn clear_popup_backdrop(hwnd: isize) {
     gpui_windows::clear_popup_backdrop(hwnd);
 }
+/// Where the client area of window `hwnd` starts on the screen (physical pixels), as the system
+/// has it now; `None` for a window that is gone. One call without a message to the window: cheap
+/// enough for every pointer move over a menu.
+#[cfg_attr(
+    any(test, feature = "test-support"),
+    expect(dead_code, reason = "tests place windows where GPUI says")
+)]
+pub(crate) fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
+    use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+    let mut at = POINT::default();
+    // SAFETY: `at` is a valid in/out pointer; a stale handle only makes the call fail.
+    unsafe { ClientToScreen(HWND(hwnd as _), &raw mut at) }
+        .as_bool()
+        .then_some((at.x, at.y))
+}

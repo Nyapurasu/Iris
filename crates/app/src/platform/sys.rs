@@ -42,6 +42,9 @@ pub(crate) use super::windows::text::{
 #[cfg(windows)]
 pub(crate) use super::windows::{system_display_locale, text_locale, ui_locale, user_locale_name};
 
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::memory::run_low_memory_watch;
+
 // System UI preferences
 #[cfg(windows)]
 pub(crate) use super::windows::menu::keyboard_cues_always;
@@ -52,6 +55,8 @@ pub(crate) use super::windows::{
     double_click_time, mouse_hover_time, pointer_is_touch_or_pen, refresh_ui_settings,
     set_dark_frame, supports_mica, sync_ui_settings, system_accent,
 };
+#[cfg(all(windows, not(test)))]
+pub(crate) use iris_platform::windows::wheel_lines_per_notch;
 #[cfg(any(not(windows), test))]
 pub(crate) fn system_item_checkboxes() -> bool {
     false

@@ -280,6 +280,9 @@ fn engine_settled(
         elevate,
     );
     HIDE_PROGRESS.set(false);
+    if !elevate && matches!(op.op, FileOp::Move { .. }) && done.0.is_err() {
+        return super::long_retry::complete_move(op, done, progress);
+    }
     if !elevate && matches!(op.op, FileOp::Copy { .. }) && done.0.is_err() {
         return super::long_retry::complete(op, done, progress);
     }
@@ -433,11 +436,38 @@ fn hold_watches(op: &SettledOp) -> iris_core::watches::Hold<'static> {
 /// went. One that still holds anything (an item skipped or refused) stays as it is: only an empty
 /// folder can be removed.
 fn remove_emptied(folders: &[PathBuf], progress: &crate::types::OpProgress) {
+    use std::os::windows::fs::MetadataExt;
     for folder in folders {
         if progress.cancel.load(std::sync::atomic::Ordering::Acquire) {
             break;
         }
-        if let Err(error) = std::fs::remove_dir(iris_core::path::verbatim(folder)) {
+        let path = iris_core::path::verbatim(folder);
+        let result = std::fs::remove_dir(&path).or_else(|error| {
+            if error.kind() != std::io::ErrorKind::PermissionDenied {
+                return Err(error);
+            }
+            let meta = std::fs::symlink_metadata(&path)?;
+
+            if !meta.is_dir()
+                || meta.file_attributes() & 0x400 != 0
+                || !meta.permissions().readonly()
+            {
+                return Err(error);
+            }
+            let mut writable = meta.permissions();
+
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows only, clears the read-only attribute without changing ACLs"
+            )]
+            writable.set_readonly(false);
+            std::fs::set_permissions(&path, writable)?;
+            // Never recurse. A late arrival must survive and keep its folder's attributes.
+            std::fs::remove_dir(&path).inspect_err(|_| {
+                let _ = std::fs::set_permissions(&path, meta.permissions());
+            })
+        });
+        if let Err(error) = result {
             log::debug!("{} stays: {error}", folder.display());
         }
     }

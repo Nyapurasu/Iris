@@ -1012,7 +1012,7 @@ impl Sidebar {
                 };
                 let row = if ix < layout.shown {
                     let row = self
-                        .rail_folder(("rail-favorite", ix), glyph, &label, path, here, cx)
+                        .rail_folder(("rail-favorite", ix), glyph, &label, path, (here, true), cx)
                         .h(favorite_row_height());
                     row.when(here, |d| self.rail_selection(d))
                         .into_any_element()
@@ -1067,13 +1067,25 @@ impl Sidebar {
 
     /// A button that opens a folder here (middle click: in a new tab). Files dropped on it go
     /// into the folder, and a drag resting on it opens it, as the drop policy says.
+    /// Right click on a favorite's button: its menu, the one the tile and the list row open, so a
+    /// favorite can be taken off the list from the collapsed sidebar too.
+    fn favorite_menu_on_click(
+        &self,
+        path: PathBuf,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        self.on_window(move |this, e: &MouseDownEvent, _, cx| {
+            let items = this.folder_menu(&path, super::sidebar::MenuFor::Favorite, cx);
+            this.open_sidebar_menu(e.position, items, cx);
+        })
+    }
+
     fn rail_folder(
         &self,
         id: impl Into<ElementId>,
         icon_el: AnyElement,
         label: &str,
         path: PathBuf,
-        here: bool,
+        (here, favorite): (bool, bool),
         cx: &App,
     ) -> gpui::Stateful<gpui::Div> {
         let place = DropPlace::folder(
@@ -1086,6 +1098,12 @@ impl Sidebar {
         rail_button(id, icon_el, label, here)
             .children(place.spring_bar(cx))
             .drop_target(place)
+            .when(favorite, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    self.favorite_menu_on_click(open.clone()),
+                )
+            })
             .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
                 this.open_clicked(open.clone(), e.modifiers(), window, cx);
             }))
@@ -1235,7 +1253,7 @@ impl Sidebar {
                         },
                         |image| crate::media::icon_element(image, theme::icon()),
                     );
-                self.rail_folder(("rail-drive", ix), art, &label, path, here, cx)
+                self.rail_folder(("rail-drive", ix), art, &label, path, (here, false), cx)
                     .into_any_element()
             })
             .collect()

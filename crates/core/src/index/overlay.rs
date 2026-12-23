@@ -789,6 +789,11 @@ impl Overlay {
             sections[bucket].total += 1;
             let fresh = &mut queues[bucket];
             // Worst hit first. Ties prefer shorter names, then path order.
+            // Journal additions compete with indexed entries on the same sort key.
+            let score = query
+                .best
+                .place(u32::try_from(info.modified).unwrap_or(u32::MAX), info.size)
+                .unwrap_or_else(|| u64::from(score));
             let rank = (Reverse(score), name.len(), path, i);
             if fresh.len() < limit {
                 fresh.push(rank);
@@ -829,7 +834,7 @@ impl Overlay {
 fn make_hit(
     path: &Path,
     info: Seen,
-    score: u32,
+    score: u64,
     highlights: Vec<std::ops::Range<usize>>,
 ) -> IndexHit {
     IndexHit {

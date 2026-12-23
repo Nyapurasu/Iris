@@ -14,7 +14,6 @@
 //! Undo on a toast.
 //! The context menu is the sidebar's own small menu (open in new tab, pin, favorites, ...).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -528,9 +527,6 @@ pub(crate) struct Sidebar {
     pub(super) place_rename: Option<super::place_rename::PlaceRename>,
     /// The favorite being renamed in place (#259).
     pub(super) favorite_rename: Option<FavoriteRename>,
-    /// Folders the tree expanded by itself to show the current folder (#241). They collapse again
-    /// once the current folder moves elsewhere; folders the user expands are never in here.
-    pub(super) tree_auto: std::collections::HashSet<PathBuf>,
     /// The folder the tree last followed, and how many places This PC had then.
     pub(super) followed: Option<(PathBuf, usize)>,
     /// A follow is already scheduled for after this frame (the sidebar draws from `&self`).
@@ -615,7 +611,6 @@ impl Sidebar {
             rail_favorite_fit: favorites::FavoriteFit::default(),
             place_rename: None,
             favorite_rename: None,
-            tree_auto: HashSet::new(),
             followed: None,
             follow_pending: std::cell::Cell::new(false),
             follow_cancel: None,
@@ -625,7 +620,7 @@ impl Sidebar {
             #[cfg(test)]
             follows_scheduled: std::cell::Cell::new(0),
             #[cfg(test)]
-            rendered_place_icons: std::cell::RefCell::new(HashSet::new()),
+            rendered_place_icons: std::cell::RefCell::new(std::collections::HashSet::new()),
             #[cfg(test)]
             rendered_home_win_icon: std::cell::Cell::new(false),
             #[cfg(test)]
@@ -1304,13 +1299,16 @@ fn active_tab_look() -> crate::motion::Look {
 
 /// Windows is removing or dismounting `drive` (from the taskbar or another app): every window moves
 /// its tabs off it.
-/// A drive came or went: every window's sidebar reads its drives again (#330).
+/// A drive came or went: every window's sidebar reads its drives again (#330), the drives read
+/// once and the list shared by all panes of all windows.
 pub(crate) fn reload_places_everywhere(cx: &mut App) {
+    let mut targets = Vec::new();
     for window in cx.windows() {
         if let Some(workspace) = window.downcast::<Workspace>() {
-            let _ = workspace.update(cx, |ws, _, cx| ws.reload_all_places(cx));
+            let _ = workspace.update(cx, |ws, _, cx| targets.extend(ws.places_targets(cx)));
         }
     }
+    crate::explorer::reload_places_of(targets);
 }
 
 /// A remote folder changed outside Iris's own operations (a program moved cut items out of it,

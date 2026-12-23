@@ -24,6 +24,30 @@ static RESIDENT: Mutex<bool> = Mutex::new(false);
 
 /// Enters background mode when the last window closes, and leaves it when one opens.
 pub(crate) fn watch(cx: &mut App) {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = flume::bounded(1);
+        if std::thread::Builder::new()
+            .name("memory-pressure".into())
+            .spawn(move || {
+                crate::platform::sys::run_low_memory_watch(|| {
+                    let _ = tx.try_send(());
+                });
+            })
+            .is_ok()
+        {
+            cx.spawn(async move |cx| {
+                while rx.recv_async().await.is_ok() {
+                    cx.update(|cx| {
+                        crate::media::MediaStore::trim_unpinned(cx);
+                        iris_core::droppable::drop_all();
+                        crate::explorer::preview::clear_pdf_page_cache();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             enter(cx);
@@ -45,6 +69,7 @@ pub(crate) fn enter(cx: &mut App) {
         *resident = true;
     }
     crate::media::MediaStore::release_all(cx);
+    iris_core::droppable::drop_all();
     crate::explorer::preview::clear_pdf_page_cache();
     log::info!("no window open: freed caches");
 }

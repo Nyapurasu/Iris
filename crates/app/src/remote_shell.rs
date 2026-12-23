@@ -1463,6 +1463,9 @@ impl Shell for RemoteShell {
     ) -> Result<OpOutcome, ShellError> {
         self.inner.undo_tracked(undo, owner, progress)
     }
+    fn recycle_bin_watch_dirs(&self) -> Vec<PathBuf> {
+        self.inner.recycle_bin_watch_dirs()
+    }
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<RecycledItem>) -> bool,
@@ -1737,6 +1740,9 @@ impl Shell for RemoteShell {
     }
     fn packaged_item_types(&self, clsid: &str) -> Vec<String> {
         self.inner.packaged_item_types(clsid)
+    }
+    fn com_class_registered(&self, clsid: &str) -> bool {
+        self.inner.com_class_registered(clsid)
     }
     fn packaged_commands(&self, kind: &str) -> Vec<String> {
         self.inner.packaged_commands(kind)

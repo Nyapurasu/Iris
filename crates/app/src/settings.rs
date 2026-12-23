@@ -2372,6 +2372,7 @@ pub(crate) struct SettingsStore {
     pub(crate) first_run: bool,
     path: Option<PathBuf>,
     save_task: Option<Task<()>>,
+    session_task: Option<Task<()>>,
     /// Changes made so far; each write says which change it holds (see [`save_change`]).
     changes: u64,
     /// The newest change written to the file so far (see [`save_change`]).
@@ -2434,6 +2435,7 @@ impl SettingsStore {
                 .then(|| cx.on_app_quit(Self::save_before_quit)),
             path,
             save_task: None,
+            session_task: None,
             changes: 0,
             written: Arc::default(),
         });
@@ -2512,13 +2514,40 @@ impl SettingsStore {
 
     /// Writes the settings shortly, as one write with any change that follows.
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.session_task = None;
+        self.schedule_write(false, cx);
+    }
+
+    // Keep the single settings file for compatibility. Session churn can be
+    // coalesced longer without postponing a pending preferences write.
+    pub(crate) fn update_session(&mut self, f: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let before = (
+            self.settings.session.clone(),
+            self.settings.session_windows.clone(),
+        );
+        f(&mut self.settings);
+        if self.settings.session == before.0 && self.settings.session_windows == before.1 {
+            return;
+        }
+        cx.notify();
+        if self.loaded {
+            self.schedule_write(true, cx);
+        }
+    }
+    fn schedule_write(&mut self, session: bool, cx: &mut Context<Self>) {
         let Some(path) = self.path.clone() else {
             return;
         };
         self.changes += 1;
         let written = Arc::clone(&self.written);
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_DELAY).await;
+            cx.background_executor()
+                .timer(if session {
+                    Duration::from_secs(2)
+                } else {
+                    SAVE_DELAY
+                })
+                .await;
             let Ok((snapshot, change)) =
                 this.read_with(cx, |store, _| (store.settings.clone(), store.changes))
             else {
@@ -2529,7 +2558,11 @@ impl SettingsStore {
                 .spawn(move || save_change(&path, &snapshot, change, &written));
         });
         // A newer change replaces the pending write.
-        self.save_task = Some(task);
+        if session {
+            self.session_task = Some(task);
+        } else {
+            self.save_task = Some(task);
+        }
     }
 
     /// Quitting (the notification area's Quit, the last window closing) within the write delay of
@@ -2539,7 +2572,10 @@ impl SettingsStore {
         let pending = self
             .path
             .clone()
-            .filter(|_| self.loaded && self.save_task.take().is_some())
+            .filter(|_| {
+                self.loaded
+                    && (self.save_task.take().is_some() | self.session_task.take().is_some())
+            })
             .map(|path| (path, self.settings.clone(), self.changes));
         let written = Arc::clone(&self.written);
         let background = cx.background_executor().clone();
@@ -2991,6 +3027,20 @@ impl Settings {
     /// Whether a sidebar section is hidden (#323).
     pub(crate) fn is_hidden(&self, section: SidebarSection) -> bool {
         self.hidden_sections.contains(&section)
+    }
+
+    /// Whether folders other programs open go to Iris now: the choice, while Iris stays in the
+    /// background to answer them (#2233). With "Keep running" off the choice is kept as the user
+    /// made it, and the registration, the watcher and the hook stand down until it is back on.
+    /// Every part that acts on the choice asks here, none reads the two switches on its own.
+    pub(crate) fn folders_open_in_iris(&self) -> bool {
+        self.open_folders_in_iris && self.keep_running
+    }
+
+    /// Whether Win+E and the File Explorer icon go to Iris now: [`Self::folders_open_in_iris`] and
+    /// the choice of this one.
+    pub(crate) fn win_e_opens_iris_now(&self) -> bool {
+        self.folders_open_in_iris() && self.win_e_opens_iris
     }
 
     /// Hides a sidebar section, or shows it again.

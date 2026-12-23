@@ -316,6 +316,7 @@ pub(super) fn relative_results(
 /// task waiting for it, the index size at the last query and the watch on the index. Only this
 /// module reads or changes it; others cancel the query in flight.
 pub(super) struct PcQuery {
+    pub(super) truncated: bool,
     serial: u64,
     revision: u64,
     version: u64,
@@ -333,6 +334,7 @@ impl PcQuery {
 
     pub(super) const fn new() -> Self {
         Self {
+            truncated: false,
             serial: 0,
             revision: 0,
             version: 0,
@@ -781,6 +783,12 @@ impl Explorer {
             && !iq::has_content_term(&self.query)
     }
 
+    pub(super) fn needs_index_resort(&self) -> bool {
+        (self.pc_query.task.is_some() || self.pc_query.truncated)
+            && (matches!(self.active_scope(), Scope::Computer | Scope::All)
+                || self.search.parts.active
+                || self.active_scope() == Scope::Subfolders)
+    }
     pub(super) fn query_index(&mut self, cx: &mut Context<Self>) {
         self.watch_global(cx);
         let scope = self.active_scope();
@@ -816,6 +824,7 @@ impl Explorer {
                 limit,
                 !self.search.parts.active && self.similar_opened(),
                 SearchArea {
+                    best: self.search.sort.into(),
                     folder,
                     show_hidden: self.display.show_hidden,
                     below_only: below.is_some(),
@@ -845,6 +854,9 @@ impl Explorer {
                     return;
                 }
                 this.pc_query.task = None;
+                let capped = |r: &crate::global_search::Found| r.total > r.exact.len();
+                this.pc_query.truncated =
+                    capped(&found) || found.below.as_deref().is_some_and(capped);
                 if let Some(root) = below {
                     let results = relative_results(found, this.search.service.current_gen(), root);
                     let results = this.without_gone(results);

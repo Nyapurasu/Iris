@@ -23,6 +23,7 @@ struct Slot<V> {
     bytes: usize,
     /// When it was last used, the key of [`Decoded::recency`].
     tick: u64,
+    generation: u64,
 }
 
 /// Decoded images under a byte budget, least recently used evicted first.
@@ -62,6 +63,13 @@ impl<K: Clone + Eq + Hash, V> Decoded<K, V> {
         self.slots.contains_key(key)
     }
 
+    /// An old generation can still be drawn until its replacement arrives.
+    pub(crate) fn current(&self, key: &K, generation: u64) -> bool {
+        self.slots
+            .get(key)
+            .is_some_and(|s| s.generation == generation)
+    }
+
     /// Bytes counted: pixels plus [`ENTRY_BYTES`] per entry.
     #[cfg(test)]
     pub(crate) const fn bytes(&self) -> usize {
@@ -88,7 +96,18 @@ impl<K: Clone + Eq + Hash, V> Decoded<K, V> {
     /// recently used. A key that already has an image keeps it: the copy on screen is never
     /// swapped for an equal one, which would upload it again while the GPU atlas kept the old one.
     /// Returns the value not kept, if any.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, key: K, value: Option<V>, pixels: usize) -> Option<V> {
+        self.insert_versioned(key, value, pixels, 0)
+    }
+
+    pub(crate) fn insert_versioned(
+        &mut self,
+        key: K,
+        value: Option<V>,
+        pixels: usize,
+        generation: u64,
+    ) -> Option<V> {
         let bytes = pixels + ENTRY_BYTES;
         let tick = self.next_tick();
         let existing = self
@@ -108,17 +127,40 @@ impl<K: Clone + Eq + Hash, V> Decoded<K, V> {
                 // It failed before and loads now.
                 self.recency.remove(&old_tick);
                 self.bytes = self.bytes.saturating_sub(old_bytes) + bytes;
-                self.slots.insert(key.clone(), Slot { value, bytes, tick });
+                self.slots.insert(
+                    key.clone(),
+                    Slot {
+                        value,
+                        bytes,
+                        tick,
+                        generation,
+                    },
+                );
                 self.recency.insert(tick, key);
                 None
             }
             None => {
                 self.bytes += bytes;
-                self.slots.insert(key.clone(), Slot { value, bytes, tick });
+                self.slots.insert(
+                    key.clone(),
+                    Slot {
+                        value,
+                        bytes,
+                        tick,
+                        generation,
+                    },
+                );
                 self.recency.insert(tick, key);
                 None
             }
         }
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let slot = self.slots.remove(key)?;
+        self.recency.remove(&slot.tick);
+        self.bytes -= slot.bytes;
+        slot.value
     }
 
     /// Marks `key` as the most recently used.
@@ -134,7 +176,13 @@ impl<K: Clone + Eq + Hash, V> Decoded<K, V> {
     /// Frees the least recently used entries that aren't `pinned` until the cache is within its
     /// budget (or only pinned ones are left). Returns the freed images.
     pub(crate) fn evict(&mut self, pinned: impl Fn(&K) -> bool) -> Vec<V> {
-        let mut over = self.bytes.saturating_sub(self.budget);
+        self.evict_to(self.budget, pinned)
+    }
+
+    /// [`Self::evict`] down to `target` bytes instead of the budget: 0 frees everything that
+    /// isn't `pinned`.
+    pub(crate) fn evict_to(&mut self, target: usize, pinned: impl Fn(&K) -> bool) -> Vec<V> {
+        let mut over = self.bytes.saturating_sub(target);
         if over == 0 {
             return Vec::new();
         }

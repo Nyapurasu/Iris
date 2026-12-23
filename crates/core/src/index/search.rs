@@ -364,6 +364,10 @@ impl Index {
             if excluded {
                 continue;
             }
+            // Listed by date or size: that is what the places go by, not how well the name matches.
+            let score = query
+                .best
+                .rank_match(score, mtime, || sizes.get(id as usize));
             if m.excluded_ancestor == Some(node.parent()) {
                 continue;
             }
@@ -833,10 +837,10 @@ impl NameMatches {
 /// Ranking: higher score first; ties prefer shorter names (more likely the one wanted), then
 /// walk order (shallower folders). Independent of how threads split work, so results are stable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Rank(u32, u16, u32);
+struct Rank(u64, u16, u32);
 
 impl Rank {
-    const fn new(score: u32, name_len: u16, id: u32) -> Self {
+    const fn new(score: u64, name_len: u16, id: u32) -> Self {
         Self(score, u16::MAX - name_len, u32::MAX - id)
     }
 

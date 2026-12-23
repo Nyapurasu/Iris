@@ -2841,19 +2841,7 @@ impl Explorer {
                 window.focus(list, cx);
             }
         };
-        let mut typed = renaming.input.read(cx).text().to_owned();
-        if !self.display.show_extensions
-            && !renaming.fresh
-            && renaming.batch.len() <= 1
-            && let Some((stem, ext)) = typed.rsplit_once('.')
-            && Path::new(iris_core::tree::leaf(&renaming.name))
-                .extension()
-                .is_some_and(|old| old.eq_ignore_ascii_case(ext))
-            && renaming.is_file
-        {
-            let end = stem.len();
-            typed.replace_range(stem.trim_end_matches(' ').len()..end, "");
-        }
+        let typed = typed_name(&renaming, self.display.show_extensions, cx);
         let new_name = typed.trim().to_owned();
         if renaming.search_path.is_none()
             && renaming.batch.len() <= 1
@@ -2902,6 +2890,21 @@ impl Explorer {
         // The renamed row keeps its place in the tree.
         let new_name_arc =
             iris_core::tree::join(iris_core::tree::parent(&renaming.name), &new_name);
+        // Catch known sibling conflicts without blocking the UI on a stat.
+        // The shell still handles unseen names and races, and allows a case-only rename.
+        if renaming.search_path.is_none()
+            && self.view().is_some_and(|v| {
+                v.iter()
+                    .any(|e| e.name != renaming.name && e.name.eq_ignore_ascii_case(&new_name_arc))
+            })
+        {
+            renaming.problem = Some(NameError::Occupied);
+            let focus = renaming.input.read(cx).focus_handle(cx);
+            self.renaming = Some(renaming);
+            window.focus(&focus, cx);
+            cx.notify();
+            return false;
+        }
         // Point the selection at the new name first so it gets selected when the watcher reports
         // it.
         let select = if moving_on || renaming.search_path.is_some() {
@@ -3008,9 +3011,19 @@ impl Explorer {
             })
             .collect();
         let exts: Vec<&str> = picked.iter().map(|(_, ext)| ext.as_str()).collect();
+        let listed = view
+            .iter()
+            .map(|e| e.name.to_lowercase())
+            .collect::<std::collections::HashSet<_>>();
+        let names = available_batch_names(&stem, &exts, |ix, name| {
+            let old = picked[ix].0;
+            let next = iris_core::tree::join(iris_core::tree::parent(old), name);
+            !iris_core::tree::leaf(old).eq_ignore_ascii_case(name)
+                && listed.contains(&next.to_lowercase())
+        });
         let items: Vec<(PathBuf, String)> = picked
             .iter()
-            .zip(batch_names(&stem, &exts))
+            .zip(names)
             .filter_map(|((name, _), new_name)| {
                 (new_name != iris_core::tree::leaf(name)).then(|| (dir.join(&***name), new_name))
             })
@@ -4192,6 +4205,40 @@ impl Explorer {
         let failed_op = follow.op.as_deref().filter(|_| !follow.elevated);
         #[cfg(feature = "plugins")]
         let failed_op = failed_op.filter(|_| follow.plugin.is_none());
+        // A drive can lose its bin after the preflight. Offer only the exact
+        // selected paths Windows refused, never a descendant or an access denial.
+        let result = match (failed_op, result) {
+            (
+                Some(FileOp::Delete {
+                    paths,
+                    recycle: true,
+                }),
+                Err(ShellError::Items { failed }),
+            ) if failed.iter().any(|f| {
+                f.reason == iris_core::failure::FailReason::NoRecycleBin && paths.contains(&f.path)
+            }) =>
+            {
+                let (held, rest): (Vec<_>, Vec<_>) = failed.into_iter().partition(|f| {
+                    f.reason == iris_core::failure::FailReason::NoRecycleBin
+                        && paths.contains(&f.path)
+                });
+                self.no_bin_asks.push_back((
+                    held.into_iter().map(|f| f.path).collect(),
+                    OpFollowUp {
+                        dest: follow.dest.clone(),
+                        deleted: follow.deleted.clone(),
+                        ..OpFollowUp::default()
+                    },
+                ));
+                if rest.is_empty() {
+                    self.scroll_to_cursor = None;
+                    cx.notify();
+                    return;
+                }
+                Err(ShellError::Items { failed: rest })
+            }
+            (_, other) => other,
+        };
         match result {
             // Too big for the Recycle Bin: kept, and Iris asks about deleting them permanently
             // (instead of the error toast); other failures still show theirs.
@@ -4350,12 +4397,38 @@ fn undo_subject(undo: &Undo) -> Option<(String, usize)> {
     Some((first, undo.len()))
 }
 
+fn typed_name(renaming: &Renaming, show_extensions: bool, cx: &gpui::App) -> String {
+    let mut typed = renaming.input.read(cx).text().to_owned();
+    if !show_extensions
+        && !renaming.fresh
+        && renaming.batch.len() <= 1
+        && let Some((stem, ext)) = typed.rsplit_once('.')
+        && Path::new(iris_core::tree::leaf(&renaming.name))
+            .extension()
+            .is_some_and(|old| old.eq_ignore_ascii_case(ext))
+        && renaming.is_file
+    {
+        let end = stem.len();
+        typed.replace_range(stem.trim_end_matches(' ').len()..end, "");
+    }
+    typed
+}
+
 /// The names a rename of several items gives them, for `stem` and their extensions (with the
 /// dot; none for a folder), as File Explorer names them (#1173): all `stem` when no two share an
 /// extension, since they can't clash; else every one numbered, from 1 within each extension.
 /// Extensions are told apart as the file system does, ignoring case; folders and files without
 /// one are together, as their names would clash.
+#[cfg(test)]
 fn batch_names(stem: &str, exts: &[&str]) -> Vec<String> {
+    available_batch_names(stem, exts, |_, _| false)
+}
+
+fn available_batch_names(
+    stem: &str,
+    exts: &[&str],
+    occupied: impl Fn(usize, &str) -> bool,
+) -> Vec<String> {
     let keys: Vec<String> = exts.iter().map(|ext| ext.to_lowercase()).collect();
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for key in &keys {
@@ -4365,13 +4438,19 @@ fn batch_names(stem: &str, exts: &[&str]) -> Vec<String> {
     let mut taken: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     exts.iter()
         .zip(&keys)
-        .map(|(ext, key)| {
+        .enumerate()
+        .map(|(i, (ext, key))| {
             if !numbered {
                 return format!("{stem}{ext}");
             }
             let n = taken.entry(key).or_default();
-            *n += 1;
-            format!("{stem} ({n}){ext}")
+            loop {
+                *n += 1;
+                let name = format!("{stem} ({n}){ext}");
+                if !occupied(i, &name) {
+                    return name;
+                }
+            }
         })
         .collect()
 }
@@ -4379,6 +4458,14 @@ fn batch_names(stem: &str, exts: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occupied_numbers_are_skipped() {
+        assert_eq!(
+            available_batch_names("x", &[".txt", ".TXT"], |_, s| s == "x (1).txt"),
+            ["x (2).txt", "x (3).TXT"]
+        );
+    }
 
     #[test]
     fn permanent_follow_up_requires_consent_and_an_uninterrupted_recycle() {

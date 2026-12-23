@@ -12,6 +12,7 @@
 //!
 //! Debug builds log to stderr. `IRIS_LOG_STDERR` forces stderr in release too.
 
+use iris_core::scrub::{Identity, scrub};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -77,16 +78,38 @@ pub(crate) fn log_path() -> Option<&'static std::path::Path> {
     LOG_PATH.get().map(PathBuf::as_path)
 }
 
+/// Who the log must not name.
+fn who() -> &'static Identity {
+    static WHO: OnceLock<Identity> = OnceLock::new();
+    WHO.get_or_init(Identity::from_env)
+}
+
+/// `text` as it is written to the log file: paths and names of the user's files, accounts and
+/// servers hidden (#2027), so the file never holds what a problem report would have to remove.
+/// The one place text enters the file; every line goes through it on the writer thread.
+fn scrubbed(text: &[u8], who: &Identity) -> String {
+    scrub(&String::from_utf8_lossy(text), who, true)
+}
+
 /// Writes every message to `out` until the queue closes, answering each flush once what came
-/// before it is written.
-fn write_all(rx: &flume::Receiver<Message>, out: &mut impl Write) {
-    for message in rx {
-        match message {
-            Message::Line(chunk) => {
-                let _ = out.write_all(&chunk);
+/// before it is written. What is queued when the thread wakes goes out in one write.
+fn write_all(rx: &flume::Receiver<Message>, out: &mut impl Write, who: &Identity) {
+    let mut batch = String::new();
+    while let Ok(first) = rx.recv() {
+        // Only what is queued now: lines logged while writing wait for the next round.
+        let queued = rx.len();
+        let mut answers = Vec::new();
+        for message in std::iter::once(first).chain(rx.try_iter().take(queued)) {
+            match message {
+                Message::Line(chunk) => batch.push_str(&scrubbed(&chunk, who)),
+                Message::Flush(done) => answers.push(done),
             }
-            Message::Flush(done) => {
-                let _ = out.flush();
+        }
+        let _ = out.write_all(batch.as_bytes());
+        batch.clear();
+        if !answers.is_empty() {
+            let _ = out.flush();
+            for done in answers {
                 let _ = done.send(());
             }
         }
@@ -156,7 +179,7 @@ pub(crate) fn init() {
                 let Ok(mut file) = opened else {
                     return;
                 };
-                write_all(&rx, &mut file);
+                write_all(&rx, &mut file, who());
             });
         if spawned.is_ok() {
             let _ = LOG_PATH.set(path);
@@ -199,11 +222,11 @@ fn log_crash(code: u32, address: usize, module: &str) {
             .append(true)
             .open(path)
     {
-        let _ = writeln!(
-            file,
+        let line = format!(
             "[crash] exception 0x{code:08X} at 0x{address:X} in module {module} (thread {})",
             std::thread::current().name().unwrap_or("?")
         );
+        let _ = writeln!(file, "{}", scrubbed(line.as_bytes(), who()));
     }
 }
 
@@ -232,7 +255,7 @@ mod tests {
                         Ok(())
                     }
                 }
-                write_all(&rx, &mut Slow(sink));
+                write_all(&rx, &mut Slow(sink), &Identity::default());
             })
             .unwrap();
         let mut lines = Lines(tx.clone());
@@ -246,6 +269,35 @@ mod tests {
         assert!(text.ends_with("panic (thread main): boom\n"), "{text}");
         drop((lines, tx));
         writer.join().unwrap();
+    }
+
+    /// The file never holds a path of the user's: the writer hides the profile folder and the
+    /// names below it before anything is written (#2027), and lines queued together are one write.
+    #[test]
+    fn the_writer_scrubs_paths_before_they_reach_the_file() {
+        let who = Identity {
+            profile: Some(r"C:\Users\alice".into()),
+            user: Some("alice".into()),
+            computer: None,
+        };
+        let (tx, rx) = flume::unbounded::<Message>();
+        let mut lines = Lines(tx.clone());
+        writeln!(
+            lines,
+            r"[t INFO  x] listed 3 entries (0 hidden): enumerate 0.2 ms, sort 0.0 ms, C:\Users\alice\Documents\Taxes 2025"
+        )
+        .unwrap();
+        writeln!(lines, r"[t INFO  x] opened D:\data\plan.docx").unwrap();
+        let (done, answered) = flume::bounded(1);
+        tx.send(Message::Flush(done)).unwrap();
+        drop((lines, tx));
+        let mut out = Vec::<u8>::new();
+        write_all(&rx, &mut out, &who);
+        assert!(answered.try_recv().is_ok());
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(r"%USERPROFILE%\Documents\***"), "{text}");
+        assert!(text.contains(r"opened D:\***\***.docx"), "{text}");
+        assert!(!text.contains("alice") && !text.contains("Taxes"), "{text}");
     }
 
     /// The child of the test below: logs, then panics where unwinding is impossible, which ends

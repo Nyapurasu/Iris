@@ -119,8 +119,62 @@ pub fn handler_icon(extension: &str, size: u32) -> Option<Thumbnail> {
     None
 }
 
+/// The Shell can keep an EXE's old icon by name after the executable changes.
+/// Called only on decoded icon misses. Remember hashes, never paths or bitmaps.
+/// A replaced executable needs its own resource at every requested size.
+fn replaced_program(path: &Path) -> bool {
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::LazyLock;
+    #[derive(Clone, Copy)]
+    struct Version {
+        modified: std::time::SystemTime,
+        len: u64,
+        changed: bool,
+    }
+    static VERSIONS: LazyLock<Mutex<HashMap<u64, Version>>> = LazyLock::new(Mutex::default);
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("scr"))
+    {
+        return false;
+    }
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    let len = meta.len();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hash);
+    let id = hash.finish();
+    let mut versions = VERSIONS.lock();
+    let changed = versions
+        .get(&id)
+        .is_some_and(|v| v.changed || v.len != len || v.modified != modified);
+    if versions.len() >= 4096 && !versions.contains_key(&id) {
+        versions.clear();
+    }
+    versions.insert(
+        id,
+        Version {
+            modified,
+            len,
+            changed,
+        },
+    );
+    changed
+}
+
 /// System icon for a file as straight-alpha RGBA. `None` means use the theme icon.
 pub fn file_icon(path: &Path, size: u32) -> Option<Thumbnail> {
+    if replaced_program(path)
+        && let Some(icon) = resource_icon(path, 0, size)
+    {
+        return Some(icon);
+    }
     let _com = Com::init().ok()?;
     let w = wide(path.as_os_str());
     // SAFETY: COM is initialized on this thread; w is NUL-terminated and outlives the call.
@@ -482,6 +536,24 @@ mod tests {
         assert!(resource_icon(&imageres, -3, 48).is_some(), "by resource id");
         assert!(resource_icon(&shell32, 100_000, 48).is_none());
         assert!(resource_icon(Path::new(r"C:\no\such\file.ico"), 0, 48).is_none());
+    }
+
+    /// A program written over with another under the same name shows the new one's icon at once,
+    /// in the same process that showed the old one (#2256).
+    #[test]
+    fn an_overwritten_program_shows_its_new_icon() {
+        let windir = std::env::var("windir").unwrap_or_else(|_| r"C:\Windows".into());
+        let system = Path::new(&windir).join("System32");
+        let dir = crate::windows::long_tempdir("iris-icon-");
+        let target = dir.path().join("app.exe");
+        std::fs::copy(system.join("cmd.exe"), &target).unwrap();
+        let before = file_icon(&target, 48).expect("the first icon");
+        std::fs::copy(system.join("mmc.exe"), &target).unwrap();
+        let after = file_icon(&target, 48).expect("the second icon");
+        let other =
+            resource_icon(&system.join("mmc.exe"), 0, 48).expect("the other program's icon");
+        assert_ne!(before.rgba, after.rgba, "the icon was read again");
+        assert_eq!(after.rgba, other.rgba, "and is the new program's");
     }
 
     #[test]

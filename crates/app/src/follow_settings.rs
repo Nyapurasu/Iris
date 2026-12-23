@@ -47,6 +47,12 @@ pub(crate) fn follow_drive_removals(cx: &mut App, services: &crate::Services) {
                     let remotes = Arc::clone(&remotes);
                     cx.update(|cx| remote_shell::phones_changed(remotes, cx));
                 }
+                platform::DriveEvent::Icons => cx.update(media::MediaStore::reread_icons),
+                platform::DriveEvent::FolderRemoved(path) => cx.update(|cx| {
+                    if workspace::is_saved_folder(&path, cx) {
+                        workspace::reload_places_everywhere(cx);
+                    }
+                }),
                 platform::DriveEvent::Renamed { from, to } => {
                     cx.update(|cx| workspace::follow_rename_everywhere(&from, &to, cx));
                 }
@@ -291,10 +297,7 @@ pub(crate) fn follow_win_e_hook(
                 return;
             }
             let s = &store.settings;
-            let wanted = s.open_folders_in_iris
-                && s.win_e_opens_iris
-                && s.keep_running
-                && direct_launch.get();
+            let wanted = s.win_e_opens_iris_now() && direct_launch.get();
             let mut hook = hook.borrow_mut();
             if wanted && hook.is_none() {
                 *hook = platform::takeover::KeyHook::start(tx.clone());
@@ -311,6 +314,8 @@ pub(crate) fn follow_win_e_hook(
     }
     let store = store.downgrade();
     cx.spawn(async move |cx| {
+        let (notify, events) = flume::bounded(1);
+        let watch = platform::takeover::DirectLaunchWatch::start(notify);
         loop {
             let active = cx
                 .background_executor()
@@ -326,9 +331,18 @@ pub(crate) fn follow_win_e_hook(
                 return;
             };
             cx.update(|cx| apply(store.read(cx)));
-            cx.background_executor()
-                .timer(Duration::from_secs(30))
-                .await;
+            if forced {
+                return;
+            }
+            if watch.is_some() {
+                if events.recv_async().await.is_err() {
+                    return;
+                }
+            } else {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+            }
         }
     })
     .detach();

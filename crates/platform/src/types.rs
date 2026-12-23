@@ -563,6 +563,15 @@ const SEEN_SLACK: std::time::Duration = std::time::Duration::from_secs(2);
 impl Seen {
     /// Whether `found` is still the file the user saw.
     pub fn is(&self, found: &Found) -> bool {
+        // MTP often supplies no timestamp. Only an explicitly confirmed, still
+        // undated file of the same size can pass the second check before publishing.
+        if self.modified.is_none() && found.modified.is_none() {
+            return !found.is_dir
+                && found.size != u64::MAX
+                && found.size == self.size
+                && iris_core::remote::RemoteUrl::from_path(&self.path)
+                    .is_some_and(|u| u.scheme.is_mtp());
+        }
         let (Some(seen), Some(now)) = (self.modified, found.modified) else {
             return false;
         };
@@ -1215,5 +1224,30 @@ mod tests {
             ),
             "a rename that only changes case"
         );
+    }
+}
+
+#[test]
+fn undated_replacement_is_limited_to_unchanged_mtp_targets() {
+    let mut seen = Seen {
+        path: PathBuf::from("mtp://phone/Internal/test.mp4"),
+        size: 44,
+        modified: None,
+    };
+    let mut now = Found {
+        is_dir: false,
+        size: 44,
+        modified: None,
+    };
+    assert!(seen.is(&now));
+    now.size = 45;
+    assert!(!seen.is(&now));
+    now.size = 44;
+    now.is_dir = true;
+    assert!(!seen.is(&now));
+    now.is_dir = false;
+    for other in ["sftp://test/file", "C:/test.mp4"] {
+        seen.path = PathBuf::from(other);
+        assert!(!seen.is(&now));
     }
 }

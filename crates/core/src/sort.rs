@@ -444,6 +444,57 @@ impl SortSpec {
         entries.sort_unstable_by(|a, b| self.compare_with(a, b, &types));
     }
 
+    /// `sorted` (in this order already) with `fresh` put in, and room for `room` more: only
+    /// `fresh` is sorted, then one pass merges the two, so a list that grows (a folder still being
+    /// listed) costs what its new items cost instead of a sort of all of it again. `sorted`'s
+    /// entries are moved when nothing else holds it, copied (reference counts) otherwise. Gives
+    /// the order [`Self::sort`] gives the whole list: the order is total, so the merge can't put
+    /// two entries otherwise.
+    #[must_use]
+    pub fn merged(&self, sorted: Arc<Vec<Entry>>, fresh: Vec<Entry>, room: usize) -> Vec<Entry> {
+        if matches_column(self.column, SortColumn::Name) {
+            crate::collate::prepare(&fresh);
+        }
+        self.merge_prepared(sorted, fresh, room)
+    }
+
+    pub(crate) fn merge_prepared(
+        &self,
+        sorted: Arc<Vec<Entry>>,
+        mut fresh: Vec<Entry>,
+        room: usize,
+    ) -> Vec<Entry> {
+        if sorted.is_empty() {
+            self.sort_prepared(&mut fresh);
+            if room > 0 {
+                fresh.shrink_to(fresh.len() + room);
+            }
+            return fresh;
+        }
+        let types = TypeKeys::for_entries(self, sorted.iter().chain(&fresh));
+        let mut out = Vec::with_capacity(sorted.len() + fresh.len() + room);
+        let before = |a: &Entry, b: &Entry| self.compare_with(a, b, &types) == Ordering::Less;
+        if self.uses(SortColumn::Type) {
+            // Windows can resolve type labels between snapshots. Freeze a single set
+            // for both runs and repair the old run only when its order has changed.
+            let cmp = |a: &Entry, b: &Entry| self.compare_with(a, b, &types);
+            fresh.sort_unstable_by(cmp);
+            if !sorted.is_sorted_by(|a, b| !before(b, a)) {
+                let mut old = Arc::unwrap_or_clone(sorted);
+                old.sort_unstable_by(cmp);
+                merge_into(&mut out, old.into_iter(), fresh, before);
+                return out;
+            }
+        } else {
+            self.sort_prepared(&mut fresh);
+        }
+        match Arc::try_unwrap(sorted) {
+            Ok(old) => merge_into(&mut out, old.into_iter(), fresh, before),
+            Err(shared) => merge_into(&mut out, shared.iter().cloned(), fresh, before),
+        }
+        out
+    }
+
     /// Returns a sorted copy. When sorting by size, folders use separately computed sizes
     /// (`dir_sizes`: name -> bytes, missing counts as 0). Otherwise same as `sort`.
     #[must_use]
@@ -1640,4 +1691,114 @@ mod tests {
             Some(true)
         );
     }
+
+    /// A list that grows by parts, each sorted and merged in (a folder's snapshots while it is
+    /// listed), ends in the order a sort of all of it gives, by every kind of order, whether the
+    /// last part is still shown elsewhere (shared) or not; the room asked for is there.
+    #[test]
+    fn merging_new_entries_gives_the_order_of_a_whole_sort() {
+        let exts = ["txt", "JPG", "rs", "", "tar.gz"];
+        let all: Vec<Entry> = (0..400u64)
+            .map(|i| {
+                let kind = if i % 5 == 0 {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                };
+                let ext = exts[(i % 5) as usize];
+                let name = if ext.is_empty() {
+                    format!("File{}", i * 7 % 131)
+                } else {
+                    format!("file{}-{i}.{ext}", i * 7 % 131)
+                };
+                Entry::new(
+                    name,
+                    kind,
+                    i * 37 % 5000,
+                    Some(
+                        std::time::UNIX_EPOCH
+                            + std::time::Duration::from_secs(i * 13 % 97 * 86_400),
+                    ),
+                    0,
+                )
+            })
+            .collect();
+        let days = DayBuckets {
+            day: 100,
+            offset: 0,
+        };
+        let by_name = SortSpec::by(SortColumn::Name, true, false);
+        let specs = [
+            by_name,
+            SortSpec::by(SortColumn::Name, false, false),
+            SortSpec::by(SortColumn::Name, true, true),
+            SortSpec::by(SortColumn::Size, false, false),
+            SortSpec::by(SortColumn::Type, true, false),
+            SortSpec::by(SortColumn::Modified, false, false).with_always_first(true),
+            SortSpec {
+                sections: Some(days),
+                ..SortSpec::by(SortColumn::Modified, false, false)
+            },
+        ];
+        let names = |v: &[Entry]| v.iter().map(|e| e.name.to_string()).collect::<Vec<_>>();
+        for spec in specs {
+            let mut whole = all.clone();
+            spec.sort(&mut whole);
+            for shared in [false, true] {
+                let mut shown: Arc<Vec<Entry>> = Arc::default();
+                let mut held = Vec::new();
+                let mut from = 0;
+                for part in [1, 7, 50, 342] {
+                    let fresh = all[from..from + part].to_vec();
+                    from += part;
+                    let room = if from == all.len() { 9 } else { 0 };
+                    let merged = spec.merged(shown, fresh, room);
+                    assert!(merged.capacity() >= merged.len() + room);
+                    shown = Arc::new(merged);
+                    if shared {
+                        held.push(Arc::clone(&shown));
+                    }
+                }
+                assert_eq!(names(&shown), names(&whole), "{spec:?}, shared: {shared}");
+            }
+        }
+    }
+}
+/// Appends `old` and `fresh`, each in order, to `out` in one order: an entry of `fresh` goes ahead
+/// of the `old` one it comes `before`; on a tie the older one stays first.
+fn merge_into(
+    out: &mut Vec<Entry>,
+    old: impl Iterator<Item = Entry>,
+    fresh: Vec<Entry>,
+    before: impl Fn(&Entry, &Entry) -> bool,
+) {
+    let mut old = old.peekable();
+    let mut fresh = fresh.into_iter().peekable();
+    while let (Some(a), Some(b)) = (old.peek(), fresh.peek()) {
+        let fresh_first = before(b, a);
+        out.extend(if fresh_first {
+            fresh.next()
+        } else {
+            old.next()
+        });
+    }
+    out.extend(old);
+    out.extend(fresh);
+}
+
+#[test]
+fn merge_refreshes_changed_type_names() {
+    use crate::{EntryKind, format::set_type_name};
+    let entry = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
+    let spec = SortSpec::by(SortColumn::Type, true, false);
+    let mut shown = vec![entry("1.iaxx"), entry("2.ibxx")];
+    set_type_name("iaxx", Some("Alpha type"));
+    set_type_name("ibxx", Some("Zulu type"));
+    spec.sort(&mut shown);
+    set_type_name("iaxx", Some("Zulu type"));
+    set_type_name("ibxx", Some("Alpha type"));
+    let merged = spec.merged(Arc::new(shown), vec![entry("3.icxx")], 0);
+    let mut sorted = merged.clone();
+    spec.sort(&mut sorted);
+    assert!(merged.iter().zip(&sorted).all(|(a, b)| a.name == b.name));
 }

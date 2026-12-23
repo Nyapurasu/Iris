@@ -315,8 +315,201 @@ pub(super) fn complete(
     (result, undo)
 }
 
+/// Move an unclaimed path with the native no-replace operation. The same
+/// operation works in reverse for undo. Never walk junctions or sync roots.
+pub(super) fn move_long(
+    from: &Path,
+    into: &Path,
+    stop: &dyn Fn() -> bool,
+    back: &mut Vec<crate::types::PutBack>,
+) -> std::io::Result<()> {
+    use iris_core::path::verbatim;
+    use std::{fs, io};
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows::core::HSTRING;
+    if stop() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let src = verbatim(from);
+    let dst = verbatim(into);
+    let meta = fs::symlink_metadata(&src)?;
+    let parent = from.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = from
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let destination = into.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let now = into.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    if meta.file_attributes() & 0x400 != 0
+        || crate::windows::cloud::managed_item(from)
+        || crate::windows::cloud::sync_folder(destination)
+        || iris_core::path::is_within(into, from)
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let put_back = crate::types::PutBack {
+        now: now.to_owned(),
+        parent: parent.to_path_buf(),
+        name: name.to_owned(),
+    };
+    if !meta.is_dir() {
+        let (a, b) = (
+            HSTRING::from(src.as_os_str()),
+            HSTRING::from(dst.as_os_str()),
+        );
+        // SAFETY: both strings stay alive through the synchronous call. No
+        // REPLACE_EXISTING. Windows owns copy and deletion across volumes.
+        unsafe { MoveFileExW(&a, &b, MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) }
+            .map_err(io::Error::from)?;
+        // A cross-volume copy can succeed even though removing its source failed.
+        if !fast_copy::absent(&src) {
+            return Err(io::ErrorKind::Other.into());
+        }
+        back.push(put_back);
+        return Ok(());
+    }
+    match long_path::rename(from, into) {
+        Ok(()) => {
+            back.push(put_back);
+            return Ok(());
+        }
+        Err(e) if e.code() == windows::Win32::Foundation::ERROR_NOT_SAME_DEVICE.to_hresult() => {}
+        Err(e) => return Err(e.into()),
+    }
+    fs::create_dir(&dst)?;
+    let checkpoint = back.len();
+    for item in fs::read_dir(&src)? {
+        let leaf = item?.file_name();
+        move_long(&from.join(&leaf), &into.join(&leaf), stop, back)?;
+    }
+    // A late arrival is not ours. Only remove an empty source.
+    fs::remove_dir(&src)?;
+    back.truncate(checkpoint);
+    back.push(put_back);
+    Ok(())
+}
+
+/// An engine refusal is only retried for the failed item's own free name.
+/// Existing destinations, changed sources and unrelated failures stay refused.
+pub(super) fn complete_move(
+    op: &SettledOp,
+    done: (Result<OpOutcome, PlatformError>, EngineUndo),
+    progress: &OpProgress,
+) -> (Result<OpOutcome, PlatformError>, EngineUndo) {
+    use iris_core::path::key;
+    use std::collections::HashMap;
+    let (Err(PlatformError::Items { failed }), EngineUndo::Recorded(previous)) = done else {
+        return done;
+    };
+    let stop = || progress.cancel.load(std::sync::atomic::Ordering::Acquire);
+    if stop() || !failed.iter().any(too_long) {
+        return (
+            Err(PlatformError::Items { failed }),
+            EngineUndo::Recorded(previous),
+        );
+    }
+
+    // The Shell may stop at the first child it cannot parse. Account for every
+    // source, including those it never mentioned. Never replay an unreported
+    // move based solely on whether the destination looks free.
+    let owners: HashMap<_, _> = op
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (key(&item.source), i))
+        .collect();
+    let mut recorded = vec![false; op.items.len()];
+    if let Some(Undo::PutBack(moved)) = &previous {
+        for entry in moved {
+            if let Some(&i) = owners.get(&key(&entry.parent.join(&entry.name))) {
+                recorded[i] = true;
+            }
+        }
+    }
+    let mut by_item: Vec<Vec<ItemFailure>> = (0..op.items.len()).map(|_| Vec::new()).collect();
+    let mut remaining = Vec::new();
+    for failure in failed {
+        let path = iris_core::path::unverbatim(&failure.path);
+        if let Some(&i) = path.ancestors().find_map(|p| owners.get(&key(p))) {
+            by_item[i].push(failure);
+        } else {
+            remaining.push(failure);
+        }
+    }
+    let mut back = Vec::new();
+    for ((item, failures), moved) in op.items.iter().zip(by_item).zip(recorded) {
+        if stop() {
+            break;
+        }
+        if failures.is_empty() {
+            if !moved {
+                remaining.push(ItemFailure::new(
+                    item.source.clone(),
+                    FailReason::Other,
+                    String::new(),
+                ));
+            }
+            continue;
+        }
+        let Some(name) = item.source.file_name() else {
+            remaining.extend(failures);
+            continue;
+        };
+        let dst = item.folder.join(name);
+        if moved
+            || item.landing != Landing::Free
+            || !failures.iter().all(too_long)
+            || !fast_copy::absent(&iris_core::path::verbatim(&dst))
+        {
+            remaining.extend(failures);
+            continue;
+        }
+        if let Err(err) = move_long(&item.source, &dst, &stop, &mut back) {
+            remaining.push(ItemFailure::io(item.source.clone(), &err));
+        }
+    }
+    let mut undo = EngineUndo::Recorded(previous);
+    if !back.is_empty() {
+        undo = undo.and(EngineUndo::Recorded(Some(Undo::PutBack(back))));
+    }
+    let result = if stop() {
+        Ok(OpOutcome::Cancelled)
+    } else if remaining.is_empty() {
+        Ok(OpOutcome::Done)
+    } else {
+        Err(PlatformError::Items { failed: remaining })
+    };
+    (result, undo)
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_move_never_replaces_a_late_arrival_and_can_be_undone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("long".repeat(40)).join("path".repeat(30));
+        let from = tmp.path().join("doc.txt");
+        let to = dir.join("doc.txt");
+        fs::create_dir_all(iris_core::path::verbatim(&dir)).unwrap();
+        fs::write(&from, b"source").unwrap();
+        let dst = iris_core::path::verbatim(&to);
+        fs::write(&dst, b"late").unwrap();
+        let mut back = Vec::new();
+        assert!(move_long(&from, &to, &|| false, &mut back).is_err());
+        assert!(back.is_empty());
+        assert_eq!(fs::read(&dst).unwrap(), b"late");
+        fs::remove_file(&dst).unwrap();
+        assert!(move_long(&from, &to, &|| true, &mut back).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"source");
+        move_long(&from, &to, &|| false, &mut back).unwrap();
+        assert_eq!(back.len(), 1);
+        assert!(!from.exists());
+        let original = back[0].parent.join(&back[0].name);
+        move_long(&to, &original, &|| false, &mut Vec::new()).unwrap();
+        assert_eq!(fs::read(&from).unwrap(), b"source");
+    }
+
     use std::fs;
 
     use super::*;
@@ -452,5 +645,74 @@ mod tests {
                 (src.join("top.txt"), copy.clone()),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod move_recovery {
+    use super::*;
+    use crate::types::FileOp;
+    #[test]
+    fn unfinished_sources_after_a_shell_stop_are_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("target");
+        std::fs::create_dir(&dest).unwrap();
+        let first = tmp.path().join("first");
+        let last = tmp.path().join("last");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::write(&last, b"still here").unwrap();
+        let failed_path = first.join("nested".repeat(33)).join("leaf".repeat(24));
+        let failed_path = iris_core::path::verbatim(&failed_path);
+        std::fs::create_dir_all(failed_path.parent().unwrap()).unwrap();
+        std::fs::write(&failed_path, b"test").unwrap();
+        let op = SettledOp::unchecked(FileOp::Move {
+            sources: vec![first, last.clone()],
+            dest: dest.clone(),
+        });
+        let failed = vec![ItemFailure::new(
+            failed_path,
+            FailReason::PathTooLong,
+            String::new(),
+        )];
+        let (res, _) = complete_move(
+            &op,
+            (
+                Err(PlatformError::Items { failed }),
+                EngineUndo::Recorded(None),
+            ),
+            &OpProgress::default(),
+        );
+        assert!(
+            matches!(res,Err(PlatformError::Items {failed}) if failed.len()==1 && failed[0].path==last)
+        );
+        assert!(dest.join("first").is_dir());
+        assert!(last.is_file());
+    }
+    #[test]
+    fn short_failures_pass_through_unchanged() {
+        for n in [50, 100, 200, 400] {
+            let sources: Vec<_> = (0..n)
+                .map(|i| PathBuf::from(format!(r"C:\fake\src\file-{i}")))
+                .collect();
+            let failed = sources
+                .iter()
+                .map(|p| ItemFailure::new(p.clone(), FailReason::Other, String::new()))
+                .collect();
+            let op = SettledOp::unchecked(FileOp::Move {
+                sources,
+                dest: PathBuf::from(r"C:\fake\dest"),
+            });
+
+            let (res, _) = complete_move(
+                &op,
+                (
+                    Err(PlatformError::Items { failed }),
+                    EngineUndo::Recorded(None),
+                ),
+                &OpProgress::default(),
+            );
+
+            assert!(matches!(res,Err(PlatformError::Items{failed}) if failed.len()==n));
+        }
     }
 }

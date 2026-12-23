@@ -849,6 +849,35 @@ pub fn handled_by(reg: &dyn Registry, exe: &Path) -> bool {
         .any(|path| same_exe(&path, exe))
 }
 
+/// Do not let a temporary copy take over another live registration, or
+/// undo another process's registration at exit. Unknown ownership fails closed.
+pub fn another_copy(reg: &dyn Registry, exe: &Path, live_only: bool) -> bool {
+    let protects =
+        |path: &Path| !same_exe(path, exe) && (!live_only || path.try_exists().unwrap_or(true));
+    for key in FOLDER_VERBS
+        .iter()
+        .map(|(verb, _)| verb_key(verb))
+        .chain(std::iter::once(classes_key(&format!(
+            r"CLSID\{WIN_E_CLSID}\shell\opennewwindow\command"
+        ))))
+    {
+        let Ok(value) = reg.read(&key, "") else {
+            return true;
+        };
+        if let Some(path) = value
+            .and_then(|v| v.as_sz())
+            .and_then(|s| registered_exe(&s))
+            && protects(&path)
+        {
+            return true;
+        }
+    }
+    !matches!(
+        com_server(reg, exe, &protects),
+        Ok(ComServer::Missing | ComServer::This | ComServer::Gone(_))
+    )
+}
+
 /// Whether the folder verbs call Iris over COM now (`DelegateExecute` is Iris's class id).
 pub fn uses_com(reg: &dyn Registry) -> bool {
     let key = verb_key(FOLDER_VERBS[0].0);
@@ -1379,6 +1408,11 @@ mod tests {
         // Win+E alone is enough, and case doesn't matter.
         reg.put(WIN_E_CMD, "", &format!("\"{}\" --home", EXE.to_uppercase()));
         assert!(handled_by(&reg, exe()));
+        assert!(another_copy(&reg, exe(), false));
+        let reg = MemoryRegistry::default();
+        let backup = MemoryBackup::default();
+        apply(&reg, &backup, exe()).unwrap();
+        assert!(!another_copy(&reg, exe(), false));
     }
 
     /// Scoop registers through its `current` junction and runs the uninstall from the version

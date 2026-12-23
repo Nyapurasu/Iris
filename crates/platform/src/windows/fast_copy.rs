@@ -1204,7 +1204,56 @@ fn create_folder(folder: &Folder) -> windows::core::Result<()> {
     let src = HSTRING::from(folder.src.as_os_str());
     let dst = HSTRING::from(folder.dst.as_os_str());
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    unsafe { CreateDirectoryExW(&src, &dst, None) }
+    let result = unsafe { CreateDirectoryExW(&src, &dst, None) };
+    result.or_else(|error| create_without_eas(&folder.src, &folder.dst, error))
+}
+
+// Some NAS volumes reject the template's extended attributes. Only retry
+// this specific refusal on plain directories with no named streams.
+fn create_without_eas(
+    source: &Path,
+    target: &Path,
+    error: windows::core::Error,
+) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{ERROR_EAS_NOT_SUPPORTED, ERROR_HANDLE_EOF};
+    use windows::Win32::Storage::FileSystem::{
+        CreateDirectoryW, FILE_FLAGS_AND_ATTRIBUTES, FindClose, FindFirstStreamW,
+        FindStreamInfoStandard, GetFileAttributesW, SetFileAttributesW, WIN32_FIND_STREAM_DATA,
+    };
+    if error.code() != ERROR_EAS_NOT_SUPPORTED.to_hresult() {
+        return Err(error);
+    }
+    let src = HSTRING::from(source.as_os_str());
+    let dst = HSTRING::from(target.as_os_str());
+    // SAFETY: both paths remain NUL terminated throughout the calls.
+    let attrs = unsafe { GetFileAttributesW(&src) };
+    if attrs & (ATTR_REPARSE_POINT | ATTR_ENCRYPTED | ATTR_DIRECTORY) != ATTR_DIRECTORY {
+        return Err(error);
+    }
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    // SAFETY: the stream data buffer is live and writable. Close a successful search immediately.
+    match unsafe { FindFirstStreamW(&src, FindStreamInfoStandard, (&raw mut data).cast(), None) } {
+        Err(e) if e.code() == ERROR_HANDLE_EOF.to_hresult() => {}
+        Ok(h) => {
+            // SAFETY: h is the live search handle just returned above.
+            unsafe {
+                let _ = FindClose(h);
+            }
+            return Err(error);
+        }
+        Err(_) => return Err(error),
+    }
+    // SAFETY: a fresh directory only. Preserve the ordinary attribute bits.
+    unsafe { CreateDirectoryW(&dst, None) }?;
+    let kept = attrs & (1 | 2 | 4 | 32 | 0x2000);
+    if kept != 0 {
+        // SAFETY: dst is the directory just created.
+        if let Err(e) = unsafe { SetFileAttributesW(&dst, FILE_FLAGS_AND_ATTRIBUTES(kept)) } {
+            let _ = std::fs::remove_dir(target);
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 /// Progress of one big file, for [`on_chunk`].
@@ -1451,6 +1500,24 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
+
+    #[test]
+    fn only_ea_refusals_on_plain_directories_can_retry() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("destination");
+        std::fs::create_dir(&src).unwrap();
+        assert!(create_without_eas(&src, &dst, ERROR_ACCESS_DENIED.to_hresult().into()).is_err());
+        assert!(!dst.exists());
+        create_without_eas(&src, &dst, ERROR_EAS_NOT_SUPPORTED.to_hresult().into()).unwrap();
+        std::fs::write(dir.path().join("source:note"), b"must survive").unwrap();
+        let other = dir.path().join("other");
+        assert!(
+            create_without_eas(&src, &other, ERROR_EAS_NOT_SUPPORTED.to_hresult().into()).is_err()
+        );
+        assert!(!other.exists());
+    }
     use crate::types::{FileOp, OpOutcome};
 
     /// A folder under %TEMP% named for this test and process, with `src` and `dst` in it; only it

@@ -396,7 +396,9 @@ impl Explorer {
         window.focus(
             if matches!(
                 action,
-                ConfirmAction::DeleteBatchPreset { .. } | ConfirmAction::Bin(_)
+                ConfirmAction::DeleteBatchPreset { .. }
+                    | ConfirmAction::Bin(_)
+                    | ConfirmAction::NoBin { .. }
             ) {
                 &cancel_focus
             } else {
@@ -491,6 +493,10 @@ impl Explorer {
     /// the dialog takes focus, and only once no other dialog is open.
     pub(super) fn poll_too_big_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirm_dialog.is_open() {
+            return;
+        }
+        if let Some((purge, follow)) = self.no_bin_asks.pop_front() {
+            self.ask_no_recycle_bin(Vec::new(), purge, NoBinWhy::NoBin, follow, window, cx);
             return;
         }
         let Some((purge, follow)) = self.too_big_ask.take() else {

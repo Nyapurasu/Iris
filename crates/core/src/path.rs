@@ -467,6 +467,9 @@ pub fn apply_move(base: &Path, step: &PathMove) -> Option<PathBuf> {
 /// Why a file name is not valid on Windows. Display is the localized, user-facing message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NameError {
+    /// Already listed beside the item being renamed.
+    #[error("{}",t!("name.occupied"))]
+    Occupied,
     /// Empty or only whitespace.
     #[error("{}", t!("name.empty"))]
     Empty,

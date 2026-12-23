@@ -76,13 +76,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             Some(t!("settings.keep_running_desc")),
             switch("keep-running", s.keep_running, |st| {
                 st.keep_running = !st.keep_running;
-                // Taking over Explorer only works while Iris stays in the background.
-                if !st.keep_running {
-                    st.open_folders_in_iris = false;
-                }
             }),
         ),
-        takeover_card(s.open_folders_in_iris, s.win_e_opens_iris, cx),
+        takeover_card(
+            s.open_folders_in_iris,
+            s.win_e_opens_iris,
+            s.keep_running,
+            cx,
+        ),
         card(
             Icon::Window,
             t!("settings.single_window"),
@@ -309,12 +310,12 @@ fn bitlocker_choice(enabled: bool) -> AnyElement {
 
 /// "Open folders in Iris", with Win+E nested underneath (and, when administrator programs still
 /// open File Explorer, the UAC "Fix" line, #451, #629).
-fn takeover_card(on: bool, win_e: bool, cx: &App) -> AnyElement {
+fn takeover_card(on: bool, win_e: bool, resident: bool, cx: &App) -> AnyElement {
     let row = card(
         Icon::Explorer,
         t!("settings.takeover"),
         Some(t!("settings.takeover_desc")),
-        switch("takeover", on, |st| {
+        super::rows::switch_usable("takeover", on, resident, |st| {
             st.open_folders_in_iris = !st.open_folders_in_iris;
             if st.open_folders_in_iris {
                 st.keep_running = true;
@@ -323,7 +324,7 @@ fn takeover_card(on: bool, win_e: bool, cx: &App) -> AnyElement {
     );
     let mut children = Vec::new();
     let status = crate::platform::takeover::admin_programs_status(cx);
-    if status.shows_line(on) {
+    if status.shows_line(on && resident) {
         let fix = crate::components::Button::new(
             "takeover-admin-fix",
             t!("settings.takeover_admin_fix").to_string(),
@@ -345,7 +346,7 @@ fn takeover_card(on: bool, win_e: bool, cx: &App) -> AnyElement {
         Icon::Keyboard,
         t!("settings.win_e"),
         Some(t!("settings.win_e_desc")),
-        switch("win-e", on && win_e, move |st| {
+        super::rows::switch_usable("win-e", on && win_e, resident, move |st| {
             st.win_e_opens_iris = !(on && win_e);
             // Only means something while Iris opens folders.
             if st.win_e_opens_iris {

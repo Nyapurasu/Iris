@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use crate::filetype::{EXT_MAX, FileKind, ext_lowercase, kind_for_extension};
 use crate::regex::{CompiledRegex, glob_to_regex_pattern, parse_regex};
+use crate::sort::{SearchColumn, SearchSort};
 use crate::time::{civil_from_days, days_from_civil};
 
 /// Clock for date parsing: current time and time zone (from the system in the app, fixed in tests).
@@ -336,6 +337,108 @@ pub struct Query {
     /// How the name text matches (not part of the typed text; [`Self::parse`] gives
     /// [`NameMatch::Any`]).
     pub names: NameMatch,
+    /// Which of the matches are listed when there are more than asked for (not part of the typed
+    /// text either; [`Self::parse`] gives [`BestBy::Match`]).
+    pub best: BestBy,
+}
+
+/// Which matches a search lists when there are more than it was asked for. Results put in the order
+/// of a column have to be picked by it too: sorting the best matching ones by date afterwards
+/// leaves out newer files that match no worse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BestBy {
+    /// How well the name matches; without a name (filters only) the newest.
+    #[default]
+    Match,
+    /// The latest modified.
+    Newest,
+    /// The earliest modified.
+    Oldest,
+    /// The largest.
+    Largest,
+    /// The smallest.
+    Smallest,
+}
+
+impl BestBy {
+    pub(crate) fn rank_match(self, score: u32, modified: u32, size: impl FnOnce() -> u64) -> u64 {
+        if self == Self::Match {
+            return u64::from(score);
+        }
+        self.place(modified, if self.by_size() { size() } else { 0 })
+            .unwrap_or_else(|| u64::from(score))
+    }
+
+    /// Where an item comes among the matches, larger first; `None` for [`Self::Match`].
+    /// `modified` is Unix seconds.
+    #[inline]
+    pub(crate) fn place(self, modified: u32, size: u64) -> Option<u64> {
+        match self {
+            Self::Match => None,
+            Self::Newest => Some(u64::from(modified)),
+            Self::Oldest => Some(u64::from(u32::MAX - modified)),
+            Self::Largest => Some(size),
+            Self::Smallest => Some(u64::MAX - size),
+        }
+    }
+
+    /// Whether the dates decide what is listed.
+    pub const fn by_date(self) -> bool {
+        matches!(self, Self::Newest | Self::Oldest)
+    }
+
+    /// Whether the sizes decide what is listed.
+    pub const fn by_size(self) -> bool {
+        matches!(self, Self::Largest | Self::Smallest)
+    }
+}
+
+impl From<Option<SearchSort>> for BestBy {
+    /// What to pick for results in the order of `sort`. Names and folders have no value to pick
+    /// by in passing, so those order the best matches.
+    fn from(sort: Option<SearchSort>) -> Self {
+        match sort {
+            Some(SearchSort {
+                column: SearchColumn::Modified,
+                ascending,
+            }) => {
+                if ascending {
+                    Self::Oldest
+                } else {
+                    Self::Newest
+                }
+            }
+            Some(SearchSort {
+                column: SearchColumn::Size,
+                ascending,
+            }) => {
+                if ascending {
+                    Self::Smallest
+                } else {
+                    Self::Largest
+                }
+            }
+            _ => Self::Match,
+        }
+    }
+}
+
+/// What a query wants beside its text: how names match, and which matches when there are too many.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// See [`Query::names`].
+    pub names: NameMatch,
+    /// See [`Query::best`].
+    pub best: BestBy,
+}
+
+impl From<NameMatch> for Wanted {
+    fn from(names: NameMatch) -> Self {
+        Self {
+            names,
+            best: BestBy::Match,
+        }
+    }
 }
 
 /// How a search matches the name text (#396). Searches list the names that have the text as

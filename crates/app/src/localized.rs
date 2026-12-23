@@ -16,6 +16,18 @@ pub(crate) const fn may_have_name(attributes: u32) -> bool {
     attributes & MARKED != 0
 }
 
+/// Whether the folder `dir` has the read-only or system attribute (a folder that doesn't isn't
+/// asked for a `desktop.ini`). Reads the disk: background thread.
+pub(crate) fn is_marked(fs: &dyn iris_core::Fs, dir: &Path) -> bool {
+    fs.stat(dir).is_ok_and(|e| may_have_name(e.attributes))
+}
+
+/// [`read`] for the folder `dir` itself, which Windows reads the `desktop.ini` of only when the
+/// folder is marked ([`is_marked`]). Reads the disk: background thread.
+pub(crate) fn read_marked(fs: &dyn iris_core::Fs, dir: &Path) -> Option<String> {
+    is_marked(fs, dir).then(|| read(fs, dir)).flatten()
+}
+
 /// A `desktop.ini` is a few hundred bytes; anything far larger isn't one Windows wrote.
 const MAX_INI: u64 = 64 * 1024;
 
@@ -39,9 +51,12 @@ pub(crate) struct IconSpec {
 
 /// The custom icon the `desktop.ini` of the folder `dir` names; `None` without one. Reads the
 /// disk: background thread.
-pub(crate) fn read_icon(fs: &dyn iris_core::Fs, dir: &Path) -> Option<IconSpec> {
-    let bytes = fs.read(&dir.join("desktop.ini"), MAX_INI).ok()?;
-    icon_in(&decode(&bytes, ANSI).0)
+pub(crate) fn read_icon(fs: &dyn iris_core::Fs, dir: &Path) -> std::io::Result<Option<IconSpec>> {
+    match fs.read(&dir.join("desktop.ini"), MAX_INI) {
+        Ok(bytes) => Ok(icon_in(&decode(&bytes, ANSI).0)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The icon named in an Internet Shortcut (`.url`) `[InternetShortcut]` section, such as a Steam

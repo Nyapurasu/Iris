@@ -18,7 +18,7 @@ pub(crate) use super::windows::takeover::Watcher;
 // with File Explorer's direct launch): a hook that takes it, and whether it is needed.
 #[cfg(windows)]
 pub(crate) use super::windows::e_hook::{
-    Hook as KeyHook, direct_launch_active as key_skips_handler,
+    DirectLaunchWatch, Hook as KeyHook, direct_launch_active as key_skips_handler,
 };
 
 // The system calling the resident Iris to open folders (Windows: the folder verbs' COM class):

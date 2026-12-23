@@ -892,6 +892,64 @@ fn folder_menus_match_wherever_the_folder_is(cx: &mut TestAppContext) {
     assert_eq!(side_menus::drawn(cx), Some(tile));
 }
 
+/// A favorite whose folder is gone still has "Remove from favorites" in its menu, wherever it is
+/// shown: a tile, a list row, a card on Home and a button of the collapsed sidebar, whether or not
+/// the pane has tried to open it.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_favorite_with_its_folder_gone_can_be_removed_everywhere(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx);
+    // Neither folder is in the fake file system.
+    change(cx, |st| {
+        st.favorites = Some(vec![p("gone1")]);
+        st.pinned = vec![p("gone2")];
+    });
+    refresh(cx);
+    let remove = t!("sidebar.remove_favorite").into_owned();
+    let has_remove = |cx: &mut VisualTestContext, selector: &str| {
+        // The last menu closes first, as a click elsewhere closes it.
+        click(cx, over_the_content());
+        side_menus::right_click(cx, selector);
+        if side_menus::labels(cx).is_none() {
+            side_menus::right_click(cx, selector);
+        }
+        let labels = side_menus::labels(cx).unwrap_or_else(|| panic!("{selector}: no menu"));
+        labels.contains(&remove)
+    };
+    assert!(has_remove(cx, "pin-row-0"), "a tile");
+    assert!(has_remove(cx, "sidebar gone2"), "a list row");
+
+    // The pane failed to open the folder (its error page is up): the same.
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    view.update(cx, |v, cx| {
+        // Iris keeps the previous pane on a failed navigation. Model a restored
+        // tab whose start folder is missing, the case that has an error page.
+        v.failed = Some(crate::explorer::FailedNav {
+            path: p("gone1"),
+            reason: "not found".into(),
+        });
+        cx.notify();
+    });
+    refresh(cx);
+    assert!(has_remove(cx, "pin-row-0"), "a tile, after it failed");
+    assert!(
+        has_remove(cx, "sidebar gone2"),
+        "a list row, after it failed"
+    );
+
+    open_home(cx, false);
+    refresh(cx);
+    assert!(has_remove(cx, "home-favorite gone1"), "a card on Home");
+
+    change(cx, |st| st.sidebar_collapsed = true);
+    refresh(cx);
+    assert!(
+        has_remove(cx, "rail gone1"),
+        "a button of the collapsed sidebar"
+    );
+    assert!(has_remove(cx, "rail gone2"), "a list button of it");
+}
+
 /// The tab menu shows its keys on the right, as the file list's menu does, instead of in the
 /// label: Ctrl+W on the active tab only, where it works.
 #[gpui::test]

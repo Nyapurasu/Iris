@@ -384,3 +384,33 @@ fn an_item_kept_back_after_all_is_asked_about_then(cx: &mut TestAppContext) {
     over(&view, cx, &["big.iso".to_owned()]);
     assert_eq!(shell.ops().len(), 1, "nothing else runs");
 }
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_bin_lost_after_preflight_defaults_to_cancel(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    shell.weighs_late.store(true, Ordering::Relaxed);
+    let fs = FakeFs::new();
+    let dir = Path::new(r"C:\tb");
+    fs.insert_dir(dir, vec![file("a.txt", 1), file("big.iso", 1)]);
+    apply_to_fake_fs(&fs, &shell);
+    shell
+        .fail_delete
+        .lock()
+        .push((dir.join("big.iso"), FailReason::NoRecycleBin, Vec::new()));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\tb");
+    wait_until(cx, &view, "load", loaded(r"C:\tb"));
+    wait_watcher(&fs, dir);
+    cx.simulate_keystrokes("ctrl-a delete");
+    wait_until(cx, &view, "recycled, and Iris asks", |v| {
+        v.running.count() == 0 && v.confirm_title().is_some() && names(v) == ["big.iso"]
+    });
+    let body = view.update(cx, |v, _| v.confirm_body()).unwrap();
+    assert!(
+        body.contains(&*t!("confirm.no_bin_one", name = "big.iso")),
+        "{body}"
+    );
+    cx.simulate_keystrokes("enter");
+    over(&view, cx, &["big.iso".to_owned()]);
+    assert_eq!(shell.ops().len(), 1, "nothing else runs");
+}

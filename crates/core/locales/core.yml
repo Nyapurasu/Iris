@@ -532,6 +532,18 @@ name.too_long:
   ko: "이름이 너무 깁니다"
   fr: "Le nom est trop long"
   ru: "Слишком длинное имя"
+name.occupied:
+  en: An item with this name already exists
+  zh-TW: 已有同名的檔案或資料夾
+  zh-CN: 已有同名文件或文件夹
+  de: Ein Element mit diesem Namen ist bereits vorhanden
+  es: Ya existe un elemento con este nombre
+  pt-BR: Já existe um item com este nome
+  ja: 同じ名前の項目が既にあります
+  ko: 같은 이름의 항목이 이미 있습니다
+  fr: Un élément portant ce nom existe déjà
+  ru: Элемент с таким именем уже существует
+
 name.reserved:
   en: This name is reserved by Windows
   zh-TW: 這是 Windows 保留的名稱

@@ -449,7 +449,7 @@ fn deleting_where_there_is_no_recycle_bin_asks_first(cx: &mut TestAppContext) {
         );
         assert!(!body.contains(&*tn!("confirm.no_bin_others", 1)), "{body}");
     });
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("y");
     wait_until(cx, &view, "both deleted", |v| {
         v.running.count() == 0 && names(v).is_empty()
     });

@@ -185,6 +185,7 @@ pub(crate) fn indexed_filenames(
 
 #[derive(Default)]
 pub(crate) struct SearchArea {
+    pub(crate) best: iq::BestBy,
     pub(crate) folder: Option<PathBuf>,
     pub(crate) below_only: bool,
     pub(crate) show_hidden: bool,
@@ -1173,6 +1174,7 @@ impl GlobalSearch {
         let (service, net) = self.search_sources(&area)?;
         let SearchArea {
             folder: outside,
+            best,
             below_only,
             show_hidden,
         } = area;
@@ -1195,7 +1197,7 @@ impl GlobalSearch {
                     let pair = service.search_sections(
                         &query,
                         clock,
-                        names,
+                        iq::Wanted { names, best },
                         limit,
                         show_hidden,
                         cancel,
@@ -1210,24 +1212,20 @@ impl GlobalSearch {
                     return None;
                 }
                 let mut extra: [Vec<IndexHit>; 2] = Default::default();
-                if let Some(history) = &history {
+                if let Some(history) = &history
+                    && best == iq::BestBy::Match
+                {
                     for hit in service.services().flat_map(|s| {
                         s.frecent_hits(&query, clock, names, show_hidden, history, FRECENT_MAX)
                     }) {
-                        let mut part = 0;
-                        if let Some(root) = &outside
-                            && let Some(parent) = hit.path.parent()
-                        {
-                            if iris_core::path::same(parent, root) {
-                                continue;
-                            }
-                            part = usize::from(iris_core::path::is_within(parent, root));
+                        if let Some(part) = history_section(hit.path.parent(), outside.as_deref()) {
+                            extra[part].push(hit);
                         }
-                        extra[part].push(hit);
                     }
                 }
                 let parsed = iq::Query {
                     names,
+                    best,
                     ..iq::Query::parse(&query, clock)
                 };
                 for (group, visits) in groups.iter_mut().zip(extra) {
@@ -1953,6 +1951,17 @@ pub(crate) fn toggle_network(path: PathBuf, cx: &mut App) {
             cx,
         );
     });
+}
+
+fn history_section(
+    parent: Option<&std::path::Path>,
+    root: Option<&std::path::Path>,
+) -> Option<usize> {
+    let (Some(parent), Some(root)) = (parent, root) else {
+        return Some(0);
+    };
+    (!iris_core::path::same(parent, root))
+        .then(|| usize::from(iris_core::path::is_within(parent, root)))
 }
 
 #[cfg(test)]

@@ -1193,12 +1193,14 @@ fn walk_items(
         let _ = work_tx.send(dir);
     }
     'walk: while pending > 0 {
-        let (rel_dir, listed) = match done_rx.recv_timeout(CANCEL_POLL) {
+        let (rel_dir, listed, last) = match done_rx.recv_timeout(CANCEL_POLL) {
             Ok(done) => done,
             Err(flume::RecvTimeoutError::Timeout) if !cancel.load(Ordering::Relaxed) => continue,
             Err(_) => break,
         };
-        pending -= 1;
+        if last {
+            pending -= 1;
+        }
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -1230,7 +1232,11 @@ fn walk_items(
             if (!spec.depth.excludes_direct_children() || !rel_dir.as_os_str().is_empty())
                 && (!filtered || entry_accepted(&spec.query, &entry))
             {
-                let rel: Arc<str> = Arc::from(rel_path.to_string_lossy().as_ref());
+                let rel: Arc<str> = if rel_dir.as_os_str().is_empty() {
+                    Arc::clone(&entry.name)
+                } else {
+                    Arc::from(rel_path.to_string_lossy().as_ref())
+                };
                 found(SearchHit {
                     rel,
                     entry,
@@ -1249,11 +1255,11 @@ fn walk_items(
 /// What [`spawn_listers`] gives: where folders to list go, and where their listings come back.
 type Listers = (
     flume::Sender<PathBuf>,
-    flume::Receiver<(PathBuf, Option<Vec<io::Result<Entry>>>)>,
+    flume::Receiver<(PathBuf, Option<Vec<io::Result<Entry>>>, bool)>,
 );
 
 /// Starts `threads` threads listing the folders (relative to `root`) sent to them. Once `stop` or
-/// `cancel` is set, they answer what's left with empty listings.
+/// `cancel` is set they stop producing batches. Only the final batch completes a directory.
 fn spawn_listers(
     fs: &Arc<dyn Fs>,
     root: &Path,
@@ -1262,7 +1268,8 @@ fn spawn_listers(
     cancel: &Arc<AtomicBool>,
 ) -> Listers {
     let (work_tx, work_rx) = flume::unbounded::<PathBuf>();
-    let (done_tx, done_rx) = flume::unbounded::<(PathBuf, Option<Vec<io::Result<Entry>>>)>();
+    // Limit queued results independent of the scan and display limits.
+    let (done_tx, done_rx) = flume::bounded(threads.max(1));
     for _ in 0..threads.max(1) {
         let (work_rx, done_tx) = (work_rx.clone(), done_tx.clone());
         let (fs, root, stop, cancel) = (
@@ -1275,15 +1282,28 @@ fn spawn_listers(
             .name("search-list".into())
             .spawn(move || {
                 while let Ok(rel_dir) = work_rx.recv() {
-                    let listed = if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-                        Some(Vec::new())
-                    } else {
-                        fs.read_dir(&root.join(&rel_dir))
-                            .ok()
-                            .map(Iterator::collect)
-                    };
-                    if done_tx.send((rel_dir, listed)).is_err() {
+                    if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                         return;
+                    }
+                    let path = root.join(&rel_dir);
+                    let Ok(mut entries) = fs.read_dir(&path) else {
+                        if done_tx.send((rel_dir, None, true)).is_err() {
+                            return;
+                        }
+                        continue;
+                    };
+                    loop {
+                        if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let batch: Vec<_> = entries.by_ref().take(512).collect();
+                        let last = batch.len() < 512;
+                        if done_tx.send((rel_dir.clone(), Some(batch), last)).is_err() {
+                            return;
+                        }
+                        if last {
+                            break;
+                        }
                     }
                 }
             });
@@ -1417,6 +1437,20 @@ mod tests {
         assert_eq!(fs.read_dir_calls(), 1);
     }
 
+    #[test]
+    fn several_full_batches_do_not_finish_the_folder_early() {
+        let fs = FakeFs::new();
+        fs.insert_dir(
+            r"C:\p",
+            (0..1024).map(|i| file(&format!("match{i}.txt"))).collect(),
+        );
+        let (sink, rx) = collect();
+        let svc = SearchService::new(fs, sink);
+        let g = svc.start(PathBuf::from(r"C:\p"), false, "match", Clock::default());
+        let result = settle(&rx, g);
+        assert_eq!(result.scanned, 1024);
+        assert_eq!(result.hits.len(), 1024);
+    }
     #[test]
     fn walks_subfolders_and_ranks_by_fuzzy_score() {
         let fs = FakeFs::new();

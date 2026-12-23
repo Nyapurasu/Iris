@@ -254,7 +254,11 @@ impl Scanner<'_> {
             existing,
             // Replacing is allowed only while the file there is the one listed, which takes
             // knowing when it was last written.
-            replaceable: !incoming.is_dir && !existing.is_dir && existing.modified.is_some(),
+            replaceable: !incoming.is_dir
+                && !existing.is_dir
+                && (existing.modified.is_some()
+                    || iris_core::remote::RemoteUrl::from_path(&target)
+                        .is_some_and(|url| url.scheme.is_mtp())),
         };
         Some(self.ask(conflict, folder))
     }

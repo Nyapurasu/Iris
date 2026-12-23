@@ -760,6 +760,7 @@ pub(crate) struct ContextMenu {
     pub(super) extended: bool,
     /// Pinned commands known to show here (registry and packaged-app commands), drawn as soon
     /// as that is known, before their sources answer, so the menu doesn't move (#278).
+    pub(super) absent_pins: Vec<String>,
     pub(super) coming: Vec<String>,
     /// A pinned row clicked before its source answered: run when it is in.
     pending: Option<String>,
@@ -869,6 +870,7 @@ impl ContextMenu {
             drop_rows: Vec::new(),
             whole_request: None,
             extended: false,
+            absent_pins: Vec::new(),
             coming: Vec::new(),
             pending: None,
             serial: NEXT_MENU.fetch_add(1, Ordering::Relaxed),

@@ -580,7 +580,12 @@ fn a_pinned_command_of_an_uninstalled_app_goes_away(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
-    // Uninstalled: reading it alone fails. The whole Windows menu is slow.
+    let owner = owners(cx)["Open in Terminal"].clone();
+    shell
+        .unregistered
+        .lock()
+        .push(owner.strip_prefix("command:").unwrap_or(&owner).to_owned());
+    shell.extra_menu.lock().clear();
     shell
         .extensions
         .lock()
@@ -604,6 +609,13 @@ fn a_pinned_command_of_an_uninstalled_app_goes_away(cx: &mut TestAppContext) {
     assert!(!rows.contains(&"Open in Terminal".to_owned()), "{rows:?}");
     let _ = open_whole.send(());
     *shell.menu_gate.lock() = None;
+    wait_until(cx, &view, "whole menu", |v| {
+        v.context_menu
+            .open
+            .as_ref()
+            .is_some_and(|m| m.shell_state().0)
+    });
+    assert!(!rows_above_more_options(&view, cx).contains(&"Open in Terminal".to_owned()));
 }
 
 fn pin_seen(cx: &mut VisualTestContext) -> std::collections::BTreeMap<String, Vec<String>> {

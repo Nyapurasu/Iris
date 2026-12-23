@@ -94,12 +94,123 @@ fn windows_follow(renames: &Renames, pairs: &[(PathBuf, PathBuf)], cx: &mut App)
     }
 }
 
-/// The system says the folder `from` was renamed (or moved) to `to`, by any program: every window
-/// follows. The favorites don't: a program that puts a new folder in an old one's place renames
-/// the old one out of the way first.
+fn saved_paths(settings: &crate::settings::Settings) -> impl Iterator<Item = &PathBuf> {
+    settings
+        .favorites
+        .iter()
+        .flatten()
+        .chain(&settings.pinned)
+        .chain(&settings.home_pinned_files)
+}
+
+pub(crate) fn is_saved_folder(path: &Path, cx: &mut App) -> bool {
+    let store = SettingsStore::global(cx);
+    let key = iris_core::path::key(path);
+    saved_paths(&store.read(cx).settings)
+        .any(|saved| iris_core::path::key_within(&iris_core::path::key(saved), &key))
+}
+
+#[derive(Clone)]
+struct PendingPath {
+    first_root: PathBuf,
+    latest: PathBuf,
+}
+
+// One entry per affected bookmark, not per Shell notice. The settings keep
+// the original name until the last destination has been checked off the UI.
+#[derive(Default)]
+struct PendingRenames {
+    paths: HashMap<PathBuf, PendingPath>,
+    check: Option<gpui::Task<()>>,
+}
+impl gpui::Global for PendingRenames {}
+
+impl PendingRenames {
+    fn follow<'a>(
+        &mut self,
+        saved: impl Iterator<Item = &'a PathBuf>,
+        from: &Path,
+        to: &Path,
+    ) -> bool {
+        let from_key = iris_core::path::key(from);
+        let depth = from.components().count();
+        let mut changed = false;
+        for path in saved {
+            let current = self.paths.get(path).map_or(path, |p| &p.latest);
+            if iris_core::path::key_within(&iris_core::path::key(current), &from_key) {
+                let rest: PathBuf = current.components().skip(depth).collect();
+                let next = if rest.as_os_str().is_empty() {
+                    to.to_owned()
+                } else {
+                    iris_core::remote::canonical(to.join(rest))
+                };
+                self.paths
+                    .entry(path.clone())
+                    .or_insert_with(|| PendingPath {
+                        first_root: from.to_owned(),
+                        latest: PathBuf::new(),
+                    })
+                    .latest = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn verified_renames(paths: HashMap<PathBuf, PendingPath>) -> Renames {
+    let mut checked = HashMap::new();
+    for (saved, PendingPath { first_root, latest }) in paths {
+        if saved == latest
+            || iris_core::fs::is_network_path(&first_root)
+            || iris_core::fs::is_network_path(&latest)
+            || latest
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(std::ffi::OsStr::new("$Recycle.Bin")))
+            || !matches!(latest.try_exists(), Ok(true))
+        {
+            continue;
+        }
+        if !iris_core::path::same(&saved, &latest)
+            && (!matches!(first_root.try_exists(), Ok(false))
+                || (first_root != saved && !matches!(saved.try_exists(), Ok(false))))
+        {
+            continue;
+        }
+        checked.insert(iris_core::path::key(&saved), latest);
+    }
+    Renames(checked)
+}
+
 pub(crate) fn follow_rename_everywhere(from: &Path, to: &Path, cx: &mut App) {
     let pair = [(from.to_path_buf(), to.to_path_buf())];
     windows_follow(&Renames::new([(from, to)]), &pair, cx);
+    let store = SettingsStore::global(cx);
+    let mut state = std::mem::take(cx.default_global::<PendingRenames>());
+    if state.follow(saved_paths(&store.read(cx).settings), from, to) {
+        // Replacing the task cancels its outstanding callback. Until the new
+        // one completes, a second rename can still extend the first path.
+        state.check = Some(cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(450))
+                .await;
+            let paths = cx.update(|cx| cx.default_global::<PendingRenames>().paths.clone());
+            let renames = cx
+                .background_executor()
+                .spawn(async move { verified_renames(paths) })
+                .await;
+            cx.update(|cx| {
+                cx.default_global::<PendingRenames>().paths.clear();
+                if !renames.0.is_empty() {
+                    store.update(cx, |store, cx| {
+                        store.update(|s| s.follow_renames(&renames), cx);
+                    });
+                    super::reload_places_everywhere(cx);
+                }
+            });
+        }));
+    }
+    *cx.default_global::<PendingRenames>() = state;
 }
 
 /// Iris renamed these items (old path, new path), in whichever way: every window follows, and so
@@ -118,6 +229,25 @@ pub(crate) fn follow_own_renames(pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_external_renames_follow_the_latest_name_and_protect_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("old");
+        let b = root.path().join("intermediate");
+        let c = root.path().join("new");
+        let saved = [a.clone(), a.join("sub")];
+        let mut p = PendingRenames::default();
+        assert!(p.follow(saved.iter(), &a, &b));
+        assert!(p.follow(saved.iter(), &b, &c));
+        assert_eq!(p.paths.len(), 2);
+        std::fs::create_dir_all(c.join("sub")).unwrap();
+        let verified = verified_renames(p.paths.clone());
+        assert_eq!(verified.rebased(&a), Some(c.clone()));
+        assert_eq!(verified.rebased(&a.join("sub")), Some(c.join("sub")));
+        std::fs::create_dir(&a).unwrap();
+        assert!(verified_renames(p.paths).0.is_empty());
+    }
 
     /// An item, and what is inside it, moves to the new path; a name that only starts the same
     /// doesn't. In a batch where one item takes the name another gave up, each still goes to its

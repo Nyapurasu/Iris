@@ -146,7 +146,7 @@ fn change(cx: &mut App, f: impl FnOnce(&mut Vec<Open>)) {
     }
     let windows = in_session(open);
     SettingsStore::global(cx).update(cx, |store, cx| {
-        store.update(
+        store.update_session(
             |st| {
                 // Built from what is on screen: keep the unknown keys the saved session had.
                 let mut session = windows[0].session.clone();

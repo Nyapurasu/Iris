@@ -45,6 +45,68 @@ use crate::shell::{ShellError, ShellMenu, ShellMenuEntry};
 /// A pinned command learned to come from none of the sources read on their own.
 pub(crate) const NO_OWNER: &str = "-";
 
+/// Owners (`menu_pin_owners` values) the last check found registered on this PC no more, so the
+/// next menu, of any kind of item, doesn't draw their pinned rows ahead: the answer of a menu is
+/// kept for the next, and read only by the menu's background thread, never from the disk or the
+/// registry on the UI thread. Not saved: it is found again with the first menu after a start, and
+/// an owner registered again is taken out of it by the next check.
+static ABSENT: parking_lot::Mutex<std::collections::BTreeSet<String>> =
+    parking_lot::Mutex::new(std::collections::BTreeSet::new());
+
+fn is_absent(owner: &str) -> bool {
+    ABSENT.lock().contains(owner)
+}
+
+/// Of the pinned commands' owners `owned` (pin key, owner), the ones whose program is not on this
+/// PC any more, and so have no row, and the ones that are, which are taken out of [`ABSENT`].
+///
+/// What is told apart, and what is not: a context menu extension (its owner is a class id) is
+/// registered if one of the `found` handlers for these items is it, or its class is; a packaged
+/// app's command (`command:{CLSID}`) if its class is registered by a package. A program that is
+/// installed but adds nothing for these items is registered, so its row stays, greyed. A registry
+/// command (`verb:<name>`) is never taken for gone: the verb is listed only where Windows doesn't
+/// decide on it (`AppliesTo`), so not being listed says nothing, and its key may be under any class.
+/// Background thread.
+fn unregistered(
+    shell: &dyn crate::shell::Shell,
+    owned: &[(String, String)],
+    found: &[MenuHandler],
+) -> Vec<String> {
+    let mut gone: Vec<String> = Vec::new();
+    let mut here: Vec<String> = Vec::new();
+    for (_, owner) in owned {
+        if gone.contains(owner) || here.contains(owner) {
+            continue;
+        }
+        let class = if let Some(clsid) = owner.strip_prefix(COMMAND_OWNER) {
+            clsid
+        } else if is_clsid(owner) {
+            if found
+                .iter()
+                .any(|h| h.kind == HandlerKind::Extension && h.clsid.eq_ignore_ascii_case(owner))
+            {
+                here.push(owner.clone());
+                continue;
+            }
+            owner
+        } else {
+            continue;
+        };
+        if shell.com_class_registered(class) {
+            here.push(owner.clone());
+        } else {
+            gone.push(owner.clone());
+        }
+    }
+    let mut absent = ABSENT.lock();
+    for owner in &here {
+        absent.remove(owner);
+    }
+    absent.extend(gone.iter().cloned());
+    drop(absent);
+    gone
+}
+
 /// One source's menu, as it arrives.
 type PartResult = Result<(ShellMenu, Duration), ShellError>;
 
@@ -61,7 +123,12 @@ pub(crate) enum ShellMenuEvent {
         result: Result<ShellMenu, ShellError>,
     },
     /// Pinned commands that will show (their sources are being read): drawn now.
-    Coming { request: u64, keys: Vec<String> },
+    Coming {
+        request: u64,
+        keys: Vec<String>,
+        /// Pinned commands whose program isn't on this PC any more: no row, not even a greyed one.
+        absent: Vec<String>,
+    },
     /// One source's menu, read on its own for a pinned command.
     Part {
         request: u64,
@@ -134,17 +201,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
-        let owned: Vec<(String, String)> = settings
-            .menu_pinned
-            .iter()
-            .filter_map(|key| {
-                settings
-                    .menu_pin_owners
-                    .get(key)
-                    .filter(|o| !o.is_empty() && *o != NO_OWNER)
-                    .map(|o| (key.clone(), o.clone()))
-            })
-            .collect();
+        let owned = pinned_owners(settings);
         let types = settings.menu_pin_types.clone();
         let seen = settings.menu_pin_seen.clone();
         let Some((paths, background)) = self.menu_paths(menu) else {
@@ -162,8 +219,13 @@ impl Explorer {
         // Rows known to show for this kind of item are drawn now, with the menu, from what was
         // seen before (#325: they came a moment after it, once the registry had been read).
         // The sources still say, and a row that doesn't show this time goes.
+        let ahead: Vec<_> = owned
+            .iter()
+            .filter(|(_, owner)| !is_absent(owner))
+            .cloned()
+            .collect();
         let now = crate::shell::item_kind_known(menu.targets.first(), background)
-            .map_or_else(Vec::new, |kind| drawn_now(&owned, &types, &seen, &kind));
+            .map_or_else(Vec::new, |kind| drawn_now(&ahead, &types, &seen, &kind));
         if !now.is_empty() {
             menu.coming = now;
             let pinned = SettingsStore::global(cx)
@@ -179,7 +241,14 @@ impl Explorer {
             let found = shell
                 .shell_menu_handlers(&paths, background)
                 .unwrap_or_default();
-            let is_owner = |owner: &str| owned.iter().any(|(_, o)| o.eq_ignore_ascii_case(owner));
+            // Which programs of the pinned commands are on this PC at all, from the handlers just
+            // listed and, for those not among them, two registry keys read here, not on the UI
+            // thread.
+            let gone = unregistered(shell.as_ref(), &owned, &found);
+            let is_owner = |owner: &str| {
+                owned.iter().any(|(_, o)| o.eq_ignore_ascii_case(owner))
+                    && !gone.iter().any(|g| g.eq_ignore_ascii_case(owner))
+            };
             let mut wanted: Vec<MenuHandler> = found
                 .into_iter()
                 .filter(|h| match h.kind {
@@ -195,6 +264,7 @@ impl Explorer {
             let kind = shell.shell_menu_kind(&paths, background);
             for (_, owner) in &owned {
                 if let Some(clsid) = owner.strip_prefix(COMMAND_OWNER)
+                    && !gone.contains(owner)
                     && let Some(kind) = &kind
                     && types.get(owner).is_some_and(|t| kind_matches(t, kind))
                     && !wanted.iter().any(|h| h.owner().eq_ignore_ascii_case(owner))
@@ -225,6 +295,11 @@ impl Explorer {
             let _ = tx.send(AppEvent::ShellMenu(ShellMenuEvent::Coming {
                 request,
                 keys,
+                absent: owned
+                    .iter()
+                    .filter(|(_, owner)| gone.contains(owner))
+                    .map(|(key, _)| key.clone())
+                    .collect(),
             }));
             spawn_wanted_parts(
                 &shell,
@@ -238,7 +313,13 @@ impl Explorer {
     }
 
     /// Pinned commands that will show: their rows go in now, ahead of their sources.
-    fn handle_menu_coming(&mut self, request: u64, keys: Vec<String>, cx: &mut Context<Self>) {
+    fn handle_menu_coming(
+        &mut self,
+        request: u64,
+        keys: Vec<String>,
+        absent: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(menu) = self
             .context_menu
             .open
@@ -247,6 +328,7 @@ impl Explorer {
         else {
             return;
         };
+        menu.absent_pins = absent;
         // Rows drawn with the menu stay where they still have a source; the others go.
         let gone: Vec<String> = menu
             .coming
@@ -492,7 +574,11 @@ impl Explorer {
             ShellMenuEvent::Whole { request, result } => {
                 self.handle_shell_menu(request, result, cx);
             }
-            ShellMenuEvent::Coming { request, keys } => self.handle_menu_coming(request, keys, cx),
+            ShellMenuEvent::Coming {
+                request,
+                keys,
+                absent,
+            } => self.handle_menu_coming(request, keys, absent, cx),
             ShellMenuEvent::Part {
                 request,
                 name,
@@ -816,4 +902,18 @@ fn pin_keys(entries: &[ShellMenuEntry], parent: &[&str], out: &mut Vec<String>) 
             ShellMenuEntry::Separator => {}
         }
     }
+}
+
+fn pinned_owners(settings: &crate::settings::Settings) -> Vec<(String, String)> {
+    settings
+        .menu_pinned
+        .iter()
+        .filter_map(|key| {
+            settings
+                .menu_pin_owners
+                .get(key)
+                .filter(|o| !o.is_empty() && *o != NO_OWNER)
+                .map(|o| (key.clone(), o.clone()))
+        })
+        .collect()
 }

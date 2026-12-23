@@ -1184,3 +1184,23 @@ fn undo_new_folder_checks_identity_and_contents_before_recycling(cx: &mut TestAp
         }
     }
 }
+
+#[gpui::test]
+fn a_known_sibling_conflict_keeps_rename_open(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\r", vec![file("a.txt", 1), file("b.txt", 2)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\r");
+    wait_until(cx, &view, "load", loaded(r"C:\r"));
+    view.update(cx, |v, _| v.display.show_extensions = true);
+    cx.simulate_keystrokes("home f2 ctrl-a");
+    cx.simulate_input("B.txt");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, _| {
+        assert_eq!(
+            v.renaming.as_ref().and_then(|r| r.problem),
+            Some(iris_core::path::NameError::Occupied)
+        );
+    });
+    assert!(shell.ops().is_empty());
+}

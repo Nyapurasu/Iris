@@ -1752,3 +1752,23 @@ fn cancelled_creation_never_reaches_the_shell() {
     assert!(undo.is_none());
     assert!(!sb.0.join("unused").exists());
 }
+
+#[test]
+fn only_drive_root_items_use_this_pc() {
+    let parse = |s: &str| super::in_this_pc(Path::new(s));
+    assert_eq!(
+        parse(r"E:\big file.iso"),
+        Some(std::ffi::OsString::from(
+            r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\E:\big file.iso"
+        ))
+    );
+    for path in [
+        r"E:\",
+        r"E:relative",
+        r"E:\folder\file",
+        r"\\server\share\file",
+        r"\\?\E:\file",
+    ] {
+        assert_eq!(parse(path), None);
+    }
+}

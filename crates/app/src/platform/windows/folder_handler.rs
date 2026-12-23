@@ -28,6 +28,7 @@ pub(crate) struct Handler {
     /// Where the machine-wide class's jobs go when the setting changes (#451, #629); only the
     /// resident Iris has them.
     machine_jobs: Option<flume::Sender<machine_class::Job>>,
+    follow_exe: bool,
 }
 
 impl Handler {
@@ -59,6 +60,7 @@ impl Handler {
             exe,
             com_check: None,
             machine_jobs: None,
+            follow_exe: false,
         }
     }
 
@@ -242,6 +244,12 @@ fn allowed_here(is_set: impl Fn(&str) -> bool) -> bool {
     !is_set("ARKE_TAKEOVER_TEST_ROOT") && !is_set("ARKE_NO_FOLDER_HANDLER")
 }
 
+enum Request {
+    Settings(bool, bool),
+    Recheck,
+    Quit(flume::Sender<()>),
+}
+
 /// Follows the setting for the rest of the run. The registry work happens on its own thread; only
 /// the latest wish counts. At startup with the setting on, the registration is verified and
 /// repaired (an exe that moved, a COM class that starts no Iris), with it off a leftover
@@ -251,15 +259,71 @@ pub(crate) fn follow_setting(
     handler: Handler,
     cx: &mut App,
 ) -> flume::Receiver<bool> {
+    use iris_core::fs::{Fs, RealFs};
     let (ready, checked) = flume::bounded(1);
-    let (tx, rx) = flume::unbounded::<(bool, bool)>();
-    let handler = Arc::new(handler);
+    let (tx, rx) = flume::unbounded();
+    if handler.follow_exe {
+        let exit = tx.clone();
+        cx.on_app_quit(move |_| {
+            let (done, wait) = flume::bounded(1);
+            let _ = exit.send(Request::Quit(done));
+            async move {
+                let _ = wait.recv_async().await;
+            }
+        })
+        .detach();
+    }
+    let recheck = handler.follow_exe.then(|| tx.clone());
     crate::platform::spawn_thread("folder-handler", move || {
         // What the last sync made of the setting; `None` before the first, at startup.
         let mut last: Option<bool> = None;
-        while let Ok(mut wanted) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
-                wanted = newer;
+        let temporary = handler.follow_exe
+            && !crate::update::installed_by_setup()
+            && crate::update::package_manager().is_none();
+        let _watch = recheck.and_then(|tx| {
+            RealFs
+                .watch(
+                    handler.exe.parent()?,
+                    Box::new(move |_| {
+                        let _ = tx.send(Request::Recheck);
+                    }),
+                )
+                .ok()
+        });
+        let release = || {
+            if folder_handler::handled_by(&*handler.registry, &handler.exe)
+                && !folder_handler::another_copy(&*handler.registry, &handler.exe, false)
+            {
+                handler.restore();
+            }
+        };
+        while let Ok(request) = rx.recv() {
+            let wanted = match request {
+                Request::Quit(done) => {
+                    if temporary || matches!(handler.exe.try_exists(), Ok(false)) {
+                        release();
+                    }
+                    let _ = done.send(());
+                    return;
+                }
+                Request::Recheck => {
+                    if last == Some(true) && matches!(handler.exe.try_exists(), Ok(false)) {
+                        release();
+                    }
+                    continue;
+                }
+                Request::Settings(enable, key) => (enable, key),
+            };
+            if handler.follow_exe
+                && (matches!(handler.exe.try_exists(), Ok(false))
+                    || (temporary
+                        && folder_handler::another_copy(&*handler.registry, &handler.exe, true)))
+            {
+                if last.is_none() {
+                    let _ = ready.try_send(false);
+                }
+                last = Some(false);
+                continue;
             }
             if last.is_none() && wanted.0 {
                 handler.repair_com_server();
@@ -270,7 +334,8 @@ pub(crate) fn follow_setting(
             }
             // The per-user registration first; then, on a thread of its own as it may wait for
             // an approval prompt, the machine-wide class.
-            if let Some(job) = machine_class::job_after(last, wanted.0)
+            if !temporary
+                && let Some(job) = machine_class::job_after(last, wanted.0)
                 && let Some(jobs) = &handler.machine_jobs
             {
                 let _ = jobs.send(job);
@@ -285,11 +350,11 @@ pub(crate) fn follow_setting(
             return;
         }
         let wanted = (
-            store.settings.open_folders_in_iris,
+            store.settings.folders_open_in_iris(),
             store.settings.win_e_opens_iris,
         );
         if applied.replace(wanted) != Some(wanted) {
-            let _ = tx.send(wanted);
+            let _ = tx.send(Request::Settings(wanted.0, wanted.1));
         }
     };
     follow(store.read(cx));
@@ -306,7 +371,8 @@ pub(crate) fn follow_registration(
     resident: bool,
     cx: &mut App,
 ) -> Option<flume::Receiver<bool>> {
-    let handler = Handler::real()?;
+    let mut handler = Handler::real()?;
+    handler.follow_exe = true;
     // Only the resident Iris asks for approval to register the class machine-wide: one prompt
     // for one change, whichever window it was made in.
     let handler = if resident {
@@ -503,6 +569,54 @@ mod tests {
         assert!(reg.snapshot().is_empty());
         assert!(mine.sync(true, true));
         assert_eq!(reg.snapshot(), applied);
+    }
+
+    /// #2233: with "Keep running" off nothing is registered, and the user's choice stays as it was:
+    /// it is registered again, with no change to the settings, when "Keep running" is back on.
+    #[gpui::test]
+    fn the_registration_waits_for_keep_running_and_keeps_the_choice(cx: &mut TestAppContext) {
+        let reg = Arc::new(MemoryRegistry::default());
+        let backup = Arc::new(MemoryBackup::default());
+        reg.put(DIR_CMD, "", r#""D:\Other\fm.exe" "%1""#);
+        let before = reg.snapshot();
+        let store = cx.update(|cx| {
+            let store = SettingsStore::global(cx);
+            store.update(cx, SettingsStore::mark_loaded);
+            follow_setting(
+                &store,
+                Handler::new(
+                    Arc::clone(&reg) as Arc<dyn Registry>,
+                    Arc::clone(&backup) as Arc<dyn BackupStore>,
+                    PathBuf::from(r"C:\Apps\Iris\iris.exe"),
+                ),
+                cx,
+            );
+            store
+        });
+        let change = |cx: &mut TestAppContext, f: fn(&mut crate::settings::Settings)| {
+            cx.update(|cx| store.update(cx, |s, cx| s.update(f, cx)));
+        };
+        change(cx, |st| {
+            st.open_folders_in_iris = true;
+            st.win_e_opens_iris = true;
+        });
+        wait_for(cx, "registered", || backup.load().unwrap().is_some());
+
+        change(cx, |st| st.keep_running = false);
+        wait_for(cx, "restored", || backup.load().unwrap().is_none());
+        assert_eq!(
+            reg.snapshot(),
+            before,
+            "the other program's command is back"
+        );
+        let kept = cx.update(|cx| store.read(cx).settings.clone());
+        assert!(
+            kept.open_folders_in_iris && kept.win_e_opens_iris,
+            "the choice is kept"
+        );
+
+        change(cx, |st| st.keep_running = true);
+        wait_for(cx, "registered again", || backup.load().unwrap().is_some());
     }
 
     /// The resident Iris's check decides whether the folder verbs call it over COM, both ways;

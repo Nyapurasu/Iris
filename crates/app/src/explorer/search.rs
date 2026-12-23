@@ -262,7 +262,11 @@ impl Explorer {
         column: iris_core::SearchColumn,
         cx: &mut Context<Self>,
     ) {
+        let previous = iris_core::index_query::BestBy::from(self.search.sort);
         self.search.sort = iris_core::SearchSort::after_click(self.search.sort, column);
+        if previous != self.search.sort.into() && self.needs_index_resort() {
+            self.query_index(cx);
+        }
         if self.search.parts.active {
             self.reorder_search_parts(cx);
             return;

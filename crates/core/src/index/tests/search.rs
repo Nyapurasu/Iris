@@ -385,7 +385,13 @@ fn queries_find_the_same_on_a_generated_index() {
             let hits = find(&built, text, 10_000, show_hidden);
             let mut got: Vec<(u32, String, u64)> = hits
                 .iter()
-                .map(|h| (h.score, h.path.display().to_string(), h.size))
+                .map(|h| {
+                    (
+                        u32::try_from(h.score).unwrap(),
+                        h.path.display().to_string(),
+                        h.size,
+                    )
+                })
                 .collect();
             assert!(hits.windows(2).all(|w| w[0].score >= w[1].score), "{text}");
             got.sort();

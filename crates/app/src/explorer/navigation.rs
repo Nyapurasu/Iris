@@ -22,7 +22,42 @@ const LOADING_DELAY: Duration = Duration::from_millis(150);
 /// in a new tab anyway.
 const LOCKED_PROBE_WAIT: Duration = Duration::from_millis(500);
 
+/// A pane that wants the list of places (the sidebar's drives and folders).
+pub(crate) struct PlacesTarget {
+    generation: u64,
+    shell: Arc<dyn crate::shell::Shell>,
+    tx: flume::Sender<AppEvent>,
+}
+
+/// Reads the places once, on a thread of its own, and gives the same list to every pane in
+/// `targets`: a drive coming or going used to be read again by each pane of each tab of each
+/// window, each asking every drive for its volume, space and cloud root.
+pub(crate) fn reload_places_of(targets: Vec<PlacesTarget>) {
+    let Some(first) = targets.first() else {
+        return;
+    };
+    let shell = Arc::clone(&first.shell);
+    spawn_thread("places", move || {
+        let places = shell.load_places();
+        for target in targets {
+            let _ = target
+                .tx
+                .send(AppEvent::Places(target.generation, places.clone()));
+        }
+    });
+}
+
 impl Explorer {
+    pub(crate) fn places_target(&self) -> PlacesTarget {
+        let generation = self.places_generation.get().wrapping_add(1);
+        self.places_generation.set(generation);
+        PlacesTarget {
+            generation,
+            shell: std::sync::Arc::clone(&self.services.shell),
+            tx: self.events_tx.clone(),
+        }
+    }
+
     /// Path to show right now: the target while navigating, so feedback is immediate.
     pub(crate) fn display_path(&self) -> Option<&Path> {
         self.pending
@@ -63,6 +98,7 @@ impl Explorer {
     pub(crate) fn folder_title(&self) -> SharedString {
         match self.display_path() {
             Some(p) => crate::place_names::shown_name(&self.display.place_names, p)
+                .or_else(|| self.localized.of(p).map(str::to_owned))
                 .unwrap_or_else(|| tab_title_for(p))
                 .into(),
             None => "Iris".into(),
@@ -752,10 +788,16 @@ impl Explorer {
     }
 
     pub(crate) fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        // A page over the pane is what the user sees: it is refreshed too, not only the folder
+        // under it (#1881).
+        if let Some(page) = self.page {
+            cx.emit(ExplorerEvent::RefreshPage(page));
+        }
         if self.archive_location.is_some() {
             cx.emit(crate::workspace::archive_page::ListAction::Refresh);
             return;
         }
+        crate::media::MediaStore::reread_icons(cx);
         self.folder_sizes.invalidate();
         self.revisit_cloud_folder();
         self.reload(cx);

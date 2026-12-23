@@ -64,12 +64,7 @@ fn draft(cx: &App) -> ReportDraft {
 
 /// Who the report must not name: from the environment.
 fn identity() -> iris_core::scrub::Identity {
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    iris_core::scrub::Identity {
-        profile: var("USERPROFILE"),
-        user: var("USERNAME"),
-        computer: var("COMPUTERNAME"),
-    }
+    iris_core::scrub::Identity::from_env()
 }
 
 /// The report as sent: composed, then scrubbed. Runs on a background thread.

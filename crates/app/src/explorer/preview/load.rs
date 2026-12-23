@@ -535,6 +535,22 @@ pub(super) fn load(
     if entry.extension() == "gz" {
         return load_gzip(fs, shell, path, entry);
     }
+    // Large or unsupported local images can have a native preview. Never ask
+    // the Shell to hydrate a placeholder or fetch the whole file across a share.
+    let native_picture = || {
+        if entry.is_cloud_placeholder()
+            || size == 0
+            || iris_core::remote::is_remote(path)
+            || iris_core::fs::is_network_path(path)
+        {
+            return PreviewData::Nothing;
+        }
+        shell
+            .shell_thumbnail(path, IMAGE_SIDE)
+            .ok()
+            .flatten()
+            .map_or(PreviewData::Nothing, picture_data)
+    };
     // A design file: the thumbnail it carries (#365), as in the icons view. Not on a server,
     // where opening the file could fetch all of it.
     if let Some(design) = iris_core::filetype::design_file(entry.extension())
@@ -542,7 +558,7 @@ pub(super) fn load(
         .filter(|_| !iris_core::remote::is_remote(path))
     {
         return iris_core::thumbs::design_thumbnail(fs, path, design, IMAGE_SIDE)
-            .map_or(PreviewData::Nothing, picture_data);
+            .map_or_else(native_picture, picture_data);
     }
     match kind {
         FileKind::Image if entry.extension() == "svg" => load_svg(fs, svg, path, size),
@@ -560,9 +576,10 @@ pub(super) fn load(
                         info: photo.info,
                     },
                 ),
-                Err(_) => PreviewData::Nothing,
+                Err(_) => native_picture(),
             }
         }
+        FileKind::Image => native_picture(),
         FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
         // A frame, or an audio file's cover art, as in the icons view (made by Windows in the
         // thumbnail host). The picture's size is not the file's, so no dimensions are shown for

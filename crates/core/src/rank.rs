@@ -24,7 +24,7 @@ use std::time::SystemTime;
 
 use crate::frecency::FrecencySnapshot;
 use crate::index::{IndexHit, PathMatcher, split_query};
-use crate::index_query::Query;
+use crate::index_query::{BestBy, Query};
 use crate::path::key as path_key;
 
 /// How well a name matches the typed text, best last (so `Ord` sorts by quality).
@@ -169,16 +169,20 @@ fn rank_key(hit: &IndexHit, name_part: &str, signals: &RankSignals) -> Key {
         .map_or_else(|| hit.path.to_string_lossy(), |n| n.to_string_lossy());
     let key = path_key(&hit.path);
     let class = match_class(&name, name_part);
-    let adjusted = i64::from(hit.score())
-        + frecency_bonus(signals.frecency_of(&key))
-        + path_bonus(&key, signals);
+    // Match scores originate as u32. Exact byte-size ranks bypass relevance entirely.
+    let adjusted = i64::try_from(hit.score())
+        .unwrap_or(i64::MAX)
+        .saturating_add(frecency_bonus(signals.frecency_of(&key)) + path_bonus(&key, signals));
     Reverse((class, adjusted, Reverse(key.len())))
 }
 
-/// Reorders `hits` for `query` (see the module docs). Filters-only queries are left as they are.
+/// Reorders `hits` for `query` (see the module docs). Those of a filters-only query, and those
+/// picked by date or size ([`BestBy`]), stay in the index's order, in which the hits of several
+/// indexes are joined here.
 pub fn rerank(hits: &mut [IndexHit], query: &Query, signals: &RankSignals) {
     let (_, name_part) = split_query(query.text.trim());
-    if name_part.is_empty() {
+    if name_part.is_empty() || query.best != BestBy::Match {
+        hits.sort_by_key(|hit| Reverse(hit.score()));
         return;
     }
     // Stable, and the key (a lowercase copy of the path, a hash lookup) is built once per hit.

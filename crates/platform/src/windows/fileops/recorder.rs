@@ -441,6 +441,9 @@ impl IFileOperationProgressSink_Impl for Recorder_Impl {
             use std::sync::atomic::Ordering;
             // Windows' own units, shown as a count while nothing is done.
             p.work_in_bytes.store(false, Ordering::Relaxed);
+            // Some USB roots report a tiny total, making the progress bar
+            // appear complete while a large transfer is still running.
+            let total = if so_far / 2 > total { 0 } else { total };
             p.work_total.store(u64::from(total), Ordering::Relaxed);
             p.work_done.store(u64::from(so_far), Ordering::Relaxed);
         }

@@ -24,7 +24,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -1000,21 +1000,17 @@ fn load_windows_icon(
         ThisPc => shell.this_pc_icon(px),
         RecycleBin => shell.recycle_bin_icon(px),
         DrivePath => shell.custom_drive_icon(&key.path, px),
-        FilePath | FolderPath | PlacePath => {
+        FolderPath => return folder_icon(fs, shell, &key.path, px).image(),
+        FilePath | PlacePath => {
             if iris_core::remote::is_remote(&key.path) || iris_core::fs::is_network_path(&key.path)
             {
                 return None;
             }
             let entry = fs.stat(&key.path).ok()?;
-            if cancel.load(Ordering::Acquire)
-                || entry.is_cloud_placeholder()
-                || (source == FolderPath && !crate::localized::may_have_name(entry.attributes))
-            {
+            if cancel.load(Ordering::Acquire) || entry.is_cloud_placeholder() {
                 return None;
             }
-            if source == FolderPath {
-                folder_icon(fs, shell, &key.path, px)
-            } else if is_url_path(&key.path) {
+            if is_url_path(&key.path) {
                 url_icon(fs, shell, &key.path, px)
             } else {
                 shell.file_icon(&key.path, px)
@@ -1064,6 +1060,7 @@ enum MediaEvent {
     /// time it's wanted (by then the host may start).
     Unavailable(MediaKey),
     CancelledIcon(MediaKey),
+    Icon(MediaKey, u64, IconRead),
     LocalDisk(PathBuf, bool),
     ThumbnailHandler(String, bool),
     StockWarmed,
@@ -1116,6 +1113,8 @@ pub(crate) struct MediaStore {
     /// The loaders are told what is wanted at the end of the next frame even if it didn't change
     /// (the thumbnail host couldn't be asked, and may start now).
     resend: bool,
+    // Bumped once per refresh. Only visible icons read stale slots, never folder previews.
+    icon_generation: Arc<AtomicU64>,
     local_disk: HashMap<PathBuf, bool>,
     local_pending: HashSet<PathBuf>,
     tx: flume::Sender<MediaEvent>,
@@ -1152,35 +1151,67 @@ pub(crate) fn icon_source_px(logical: f32, scale: f32) -> u32 {
 /// The custom icon of the folder `dir` at `px`, as its `desktop.ini` names it (#274); `None`
 /// when it names none, the folder isn't one Windows reads a `desktop.ini` for, or the icon is one
 /// Windows itself gave a folder of its own (Documents, Downloads...: those keep Iris's icons).
-/// Reads the disk: background thread. Nothing is ever written.
+/// The absence of a custom icon is authoritative. An I/O failure isn't.
+enum IconRead {
+    Image(Thumbnail),
+    Default,
+    Unavailable,
+}
+impl IconRead {
+    fn loaded(image: Option<Thumbnail>) -> Self {
+        image.map_or(Self::Unavailable, Self::Image)
+    }
+    fn image(self) -> Option<Thumbnail> {
+        if let Self::Image(t) = self {
+            Some(t)
+        } else {
+            None
+        }
+    }
+}
+
 fn folder_icon(
     fs: &dyn iris_core::Fs,
     shell: &dyn crate::shell::Shell,
     dir: &Path,
     px: u32,
-) -> Option<Thumbnail> {
-    if !fs
-        .stat(dir)
-        .is_ok_and(|e| crate::localized::may_have_name(e.attributes))
-    {
-        return None;
+) -> IconRead {
+    if iris_core::remote::is_remote(dir) || iris_core::fs::is_network_path(dir) {
+        return IconRead::Unavailable;
     }
-    let spec = crate::localized::read_icon(fs, dir)?;
+    let Ok(entry) = fs.stat(dir) else {
+        return IconRead::Unavailable;
+    };
+    if entry.is_cloud_placeholder() {
+        return IconRead::Unavailable;
+    }
+    if !crate::localized::may_have_name(entry.attributes) {
+        return IconRead::Default;
+    }
+    let spec = match crate::localized::read_icon(fs, dir) {
+        Ok(Some(s)) => s,
+        Ok(None) => return IconRead::Default,
+        Err(_) => return IconRead::Unavailable,
+    };
     let expand = |text: &str| shell.expand_env(text);
     let file = crate::localized::icon_file(dir, &spec.file, expand);
     let windows = PathBuf::from(shell.expand_env("%SystemRoot%"));
     if crate::localized::is_windows_default(&file, spec.index, &windows) {
-        return None;
+        return IconRead::Default;
     }
-    shell.icon_resource(&file, spec.index, px).or_else(|| {
-        // Some tools write the file as `@name.ico`.
-        let bare = spec.file.strip_prefix('@')?;
-        shell.icon_resource(
-            &crate::localized::icon_file(dir, bare, expand),
-            spec.index,
-            px,
-        )
-    })
+    IconRead::loaded(
+        shell
+            .icon_resource(&file, spec.index, px)
+            .or_else(|| {
+                let bare = spec.file.strip_prefix('@')?;
+                shell.icon_resource(
+                    &crate::localized::icon_file(dir, bare, expand),
+                    spec.index,
+                    px,
+                )
+            })
+            .and_then(|icon| fit_icon(icon, px)),
+    )
 }
 
 /// Side to ask Windows for a system icon of a key with `px` (0: the fixed size).
@@ -1679,7 +1710,9 @@ impl MediaStore {
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
             })
         };
+        let icon_generation = Arc::new(AtomicU64::new(0));
         let icons = {
+            let epoch = Arc::clone(&icon_generation);
             let shell = Arc::clone(&services.shell);
             let fs = Arc::clone(&services.fs);
             let tx = tx.clone();
@@ -1687,25 +1720,30 @@ impl MediaStore {
                 // Asked at the size it is drawn at (Windows then returns its hand-made small
                 // frame), and brought down to exactly that: drawn from a bigger bitmap the GPU
                 // samples every few source pixels and drops one-pixel lines.
-                let icon = if key.kind == MediaKind::FolderIcon {
-                    let px = if key.px == 0 {
-                        SYSTEM_ICON_SIZE
-                    } else {
-                        key.px
+                let generation = epoch.load(Ordering::Relaxed);
+                let icon =
+                    match key.kind {
+                        MediaKind::FolderIcon
+                        | MediaKind::WindowsIcon {
+                            source: WindowsIconSource::FolderPath,
+                            ..
+                        } => {
+                            let px = if key.px == 0 {
+                                SYSTEM_ICON_SIZE
+                            } else {
+                                key.px
+                            };
+                            folder_icon(fs.as_ref(), shell.as_ref(), &key.path, px)
+                        }
+                        MediaKind::WindowsIcon { source, .. } => IconRead::loaded(
+                            load_windows_icon(key, source, fs.as_ref(), shell.as_ref(), cancel),
+                        ),
+                        _ => IconRead::loaded(load_icon(key, fs.as_ref(), shell.as_ref())),
                     };
-                    folder_icon(fs.as_ref(), shell.as_ref(), &key.path, px)
-                        .and_then(|icon| fit_icon(icon, key.px))
-                } else if let MediaKind::WindowsIcon { source, .. } = key.kind {
-                    load_windows_icon(key, source, fs.as_ref(), shell.as_ref(), cancel)
-                } else {
-                    load_icon(key, fs.as_ref(), shell.as_ref())
-                };
-                let event = if matches!(key.kind, MediaKind::WindowsIcon { .. })
-                    && cancel.load(Ordering::Acquire)
-                {
+                let event = if cancel.load(Ordering::Acquire) {
                     MediaEvent::CancelledIcon(key.clone())
                 } else {
-                    MediaEvent::Loaded(key.clone(), icon)
+                    MediaEvent::Icon(key.clone(), generation, icon)
                 };
                 let _ = tx.send(event);
             })
@@ -1858,6 +1896,7 @@ impl MediaStore {
             network: NetworkTimers::default(),
             decoded_in_frame: false,
             sync_decode_elapsed: Duration::ZERO,
+            icon_generation,
             resend: false,
             local_disk: HashMap::new(),
             local_pending: HashSet::new(),
@@ -1905,7 +1944,7 @@ impl MediaStore {
                 continue;
             }
             match &event {
-                MediaEvent::Loaded(..) => {
+                MediaEvent::Loaded(..) | MediaEvent::Icon(..) => {
                     loaded_any = true;
                     notify = true;
                 }
@@ -1957,6 +1996,27 @@ impl MediaStore {
                 }
                 // A changed set of visible items can retry. Avoid issuing the same requests on
                 // every frame while the host is in its cooldown.
+            }
+            MediaEvent::Icon(key, generation, result) => {
+                if generation != self.icon_generation.load(Ordering::Relaxed) {
+                    self.icons.acknowledge(&key);
+                    self.request_icon_refresh(cx);
+                    return;
+                }
+                if matches!(result, IconRead::Unavailable) && self.has_image(&key) {
+                    self.icons.acknowledge(&key);
+                    return;
+                }
+                if !self.cache(&key).current(&key, generation)
+                    && let Some(old) = self
+                        .windows_paths
+                        .remove(&key)
+                        .or_else(|| self.windows_types.remove(&key))
+                        .or_else(|| self.decoded.remove(&key))
+                {
+                    drop_image_later(old, cx);
+                }
+                self.process_event(MediaEvent::Loaded(key, result.image()), cx);
             }
             MediaEvent::CancelledIcon(key) => {
                 self.icons.acknowledge(&key);
@@ -2019,7 +2079,8 @@ impl MediaStore {
             MediaKind::FolderPreview => &mut self.folders,
             _ => &mut self.decoded,
         };
-        drop(cache.insert(key, image, pixels));
+        let generation = self.icon_generation.load(Ordering::Relaxed);
+        drop(cache.insert_versioned(key, image, pixels, generation));
     }
 
     #[cfg(feature = "plugins")]
@@ -2055,8 +2116,18 @@ impl MediaStore {
 
     /// Frees the least recently used decoded images over the budget, except the ones a view wants
     /// and the other-size pictures standing in for those still loading.
+    pub(crate) fn trim_unpinned(cx: &mut App) {
+        if let Some(store) = cx.try_global::<GlobalMedia>().map(|g| g.0.clone()) {
+            store.update(cx, |store, cx| store.reduce(cx, true));
+        }
+        thumb_cache().release_memory();
+    }
     fn evict(&mut self, cx: &mut App) {
-        if !self.decoded.over_budget()
+        self.reduce(cx, false);
+    }
+    fn reduce(&mut self, cx: &mut App, pressure: bool) {
+        if !pressure
+            && !self.decoded.over_budget()
             && !self.folders.over_budget()
             && !self.windows_types.over_budget()
             && !self.windows_paths.over_budget()
@@ -2070,14 +2141,30 @@ impl MediaStore {
             .filter_map(|key| self.stand_in(key))
             .collect();
         let pins = &self.pins;
-        let icons = |key: &MediaKey| pins.is_pinned(key);
+        let icons = |key: &MediaKey| pins.is_pinned(key) || stand_ins.contains(key);
         let keep = |key: &MediaKey| pins.is_pinned(key) || stand_ins.contains(key);
-        let images = self.decoded.evict(keep);
+        let images = if pressure {
+            self.decoded.evict_to(0, keep)
+        } else {
+            self.decoded.evict(keep)
+        };
         for image in images
             .into_iter()
-            .chain(self.folders.evict(keep))
-            .chain(self.windows_types.evict(icons))
-            .chain(self.windows_paths.evict(icons))
+            .chain(if pressure {
+                self.folders.evict_to(0, keep)
+            } else {
+                self.folders.evict(keep)
+            })
+            .chain(if pressure {
+                self.windows_types.evict_to(0, icons)
+            } else {
+                self.windows_types.evict(icons)
+            })
+            .chain(if pressure {
+                self.windows_paths.evict_to(0, icons)
+            } else {
+                self.windows_paths.evict(icons)
+            })
         {
             // Remove from every window's GPU atlas; dropping the reference alone leaves the
             // texture in video memory.
@@ -2122,6 +2209,7 @@ impl MediaStore {
         {
             drop_image_later(image, cx);
         }
+        self.icon_generation.fetch_add(1, Ordering::Relaxed);
         self.pins.clear();
         self.decoded_in_frame = false;
     }
@@ -2387,6 +2475,25 @@ impl MediaStore {
         }
     }
 
+    /// Preserve visible images until the replacement is ready. Icon change notices
+    /// have no path. Only requested icons are read again, including cached misses.
+    pub(crate) fn reread_icons(cx: &mut App) {
+        let Some(store) = Self::existing(cx) else {
+            return;
+        };
+        store.update(cx, |s, cx| {
+            s.icon_generation.fetch_add(1, Ordering::Relaxed);
+            s.request_icon_refresh(cx);
+        });
+    }
+
+    fn request_icon_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.resend {
+            self.resend = true;
+            self.open_frame(cx);
+        }
+    }
+
     fn apply_wanted(&mut self) {
         let mut lane = self.net_lane();
         let keys = self.pins.wanted();
@@ -2395,8 +2502,23 @@ impl MediaStore {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut extensions = Vec::new();
         let mut seen = HashSet::new();
+        let generation = self.icon_generation.load(Ordering::Relaxed);
         for key in &keys {
-            if self.cache(key).contains(key) || self.net_holds(key, &mut lane) {
+            let cached = match key.kind {
+                MediaKind::SystemIcon
+                | MediaKind::FolderIcon
+                | MediaKind::WindowsIcon {
+                    source:
+                        WindowsIconSource::FilePath
+                        | WindowsIconSource::FolderPath
+                        | WindowsIconSource::PlacePath
+                        | WindowsIconSource::DrivePath
+                        | WindowsIconSource::Type,
+                    ..
+                } => self.cache(key).current(key, generation),
+                _ => self.cache(key).contains(key),
+            };
+            if cached || self.net_holds(key, &mut lane) {
                 continue;
             }
             if let MediaKind::WindowsIcon { source, .. } = key.kind
@@ -2761,5 +2883,45 @@ mod icon_fit_tests {
             MediaKey::grid_picture(dir, &heic, 192, false).map(|k| k.kind),
             Some(MediaKind::ShellThumbnail)
         );
+    }
+}
+
+#[cfg(test)]
+impl MediaStore {
+    pub(crate) fn check_lazy_icon_refresh(cx: &mut App) {
+        let store = Self::existing(cx).unwrap();
+        for n in [100, 1000, 5000, 20000] {
+            store.update(cx, |s, _| {
+                for i in 0..n {
+                    s.windows_paths.insert(
+                        MediaKey::windows_icon(
+                            PathBuf::from(format!(
+                                r"C:\audit\sample_folder_with_files_2026\folder-{i}"
+                            )),
+                            WindowsIconSource::FolderPath,
+                            24.,
+                            1.,
+                        ),
+                        None,
+                        0,
+                    );
+                }
+                assert!(!s.windows_paths.over_budget());
+            });
+            let probe = MediaKey::windows_icon(
+                PathBuf::from(r"C:\audit\sample_folder_with_files_2026\folder-0"),
+                WindowsIconSource::FolderPath,
+                24.,
+                1.,
+            );
+            Self::reread_icons(cx);
+            let s = store.read(cx);
+            assert!(s.resend);
+            assert!(s.windows_paths.contains(&probe));
+            assert!(
+                !s.windows_paths
+                    .current(&probe, s.icon_generation.load(Ordering::Relaxed))
+            );
+        }
     }
 }

@@ -1434,6 +1434,11 @@ impl Shell for WinShell {
         fileops::undo_tracked(undo, owner, progress).map_err(ShellError::from)
     }
 
+    fn recycle_bin_watch_dirs(&self) -> Vec<PathBuf> {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::recycle::watch_dirs()
+    }
+
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
@@ -1815,6 +1820,11 @@ impl Shell for WinShell {
     fn packaged_item_types(&self, clsid: &str) -> Vec<String> {
         debug_assert!(!iris_core::fs::is_ui_thread());
         crate::platform::windows::packaged::item_types(clsid)
+    }
+
+    fn com_class_registered(&self, clsid: &str) -> bool {
+        debug_assert!(!iris_core::fs::is_ui_thread());
+        crate::platform::windows::packaged::class_registered(clsid)
     }
 
     fn packaged_commands(&self, kind: &str) -> Vec<String> {

@@ -1942,8 +1942,8 @@ pub(crate) fn invoke(
     let host = current
         .or_else(|| RETIRED.lock().take_if(|h| h.generation == generation))
         .ok_or(ShellError::MenuExpired)?;
-    // Iris owns the foreground; let the host bring any dialog the command opens to the front.
-    crate::platform::sys::allow_foreground(host.child.id());
+    // Iris owns the foreground; let the program or dialog the command opens come to the front.
+    crate::platform::sys::allow_foreground();
     let wait = submit(&host, |id| HostRequest::Invoke {
         id,
         session: session & 0xFFFF_FFFF,
@@ -1994,7 +1994,7 @@ pub(crate) fn drop_on_folder(
     }
     let (generation, wait) = with_host(|h| {
         // A handler may show a window of its own; let it come to the front.
-        crate::platform::sys::allow_foreground(h.child.id());
+        crate::platform::sys::allow_foreground();
         let wait = submit(h, |id| HostRequest::DropOn {
             id,
             folder: folder.to_path_buf(),
@@ -2032,7 +2032,7 @@ pub(crate) fn eject_with_verb(root: &std::path::Path) -> Option<Result<(), Strin
     }
     let started = with_host(|h| {
         // The verb may show a window of its own; let it come to the front.
-        crate::platform::sys::allow_foreground(h.child.id());
+        crate::platform::sys::allow_foreground();
         let wait = submit(h, |id| HostRequest::Eject {
             id,
             root: root.to_path_buf(),

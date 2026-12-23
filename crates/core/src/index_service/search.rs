@@ -13,7 +13,7 @@ impl Drop for Active<'_> {
 use super::IndexService;
 use crate::frecency::FrecencySnapshot;
 use crate::index::{Index, IndexHit, Search, is_indexable};
-use crate::index_query::{Clock, NameMatch, Query};
+use crate::index_query::{Clock, NameMatch, Query, Wanted};
 
 struct Narrow {
     /// Which index these belong to (invalid once the index is replaced).
@@ -120,19 +120,19 @@ impl IndexService {
         .unwrap_or_default()
     }
 
-    /// [`IndexService::search`] with the name matching `names`, that gives up once `cancel` is set
-    /// (the user typed on and a newer query replaced this one): `None`, and the scan stops within
-    /// one chunk.
+    /// [`IndexService::search`] with the names matching and the hits picked as `wanted` says, that
+    /// gives up once `cancel` is set (the user typed on and a newer query replaced this one):
+    /// `None`, and the scan stops within one chunk.
     pub fn search_until(
         &self,
         input: &str,
         clock: Clock,
-        names: NameMatch,
+        wanted: impl Into<Wanted>,
         limit: usize,
         show_hidden: bool,
         cancel: &AtomicBool,
     ) -> Option<Vec<IndexHit>> {
-        self.search_until_counted(input, clock, names, limit, show_hidden, cancel, None)
+        self.search_until_counted(input, clock, wanted, limit, show_hidden, cancel, None)
             .map(|(hits, _)| hits)
     }
 
@@ -141,13 +141,13 @@ impl IndexService {
         &self,
         input: &str,
         clock: Clock,
-        names: NameMatch,
+        wanted: impl Into<Wanted>,
         limit: usize,
         show_hidden: bool,
         cancel: &AtomicBool,
         outside: Option<&std::path::Path>,
     ) -> Option<(Vec<IndexHit>, usize)> {
-        self.search_sections(input, clock, names, limit, show_hidden, cancel, outside)
+        self.search_sections(input, clock, wanted, limit, show_hidden, cancel, outside)
             .map(|[other, _]| (other.hits, other.total))
     }
 
@@ -156,7 +156,7 @@ impl IndexService {
         &self,
         input: &str,
         clock: Clock,
-        names: NameMatch,
+        wanted: impl Into<Wanted>,
         limit: usize,
         show_hidden: bool,
         cancel: &AtomicBool,
@@ -176,8 +176,10 @@ impl IndexService {
         let Some(index) = index else {
             return Some(Default::default());
         };
+        let Wanted { names, best } = wanted.into();
         let query = Query {
             names,
+            best,
             ..Query::parse(input, clock)
         };
         let low_memory = matches!(crate::index::free_memory(), 1..=536_870_912);

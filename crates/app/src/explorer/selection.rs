@@ -625,13 +625,8 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.current_cursor()
-            && let Some((path, true)) = self.path_at(ix)
-        {
-            cx.emit(ExplorerEvent::OpenInNewTab {
-                path,
-                activate: true,
-            });
+        if let Some(ix) = self.current_cursor() {
+            self.on_row_middle_down(ix, true, cx);
         }
     }
 
@@ -717,9 +712,6 @@ impl Explorer {
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
-        let shortcut = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
         let sort = self.sort;
         let volumes = crate::global_search::VolumeGuard::capture(cx);
         spawn_thread("shell-open", move || {
@@ -734,7 +726,7 @@ impl Explorer {
                 let _ = tx.send(AppEvent::OpenArchive(path));
                 return;
             }
-            if shortcut && let Some((target, true)) = shell.shortcut_target(&path) {
+            if let Some(target) = folder_shortcut_target(&*shell, &path) {
                 let _ = tx.send(AppEvent::OpenFolder(target));
                 return;
             }
@@ -755,9 +747,8 @@ impl Explorer {
             }
             return;
         }
-        let is_shortcut =
-            |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-        let (shortcuts, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_shortcut);
+        let (shortcuts, files): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|p| is_shortcut_file(p));
         for path in shortcuts {
             self.open_file(path, cx);
         }
@@ -1154,8 +1145,34 @@ impl Explorer {
 
     /// Middle click on a folder: a new tab in the background, in front with Ctrl (#591).
     pub(super) fn on_row_middle_down(&mut self, ix: usize, activate: bool, cx: &mut Context<Self>) {
-        if let Some((path, true)) = self.path_at(ix) {
+        if let Some((path, dir)) = self.path_at(ix) {
+            self.open_target_tab(path, dir, activate, cx);
+        }
+    }
+
+    pub(super) fn open_target_tab(
+        &self,
+        path: PathBuf,
+        dir: bool,
+        activate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if dir {
             cx.emit(ExplorerEvent::OpenInNewTab { path, activate });
+        } else if is_shortcut_file(&path) {
+            let shell = Arc::clone(&self.services.shell);
+            let (tx, rx) = flume::bounded(1);
+            spawn_thread("shortcut-tab", move || {
+                let _ = tx.send(folder_shortcut_target(shell.as_ref(), &path));
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Some(path)) = rx.recv_async().await {
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(ExplorerEvent::OpenInNewTab { path, activate });
+                    });
+                }
+            })
+            .detach();
         }
     }
 
@@ -1252,4 +1269,20 @@ impl Explorer {
         }
         cx.stop_propagation();
     }
+}
+
+fn folder_shortcut_target(
+    shell: &dyn crate::shell::Shell,
+    path: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    if !is_shortcut_file(path) {
+        return None;
+    }
+    shell
+        .shortcut_target(path)
+        .and_then(|(target, dir)| dir.then_some(target))
+}
+fn is_shortcut_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
 }

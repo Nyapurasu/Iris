@@ -258,6 +258,12 @@ impl Workspace {
                     self.show_history_page(source, *page, window, cx);
                 }
             }
+            // The bin is the page with a listing of its own to read again.
+            ExplorerEvent::RefreshPage(page) => {
+                if *page == iris_core::NavPage::RecycleBin {
+                    self.recycle_reload(source, cx);
+                }
+            }
             ExplorerEvent::OpenHome => self.open_home(false, window, cx),
             ExplorerEvent::PathFromHome(path) => self.path_from_home(source, path, window, cx),
             ExplorerEvent::NavigationHistory(position) => {

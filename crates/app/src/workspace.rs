@@ -72,7 +72,9 @@ mod uninstall_page;
 pub(crate) mod update_page;
 mod welcome;
 pub(crate) mod whats_new_page;
-pub(crate) use follow_rename::{Renames, follow_own_renames, follow_rename_everywhere};
+pub(crate) use follow_rename::{
+    Renames, follow_own_renames, follow_rename_everywhere, is_saved_folder,
+};
 pub(crate) use look::{apply_launcher_theme, apply_theme, chosen_accent};
 #[cfg(feature = "plugins")]
 pub(crate) use look::{effective_material, resolved_dark};
@@ -485,12 +487,18 @@ impl Workspace {
         }
     }
 
+    /// Reads the places once for every pane of this window.
     pub(crate) fn reload_all_places(&self, cx: &App) {
-        for tab in &self.tabs {
-            for pane in &tab.panes {
-                pane.view.read(cx).reload_places();
-            }
-        }
+        crate::explorer::reload_places_of(self.places_targets(cx));
+    }
+
+    /// Where each pane of this window takes a list of places.
+    pub(crate) fn places_targets(&self, cx: &App) -> Vec<crate::explorer::PlacesTarget> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| &tab.panes)
+            .map(|pane| pane.view.read(cx).places_target())
+            .collect()
     }
 }
 

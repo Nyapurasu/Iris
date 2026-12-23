@@ -388,7 +388,9 @@ impl Workspace {
 
         // Favorites. "Add" and "Remove" take the same row, so it stays put either way.
         items.push(row(
-            if settings.is_pinned(path, places) {
+            // A favorite's own menu always offers to remove it, whatever the folder it points at
+            // is doing (gone, slow, unreadable).
+            if favorite || settings.is_pinned(path, places) {
                 t!("sidebar.remove_favorite")
             } else {
                 t!("sidebar.add_favorite")
@@ -513,6 +515,11 @@ impl Workspace {
                 t!("menu.properties"),
                 SidebarAction::Properties(place, true),
             ));
+        }
+        // A favorite whose folder is gone (renamed or deleted elsewhere) keeps the rows that don't
+        // need the folder, so it can still be taken off the list.
+        if favorite && folder_is_gone(path, view.failed.as_ref()) {
+            items.retain(|(_, action)| works_without_folder(action));
         }
         items
     }
@@ -1306,4 +1313,23 @@ impl Workspace {
         }
         items
     }
+}
+
+/// Whether the favorite `path` is the location the pane failed to open (its error page says
+/// "not found" and the like). That is known from the pane's own background listing, so nothing
+/// here touches the disk; a favorite not opened since it broke keeps its whole menu.
+fn folder_is_gone(path: &Path, failed: Option<&crate::explorer::FailedNav>) -> bool {
+    failed.is_some_and(|failed| iris_core::path::same(&failed.path, path))
+}
+/// The rows of a favorite's menu that still make sense with its folder gone: taking it off the
+/// favorites, where it sits, its name, and copying its path.
+const fn works_without_folder(action: &SidebarAction) -> bool {
+    matches!(
+        action,
+        SidebarAction::TogglePin(_)
+            | SidebarAction::MoveToList(_)
+            | SidebarAction::MoveToTiles(_)
+            | SidebarAction::RenameFavorite(_)
+            | SidebarAction::CopyPath(_)
+    )
 }

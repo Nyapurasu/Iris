@@ -106,11 +106,8 @@ impl Explorer {
                 }
             }
             C::OpenInNewTab => {
-                if let Some((path, true)) = targets.first().cloned() {
-                    cx.emit(ExplorerEvent::OpenInNewTab {
-                        path,
-                        activate: true,
-                    });
+                if let Some((path, dir)) = targets.first().cloned() {
+                    self.open_target_tab(path, dir, true, cx);
                 }
             }
             C::ExtractToFolder | C::ExtractHere => {
@@ -206,6 +203,8 @@ impl Explorer {
                         )
                         .into_owned())));
                     }
+                    // Done or not, some may have changed: their marks are read again.
+                    let _ = tx.send(AppEvent::CloudPinned(paths));
                 });
             }
             C::OpenTerminal => self.open_terminal(&targets),
@@ -328,11 +327,23 @@ impl Explorer {
             C::DropCancel | C::MoreOptions | C::PinPending(_) => {}
             C::Shell(id) => {
                 if let Some(session) = menu.shell_session {
-                    self.invoke_shell_menu(session, id, menu.position, window);
+                    self.invoke_shell_menu(
+                        session,
+                        id,
+                        menu.position,
+                        window,
+                        targets.iter().map(|(p, _)| p.clone()).collect(),
+                    );
                 }
             }
             C::ShellPart { session, id } => {
-                self.invoke_shell_menu(session, id, menu.position, window);
+                self.invoke_shell_menu(
+                    session,
+                    id,
+                    menu.position,
+                    window,
+                    targets.iter().map(|(p, _)| p.clone()).collect(),
+                );
             }
             #[cfg(feature = "plugins")]
             C::Plugin(index) | C::ToolbarPlugin(index) => {
