@@ -3577,6 +3577,7 @@ dependencies = [
  "iris-formats",
  "jiff",
  "jpeg-decoder",
+ "libc",
  "log",
  "lopdf",
  "memchr",
