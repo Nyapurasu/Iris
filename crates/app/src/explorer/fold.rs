@@ -711,6 +711,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_button_can_be_narrower_than_the_overflow_menu() {
+        let parts = selection_only(&SelectionParts {
+            buttons: vec![16.],
+            labels: 0.,
+            more: 26.3,
+            gap: 0.,
+        });
+        let exact = SHARE + 30. + 16.;
+        assert!(!parts.fits(&parts.folded(), SHARE, exact));
+        assert_eq!(row_layout(exact, SHARE, &parts), parts.everything());
+        assert!(row_layout(exact - 1., SHARE, &parts).squeezed);
+    }
+
     /// One step roomier than a selection's `layout`, if there is one.
     const fn roomier_selection(
         parts: &SelectionParts,
@@ -973,8 +987,8 @@ mod tests {
             }
         }
 
-        /// The path bar is squeezed exactly when the row can't leave it its share even with
-        /// everything else folded, and a room that holds the layout exactly isn't squeezed.
+        /// Check every candidate in reverse order: a single button can take less
+        /// space than its overflow menu. An exact fit still preserves the share.
         #[test]
         fn squeezed_exactly_when_nothing_fits(
             parts in row(),
@@ -983,7 +997,9 @@ mod tests {
         ) {
             let room = f32::from(room);
             let layout = row_layout(room, share, &parts);
-            prop_assert_eq!(layout.squeezed, !parts.fits(&parts.folded(), share, room));
+            let any_fits = std::iter::successors(Some(parts.folded()), |prev| roomier(&parts, *prev))
+                .any(|candidate| parts.fits(&candidate, share, room));
+            prop_assert_eq!(layout.squeezed, !any_fits);
             if !layout.squeezed {
                 let (info, tools) = parts.widths(&layout);
                 let exact = info.ceil() + tools.ceil() + share;
