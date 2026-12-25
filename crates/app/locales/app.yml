@@ -14836,16 +14836,16 @@ workspaces.title:
   ru: "Рабочие области"
   ko: "작업 영역"
 workspaces.intro:
-  en: Save these tabs to come back to them later. Opening a workspace replaces the open tabs; pinned tabs stay.
-  zh-TW: 儲存目前的分頁，之後隨時回來。開啟工作區會取代目前的分頁，釘選的分頁會保留。
-  zh-CN: 保存当前的标签页，之后随时回来。打开工作区会替换当前的标签页，固定的标签页会保留。
-  de: Speichern Sie diese Registerkarten, um später zu ihnen zurückzukehren. Beim Öffnen eines Arbeitsbereichs werden die geöffneten Registerkarten ersetzt; angeheftete bleiben.
-  es: Guarde estas pestañas para volver a ellas más tarde. Abrir un espacio de trabajo reemplaza las pestañas abiertas; las ancladas se conservan.
-  pt-BR: Salve estas guias para voltar a elas depois. Abrir um espaço de trabalho substitui as guias abertas; as fixadas permanecem.
-  ja: 現在のタブを保存して、後で戻れるようにします。ワークスペースを開くと、開いているタブが置き換わります。ピン留めしたタブは残ります。
-  fr: "Enregistrez ces onglets pour y revenir plus tard. L’ouverture d’un espace de travail remplace les onglets ouverts ; les onglets épinglés restent."
-  ru: "Сохраните эти вкладки, чтобы вернуться к ним позже. Открытие рабочей области заменяет текущие вкладки; закреплённые вкладки сохраняются."
-  ko: "현재 탭을 저장하여 나중에 다시 사용할 수 있습니다. 작업 영역을 열면 열려 있는 탭이 바뀌며, 고정된 탭은 유지됩니다."
+  en: Select a workspace to open it alongside your other tabs. Closing its tab keeps the saved workspace.
+  zh-TW: 選取工作區後，它會和其他分頁並排顯示。關閉分頁後，已儲存的工作區仍會保留。
+  zh-CN: 选择工作区后，它会和其他标签页并排显示。关闭标签页后，已保存的工作区仍会保留。
+  de: Wählen Sie einen Arbeitsbereich, um ihn neben den anderen Registerkarten zu öffnen. Beim Schließen bleibt der gespeicherte Arbeitsbereich erhalten.
+  es: Seleccione un espacio de trabajo para abrirlo junto a las demás pestañas. Al cerrar la pestaña se conserva el espacio guardado.
+  pt-BR: Selecione um espaço de trabalho para abri-lo ao lado das outras guias. Fechar a guia mantém o espaço de trabalho salvo.
+  ja: ワークスペースを選択すると、他のタブと並んで開きます。タブを閉じても保存済みのワークスペースは残ります。
+  fr: Sélectionnez un espace de travail pour l’ouvrir à côté des autres onglets. Fermer l’onglet conserve l’espace de travail enregistré.
+  ru: Выберите рабочую область, чтобы открыть её рядом с другими вкладками. При закрытии вкладки сохранённая рабочая область останется в списке.
+  ko: 작업 영역을 선택하면 다른 탭 옆에 열립니다. 탭을 닫아도 저장한 작업 영역은 유지됩니다.
 workspaces.name_hint:
   en: Name
   zh-TW: 名稱
@@ -26188,3 +26188,575 @@ cmd.quick_look:
   pt-BR: "Visualização rápida"
   ru: "Быстрый просмотр"
   th: "ดูตัวอย่างด่วน"
+
+ops.virtual_short:
+  en: "Only %{got} of %{size} arrived"
+  zh-TW: "只收到 %{got}，應該有 %{size}"
+  zh-CN: "只收到 %{got}，应该有 %{size}"
+  de: "Nur %{got} von %{size} sind angekommen"
+  es: "Solo llegaron %{got} de %{size}"
+  pt-BR: "Chegaram apenas %{got} de %{size}"
+  ja: "%{size} のうち %{got} しか届きませんでした"
+  ru: "Получено только %{got} из %{size}"
+  fr: "Seulement %{got} sur %{size} sont arrivés"
+  ko: "%{size} 중 %{got}만 받았습니다"
+  th: "ได้รับเพียง %{got} จาก %{size}"
+
+owncmd.import_title:
+  en: "The file also has these commands. Each runs a program on this PC, so add them only if you trust the file."
+  zh-TW: "這個檔案還帶有下列命令。每個命令都會在這台電腦執行程式，信任檔案來源再加入。"
+  zh-CN: "此文件还带有下列命令。每个命令都会在这台电脑上运行程序，信任文件来源后再添加。"
+  de: "Die Datei enthält auch diese Befehle. Jeder führt ein Programm auf diesem PC aus. Fügen Sie sie nur hinzu, wenn Sie der Datei vertrauen."
+  es: "El archivo también incluye estos comandos. Cada uno ejecuta un programa en este equipo: agrégalos solo si confías en el archivo."
+  pt-BR: "O arquivo também tem estes comandos. Cada um executa um programa neste PC; adicione-os somente se confiar no arquivo."
+  ja: "このファイルには次のコマンドも含まれています。どれもこの PC でプログラムを実行するので、信頼できるファイルの場合だけ追加してください。"
+  ru: "В файле есть и эти команды. Каждая запускает программу на этом компьютере: добавляйте их, только если доверяете файлу."
+  fr: "Le fichier contient aussi ces commandes. Chacune exécute un programme sur ce PC : ne les ajoutez que si vous faites confiance au fichier."
+  ko: "이 파일에는 다음 명령도 들어 있습니다. 모두 이 PC에서 프로그램을 실행하므로 파일을 신뢰할 때만 추가하세요."
+  th: "ไฟล์นี้มีคำสั่งเหล่านี้ด้วย แต่ละคำสั่งเรียกใช้โปรแกรมบนพีซีเครื่องนี้ เพิ่มเฉพาะเมื่อคุณเชื่อถือไฟล์"
+
+owncmd.import_add:
+  en: "Add these commands"
+  zh-TW: "加入這些命令"
+  zh-CN: "添加这些命令"
+  de: "Diese Befehle hinzufügen"
+  es: "Agregar estos comandos"
+  pt-BR: "Adicionar estes comandos"
+  ja: "これらのコマンドを追加"
+  ru: "Добавить эти команды"
+  fr: "Ajouter ces commandes"
+  ko: "이 명령 추가"
+  th: "เพิ่มคำสั่งเหล่านี้"
+
+cmd.properties:
+  en: Properties
+  zh-TW: 內容
+  zh-CN: 属性
+  de: Eigenschaften
+  es: Propiedades
+  pt-BR: Propriedades
+  ja: プロパティ
+  ru: "Свойства"
+  fr: "Propriétés"
+  ko: "속성"
+  th: "คุณสมบัติ"
+
+settings.theme_pure_black:
+  en: Pure black
+  zh-TW: 純黑
+  zh-CN: 纯黑
+  de: Reines Schwarz
+  es: Negro puro
+  pt-BR: Preto puro
+  ja: 純黒
+  ru: "Чисто черная"
+  fr: "Noir pur"
+  ko: "순수 검정"
+  th: "ดำสนิท"
+
+recycle.unreadable_one:
+  en: "1 item couldn't be read"
+  zh-TW: "%{count} 個項目無法讀取"
+  zh-CN: "%{count} 个项目无法读取"
+  de: 1 Element konnte nicht gelesen werden
+  es: No se pudo leer 1 elemento
+  pt-BR: Não foi possível ler 1 item
+  ja: "%{count} 個の項目を読み取れませんでした"
+  ru: "Не удалось прочитать 1 элемент"
+  fr: "1 élément n'a pas pu être lu"
+  ko: "항목 1개를 읽을 수 없음"
+  th: "อ่านไม่ได้ 1 รายการ"
+
+recycle.unreadable_other:
+  en: "%{count} items couldn't be read"
+  zh-TW: "%{count} 個項目無法讀取"
+  zh-CN: "%{count} 个项目无法读取"
+  de: "%{count} Elemente konnten nicht gelesen werden"
+  es: "No se pudieron leer %{count} elementos"
+  pt-BR: "Não foi possível ler %{count} itens"
+  ja: "%{count} 個の項目を読み取れませんでした"
+  ru: "Не удалось прочитать элементов: %{count}"
+  fr: "%{count} éléments n'ont pas pu être lus"
+  ko: "항목 %{count}개를 읽을 수 없음"
+  th: "อ่านไม่ได้ %{count} รายการ"
+
+settings.chosen_folder:
+  en: A folder you choose
+  zh-TW: 指定的資料夾
+  zh-CN: 指定的文件夹
+  de: Ein Ordner Ihrer Wahl
+  es: Una carpeta que elijas
+  pt-BR: Uma pasta à sua escolha
+  ja: 指定したフォルダー
+  ru: Выбранная папка
+  fr: Un dossier de votre choix
+  ko: 지정한 폴더
+  th: โฟลเดอร์ที่คุณเลือก
+
+settings.folder_to_open:
+  en: Folder to open
+  zh-TW: 要開啟的資料夾
+  zh-CN: 要打开的文件夹
+  de: Zu öffnender Ordner
+  es: Carpeta que se abre
+  pt-BR: Pasta a abrir
+  ja: 開くフォルダー
+  ru: Открываемая папка
+  fr: Dossier à ouvrir
+  ko: 열 폴더
+  th: โฟลเดอร์ที่จะเปิด
+
+settings.archives_as_folders:
+  en: Open archives as folders
+  zh-TW: 把壓縮檔當成資料夾開啟
+  zh-CN: 把压缩文件作为文件夹打开
+  de: Archive als Ordner öffnen
+  es: Abrir los archivos comprimidos como carpetas
+  pt-BR: Abrir arquivos compactados como pastas
+  ja: アーカイブをフォルダーとして開く
+  ru: "Открывать архивы как папки"
+  fr: "Ouvrir les archives comme des dossiers"
+  ko: "압축 파일을 폴더로 열기"
+  th: "เปิดไฟล์บีบอัดเป็นโฟลเดอร์"
+
+settings.archives_as_folders_desc:
+  en: Even when another program is their default
+  zh-TW: 即使預設由其他程式開啟
+  zh-CN: 即使默认由其他程序打开
+  de: Auch wenn ein anderes Programm der Standard dafür ist
+  es: Aunque su programa predeterminado sea otro
+  pt-BR: Mesmo quando outro programa é o padrão deles
+  ja: 既定のアプリが別のプログラムの場合も
+  ru: "Даже если по умолчанию их открывает другая программа"
+  fr: "Même si un autre programme les ouvre par défaut"
+  ko: "기본 앱이 다른 프로그램이어도 적용"
+  th: "แม้ว่าโปรแกรมเริ่มต้นจะเป็นโปรแกรมอื่น"
+
+sort.subfolders:
+  en: Also apply to subfolders
+  zh-TW: 也套用到子資料夾
+  zh-CN: 也应用到子文件夹
+  de: Auch auf Unterordner anwenden
+  es: Aplicar también a las subcarpetas
+  pt-BR: Aplicar também às subpastas
+  ja: サブフォルダーにも適用
+  ru: "Применять и к вложенным папкам"
+  fr: "Appliquer aussi aux sous-dossiers"
+  ko: "하위 폴더에도 적용"
+  th: "ใช้กับโฟลเดอร์ย่อยด้วย"
+
+sort.subfolders_desc:
+  en: The view, sort, grouping and columns shown here, for every folder inside that has none of its own
+  zh-TW: 裡面沒有另外設定過的資料夾，都用這裡的檢視、排序、分組與欄位
+  zh-CN: 里面没有单独设置过的文件夹，都用这里的视图、排序、分组和列
+  de: Ansicht, Sortierung, Gruppierung und Spalten von hier für alle Ordner darin, die keine eigenen haben
+  es: La vista, el orden, la agrupación y las columnas de aquí, para todas las carpetas que contiene y no tienen los suyos
+  pt-BR: A exibição, a ordenação, o agrupamento e as colunas daqui, para todas as pastas dentro dela que não têm os seus
+  ja: ここの表示、並べ替え、グループ化、列を、個別に設定していない中のフォルダーすべてに使います
+  ru: "Вид, сортировка, группировка и столбцы отсюда — для всех папок внутри, у которых нет своих"
+  fr: "L'affichage, le tri, le regroupement et les colonnes d'ici, pour tous les dossiers qu'il contient et qui n'ont pas les leurs"
+  ko: "따로 설정하지 않은 안의 모든 폴더에 여기의 보기, 정렬, 그룹화와 열을 사용합니다"
+  th: "ใช้มุมมอง การเรียงลำดับ การจัดกลุ่ม และคอลัมน์ของที่นี่กับทุกโฟลเดอร์ภายในที่ไม่ได้ตั้งค่าไว้เอง"
+
+menu.paste_shortcut:
+  en: Paste shortcut
+  zh-TW: 貼上捷徑
+  zh-CN: 粘贴快捷方式
+  de: Verknüpfung einfügen
+  es: Pegar acceso directo
+  pt-BR: Colar atalho
+  ja: ショートカットの貼り付け
+  ru: "Вставить ярлык"
+  fr: "Coller le raccourci"
+  ko: "바로 가기 붙여넣기"
+  th: "วางทางลัด"
+
+menu.extract_to_other_pane:
+  en: Extract to other pane
+  zh-TW: 解壓縮到另一個窗格
+  zh-CN: 解压到另一个窗格
+  de: In anderen Bereich extrahieren
+  es: Extraer en el otro panel
+  pt-BR: Extrair para o outro painel
+  ja: もう一方のペインに展開
+  ru: "Извлечь в другую панель"
+  fr: "Extraire vers l'autre volet"
+  ko: "다른 창에 압축 풀기"
+  th: "แตกไฟล์ไปยังอีกบานหน้าต่าง"
+
+menu.compress_to_other_pane:
+  en: Compress to other pane
+  zh-TW: 壓縮到另一個窗格
+  zh-CN: 压缩到另一个窗格
+  de: In anderen Bereich komprimieren
+  es: Comprimir en el otro panel
+  pt-BR: Compactar para o outro painel
+  ja: もう一方のペインに圧縮
+  ru: "Сжать в другую панель"
+  fr: "Compresser vers l'autre volet"
+  ko: "다른 창에 압축"
+  th: "บีบอัดไปยังอีกบานหน้าต่าง"
+
+cmd.toggle_split:
+  en: Split into two panes, or back to one
+  zh-TW: 分割成兩個窗格／取消分割
+  zh-CN: 拆分为两个窗格／取消拆分
+  de: In zwei Bereiche teilen oder zurück zu einem
+  es: Dividir en dos paneles o volver a uno
+  pt-BR: Dividir em dois painéis ou voltar a um
+  ja: 2 つのペインに分割／1 つに戻す
+  ru: "Разделить на две панели или вернуться к одной"
+  fr: "Diviser en deux volets ou revenir à un seul"
+  ko: "창 2개로 나누기/1개로 되돌리기"
+  th: "แยกเป็นสองบานหน้าต่าง หรือกลับเป็นบานเดียว"
+
+cmd.toggle_takeover:
+  en: Turn “Open folders in Iris” on or off
+  zh-TW: 開啟或關閉「用 Iris 開啟資料夾」
+  zh-CN: 开启或关闭“用 Iris 打开文件夹”
+  de: „Ordner in Iris öffnen“ ein- oder ausschalten
+  es: Activar o desactivar «Abrir carpetas en Iris»
+  pt-BR: Ativar ou desativar “Abrir pastas no Iris”
+  ja: 「フォルダーを Iris で開く」のオン/オフを切り替え
+  ru: Включить или выключить «Открывать папки в Iris»
+  fr: Activer ou désactiver « Ouvrir les dossiers dans Iris »
+  ko: "\"Iris에서 폴더 열기\" 켜기/끄기"
+  th: เปิดหรือปิด “เปิดโฟลเดอร์ใน Iris”
+
+cmd.quit:
+  en: Quit Iris
+  zh-TW: 結束 Iris
+  zh-CN: 退出 Iris
+  de: Iris beenden
+  es: Salir de Iris
+  pt-BR: Sair do Iris
+  ja: Iris を終了
+  ru: Выйти из Iris
+  fr: Quitter Iris
+  ko: Iris 종료
+  th: ออกจาก Iris
+
+drive.offline:
+  en: "Offline"
+  zh-CN: "离线"
+  zh-TW: "離線"
+  ja: "オフライン"
+  ko: "오프라인"
+  es: "Sin conexión"
+  de: "Offline"
+  fr: "Hors ligne"
+  pt-BR: "Offline"
+  ru: "Не в сети"
+  th: "ออฟไลน์"
+
+favorites_mgr.change_icon:
+  en: "Change favorite icon"
+  zh-CN: "切换收藏图标"
+  zh-TW: "切換收藏圖示"
+  ja: "お気に入りのアイコンを変更"
+  ko: "즐겨찾기 아이콘 변경"
+  es: "Cambiar icono"
+  de: "Symbol ändern"
+  fr: "Changer l’icône"
+  pt-BR: "Alterar ícone"
+  ru: "Сменить значок"
+  th: "เปลี่ยนไอคอน"
+
+settings.restore_searches:
+  en: "Restore searches with tabs"
+  zh-CN: "随标签页恢复搜索条件"
+  zh-TW: "隨分頁還原搜尋條件"
+  ja: "タブの検索を復元"
+  ko: "탭 검색 복원"
+  es: "Restaurar búsquedas"
+  de: "Suchen wiederherstellen"
+  fr: "Restaurer les recherches"
+  pt-BR: "Restaurar pesquisas"
+  ru: "Восстанавливать поиск"
+  th: "คืนค่าการค้นหา"
+
+menu.add_to_start:
+  en: Add to Start menu
+  zh-TW: 加到開始功能表
+  zh-CN: 添加到“开始”菜单
+  de: Zum Startmenü hinzufügen
+  es: Añadir al menú Inicio
+  pt-BR: Adicionar ao menu Iniciar
+  ja: スタート メニューに追加
+  ru: Добавить в меню «Пуск»
+  fr: Ajouter au menu Démarrer
+  ko: 시작 메뉴에 추가
+  th: เพิ่มไปยังเมนูเริ่ม
+
+update.admin_ready:
+  en: "Downloaded. Windows asks for permission once when it installs."
+  zh-TW: "已經下載好，安裝時 Windows 會問一次權限。"
+  zh-CN: "已经下载好，安装时 Windows 会询问一次权限。"
+  de: "Heruntergeladen. Bei der Installation fragt Windows einmal nach."
+  es: "Descargada. Windows pedirá permiso una vez al instalarla."
+  pt-BR: "Baixada. O Windows pede permissão uma vez ao instalar."
+  ja: "ダウンロード済みです。インストール時に Windows が一度だけ確認します。"
+  ru: "Скачана. При установке Windows один раз спросит разрешение."
+  fr: "Téléchargée. Windows demande une autorisation à l'installation."
+  ko: "다운로드했습니다. 설치할 때 Windows가 권한을 한 번 묻습니다."
+  th: "ดาวน์โหลดแล้ว Windows จะขอสิทธิ์หนึ่งครั้งตอนติดตั้ง"
+
+settings.font_weight:
+  en: Font weight
+  zh-TW: 字體粗細
+  zh-CN: 字体粗细
+  de: Schriftstärke
+  es: Grosor de la fuente
+  pt-BR: Espessura da fonte
+  ja: フォントの太さ
+  ru: "Насыщенность шрифта"
+  fr: "Graisse de la police"
+  ko: "글꼴 두께"
+  th: "น้ำหนักแบบอักษร"
+
+settings.text_size_system:
+  en: "Same as system (%{percent}%)"
+  zh-TW: "跟隨系統（%{percent}%）"
+  zh-CN: "跟随系统（%{percent}%）"
+  de: "Wie im System (%{percent} %)"
+  es: "Como el sistema (%{percent} %)"
+  pt-BR: "Igual ao sistema (%{percent}%)"
+  ja: "システムと同じ (%{percent}%)"
+  ru: "Как в системе (%{percent} %)"
+  fr: "Comme le système (%{percent} %)"
+  ko: "시스템과 동일(%{percent}%)"
+  th: "ตามระบบ (%{percent}%)"
+
+settings.status_marks:
+  en: "Show status marks"
+  zh-TW: "顯示狀態標記"
+  zh-CN: "显示状态标记"
+  de: Statussymbole anzeigen
+  es: Mostrar marcas de estado
+  pt-BR: Mostrar marcas de status
+  ja: 状態マークを表示
+  ru: "Показывать значки состояния"
+  fr: "Afficher les marques d’état"
+  ko: "상태 표시 보기"
+  th: "แสดงเครื่องหมายสถานะ"
+
+settings.status_marks_desc:
+  en: "Changes in Git and Subversion, and marks from programs such as Google Drive"
+  zh-TW: "Git 和 Subversion 的變更，以及 Google 雲端硬碟等程式的標記"
+  zh-CN: "Git 和 Subversion 的更改，以及 Google 云端硬盘等程序的标记"
+  de: Änderungen in Git und Subversion sowie Symbole von Programmen wie Google Drive
+  es: Cambios en Git y Subversion, y marcas de programas como Google Drive
+  pt-BR: Alterações no Git e no Subversion e marcas de programas como o Google Drive
+  ja: Git と Subversion の変更、および Google ドライブなどのアプリの表示
+  ru: "Изменения в Git и Subversion, а также значки программ, например Google Диска"
+  fr: "Modifications dans Git et Subversion, et marques de programmes comme Google Drive"
+  ko: "Git 및 Subversion의 변경 사항과 Google Drive 같은 프로그램의 표시"
+  th: "การเปลี่ยนแปลงใน Git และ Subversion รวมถึงเครื่องหมายจากโปรแกรมอย่าง Google ไดรฟ์"
+
+props.share:
+  en: Share…
+  zh-TW: 共用…
+  zh-CN: 共享…
+  de: Freigeben…
+  es: Compartir…
+  pt-BR: Compartilhar…
+  ja: 共有…
+  ru: "Предоставить доступ…"
+  fr: "Partager…"
+  ko: "공유…"
+  th: "แชร์…"
+
+owncmd.title:
+  en: "Custom commands"
+  zh-TW: "自訂命令"
+  zh-CN: "自定义命令"
+  de: "Eigene Befehle"
+  es: "Comandos personalizados"
+  pt-BR: "Comandos personalizados"
+  ja: "カスタム コマンド"
+  ru: "Свои команды"
+  fr: "Commandes personnalisées"
+  ko: "사용자 지정 명령"
+  th: "คำสั่งที่กำหนดเอง"
+
+owncmd.types_hint:
+  en: "All types, or for example: jpg, png"
+  zh-TW: "所有類型，或例如：jpg, png"
+  zh-CN: "所有类型，或例如：jpg, png"
+  de: "Alle Typen oder zum Beispiel: jpg, png"
+  es: "Todos los tipos o, por ejemplo: jpg, png"
+  pt-BR: "Todos os tipos ou, por exemplo: jpg, png"
+  ja: "すべての種類。または例: jpg, png"
+  ru: "Все типы или, например: jpg, png"
+  fr: "Tous les types ou, par exemple : jpg, png"
+  ko: "모든 형식 또는 예: jpg, png"
+  th: "ทุกชนิด หรือเช่น: jpg, png"
+
+owncmd.save:
+  en: "Save"
+  zh-TW: "儲存"
+  zh-CN: "保存"
+  de: "Speichern"
+  es: "Guardar"
+  pt-BR: "Salvar"
+  ja: "保存"
+  ru: "Сохранить"
+  fr: "Enregistrer"
+  ko: "저장"
+  th: "บันทึก"
+
+owncmd.name_hint:
+  en: "What the menu shows"
+  zh-TW: "選單上顯示的文字"
+  zh-CN: "菜单上显示的文字"
+  de: "So steht er im Menü"
+  es: "Lo que muestra el menú"
+  pt-BR: "O que o menu mostra"
+  ja: "メニューに表示する文字"
+  ru: "Как она названа в меню"
+  fr: "Ce que le menu affiche"
+  ko: "메뉴에 표시할 이름"
+  th: "ข้อความที่แสดงในเมนู"
+
+menuorder.add_group:
+  en: "Add group"
+  zh-TW: "新增分組"
+  zh-CN: "新建分组"
+  de: "Gruppe hinzufügen"
+  es: "Agregar grupo"
+  pt-BR: "Adicionar grupo"
+  ja: "グループを追加"
+  ru: "Добавить группу"
+  fr: "Ajouter un groupe"
+  ko: "그룹 추가"
+  th: "เพิ่มกลุ่ม"
+
+menuorder.icon_row:
+  en: "Icon row"
+  zh-TW: "圖示列"
+  zh-CN: "图标行"
+  de: "Symbolzeile"
+  es: "Fila de iconos"
+  pt-BR: "Linha de ícones"
+  ja: "アイコンの列"
+  ru: "Ряд значков"
+  fr: "Rangée d'icônes"
+  ko: "아이콘 줄"
+  th: "แถวไอคอน"
+
+menuorder.group_name:
+  en: "Group name"
+  zh-TW: "分組名稱"
+  zh-CN: "分组名称"
+  de: "Gruppenname"
+  es: "Nombre del grupo"
+  pt-BR: "Nome do grupo"
+  ja: "グループ名"
+  ru: "Название группы"
+  fr: "Nom du groupe"
+  ko: "그룹 이름"
+  th: "ชื่อกลุ่ม"
+
+tag.save_failed:
+  en: "Tags not saved. Iris will retry on the next edit."
+  zh-TW: "標籤未儲存，下次編輯時會重試。"
+  zh-CN: "标签未保存，下次编辑时会重试。"
+  de: "Tags nicht gespeichert. Iris versucht es bei der nächsten Änderung erneut."
+  es: "Etiquetas sin guardar. Se volverá a intentar en la próxima edición."
+  pt-BR: "Etiquetas não salvas. O Iris tentará novamente na próxima edição."
+  ja: "タグを保存できませんでした。次の編集時に再試行します。"
+  ru: "Метки не сохранены. Iris повторит попытку при следующем изменении."
+  fr: "Étiquettes non enregistrées. Nouvel essai à la prochaine modification."
+  ko: "태그가 저장되지 않았습니다. 다음 편집 시 다시 시도합니다."
+  th: "ยังไม่ได้บันทึกแท็ก จะลองอีกครั้งเมื่อแก้ไขครั้งถัดไป"
+
+tag.list:
+  en: "Tags"
+  zh-TW: "標籤"
+  zh-CN: "标签"
+  de: "Tags"
+  es: "Etiquetas"
+  pt-BR: "Etiquetas"
+  ja: "タグ"
+  ru: "Теги"
+  fr: "Étiquettes"
+  ko: "태그"
+  th: "แท็ก"
+
+tag.name:
+  en: "Tag name"
+  zh-TW: "標籤名稱"
+  zh-CN: "标签名称"
+  de: "Tag-Name"
+  es: "Nombre de la etiqueta"
+  pt-BR: "Nome da etiqueta"
+  ja: "タグ名"
+  ru: "Имя тега"
+  fr: "Nom de l’étiquette"
+  ko: "태그 이름"
+  th: "ชื่อแท็ก"
+
+tag.add:
+  en: "Add tag"
+  zh-TW: "貼上標籤"
+  zh-CN: "贴上标签"
+  de: "Tag hinzufügen"
+  es: "Añadir etiqueta"
+  pt-BR: "Adicionar etiqueta"
+  ja: "タグを付ける"
+  ru: "Добавить тег"
+  fr: "Ajouter l’étiquette"
+  ko: "태그 추가"
+  th: "เพิ่มแท็ก"
+
+tag.find:
+  en: "Find or add a tag"
+  zh-TW: "找或新增標籤"
+  zh-CN: "查找或新建标签"
+  de: "Tag suchen oder anlegen"
+  es: "Buscar o añadir etiqueta"
+  pt-BR: "Localizar ou criar etiqueta"
+  ja: "タグを検索または追加"
+  ru: "Найти или добавить тег"
+  fr: "Chercher ou ajouter"
+  ko: "태그 찾기 또는 추가"
+  th: "ค้นหาหรือเพิ่มแท็ก"
+
+owncmd.arguments:
+  en: "Arguments separated by |"
+  zh-CN: "以竖线分隔参数"
+  zh-TW: "以豎線分隔參數"
+  ja: "引数は | で区切る"
+  ko: "인수를 | 로 구분"
+  es: "Argumentos separados por |"
+  de: "Argumente mit | trennen"
+  fr: "Arguments séparés par |"
+  pt-BR: "Argumentos separados por |"
+  ru: "Разделитель аргументов |"
+  th: "คั่นอาร์กิวเมนต์ด้วย |"
+
+owncmd.invalid:
+  en: "Enter a name and an absolute local .exe path"
+  zh-CN: "请填写命令名称和本地 .exe 绝对路径"
+  zh-TW: "請填寫名稱和本機 .exe 絕對路徑"
+  ja: "名前とローカル .exe の絶対パスを入力"
+  ko: "이름과 로컬 .exe 절대 경로 입력"
+  es: "Indica un nombre y ruta local absoluta .exe"
+  de: "Name und lokalen absoluten EXE-Pfad eingeben"
+  fr: "Saisir un nom et un chemin .exe local absolu"
+  pt-BR: "Informe nome e caminho local absoluto do .exe"
+  ru: "Введите имя и полный путь к локальному .exe"
+  th: "ป้อนชื่อและพาธเต็มของ .exe ในเครื่อง"
+
+owncmd.help:
+  en: "Enter a group and click a row’s folder to group it. Use + for the icon row. Arguments accept {path}, {paths}, {folder}."
+  zh-CN: "填写分组名，点击下方命令的文件夹图标加入或移出分组。用 / 分隔子菜单，点 + 加入图标行。参数用 | 分隔，支持 {path}、{paths}、{folder}。"
+  zh-TW: "填寫分組名稱後點擊資料夾圖示，按 + 加入圖示列。參數支援 {path}、{paths}、{folder}。"
+  ja: "グループ名を入力しフォルダをクリック。+ でアイコン行に追加。{path} {paths} {folder}"
+  ko: "그룹 입력 후 폴더 클릭. + 아이콘 행. {path} {paths} {folder}"
+  es: "Escribe el grupo y pulsa la carpeta. + para iconos. {path} {paths} {folder}"
+  de: "Gruppe eingeben, Ordner anklicken. + für Symbolleiste. {path} {paths} {folder}"
+  fr: "Saisir un groupe puis cliquer sur le dossier. + pour les icônes. {path} {paths} {folder}"
+  pt-BR: "Informe o grupo e clique na pasta. + para ícones. {path} {paths} {folder}"
+  ru: "Укажите группу и нажмите папку. + для значков. {path} {paths} {folder}"
+  th: "ป้อนกลุ่มและคลิกโฟลเดอร์ + สำหรับไอคอน {path} {paths} {folder}"

@@ -32,6 +32,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         status_bar,
         click,
         extensions,
+        status_marks,
         thumbnails,
         office_preview,
         sizes,
@@ -99,6 +100,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             None,
             switch("show-extensions", s.show_extensions, |st| {
                 st.show_extensions = !st.show_extensions;
+            }),
+        ),
+        card(
+            Icon::Check,
+            t!("settings.status_marks"),
+            Some(t!("settings.status_marks_desc")),
+            switch("status-marks", s.status_marks, |st| {
+                st.status_marks = !st.status_marks;
             }),
         ),
         nested(
@@ -211,7 +220,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
     let mut files = vec![
         group(
             Some(t!("settings.group_show")),
-            vec![hidden, dotfiles, extensions, thumbnails, sizes],
+            vec![
+                hidden,
+                dotfiles,
+                extensions,
+                status_marks,
+                thumbnails,
+                sizes,
+            ],
         ),
         group(
             Some(t!("settings.group_behavior")),
@@ -222,6 +238,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 double_click,
                 preview,
                 office_preview,
+                card(
+                    Icon::KfHome,
+                    t!("settings.archives_as_folders"),
+                    Some(t!("settings.archives_as_folders_desc")),
+                    switch("archives-as-folders", s.archives_as_folders, |st| {
+                        st.archives_as_folders = !st.archives_as_folders;
+                    }),
+                ),
                 external_preview,
                 card(
                     Icon::External,
@@ -242,6 +266,48 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             vec![recycle, extension_warning],
         ),
     ];
+    if let Some(tags) = cx.try_global::<crate::tags::Tags>() {
+        let input = page.tag_input.clone();
+        let mut tag_card = div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .p(theme::s_12())
+            .rounded(theme::r_8())
+            .bg(theme::card());
+        for tag in &tags.list {
+            tag_card = tag_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .child(
+                        div()
+                            .size(theme::s_8())
+                            .rounded(theme::r_4())
+                            .bg(theme::folder_swatch(crate::tags::Tags::color(tag))),
+                    )
+                    .child(format!("tag:{}", tag.name)),
+            );
+        }
+        tag_card = tag_card
+            .child(crate::components::field(&input, window, cx))
+            .child(
+                crate::components::Button::new("create-tag", t!("tag.add").into_owned())
+                    .key_stop()
+                    .into_div()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let name = input.read(cx).text().to_owned();
+                        cx.update_global::<crate::tags::Tags, _>(|s, _| s.add(&name));
+                        input.update(cx, |field, cx| field.set_text(String::new(), cx));
+                        cx.notify();
+                    })),
+            );
+        files.push(group(
+            Some(t!("tag.list")),
+            vec![tag_card.into_any_element()],
+        ));
+    }
     let copy_focused = page.copy_input.focus_handle(cx).is_focused(window);
     files.push(group(
         Some(t!("settings.group_file_ops")),

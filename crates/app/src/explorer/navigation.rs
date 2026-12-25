@@ -67,6 +67,16 @@ impl Explorer {
             .or_else(|| self.failed.as_ref().map(|f| f.path.as_path()))
     }
 
+    /// Only lend complete snapshots using the same visibility rules as the sidebar.
+    pub(crate) fn tree_snapshot(&self, path: &Path, hidden: bool) -> Option<&iris_core::DirModel> {
+        self.model.as_ref().filter(|m| {
+            m.complete
+                && m.path == path
+                && self.display.show_hidden == hidden
+                && self.display.hidden_rules == iris_core::entry::hidden_rules_version()
+        })
+    }
+
     pub(crate) fn current_path(&self) -> Option<&Path> {
         self.model.as_ref().map(|m| m.path.as_path())
     }
@@ -563,6 +573,16 @@ impl Explorer {
         self.go_to(iris_core::remote::canonical(new), kind, select, cx);
     }
 
+    /// Replace just the folder session. Keep the toolbar's layout measurements
+    /// and input entity mounted between switches, even for an opening request.
+    pub(crate) fn switch_side_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.history = History::default();
+        self.navigate_unlocked(path, NavKind::New, cx);
+        if let Some(pending) = self.pending.as_mut() {
+            pending.fresh = true;
+        }
+    }
+
     /// The drive this pane was on is gone: opens `home` with nothing of the old folder left, no
     /// way back to it in the history.
     pub(crate) fn leave_removed_drive(&mut self, home: PathBuf, cx: &mut Context<Self>) {
@@ -788,6 +808,7 @@ impl Explorer {
     }
 
     pub(crate) fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        self.reread_version_marks(cx);
         // A page over the pane is what the user sees: it is refreshed too, not only the folder
         // under it (#1881).
         if let Some(page) = self.page {

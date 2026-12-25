@@ -130,8 +130,8 @@ fn parse(bytes: &[u8], path: &Path, now: u64) -> Result<Frecency, HistoryError> 
 
 /// Reads the file; a missing file is an empty history (first run).
 fn load(path: &Path) -> Result<Frecency, HistoryError> {
-    match std::fs::read(path) {
-        Ok(bytes) => parse(&bytes, path, now()),
+    match crate::profile_io::read(path) {
+        Ok(bytes) => parse(&bytes, path, now()).inspect_err(|_| crate::profile_io::protect(path)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Frecency::default()),
         Err(source) => Err(HistoryError::Read {
             path: path.to_path_buf(),
@@ -151,7 +151,7 @@ fn save(path: &Path, file: &StoredFile) -> Result<(), HistoryError> {
     }
     let json = serde_json::to_vec_pretty(file).map_err(HistoryError::Encode)?;
     let tmp = path.with_extension("json.tmp");
-    iris_core::fs::replace_file(path, &tmp, json).map_err(write_err)
+    crate::profile_io::replace(path, &tmp, json).map_err(write_err)
 }
 
 /// `%APPDATA%\Iris\search_history.json`, next to the settings (string work only).

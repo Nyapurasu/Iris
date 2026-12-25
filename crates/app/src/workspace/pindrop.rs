@@ -239,7 +239,13 @@ pub(crate) fn check_folders(paths: Vec<PathBuf>, fs: Arc<dyn iris_core::Fs>, cx:
 fn folders_among(fs: &dyn iris_core::Fs, paths: &[PathBuf]) -> Vec<PathBuf> {
     paths
         .iter()
-        .filter(|p| p.parent().is_none() || fs.stat(p).is_ok_and(|e| e.is_dir_like()))
+        .filter(|p| {
+            p.parent().is_none()
+                || fs.stat(p).is_ok_and(|e| {
+                    e.is_dir_like()
+                        || (p.is_absolute() && crate::explorer::runs_dropped_files(&e.name))
+                })
+        })
         .cloned()
         .collect()
 }

@@ -27,6 +27,8 @@ pub(super) struct Page {
 }
 
 struct Recording {
+    at: Option<usize>,
+    restoring: bool,
     /// The command getting a new key.
     id: &'static str,
     /// The key pressed, and the command that has it.
@@ -79,6 +81,8 @@ impl SettingsPanel {
         self.shortcuts.recording = Some(Recording {
             id,
             conflict: None,
+            at: Some(0),
+            restoring: false,
             _keys: keys,
         });
         cx.notify();
@@ -95,6 +99,9 @@ impl SettingsPanel {
         let Some(recording) = self.shortcuts.recording.as_mut() else {
             return;
         };
+        if recording.restoring && key.key != "escape" {
+            return;
+        }
         if key.key == "escape" && !key.modifiers.modified() {
             self.stop_recording(cx);
             return;
@@ -142,13 +149,23 @@ impl SettingsPanel {
             cx.notify();
             return;
         }
+        let at = recording.at;
         self.stop_recording(cx);
-        Self::assign_shortcut(id, chord, false, cx);
+        Self::assign_shortcut(id, at, chord, false, cx);
     }
 
-    fn assign_shortcut(id: &'static str, chord: String, swap: bool, cx: &mut App) {
+    fn assign_shortcut(
+        id: &'static str,
+        at: Option<usize>,
+        chord: String,
+        swap: bool,
+        cx: &mut App,
+    ) {
         SettingsStore::global(cx).update(cx, |store, cx| {
-            store.update(|s| commands::assign(&mut s.shortcuts, id, &chord, swap), cx);
+            store.update(
+                |s| commands::assign(&mut s.shortcuts, id, at, &chord, swap),
+                cx,
+            );
         });
     }
 }
@@ -186,7 +203,7 @@ pub(super) fn section(
                     .iter()
                     .map(|k| commands::display(k))
                     .collect();
-                format!("{} {}", c.label(), keys.join(" "))
+                format!("{} {}", c.ui_label(cx), keys.join(" "))
             })
             .collect();
         iris_core::filter::rank_paths(&texts, &query)
@@ -315,7 +332,7 @@ fn command_row(
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            format!("{}, {keys}", command.label())
+            format!("{}, {keys}", command.ui_label(cx))
         })
         .min_h(theme::h_ctl_sm())
         .px(theme::s_8())
@@ -343,8 +360,19 @@ fn command_row(
                     .child(t!("shortcuts.none").to_string())
             } else {
                 d.children(
-                    keys.iter()
-                        .map(|k| crate::components::Keycap::new(commands::display(k))),
+                    keys.iter().enumerate().map(|(n,k)| {
+                            let chord=commands::display(k);
+                            div().id(("binding",n)).child(crate::components::Keycap::new(chord))
+                            .when(keys.len()>1, |d| d.child(div().id(("remove-key",n)).px(theme::s_4()).child("×").on_click(move |_,_,cx|{
+                                cx.stop_propagation();
+                                SettingsStore::global(cx).update(cx,|store,cx|store.update(|s|commands::remove_key(&mut s.shortcuts,id,n),cx));
+                            })))
+                            .on_click(cx.listener(move |this, _: &ClickEvent,_,cx|{
+                                cx.stop_propagation();
+                                this.record_shortcut(id,cx);
+                                if let Some(record)=this.shortcuts.recording.as_mut(){record.at=Some(n);}
+                            }))
+                        }),
                 )
             }
         })
@@ -353,6 +381,8 @@ fn command_row(
         }));
 
     let conflict = mine.and_then(|r| r.conflict.clone());
+    let at = mine.and_then(|r| r.at);
+    let restoring = mine.is_some_and(|r| r.restoring);
     let choices = conflict.map(|(chord, _)| {
         div()
             .flex()
@@ -364,7 +394,13 @@ fn command_row(
                 t!("shortcuts.swap"),
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.stop_recording(cx);
-                    SettingsPanel::assign_shortcut(id, chord.clone(), true, cx);
+                    if restoring {
+                        SettingsStore::global(cx).update(cx, |store, cx| {
+                            store.update(|s| commands::reset(&mut s.shortcuts, id), cx);
+                        });
+                    } else {
+                        SettingsPanel::assign_shortcut(id, at, chord.clone(), true, cx);
+                    }
                 }),
             ))
             .child(button(
@@ -380,16 +416,26 @@ fn command_row(
             ("shortcut-reset", ix),
             selector,
             t!("shortcuts.reset"),
-            move |_, _, cx| {
-                SettingsStore::global(cx).update(cx, |store, cx| {
-                    store.update(
-                        |s| {
-                            s.shortcuts.remove(id);
-                        },
-                        cx,
-                    );
-                });
-            },
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let store = SettingsStore::global(cx);
+                let taken = commands::taken_defaults(id, &store.read(cx).settings.shortcuts);
+                if let Some((_, other)) = taken.first() {
+                    let keys = taken
+                        .iter()
+                        .map(|(key, _)| commands::display(key))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    this.record_shortcut(id, cx);
+                    if let Some(r) = this.shortcuts.recording.as_mut() {
+                        r.restoring = true;
+                        r.conflict = Some((keys, other.id));
+                    }
+                } else {
+                    store.update(cx, |store, cx| {
+                        store.update(|s| commands::reset(&mut s.shortcuts, id), cx);
+                    });
+                }
+            }),
         )
     });
 
@@ -408,7 +454,7 @@ fn command_row(
                 .flex()
                 .flex_col()
                 .gap(theme::s_2())
-                .child(div().child(command.label()))
+                .child(div().child(command.ui_label(cx)))
                 .children(note.map(|note| {
                     div()
                         .text_size(theme::fs_12())
@@ -416,6 +462,19 @@ fn command_row(
                         .child(note)
                 })),
         )
+        .when(!command.global && mine.is_none() && !keys.is_empty(), |d| {
+            d.child(button(
+                ("shortcut-add", ix),
+                format!("shortcut-add-{id}"),
+                format!("+ {}", command.ui_label(cx)),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.record_shortcut(id, cx);
+                    if let Some(record) = this.shortcuts.recording.as_mut() {
+                        record.at = None;
+                    }
+                }),
+            ))
+        })
         .children(choices)
         .children(reset)
         .child(key_button)

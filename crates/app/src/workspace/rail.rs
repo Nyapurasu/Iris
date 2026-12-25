@@ -630,7 +630,7 @@ impl Sidebar {
                     .accent_ink()
                     .into_div()
                     .w(px(BUTTON)).h(theme::h_row_side())
-                    .tooltip(crate::workspace::tooltip(t!("sidebar.new_tab").into_owned()))
+                    .tooltip(crate::workspace::tooltip(super::palette_overlay::new_tab_hint(cx).2))
                     .debug_selector(|| "rail-new-tab".to_owned())
                     .key_stop()
                     .aria_keyshortcuts("Ctrl+T")
@@ -668,8 +668,15 @@ impl Sidebar {
             _ => None,
         };
         let symbol = self.tab_glyph(tab, tab.location_icon == Icon::Drive, cx);
-        if let Some(letter) = badge {
-            let mark: String = letter.to_uppercase().take(1).collect();
+        let position = row
+            .split_exit
+            .is_none()
+            .then(|| row.positions[side].as_ref())
+            .flatten();
+        if let Some(mark) = position
+            .map(ToString::to_string)
+            .or_else(|| badge.map(|letter| letter.to_uppercase().take(1).collect::<String>()))
+        {
             div()
                 .relative()
                 .size(theme::scaled_px(28.))
@@ -693,7 +700,11 @@ impl Sidebar {
                         .when_some(ix, |d, ix| {
                             d.debug_selector(move || format!("rail-badge-{ix}-{side}"))
                         })
-                        .size(theme::scaled_px(15.))
+                        .h(theme::scaled_px(15.))
+                        .min_w(theme::scaled_px(15.))
+                        .max_w(theme::scaled_px(28.))
+                        .overflow_hidden()
+                        .when(position.is_some(), |d| d.px(theme::s_2()))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -994,6 +1005,11 @@ impl Sidebar {
             .map(|(ix, ((path, label, kf_icon), custom))| {
                 let here = current.as_deref() == Some(path.as_path());
                 let glyph = match custom {
+                    _ if crate::prefs::favorite_icon(&path).is_some() => crate::assets::tinted(
+                        crate::prefs::favorite_icon(&path).unwrap_or(kf_icon),
+                        theme::icon(),
+                        theme::signal(),
+                    ),
                     Some(image) => gpui::img(image)
                         .size(theme::icon())
                         .flex_none()
@@ -1153,7 +1169,9 @@ impl Sidebar {
                         this.open_page_in_background(super::pages::PageKind::Recycle, e.modifiers.control, window, cx);
                     }),
                 )
-                .into_any_element(),
+                .on_mouse_down(MouseButton::Right,self.on_window(move |this,e:&MouseDownEvent,_,cx|{
+                        this.open_sidebar_menu(e.position,Self::recycle_menu(),cx);
+                    })).into_any_element(),
             );
         }
         if !hidden_shelf {
@@ -1216,9 +1234,10 @@ impl Sidebar {
         // Named first, with the places and the names borrowed rather than copied on every frame:
         // drawing the buttons needs `cx` to itself.
         let drives: Vec<(PathBuf, String, Icon)> = {
-            let names = &SettingsStore::global(cx).read(cx).settings.place_names;
-            view.read(cx)
-                .places
+            let settings = &SettingsStore::global(cx).read(cx).settings;
+            let names = &settings.place_names;
+            settings
+                .sidebar_places(&view.read(cx).places)
                 .iter()
                 .filter(|p| matches!(p.kind, PlaceKind::Drive { .. }))
                 .map(|place| {

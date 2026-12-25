@@ -23,6 +23,16 @@ impl Workspace {
     ) {
         match SettingsStore::global(cx).read(cx).settings.new_tab {
             NewTabAction::GoToFolder => self.show_palette(false, window, cx),
+            NewTabAction::Folder => {
+                let path = crate::settings::chosen_folder(
+                    &SettingsStore::global(cx).read(cx).settings.new_tab_folder,
+                );
+                if let Some(path) = path {
+                    self.open_tab(path, self.tabs.len(), true, window, cx);
+                } else {
+                    self.open_home_tab(window, cx);
+                }
+            }
             NewTabAction::Home => self.open_home_tab(window, cx),
             NewTabAction::CurrentFolder => self.new_tab(&NewTab, window, cx),
         }
@@ -111,7 +121,7 @@ impl Workspace {
             .workspaces()
             .list()
             .iter()
-            .map(|w| w.name.clone())
+            .map(|w| w.preset.name.clone())
             .collect();
         for name in saved {
             push(
@@ -127,7 +137,7 @@ impl Workspace {
             .into_iter()
             .map(|c| Command {
                 id: c.id,
-                label: c.label(),
+                label: c.ui_label(cx),
                 shortcut: crate::commands::shown_key(c, &settings.shortcuts),
             })
             .collect();
@@ -232,4 +242,20 @@ impl Workspace {
             }
         }
     }
+}
+
+pub(super) fn new_tab_hint(cx: &App) -> (String, String, String) {
+    let Some(cmd) = crate::commands::find("go_to_folder") else {
+        return Default::default();
+    };
+    let name = cmd.ui_label(cx);
+    let key = SettingsStore::try_global(cx)
+        .and_then(|s| crate::commands::shown_key(cmd, &s.read(cx).settings.shortcuts))
+        .unwrap_or_default();
+    let tip = if key.is_empty() {
+        name.clone()
+    } else {
+        format!("{name} ({key})")
+    };
+    (name, key, tip)
 }

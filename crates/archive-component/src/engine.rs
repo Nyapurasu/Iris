@@ -186,15 +186,20 @@ pub fn compress(
             path: dest.to_path_buf(),
         });
     }
-    let partial = dest.with_extension("zip.partial");
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Same-volume staging. A failed task owns only its own temporary file.
+    let staged = tempfile::Builder::new()
+        .prefix(".iris-")
+        .suffix(".zip.partial")
+        .tempfile_in(dir)
         .map_err(|source| ArchiveError::Create {
-            path: partial.clone(),
+            path: dest.to_owned(),
             source,
         })?;
+    let (file, partial) = staged.into_parts();
     let result = write_zip(
         zip::ZipWriter::new(BufWriter::new(file)),
         &entries,
@@ -202,26 +207,22 @@ pub fn compress(
         &mut summary,
         opts,
     );
-    match result {
-        Ok(()) if !summary.cancelled => {
-            fs::rename(&partial, dest).map_err(|source| {
-                let _ = fs::remove_file(&partial);
-                ArchiveError::Create {
-                    path: dest.to_path_buf(),
-                    source,
+    result?;
+    if !summary.cancelled {
+        partial.persist_noclobber(dest).map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                ArchiveError::Exists {
+                    path: dest.to_owned(),
                 }
-            })?;
-            Ok(summary)
-        }
-        Ok(()) => {
-            let _ = fs::remove_file(&partial);
-            Ok(summary)
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&partial);
-            Err(e)
-        }
+            } else {
+                ArchiveError::Create {
+                    path: dest.to_owned(),
+                    source: e.error,
+                }
+            }
+        })?;
     }
+    Ok(summary)
 }
 
 /// Updates ZIP or 7z in a private same-directory file, reusing the original compressed data. No member is silently replaced.
@@ -1795,12 +1796,15 @@ mod tests {
             progress: &progress,
             local_time: &fixed_local_time,
         };
+        let stale = dest.with_extension("zip.partial");
+        fs::write(&stale, b"previous task").unwrap();
         let summary = compress(&[src.clone(), sb.0.join("x.txt")], &dest, &opts).unwrap();
+        assert_eq!(fs::read(&stale).unwrap(), b"previous task");
         assert_eq!(
             (summary.files, summary.dirs, summary.cancelled),
             (3, 3, false)
         );
-        assert!(!sb.0.join("project.zip.partial").exists());
+        assert_eq!(fs::read(&stale).unwrap(), b"previous task");
         // No overwrite.
         assert!(matches!(
             compress(&[sb.0.join("x.txt")], &dest, &opts),

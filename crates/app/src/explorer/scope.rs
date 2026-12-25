@@ -734,6 +734,9 @@ impl Explorer {
     /// Query "this PC" in the background and swap in results when they arrive (dropped if the text
     /// or scope changed meanwhile). Old results stay until then to avoid flicker.
     pub(crate) fn run_global(&mut self, cx: &mut Context<Self>) {
+        if self.search.tag_task.is_some() {
+            return;
+        }
         if !GlobalSearch::allowed(cx) {
             self.pc_query.cancel();
             if !self.search.parts.active {
@@ -790,6 +793,9 @@ impl Explorer {
                 || self.active_scope() == Scope::Subfolders)
     }
     pub(super) fn query_index(&mut self, cx: &mut Context<Self>) {
+        if self.search.tag_task.is_some() {
+            return;
+        }
         self.watch_global(cx);
         let scope = self.active_scope();
         let below = self

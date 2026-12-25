@@ -273,6 +273,8 @@ pub(crate) struct RecycleBin {
     loaded: bool,
     /// `items` is a whole listing, not the first part of one still coming in or cut short.
     complete: bool,
+    /// Records the last whole listing couldn't read: items in the bin that the page can't show.
+    unreadable: usize,
     /// The listing running now, if any.
     listing: Option<Listing>,
     /// Why the bin couldn't be listed, shown in place of the list while it has no items.
@@ -368,8 +370,8 @@ struct Listing {
 /// What the listing thread sends the page.
 enum Listed {
     Items(Vec<RecycledItem>),
-    /// The listing ended: whole, or with why not.
-    Done(Result<(), String>),
+    /// The listing ended: whole, with the number of records it couldn't read, or with why not.
+    Done(Result<usize, String>),
 }
 
 /// The batches a listing sends the page are at least this far apart (but the first), so a big
@@ -411,7 +413,7 @@ impl Batcher {
 fn gather(
     first: Result<Listed, flume::RecvError>,
     rx: &flume::Receiver<Listed>,
-) -> (Vec<RecycledItem>, Option<Result<(), String>>) {
+) -> (Vec<RecycledItem>, Option<Result<usize, String>>) {
     let mut items = Vec::new();
     let mut next = first.ok();
     loop {
@@ -504,6 +506,7 @@ impl RecycleBin {
             pending_sort: None,
             loaded: false,
             complete: false,
+            unreadable: 0,
             listing: None,
             error: None,
             selected: BTreeSet::new(),
@@ -665,7 +668,7 @@ impl RecycleBin {
         &mut self,
         serial: u32,
         items: Vec<RecycledItem>,
-        done: Option<Result<(), String>>,
+        done: Option<Result<usize, String>>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(listing) = self.listing.as_mut().filter(|l| l.serial == serial) else {
@@ -698,8 +701,9 @@ impl RecycleBin {
             .is_some_and(|o| o.heard.load(Ordering::Relaxed) != self.read_at);
         self.loaded = true;
         match result {
-            Ok(()) => {
+            Ok(unreadable) => {
                 self.error = None;
+                self.unreadable = unreadable;
                 if let Some(items) = pending {
                     self.relist(Some(items), true, cx);
                 }
@@ -1613,6 +1617,9 @@ impl RecycleBin {
             (Some(Job::Restore), _) => t!("recycle.restoring").into_owned().into(),
             (Some(Job::Purge), _) => t!("recycle.purging").into_owned().into(),
             (None, Some(notice)) => notice.clone(),
+            (None, None) if self.unreadable > 0 => tn!("recycle.unreadable", self.unreadable)
+                .into_owned()
+                .into(),
             (None, None) if self.items.is_empty() => SharedString::default(),
             (None, None) if !self.selected.is_empty() => t!(
                 "recycle.selected",
@@ -2828,10 +2835,10 @@ mod tests {
         assert_eq!(done, None, "more to come");
 
         assert!(tx.send(Listed::Items(vec![item("c")])).is_ok());
-        assert!(tx.send(Listed::Done(Ok(()))).is_ok());
+        assert!(tx.send(Listed::Done(Ok(0))).is_ok());
         let (items, done) = gather(rx.recv(), &rx);
         assert_eq!(items, [item("c")]);
-        assert_eq!(done, Some(Ok(())));
+        assert_eq!(done, Some(Ok(0)));
 
         assert!(tx.send(Listed::Items(vec![item("d")])).is_ok());
         drop(tx);

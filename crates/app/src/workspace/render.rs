@@ -5,7 +5,6 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, MouseButton, MouseDownEvent, MouseUpEvent, Window, div,
     prelude::*, px,
 };
-use rust_i18n::t;
 
 use super::tab_lifecycle::TabSlot;
 use super::tooltips::note_menu_open;
@@ -255,7 +254,21 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(content)
+            .map(|d| {
+                if self.tabs[self.active].workspace.is_some() {
+                    d.child(self.workspace_pills(window, cx)).child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .w_full()
+                            .child(content),
+                    )
+                } else {
+                    d.child(content)
+                }
+            })
             .into_any_element();
         let drawer = narrow && self.narrow_sidebar_open;
         // Native material shows through a cutout in the pane. An Acrylic peek instead
@@ -375,6 +388,9 @@ impl Render for Workspace {
                 gpui::Styled::cursor_row_resize,
             )
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(|this, _: &super::ToggleSplit, window, cx| this.toggle_split_at(this.active, window,cx)))
+            .on_action(|_: &super::ToggleTakeover,_,cx|crate::tray::toggle_takeover(cx))
+            .on_action(|_: &super::Quit,_,cx|if !crate::update_quiet::ops_running(cx){crate::update_quiet::quit(crate::update_quiet::QuitReason::User,cx);})
             .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| {
                 this.duplicate_tab(this.active, window, cx);
             }))
@@ -1035,7 +1051,7 @@ impl Workspace {
             .w_full()
             .min_w_0();
         if horizontal {
-            caption = caption.child(self.render_tab_strip(window, cx));
+            caption = caption.child(self.render_tab_strip(cx));
         } else {
             caption = caption.child(self.caption_sidebar_toggle(cx));
             caption = caption.child(self.render_window_tools(window, cx));
@@ -1286,7 +1302,7 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "the strip's layout, read top to bottom"
     )]
-    fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // The active tab's highlight travels to the new one when it changes (#605).
         let active = self.tabs.get(self.active).map(|t| t.id);
         self.sidebar.read(cx).tabs_glide.target(active.as_ref());
@@ -1308,13 +1324,7 @@ impl Workspace {
                 (self.last_viewport_width - theme::scaled_px(72.) - theme::h_ctl() * 3.).max(px(0.))
             }
         };
-        let name = self.shown_workspace_name(cx);
-        let label = self
-            .strip
-            .workspace_label
-            .borrow_mut()
-            .frame(name.as_deref(), window, cx);
-        let button_w = label.width;
+        let button_w = theme::h_ctl_sm();
         let inset = theme::horizontal_caption_inset();
         let chrome =
             inset + theme::s_8() + theme::h_ctl() + theme::s_4() + button_w + theme::s_4() * 3.;
@@ -1476,7 +1486,7 @@ impl Workspace {
             .debug_selector(|| "tab-strip".to_owned())
             .relative()
             .child(self.tab_area_recorder(tabmove::AreaPart::Strip))
-            .a11y(gpui::Role::TabList, self.tabs_label(cx))
+            .a11y(gpui::Role::TabList, self.tabs_label())
             // Dropping a tab between tabs or on the empty space to the right moves it to the end.
             .on_drop(cx.listener(Self::drop_tab_at_end))
             .h(theme::h_tab_bar())
@@ -1519,25 +1529,26 @@ impl Workspace {
                 d.child(Self::strip_scroll_button(true, edges.forward, cx))
             })
             .child(
+                {let (label,key,tip)=super::palette_overlay::new_tab_hint(cx);
                 crate::components::IconButton::new(
                     "strip-new-tab",
                     crate::assets::Icon::Plus,
-                    t!("sidebar.new_tab"),
+                    label,
                 )
                 .accent_ink()
                 .key_stop()
                 .into_div()
-                .aria_keyshortcuts("Ctrl+T")
+                .aria_keyshortcuts(key).tooltip(crate::workspace::tooltip(tip))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.open_palette(&OpenPalette, window, cx);
-                })),
+                }))},
             )            .child(
                 drag_area("strip-drag", cx)
                     .flex_1()
                     .min_w(theme::s_4())
                     .h_full(),
             )
-            .child(super::saved::quick::button(cx.entity().downgrade(), name, false, Some(label)))
+            .child(super::saved::quick::button(cx.entity().downgrade(), false, true))
             // After the tabs, so it reads their layout of this frame.
             .child(self.strip_watch(edges, indices))
             .child(drag_area("strip-top-edge", cx).absolute().top_0().left_0().right_0().h(theme::s_2()))

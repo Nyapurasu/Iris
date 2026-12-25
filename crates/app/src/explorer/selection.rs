@@ -170,10 +170,27 @@ impl Explorer {
         self.pick_view_mode(ViewMode::Details, cx);
     }
 
+    fn step_pdf_file(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.quick_look.open
+            && self.view_mode == ViewMode::Icons
+            && self
+                .preview
+                .read(cx)
+                .preview
+                .as_ref()
+                .is_some_and(|p| matches!(p.body, preview::PreviewBody::Pdf(_)))
+        {
+            self.look_step(forward, cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
         // Quick Look seeks a video back and turns a PDF's pages first; it never switches files
         // with Left/Right or mutates the list behind it.
         if self.video_seek_by(-preview::SEEK_STEP, cx)
+            || self.step_pdf_file(false, cx)
             || self.turn_pdf_page(preview::PageTurn::Prev, cx)
             || self.quick_look.open
             || self.tree_left(cx)
@@ -190,6 +207,7 @@ impl Explorer {
 
     pub(super) fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
         if self.video_seek_by(preview::SEEK_STEP, cx)
+            || self.step_pdf_file(true, cx)
             || self.turn_pdf_page(preview::PageTurn::Next, cx)
             || self.quick_look.open
             || self.tree_right(cx)
@@ -708,6 +726,11 @@ impl Explorer {
     /// A request to use the system default after an extraction error must
     /// bypass Iris's archive browser, even when Archive Tools is installed.
     pub(super) fn open_with_handler(&self, path: PathBuf, allow_archive: bool, cx: &mut App) {
+        let allow_archive = allow_archive
+            && crate::settings::SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .archives_as_folders;
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.services.shell);

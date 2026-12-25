@@ -8,6 +8,8 @@ pub(crate) use iris_platform::windows::creation::{
 };
 #[cfg(all(windows, test))]
 pub(crate) use iris_platform::windows::long_path::create as create_for_test;
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::long_path::rename as move_extracted;
 
 // The current user's SID as text (`None` when it can't be read)
 #[cfg(windows)]
@@ -104,7 +106,7 @@ pub(crate) use super::windows::is_network_path;
 
 // Network: where a mapped drive points, whether a server answers
 #[cfg(windows)]
-pub(crate) use super::windows::net::WinNetProbe as SystemNetProbe;
+pub(crate) use super::windows::net::{WinNetProbe as SystemNetProbe, is_windows_share};
 
 // File operations: the settings for the fast paths, and drops that stand for virtual files
 #[cfg(windows)]
@@ -319,3 +321,30 @@ pub(crate) fn local_time(time: std::time::SystemTime) -> Option<LocalTime> {
     unsafe { SystemTimeToTzSpecificLocalTime(None, &raw const utc, &raw mut local) }.ok()?;
     Some(local)
 }
+
+#[cfg(windows)]
+pub(crate) use iris_platform::windows::{
+    ElevateError, dragimage::full_bin_icon, recycle::has_items as bin_has_items,
+    takeover::shift_down,
+};
+
+pub(crate) fn system_text_scale() -> u32 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+        super::windows::read_reg_dword(
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Accessibility",
+            "TextScaleFactor",
+        )
+        .unwrap_or(100)
+        .clamp(100, 225)
+    }
+    #[cfg(not(windows))]
+    {
+        100
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use super::windows::{sharing_sheet, tag_identity};

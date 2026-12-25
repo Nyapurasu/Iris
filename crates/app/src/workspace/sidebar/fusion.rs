@@ -285,7 +285,7 @@ impl Sidebar {
                     .h(end_height)
                     .on_drop(self.on_window(Workspace::drop_tab_at_end))
                     .debug_selector(|| "tab-list-end".to_owned())
-                    .child(self.vertical_new_tab_button())
+                    .child(self.vertical_new_tab_button(cx))
                     .into_any_element(),
             );
         }

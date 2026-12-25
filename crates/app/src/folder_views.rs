@@ -48,6 +48,7 @@ pub(crate) struct FolderView {
     pub(crate) then: [Option<SortKey>; MAX_SORT_KEYS - 1],
     /// Whether items in this folder are grouped; `None` follows the global default.
     pub(crate) group_by: Option<bool>,
+    pub(crate) descendants: Option<bool>,
     /// Whether folders and files are mixed; `None` follows the global default.
     pub(crate) mixed: Option<bool>,
     /// Whether folders stay first even when sorting descending; `None` follows the global default.
@@ -122,6 +123,8 @@ struct StoredFolder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group_by: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    descendants: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     mixed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     always_first: Option<bool>,
@@ -194,6 +197,7 @@ struct Slot {
 /// least-recently-used cap.
 pub(crate) struct FolderViews {
     slots: HashMap<String, Slot>,
+    parents: usize,
     clock: u64,
     cap: usize,
 }
@@ -209,6 +213,7 @@ impl FolderViews {
     pub(crate) fn with_cap(cap: usize) -> Self {
         Self {
             slots: HashMap::new(),
+            parents: 0,
             clock: 0,
             cap: cap.max(1),
         }
@@ -243,14 +248,19 @@ impl FolderViews {
         if let Some(view) = self.get(path) {
             return Some(view);
         }
-        if !inherit {
+        if !inherit && self.parents == 0 {
             return None;
         }
         let mut cur = path.parent();
         while let Some(dir) = cur {
             let key = folder_key(dir);
             if let Some(slot) = self.slots.get(&key) {
-                return Some(slot.view);
+                match slot.view.descendants {
+                    Some(false) => return None,
+                    Some(true) => return Some(slot.view),
+                    None if inherit => return Some(slot.view),
+                    _ => {}
+                }
             }
             cur = dir.parent();
         }
@@ -266,7 +276,8 @@ impl FolderViews {
     /// Remember `view` for `path`; past the cap, the least recently used folder is forgotten.
     pub(crate) fn insert(&mut self, path: &Path, view: FolderView) {
         let used = self.tick();
-        self.slots.insert(
+        self.parents += usize::from(view.descendants == Some(true));
+        let replaced = self.slots.insert(
             folder_key(path),
             Slot {
                 path: path.to_path_buf(),
@@ -274,6 +285,7 @@ impl FolderViews {
                 used,
             },
         );
+        self.parents -= usize::from(replaced.is_some_and(|s| s.view.descendants == Some(true)));
         while self.slots.len() > self.cap {
             let Some(oldest) = self
                 .slots
@@ -283,12 +295,17 @@ impl FolderViews {
             else {
                 break;
             };
-            self.slots.remove(&oldest);
+            self.parents -= usize::from(
+                self.slots
+                    .remove(&oldest)
+                    .is_some_and(|s| s.view.descendants == Some(true)),
+            );
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.slots.clear();
+        self.parents = 0;
     }
 
     /// Folders from most to least recently used.
@@ -318,6 +335,7 @@ impl FolderViews {
                         .map(|k| StoredKey::from_key(*k))
                         .collect(),
                     group_by: s.view.group_by,
+                    descendants: s.view.descendants,
                     mixed: s.view.mixed,
                     always_first: s.view.always_first,
                 })
@@ -339,6 +357,7 @@ impl FolderViews {
                     ascending: !folder.descending,
                     then: then_keys(folder.sort_by.column(), &folder.then_by),
                     group_by: folder.group_by,
+                    descendants: folder.descendants,
                     mixed: folder.mixed,
                     always_first: folder.always_first,
                 },
@@ -378,7 +397,7 @@ fn parse(bytes: &[u8], path: &Path) -> Result<Vec<StoredFolder>, FolderViewsErro
 
 /// Read the file; a missing file is simply an empty memory (first run).
 pub(crate) fn load(path: &Path) -> Result<FolderViews, FolderViewsError> {
-    let bytes = match std::fs::read(path) {
+    let bytes = match crate::profile_io::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(FolderViews::default()),
         Err(source) => {
@@ -388,7 +407,10 @@ pub(crate) fn load(path: &Path) -> Result<FolderViews, FolderViewsError> {
             });
         }
     };
-    Ok(FolderViews::from_folders(parse(&bytes, path)?, MAX_FOLDERS))
+    Ok(FolderViews::from_folders(
+        parse(&bytes, path).inspect_err(|_| crate::profile_io::protect(path))?,
+        MAX_FOLDERS,
+    ))
 }
 
 /// Write through a temporary file and a rename, so a crash halfway never leaves a broken file.
@@ -402,7 +424,7 @@ fn save(path: &Path, file: &StoredFile) -> Result<(), FolderViewsError> {
     }
     let json = serde_json::to_vec_pretty(file).map_err(FolderViewsError::Encode)?;
     let tmp = path.with_extension("json.tmp");
-    iris_core::fs::replace_file(path, &tmp, json).map_err(write_err)
+    crate::profile_io::replace(path, &tmp, json).map_err(write_err)
 }
 
 /// `%APPDATA%\Iris\folder_views.json`, next to the settings (string work only).
@@ -507,6 +529,9 @@ impl FolderViewStore {
 
     /// The remembered view for `path` (counting this as a use), or when `inherit` is true, the
     /// nearest remembered ancestor folder's view.
+    pub(crate) fn descendants(&self, path: &Path) -> Option<bool> {
+        self.views.slots.get(&folder_key(path))?.view.descendants
+    }
     pub(crate) fn lookup_with_inherit(&mut self, path: &Path, inherit: bool) -> Option<FolderView> {
         self.views.get_with_inherit(path, inherit)
     }
@@ -584,6 +609,7 @@ mod tests {
             ascending,
             then: [None; MAX_SORT_KEYS - 1],
             group_by: None,
+            descendants: None,
             mixed: None,
             always_first: None,
         }
@@ -863,6 +889,29 @@ mod tests {
         let json = serde_json::to_vec(&views.to_file()).unwrap();
         let mut back = FolderViews::from_folders(parse(&json, path).unwrap(), MAX_FOLDERS);
         assert_eq!(back.get(Path::new(r"C:\custom")), Some(custom));
+    }
+
+    #[test]
+    fn per_folder_inheritance_is_bounded_and_opt_in() {
+        let mut views = FolderViews::with_cap(2);
+        let enabled = FolderView {
+            descendants: Some(true),
+            ..icons()
+        };
+        let root = Path::new("parent");
+        views.insert(root, enabled);
+        let child = root.join("child");
+        assert_eq!(views.get_with_inherit(&child, false), Some(enabled));
+        views.insert(
+            &child,
+            FolderView {
+                descendants: Some(false),
+                ..icons()
+            },
+        );
+        assert_eq!(views.get_with_inherit(&child.join("a"), true), None);
+        views.insert(Path::new("other"), icons());
+        assert_eq!(views.parents, 0);
     }
 
     #[test]

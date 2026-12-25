@@ -233,7 +233,7 @@ impl Explorer {
                 .settings
                 .menu_pinned
                 .clone();
-            menu.sync_pinned(&pinned);
+            menu.sync_pinned(&pinned, cx);
         }
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
@@ -347,7 +347,7 @@ impl Explorer {
             .settings
             .menu_pinned
             .clone();
-        menu.sync_pinned(&pinned);
+        menu.sync_pinned(&pinned, cx);
         cx.notify();
     }
 
@@ -383,7 +383,7 @@ impl Explorer {
                     .filter(|m| m.parts_request == Some(request))
                 {
                     menu.drop_coming(&expected);
-                    menu.sync_pinned(&pinned);
+                    menu.sync_pinned(&pinned, cx);
                     cx.notify();
                 }
                 return;
@@ -429,7 +429,7 @@ impl Explorer {
             menu.apply_send_to();
         }
         menu.parts.push((part.session, entries));
-        menu.sync_pinned(&pinned);
+        menu.sync_pinned(&pinned, cx);
         self.run_pending_pin(cx);
         self.fill_lazy_for_pins(cx);
         cx.notify();

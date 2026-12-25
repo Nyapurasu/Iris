@@ -2791,8 +2791,11 @@ impl Explorer {
     pub(crate) fn drag_folders(&self, ix: usize) -> Option<Vec<PathBuf>> {
         if self.search.mode {
             let dragged = self.search_drag_items(ix);
-            return (!dragged.is_empty() && dragged.iter().all(|(_, is_dir)| *is_dir))
-                .then(|| dragged.into_iter().map(|(p, _)| p).collect());
+            return (!dragged.is_empty()
+                && dragged.iter().all(|(p, is_dir)| {
+                    *is_dir || (p.is_absolute() && runs_dropped_files(&p.to_string_lossy()))
+                }))
+            .then(|| dragged.into_iter().map(|(p, _)| p).collect());
         }
         let (model, view) = (self.model.as_ref()?, self.view()?);
         let at = view.get(ix)?;
@@ -2805,7 +2808,7 @@ impl Explorer {
         };
         dragged
             .iter()
-            .all(|e| e.is_dir_like())
+            .all(|e| e.is_dir_like() || (model.path.is_absolute() && runs_dropped_files(&e.name)))
             .then(|| dragged.iter().map(|e| model.path.join(&*e.name)).collect())
     }
 

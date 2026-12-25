@@ -158,7 +158,9 @@ impl Explorer {
                     d.child(
                         div()
                             .debug_selector(|| "status-row-info".to_owned())
-                            .min_w_0()
+                            // The selection's details give way first: "8 items" is short, and
+                            // cut to "8 …" it says nothing.
+                            .flex_shrink_0()
                             .truncate()
                             .child(info),
                     )

@@ -55,6 +55,7 @@ fn open(cx: &mut TestAppContext, services: &Services, path: &str) -> (Window, En
         launched_unix_ms: 0,
         page: None,
         new_window: true,
+        from_handler: false,
     };
     let before = cx.windows();
     let opened =
@@ -198,6 +199,7 @@ fn the_pane_asks_for_what_was_listed(cx: &mut TestAppContext) {
                     ascending: false,
                     then: [None, None],
                     group_by: None,
+                    descendants: None,
                     mixed: None,
                     always_first: None,
                 };

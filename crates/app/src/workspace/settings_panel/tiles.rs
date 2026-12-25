@@ -40,9 +40,9 @@ impl TileLook {
         }
     }
 
-    /// The light or dark theme, whatever the current one is.
-    fn mode(dark: bool, gray: bool) -> Self {
-        let look = theme::mode_preview(dark, gray);
+    /// The light theme (`None`) or a dark one, whatever the current one is.
+    fn mode(dark: Option<DarkShade>) -> Self {
+        let look = theme::mode_preview(dark.map(crate::workspace::look::dark_style));
         Self {
             frame: look.frame,
             paper: look.paper,
@@ -303,8 +303,7 @@ pub(in crate::workspace) fn theme_tiles(
     size: (f32, f32),
 ) -> AnyElement {
     let (width, height) = size;
-    let gray = s.dark_shade == DarkShade::Gray;
-    let window = |dark: bool, gray: bool| mini_window(TileLook::mode(dark, gray), width);
+    let window = |dark: Option<DarkShade>| mini_window(TileLook::mode(dark), width);
     // The dark half shows the right side of the same window, so the two halves line up.
     let half = width / 2.;
     let system = div()
@@ -314,7 +313,7 @@ pub(in crate::workspace) fn theme_tiles(
                 .w(px(half))
                 .h_full()
                 .overflow_hidden()
-                .child(window(false, false)),
+                .child(window(None)),
         )
         .child(
             div()
@@ -328,7 +327,7 @@ pub(in crate::workspace) fn theme_tiles(
                         .top_0()
                         .bottom_0()
                         .left(px(-half))
-                        .child(window(true, gray)),
+                        .child(window(Some(s.dark_shade))),
                 ),
         )
         .into_any_element();
@@ -337,19 +336,25 @@ pub(in crate::workspace) fn theme_tiles(
         ThemeMode::Light,
         None,
         t!("settings.theme_light"),
-        window(false, false).into_any_element(),
+        window(None).into_any_element(),
     )];
     options.push((
         ThemeMode::Dark,
         Some(DarkShade::Gray),
         t!("settings.theme_gray"),
-        window(true, true).into_any_element(),
+        window(Some(DarkShade::Gray)).into_any_element(),
     ));
     options.push((
         ThemeMode::Dark,
         Some(DarkShade::Black),
         t!("settings.theme_black"),
-        window(true, false).into_any_element(),
+        window(Some(DarkShade::Black)).into_any_element(),
+    ));
+    options.push((
+        ThemeMode::Dark,
+        Some(DarkShade::Pure),
+        t!("settings.theme_pure_black"),
+        window(Some(DarkShade::Pure)).into_any_element(),
     ));
     options.push((ThemeMode::System, None, t!("settings.theme_system"), system));
     let mut picks = Vec::new();

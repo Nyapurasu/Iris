@@ -34,6 +34,34 @@ impl SessionSave {
     }
 }
 
+fn criteria<'a>(
+    view: &'a crate::explorer::Explorer,
+    cx: &App,
+) -> Option<(
+    &'a str,
+    crate::explorer::scope::Scope,
+    Option<iris_core::SearchSort>,
+)> {
+    if (view.query.is_empty() && view.restored_search.is_none())
+        || view.page().is_some()
+        || !SettingsStore::try_global(cx)
+            .is_some_and(|store| store.read(cx).settings.restore_searches)
+    {
+        return None;
+    }
+    if let Some((path, search)) = &view.restored_search
+        && view.display_path() == Some(path.as_path())
+        && view.query.is_empty()
+    {
+        return Some((&search.query, search.scope, search.sort));
+    }
+    (!view.query.trim().is_empty() && view.query.len() <= 4096).then_some((
+        &view.query,
+        view.active_scope(),
+        view.search.sort,
+    ))
+}
+
 impl Workspace {
     /// Whether tab `ix` should come back as the Recycle Bin.
     pub(super) fn tab_page(&self, ix: usize) -> Option<crate::settings::SessionPage> {
@@ -48,9 +76,7 @@ impl Workspace {
 
     /// Snapshot of this window's tabs for the last session. Panes without a path are skipped.
     pub(crate) fn session_snapshot(&self, cx: &App) -> crate::settings::Session {
-        let shown = self.saved.shown();
         let mut tabs: Vec<crate::settings::SessionTab> = Vec::with_capacity(self.tabs.len());
-        let mut shown_tabs = Vec::new();
         for (ix, tab) in self.tabs.iter().enumerate() {
             #[cfg(feature = "plugins")]
             if self.plugin_tab(tab.view().entity_id()).is_some() {
@@ -64,10 +90,38 @@ impl Workspace {
             if panes.is_empty() {
                 continue;
             }
-            if shown.is_some_and(|s| s.has(tab.id)) {
-                shown_tabs.push(tabs.len());
-            }
             tabs.push(crate::settings::SessionTab {
+                workspace: tab.workspace_state(),
+                groups: if tab.panes.iter().all(|p| p.group.empty()) {
+                    Vec::new()
+                } else {
+                    tab.panes
+                        .iter()
+                        .filter(|p| p.view.read(cx).display_path().is_some())
+                        .map(|p| p.group.clone())
+                        .collect()
+                },
+                searches: if tab
+                    .panes
+                    .iter()
+                    .any(|p| criteria(p.view.read(cx), cx).is_some())
+                {
+                    tab.panes
+                        .iter()
+                        .filter(|p| p.view.read(cx).display_path().is_some())
+                        .map(|p| {
+                            criteria(p.view.read(cx), cx).map(|(query, scope, sort)| {
+                                crate::settings::SessionSearch {
+                                    query: query.to_owned(),
+                                    scope,
+                                    sort,
+                                }
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 active_pane: tab.active_pane.min(panes.len() - 1),
                 ratio: tab.ratio,
                 pinned: tab.pinned,
@@ -78,18 +132,10 @@ impl Workspace {
                 other: serde_json::Map::new(),
             });
         }
-        let workspace =
-            shown
-                .filter(|_| !shown_tabs.is_empty())
-                .map(|s| crate::settings::SessionWorkspace {
-                    name: s.name().to_owned(),
-                    tabs: shown_tabs,
-                    other: serde_json::Map::new(),
-                });
         crate::settings::Session {
             active: self.session_active_index(tabs.len()),
             tabs,
-            workspace,
+            workspace: None,
             other: serde_json::Map::new(),
         }
     }
@@ -98,25 +144,41 @@ impl Workspace {
     /// building it: the window asks on every frame, and nearly always nothing changed. Mirrors
     /// the snapshot field by field; a `false` only costs building it.
     pub(super) fn session_matches(&self, saved: &crate::settings::Session, cx: &App) -> bool {
-        let shown = self.saved.shown();
-        // How many tabs the snapshot keeps (those with a path), and which came from the shown
-        // workspace.
+        // How many tabs the snapshot keeps (those with a path).
         let mut kept = 0;
-        let mut shown_tabs = Vec::new();
         for (ix, tab) in self.tabs.iter().enumerate() {
             #[cfg(feature = "plugins")]
             if self.plugin_tab(tab.view().entity_id()).is_some() {
                 continue;
             }
             let saved_tab = saved.tabs.get(kept);
+            let groups = saved_tab.map_or(&[][..], |s| s.groups.as_slice());
+            if !groups.is_empty() || tab.panes.iter().any(|p| !p.group.empty()) {
+                let current = tab
+                    .panes
+                    .iter()
+                    .filter(|p| p.view.read(cx).display_path().is_some())
+                    .map(|p| &p.group);
+                if !current.eq(groups.iter()) {
+                    return false;
+                }
+            }
             let mut panes = 0;
-            for (n, path) in tab
+            for (n, view) in tab
                 .panes
                 .iter()
-                .filter_map(|p| p.view.read(cx).display_path())
+                .map(|p| p.view.read(cx))
+                .filter(|v| v.display_path().is_some())
                 .enumerate()
             {
-                if saved_tab.and_then(|t| t.panes.get(n)).map(PathBuf::as_path) != Some(path) {
+                let saved_search = saved_tab
+                    .and_then(|t| t.searches.get(n))
+                    .and_then(Option::as_ref)
+                    .map(|s| (s.query.as_str(), s.scope, s.sort));
+                if criteria(view, cx) != saved_search
+                    || saved_tab.and_then(|t| t.panes.get(n)).map(PathBuf::as_path)
+                        != view.display_path()
+                {
                     return false;
                 }
                 panes = n + 1;
@@ -147,21 +209,14 @@ impl Workspace {
             if saved_tab.panes.len() != panes || have != want {
                 return false;
             }
-            if shown.is_some_and(|s| s.has(tab.id)) {
-                shown_tabs.push(kept);
+            if !tab.matches_workspace(saved_tab.workspace.as_ref()) {
+                return false;
             }
             kept += 1;
         }
-        let workspace = shown
-            .filter(|_| !shown_tabs.is_empty())
-            .map(|s| (s.name(), shown_tabs.as_slice()));
         kept == saved.tabs.len()
             && saved.active == self.session_active_index(kept)
-            && saved
-                .workspace
-                .as_ref()
-                .map(|w| (w.name.as_str(), w.tabs.as_slice()))
-                == workspace
+            && saved.workspace.is_none()
     }
 
     fn session_active_index(&self, kept: usize) -> usize {

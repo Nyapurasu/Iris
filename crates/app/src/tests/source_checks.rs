@@ -735,6 +735,10 @@ fn every_file_drop_asks_the_drop_policy() {
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
     (
+        "profile_io.rs BLOCKED",
+        "Worker-only write protection for profile files that could not be safely loaded. No view reads this.",
+    ),
+    (
         "remote_shell.rs PHONES_ASKED",
         "throttle device enumeration",
     ),
@@ -824,6 +828,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
     ),
     (
         "prefs.rs FAVORITE_COLORS",
+        "render snapshots applied from observed settings",
+    ),
+    (
+        "prefs.rs FAVORITE_ICONS",
         "render snapshots applied from observed settings",
     ),
     (
@@ -1039,6 +1047,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
     ),
     (
         "prefs.rs SHOW_EXTENSION",
+        "display preference: set only in prefs::apply, which bumps prefs::Revision",
+    ),
+    (
+        "prefs.rs SHOW_BITRATE",
         "display preference: set only in prefs::apply, which bumps prefs::Revision",
     ),
     (

@@ -87,6 +87,27 @@ fn quick_look_copies_dragged_text_and_select_all(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.quick_look.open));
 }
 
+/// Ctrl+A may run before the lazy line index exists. It must include text past
+/// the head and must not copy the ellipsis drawn for a long line.
+#[gpui::test]
+fn quick_look_select_all_includes_the_tail_and_unabridged_long_lines(cx: &mut TestAppContext) {
+    let text = format!("{}{}\nend", "line\n".repeat(20000), "x".repeat(95000));
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\q", vec![file("a.txt", text.len() as u64)]);
+    fs.set_content(Path::new(r"C:\q\a.txt"), text.clone().into_bytes());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    cx.simulate_keystrokes("down space");
+    wait_until_app(cx, &view, "text previewed", previewed);
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    wait_until_app(cx, &view, "complete text copied", |_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref()
+            == Some(text.as_str())
+    });
+}
+
 /// The wheel over a text file scrolls it, and only it: the list behind stays put.
 #[gpui::test]
 fn wheel_scrolls_text_in_quick_look(cx: &mut TestAppContext) {
@@ -207,6 +228,39 @@ fn hold_to_toggle(cx: &mut VisualTestContext, view: &Entity<Explorer>, key: &'st
         repeat_of(cx, key);
     }
     assert!(!open(cx), "{key}: the repeats don't open it again");
+}
+
+/// #2700: Enter held down opens the file once, and a folder without what is in it then; the next
+/// press opens again. Each repeat opened the file, hundreds of times for a held or stuck key.
+#[gpui::test]
+fn a_held_enter_opens_once(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let fs = held_keys_folder();
+    fs.insert_dir(r"C:\q\sub", vec![dir("deeper")]);
+    fs.insert_dir(r"C:\q\sub\deeper", Vec::new());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    let file = Path::new(r"C:\q").join("a.txt");
+    view.update(cx, |v, cx| v.select_index(1, cx));
+    for times in 1..=2 {
+        cx.simulate_keystrokes("enter");
+        for _ in 0..3 {
+            repeat_of(cx, "enter");
+        }
+        wait_shell("the file opened", || shell.opened.lock().len() >= times);
+        cx.run_until_parked();
+        assert_eq!(*shell.opened.lock(), vec![file.clone(); times]);
+    }
+
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "the folder", loaded(r"C:\q\sub"));
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    for _ in 0..3 {
+        repeat_of(cx, "enter");
+    }
+    let here = view.update(cx, |v, _| v.current_path().map(Path::to_path_buf));
+    assert_eq!(here.as_deref(), Some(Path::new(r"C:\q\sub")));
 }
 
 /// Space held down repeats: only the press itself opens or closes Quick Look, not the repeats

@@ -1306,7 +1306,7 @@ impl HomePage {
                     .items_end()
                     .justify_between()
                     .gap(theme::s_8())
-                    .child(Self::section(t!("sidebar.favorites")))
+                    .child(Self::section(t!("sidebar.favorites"), 2, 0))
                     .child(
                         div()
                             .pb(theme::s_6())
@@ -1396,10 +1396,19 @@ impl HomePage {
 
     /// Section heading, the same for every section: a heading screen readers can jump to, as
     /// Settings' are.
-    fn section(title: impl Into<SharedString>) -> impl IntoElement {
+    fn section(title: impl Into<SharedString>, bit: u8, collapsed: u8) -> impl IntoElement {
         let title = title.into();
         div()
             .id(SharedString::from(format!("home-section {title}")))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(|s| s.home_collapsed ^= bit, cx);
+                });
+            })
+            .flex()
+            .items_center()
+            .child(if collapsed & bit == 0 { "⌄ " } else { "› " })
             .a11y(gpui::Role::Heading, title.clone())
             .aria_level(2)
             .pt(theme::s_24())
@@ -1872,7 +1881,9 @@ impl HomePage {
             .border_color(theme::line())
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
-            .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
+            .child(if let Some(glyph) = crate::prefs::favorite_icon(path) {
+                crate::assets::tinted(glyph, theme::icon(), theme::signal())
+            } else if let Some(rgb) = crate::prefs::favorite_color(path) {
                 crate::explorer::colored_folder_icon(rgb, theme::icon())
             } else {
                 match self.favorite_images.get(path) {
@@ -2071,8 +2082,12 @@ impl HomePage {
             }
         });
         let visual = if matches!(event, HomeEvent::OpenRecycle) {
-            let key = crate::media::MediaKey::windows_recycle_bin(f32::from(card_icon()), scale);
             let loaded = crate::media::MediaStore::existing(cx).and_then(|media| {
+                let key = crate::media::MediaKey::windows_recycle_bin(
+                    f32::from(card_icon()),
+                    scale,
+                    media.read(cx).bin_full,
+                );
                 let owner = cx.entity_id();
                 media.update(cx, |media, cx| {
                     media
@@ -2504,6 +2519,7 @@ impl Render for HomePage {
             self.reveal.set(true);
         }
         self.spots.borrow_mut().clear();
+        let collapsed = SettingsStore::global(cx).read(cx).settings.home_collapsed;
         let favorites_hidden =
             !HomeSection::Folders.shown(&SettingsStore::global(cx).read(cx).settings);
         // Network hidden in the sidebar (#584) hides the block here too, as for Favorites (#539);
@@ -2516,6 +2532,7 @@ impl Render for HomePage {
         let places = Arc::clone(&self.places);
         let mut drives: Vec<AnyElement> = places
             .iter()
+            .filter(|_| collapsed & 1 == 0)
             .filter_map(|p| match p.kind {
                 PlaceKind::Drive { remote, space, .. } if !remote || network_hidden => {
                     Some((p, space))
@@ -2551,7 +2568,7 @@ impl Render for HomePage {
                 .into_any_element()
             })
             .collect();
-        if !SettingsStore::global(cx).read(cx).settings.recycle_pinned {
+        if collapsed & 1 == 0 && !SettingsStore::global(cx).read(cx).settings.recycle_pinned {
             let id = ("home-recycle", 0);
             let card = self.place_card(
                 id,
@@ -2577,7 +2594,7 @@ impl Render for HomePage {
             );
             drives.push(card.into_any_element());
         }
-        let quick: Vec<AnyElement> = if favorites_hidden {
+        let quick: Vec<AnyElement> = if favorites_hidden || collapsed & 2 != 0 {
             Vec::new()
         } else {
             self.favorites
@@ -2589,7 +2606,7 @@ impl Render for HomePage {
         let cards =
             |items: Vec<AnyElement>| div().flex().flex_wrap().gap(theme::s_12()).children(items);
         let has_favorites_section =
-            !favorites_hidden && (!quick.is_empty() || !self.favorite_groups.is_empty());
+            !favorites_hidden && (!self.favorites.is_empty() || !self.favorite_groups.is_empty());
         let store = SettingsStore::global(cx);
         let settings = &store.read(cx).settings;
         let preferred_width = settings.home_recent_width;
@@ -2626,10 +2643,14 @@ impl Render for HomePage {
             .max_w_full()
             .flex()
             .flex_col()
-            .child(Self::section(t!("home.drives")))
+            .child(Self::section(t!("home.drives"), 1, collapsed))
             .child(cards(drives))
             .when(has_favorites_section, |d| {
-                d.child(self.render_favorites_section(quick, window, cx))
+                if collapsed & 2 == 0 {
+                    d.child(self.render_favorites_section(quick, window, cx))
+                } else {
+                    d.child(Self::section(t!("sidebar.favorites"), 2, collapsed))
+                }
             });
         // Network: mapped drives and recently opened shares
         let mut net: Vec<(String, PathBuf)> = self
@@ -2650,8 +2671,10 @@ impl Render for HomePage {
                 net.push((label, share.clone()));
             }
         }
+        let has_network = !net.is_empty();
         let net: Vec<AnyElement> = net
             .into_iter()
+            .filter(|_| collapsed & 4 == 0)
             .enumerate()
             .map(|(ix, (label, path))| {
                 // The path under the name, unless the name already is the path, or it is a
@@ -2685,8 +2708,9 @@ impl Render for HomePage {
                 .into_any_element()
             })
             .collect();
-        let folders = folders.when(!net.is_empty(), |d| {
-            d.child(Self::section(t!("home.network"))).child(cards(net))
+        let folders = folders.when(has_network, |d| {
+            d.child(Self::section(t!("home.network"), 4, collapsed))
+                .child(cards(net))
         });
         let files = show_column.then(|| {
             let direction = if self.file_tab == FileTab::Recent {
@@ -2751,7 +2775,7 @@ impl Render for HomePage {
             .on_action(cx.listener(Self::home_down))
             .on_action(cx.listener(Self::home_first))
             .on_action(cx.listener(Self::home_last))
-            .on_action(cx.listener(Self::home_open))
+            .on_action(crate::press_guard::once(cx.listener(Self::home_open)))
             .on_action(cx.listener(Self::home_menu))
             .on_action(cx.listener(Self::home_rename))
             .size_full()

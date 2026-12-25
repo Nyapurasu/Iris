@@ -1085,6 +1085,11 @@ fn run_setup(exe: &Path, cx: &mut App) {
         return;
     }
     let per_user = crate::update_quiet::RealHost.installs_silently();
+    #[cfg(windows)]
+    if !per_user {
+        watch_installer(admin_setup(exe.to_owned()), cx);
+        return;
+    }
     let exe = exe.to_path_buf();
     // Checking reads the whole installer: not on the UI thread.
     let (tx, rx) = flume::bounded(1);
@@ -1135,6 +1140,31 @@ pub(crate) fn setup_flags(per_user: bool) -> Vec<&'static str> {
 pub(crate) const SETUP_LAUNCH: &str = "/LAUNCH";
 /// With [`SETUP_LAUNCH`]: in the background instead, no window (`--background`).
 pub(crate) const SETUP_BACKGROUND: &str = "/BACKGROUND";
+
+/// Explicit restart only. Keep the verified installer open until the setup process exits.
+#[cfg(windows)]
+pub(crate) fn admin_setup(exe: PathBuf) -> SetupExit {
+    let (tx, rx) = flume::bounded(1);
+    crate::explorer::spawn_thread("checked-update", move || {
+        let result = check_download(&exe)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+            .and_then(|_checked| {
+                let mut flags = setup_flags(false);
+                flags.push(SETUP_LAUNCH);
+                match crate::platform::sys::run_elevated(&exe, &flags.join(" ")) {
+                    Ok(code) => Ok(Some(code.cast_signed())),
+                    Err(crate::platform::sys::ElevateError::Launch(e))
+                        if e.code().0.cast_unsigned() == 0x8007_04C7 =>
+                    {
+                        Ok(None)
+                    }
+                    Err(e) => Err(std::io::Error::other(e.to_string())),
+                }
+            });
+        let _ = tx.send(result);
+    });
+    rx
+}
 
 /// An installer's exit code once it ends, from a background thread.
 pub(crate) type SetupExit = flume::Receiver<std::io::Result<Option<i32>>>;

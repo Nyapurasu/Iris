@@ -41,6 +41,7 @@ mod conflicts;
 mod copying;
 mod details;
 mod dnd;
+pub(crate) use dnd::runs_dropped_files;
 pub(crate) use dnd::stage_temp_drop;
 pub(crate) use dnd::{archive_drop_hint, report_archive_drop};
 // The shared drop policy: every place that takes drops asks it (through `dnd.rs`).
@@ -97,6 +98,7 @@ mod top_bar;
 mod tree;
 #[cfg(test)]
 pub(crate) use sizes::{FolderSize, outdate as outdate_sizes};
+mod version_marks;
 mod view;
 mod viewopts;
 
@@ -279,8 +281,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Escape, list),
         KeyBinding::new("enter", OpenSelected, list),
         KeyBinding::new("ctrl-enter", OpenInNewTab, list),
-        KeyBinding::new("alt-enter", ShowProperties, list),
         KeyBinding::new("shift-enter", OpenLocation, list),
+        KeyBinding::new("alt-enter", ShowProperties, list),
         KeyBinding::new("backspace", GoUp, list),
         // Grid view: move one cell left or right (no-op in details view).
         // Details view with the folder tree on: expand/collapse.
@@ -935,6 +937,7 @@ pub(crate) struct Explorer {
     /// What the search box holds: its tokens, then its text (without an uncommitted IME
     /// composition).
     pub(crate) query: String,
+    pub(crate) restored_search: Option<(PathBuf, crate::settings::SessionSearch)>,
     /// The query's result over this folder and the filter computing it (`filters.rs` keeps
     /// it).
     filter: filters::ListFilter,
@@ -960,6 +963,8 @@ pub(crate) struct Explorer {
     /// Details view tree: expanded folders and their listings (`explorer/tree.rs`).
     tree: tree::Tree,
     pub(crate) media: Entity<MediaStore>,
+    version_marks: version_marks::VersionMarks,
+    pub(crate) tag_checks: crate::tags::VisibleChecks,
     /// Parent window (HWND) for file operation dialogs.
     owner: Option<WindowRef>,
     pub(crate) renaming: Option<ops::Renaming>,
@@ -1103,6 +1108,7 @@ pub(crate) struct DisplayPrefs {
     pub(crate) place_names: crate::place_names::Names,
     /// Language currently used for input placeholders.
     language: crate::settings::Language,
+    status_marks: bool,
     show_hidden: bool,
     /// Hidden-rules version the list was built with.
     hidden_rules: u32,
@@ -1124,6 +1130,7 @@ impl DisplayPrefs {
             place_names: settings.place_names.clone(),
             language: settings.language,
             show_hidden: settings.show_hidden,
+            status_marks: settings.status_marks,
             hidden_rules: iris_core::entry::hidden_rules_version(),
             density: settings.density,
             preview_pane: settings.preview_pane,
@@ -1264,6 +1271,12 @@ impl Explorer {
         // the periodic poll: the top bar's ring and overlay), Undo and Redo, the items cut to the
         // clipboard (drawn faded), the column widths, which a drag in any window changes, and
         // folder sizes another tab found out of date.
+        subscriptions.push(cx.observe_global::<crate::tags::Tags>(|this, cx| {
+            if this.search.mode && this.query.trim().starts_with("tag:") {
+                this.update_search(cx);
+            }
+            cx.notify();
+        }));
         subscriptions.extend(crate::redraw::follow(
             Stores::OPS | Stores::UNDO | Stores::CUT | Stores::PREFS | Stores::SIZES,
             cx,
@@ -1328,6 +1341,7 @@ impl Explorer {
             toolbar: toolbar::ToolbarKeys::new(cx.focus_handle()),
             flyout: toolbar::FlyoutKeys::new(cx.focus_handle()),
             query: String::new(),
+            restored_search: None,
             filter: filters::ListFilter::default(),
             panel: scope::SearchPanel::new(cx.focus_handle()),
             search_pick: search_select::SearchPick::default(),
@@ -1351,6 +1365,8 @@ impl Explorer {
             sort_options: sortopts::SortOptions::new(),
             tree: tree::Tree::new(settings.read(cx).settings.details_tree),
             media,
+            version_marks: version_marks::VersionMarks::default(),
+            tag_checks: crate::tags::VisibleChecks::default(),
             owner: Self::owner_from(window),
             renaming: None,
             batch_rename: None,

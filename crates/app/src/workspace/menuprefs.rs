@@ -419,7 +419,12 @@ fn reorder(key: &SharedString, pinned: bool, e: &DragMoveEvent<DraggedMenuRow>, 
     }
 }
 
-fn pref_row(ix: usize, pref: &'static MenuPref, s: &Settings) -> AnyElement {
+fn pref_row(
+    ix: usize,
+    pref: &'static MenuPref,
+    s: &Settings,
+    group: &Entity<TextInput>,
+) -> AnyElement {
     let on = pref.switch_id.is_none() || !hidden(s, pref.key);
     let row = div()
         .id(SharedString::from(format!("menu-row-{}", pref.key)))
@@ -458,6 +463,7 @@ fn pref_row(ix: usize, pref: &'static MenuPref, s: &Settings) -> AnyElement {
                         .child(t!(note).into_owned())
                 })),
         )
+        .child(placement(ix,pref,s,group))
         // The switch is named after the command it shows or hides (#322).
         .when(crate::a11y::active(), |d| {
             d.child(crate::a11y::label_scope(label(pref).into()))
@@ -480,6 +486,180 @@ fn pref_row(ix: usize, pref: &'static MenuPref, s: &Settings) -> AnyElement {
 }
 
 /// "Reset": every entry on again, in the built-in order; shown only when something changed.
+fn placement(
+    ix: usize,
+    pref: &'static MenuPref,
+    s: &Settings,
+    group: &Entity<TextInput>,
+) -> AnyElement {
+    let key = pref.key;
+    let name = s.menu_groups.get(key);
+    let on = s.menu_icons.iter().any(|k| k == key);
+    let group = group.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::s_2())
+        .child(
+            crate::components::IconButton::new(
+                ("assign-group", ix),
+                Icon::Folder,
+                format!(
+                    "{} · {}",
+                    label(pref),
+                    name.cloned()
+                        .unwrap_or_else(|| t!("menuorder.add_group").into_owned())
+                ),
+            )
+            .icon_color(if name.is_some() {
+                theme::signal()
+            } else {
+                theme::text_muted()
+            })
+            .key_stop()
+            .on_click(move |_: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                let name = group.read(cx).text().trim().to_owned();
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(
+                        |st| {
+                            if name.is_empty() || st.menu_groups.get(key) == Some(&name) {
+                                st.menu_groups.remove(key);
+                            } else {
+                                st.menu_icons.retain(|k| k != key);
+                                st.menu_groups.insert(key.to_owned(), name);
+                            }
+                        },
+                        cx,
+                    );
+                });
+            }),
+        )
+        .when(!matches!(key, "view" | "open_with" | "new" | "more"), |d| {
+            d.child(
+                crate::components::IconButton::new(
+                    ("assign-icon", ix),
+                    if on { Icon::Check } else { Icon::Plus },
+                    format!("{} · {}", label(pref), t!("menuorder.icon_row")),
+                )
+                .icon_color(if on {
+                    theme::signal()
+                } else {
+                    theme::text_muted()
+                })
+                .key_stop()
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    SettingsStore::global(cx).update(cx, |store, cx| {
+                        store.update(
+                            |st| {
+                                if on {
+                                    st.menu_icons.retain(|k| k != key);
+                                } else if st.menu_icons.len() < 4 {
+                                    st.menu_groups.remove(key);
+                                    st.menu_icons.push(key.to_owned());
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                }),
+            )
+        })
+        .into_any_element()
+}
+
+fn custom_commands(
+    s: &Settings,
+    fields: &[Entity<TextInput>; 5],
+    window: &Window,
+    cx: &mut Context<SettingsPanel>,
+) -> AnyElement {
+    let inputs = fields.clone();
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap(theme::s_8())
+        .p(theme::s_12())
+        .rounded(theme::r_8())
+        .bg(theme::card())
+        .child(t!("owncmd.title").into_owned())
+        .child(
+            div()
+                .text_size(theme::fs_12())
+                .text_color(theme::text_subtle())
+                .child(t!("owncmd.help").into_owned()),
+        );
+    for field in fields {
+        card = card.child(crate::components::field(field, window, cx));
+    }
+    card = card.child(
+        crate::components::Button::new("own-save", t!("owncmd.save").into_owned())
+            .key_stop()
+            .into_div()
+            .on_click(move |_, window, cx| {
+                let parts = inputs
+                    .each_ref()
+                    .map(|v| v.read(cx).text().trim().to_owned());
+                let [group, name, program, arguments, types] = parts;
+                let cmd = crate::own_commands::Command {
+                    name,
+                    program: program.trim_matches('"').into(),
+                    arguments,
+                    types,
+                    group,
+                };
+                if !cmd.valid() {
+                    let _answer = window.prompt(
+                        gpui::PromptLevel::Warning,
+                        &t!("owncmd.title"),
+                        Some(&t!("owncmd.invalid")),
+                        &[gpui::PromptButton::ok(t!("confirm.cancel").into_owned())],
+                        cx,
+                    );
+                    return;
+                }
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(
+                        |st| {
+                            if !st.own_commands.contains(&cmd) {
+                                st.own_commands.push(cmd);
+                            }
+                        },
+                        cx,
+                    );
+                });
+                for v in inputs.iter().skip(1) {
+                    v.update(cx, |input, cx| input.set_text(String::new(), cx));
+                }
+            }),
+    );
+    for (ix, cmd) in s.own_commands.iter().enumerate() {
+        let key = cmd.key();
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s_6())
+                .child(div().flex_1().min_w_0().truncate().child(cmd.description()))
+                .child(
+                    crate::components::IconButton::new(
+                        ("own-remove", ix),
+                        Icon::Trash,
+                        t!("openwith.remove"),
+                    )
+                    .key_stop()
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        SettingsStore::global(cx).update(cx, |store, cx| {
+                            store.update(|st| st.own_commands.retain(|c| c.key() != key), cx);
+                        });
+                    }),
+                ),
+        );
+    }
+    card.into_any_element()
+}
+
 fn reset_button() -> AnyElement {
     crate::components::Button::new("menu-pref-reset", t!("menupref.reset").into_owned())
         .into_div()
@@ -489,6 +669,8 @@ fn reset_button() -> AnyElement {
                     |s| {
                         s.menu_hidden.clear();
                         s.menu_order.clear();
+                        s.menu_groups.clear();
+                        s.menu_icons.clear();
                     },
                     cx,
                 );
@@ -501,6 +683,7 @@ fn reset_button() -> AnyElement {
 pub(super) fn menu_section(
     s: &Settings,
     app_input: &Entity<TextInput>,
+    fields: &[Entity<TextInput>; 5],
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> Vec<AnyElement> {
@@ -510,7 +693,7 @@ pub(super) fn menu_section(
         .into_iter()
         .filter_map(pref)
         .enumerate()
-        .map(|(ix, pref)| pref_row(ix, pref, s))
+        .map(|(ix, pref)| pref_row(ix, pref, s, &fields[0]))
         .collect();
     let list = div()
         .relative()
@@ -545,9 +728,12 @@ pub(super) fn menu_section(
                 .child(t!("menupref.preview").to_string()),
         )
         .child(preview_menu(s));
-    let changed = !s.menu_hidden.is_empty() || !s.menu_order.is_empty();
+    let changed = !s.menu_hidden.is_empty()
+        || !s.menu_order.is_empty()
+        || !s.menu_icons.is_empty()
+        || !s.menu_groups.is_empty();
     let reset = changed.then(reset_button);
-    let pinned = pinned_card(s);
+    let pinned = pinned_card(s, cx);
     vec![
         div()
             .flex()
@@ -564,6 +750,7 @@ pub(super) fn menu_section(
             )
             .children(reset)
             .into_any_element(),
+        custom_commands(s, fields, window, cx),
         div()
             .flex()
             .flex_wrap()
@@ -579,7 +766,7 @@ pub(super) fn menu_section(
 
 /// Windows commands pinned to the main menu, each removable, dragged to reorder them. Pinning
 /// happens via the pin button under "More options".
-fn pinned_card(s: &Settings) -> AnyElement {
+fn pinned_card(s: &Settings, cx: &App) -> AnyElement {
     let rows: Vec<AnyElement> = s
         .menu_pinned
         .iter()
@@ -594,7 +781,15 @@ fn pinned_card(s: &Settings) -> AnyElement {
             .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                 let remove = remove.clone();
                 SettingsStore::global(cx).update(cx, |store, cx| {
-                    store.update(|st| st.menu_pinned.retain(|k| *k != remove), cx);
+                    store.update(
+                        |st| {
+                            st.menu_pinned.retain(|k| *k != remove);
+                            st.menu_pin_verbs.remove(&remove);
+                            st.menu_pin_seen.remove(&remove);
+                            st.menu_pin_owners.remove(&remove);
+                        },
+                        cx,
+                    );
                 });
             });
             let row = super::settings_panel::row(
@@ -619,6 +814,10 @@ fn pinned_card(s: &Settings) -> AnyElement {
             )
         })
         .collect();
+    let mut rows = rows;
+    if let Some(known) = cx.try_global::<crate::explorer::menu::SeenMenu>() {
+        known_commands(known, s, &mut rows);
+    }
     let rows = if rows.is_empty() {
         vec![super::settings_panel::row(
             Icon::Pin,
@@ -961,6 +1160,49 @@ fn preview_actions() -> AnyElement {
                 )
         }))
         .into_any_element()
+}
+
+fn known_commands(
+    known: &crate::explorer::menu::SeenMenu,
+    s: &Settings,
+    rows: &mut Vec<AnyElement>,
+) {
+    for (ix, (key, verb)) in known
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, (k, _))| !s.menu_pinned.contains(k))
+    {
+        let label = key.clone();
+        let key = key.clone();
+        let verb = verb.clone();
+        let button = crate::components::Button::new(
+            ("menu-pin-known", ix),
+            t!("menu.pin_command").into_owned(),
+        )
+        .into_div()
+        .on_click(move |_: &ClickEvent, _, cx: &mut App| {
+            SettingsStore::global(cx).update(cx, |store, cx| {
+                store.update(
+                    |st| {
+                        if !st.menu_pinned.contains(&key) {
+                            if let Some(v) = &verb {
+                                st.menu_pin_verbs.insert(key.clone(), v.clone());
+                            }
+                            st.menu_pinned.push(key.clone());
+                        }
+                    },
+                    cx,
+                );
+            });
+        });
+        rows.push(super::settings_panel::row(
+            Icon::Pin,
+            label.into(),
+            None,
+            button.into_any_element(),
+        ));
+    }
 }
 
 #[cfg(test)]

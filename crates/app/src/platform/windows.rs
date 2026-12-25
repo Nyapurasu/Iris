@@ -666,8 +666,15 @@ fn guarded_space(
 /// Free and total bytes of the disc in an optical drive; `None` for an empty drive, a disc that
 /// answers nothing, or a drive that takes longer than [`OPTICAL_SPACE_WAIT`] (the query then
 /// finishes by itself on its thread). Never shows the "insert a disk" prompt.
-fn optical_space(root: &[u16]) -> Option<(u64, u64)> {
-    guarded_space(root, OPTICAL_SPACE_WAIT, "optical-space")
+fn optical_space(root: &[u16]) -> Option<(String, u64)> {
+    let root = root.to_vec();
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::platform::spawn_thread("optical-space", move || {
+        let info = media_space(&root)
+            .map(|(_, capacity)| (volume_label(&root).unwrap_or_default(), capacity));
+        let _ = tx.send(info);
+    });
+    rx.recv_timeout(OPTICAL_SPACE_WAIT).ok().flatten()
 }
 
 /// Free and total bytes on a mapped network drive; bounded by [`NETWORK_SPACE_WAIT`] so an offline
@@ -880,6 +887,10 @@ impl Shell for WinShell {
         iris_platform::windows::drives_now()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single pass over local, optical and remote drives"
+    )]
     fn load_places(&self) -> Vec<Place> {
         debug_assert!(
             !iris_core::fs::is_ui_thread(),
@@ -941,11 +952,16 @@ impl Shell for WinShell {
             let removable_space = (drive_type == DRIVE_REMOVABLE && !floppy)
                 .then(|| media_space(&root_w))
                 .flatten();
+            let offline =
+                drive_type == DRIVE_REMOTE && net::unavailable_drive(Path::new(&root)).is_some();
+            let disc = (drive_type == DRIVE_CDROM)
+                .then(|| optical_space(&root_w))
+                .flatten();
             let space = match space_read(drive_type) {
                 SpaceRead::Direct => disk_space(&root_w),
-                SpaceRead::Optical => optical_space(&root_w),
+                SpaceRead::Optical | SpaceRead::Skip => None,
+                SpaceRead::Network if offline => None,
                 SpaceRead::Network => network_space(&root_w),
-                SpaceRead::Skip => None,
             }
             .or(removable_space);
             // Capacity failures can mean a locked volume as well as an empty slot.
@@ -976,11 +992,28 @@ impl Shell for WinShell {
                     volume_label(&root_w).unwrap_or_else(|| t!("drive.removable").into_owned()),
                     false,
                 ),
-                DRIVE_CDROM => (t!("drive.cdrom").into_owned(), false),
+                DRIVE_CDROM => (
+                    disc.map_or_else(
+                        || t!("drive.cdrom").into_owned(),
+                        |(name, total)| {
+                            let title = if name.is_empty() {
+                                t!("drive.cdrom").into_owned()
+                            } else {
+                                name
+                            };
+                            format!("{title} · {}", iris_core::format::format_size(total))
+                        },
+                    ),
+                    false,
+                ),
                 _ => (t!("drive.other").into_owned(), false),
             };
             places.push(Place {
-                label: format!("{label} ({letter}:)"),
+                label: if offline {
+                    format!("{label} · {} ({letter}:)", t!("drive.offline"))
+                } else {
+                    format!("{label} ({letter}:)")
+                },
                 path: PathBuf::from(root),
                 kind: PlaceKind::Drive {
                     remote,
@@ -1442,7 +1475,7 @@ impl Shell for WinShell {
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<usize, ShellError> {
         debug_assert!(!iris_core::fs::is_ui_thread());
         crate::platform::windows::recycle::list_each(found).map_err(ShellError::from)
     }
@@ -3945,7 +3978,7 @@ fn read_network_shortcuts(
             },
         });
     }
-    found.sort_by_key(|p| p.label.to_lowercase());
+    found.sort_by_cached_key(|p| iris_core::sort::NameKey::new(&p.label));
     found
 }
 
@@ -4078,4 +4111,36 @@ mod network_shortcut_tests {
             Some(r#"-d "D:\a\;b" cmd /k echo hi"#)
         );
     }
+}
+
+/// Show Windows' own file-system property sheet, selecting the Sharing extension.
+pub(crate) fn sharing_sheet(path: &Path) {
+    use windows::Win32::UI::Shell::{SHOP_FILEPATH, SHObjectProperties};
+    let name = windows::core::HSTRING::from(path.as_os_str());
+    // SAFETY: the property sheet runs on a dedicated STA worker.
+    if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok() {
+        // SAFETY: both strings remain valid until the modal sheet returns.
+        if !unsafe { SHObjectProperties(None, SHOP_FILEPATH, &name, windows::core::w!("Sharing")) }
+            .as_bool()
+        {
+            // SAFETY: null selects the default sheet and name is still live.
+            let _ = unsafe {
+                SHObjectProperties(None, SHOP_FILEPATH, &name, windows::core::PCWSTR::null())
+            };
+        }
+        // SAFETY: balance this thread's successful initialization.
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+/// Off the UI thread, without following junctions or opening file contents.
+pub(crate) fn tag_identity(path: &Path) -> Option<iris_core::tags::FileId> {
+    iris_platform::windows::creation::shell_identity(path).map(|(volume, item)| {
+        iris_core::tags::FileId {
+            volume: volume.into(),
+            item: item.into(),
+        }
+    })
 }

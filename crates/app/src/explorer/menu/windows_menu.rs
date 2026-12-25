@@ -180,7 +180,16 @@ impl ContextMenu {
         }
         let mut rows: Vec<MenuEntry> = Vec::new();
         for entry in &self.source {
-            if entry_pin(entry).is_some_and(|key| self.pinned_keys.iter().any(|k| k == key)) {
+            // Hide only the actual row brought to the top, even with duplicate display names.
+            if entry_pin(entry).is_some_and(|key| {
+                self.pinned_keys.iter().any(|k| k == key)
+                    && find_pinned_as(
+                        &self.source,
+                        key,
+                        self.pin_verbs.get(key).map(String::as_str),
+                    )
+                    .is_some_and(|p| std::ptr::eq(entry, p))
+            }) {
                 continue;
             }
             // No leading line, and no two in a row.
@@ -279,7 +288,9 @@ impl ContextMenu {
             })
     }
 
-    pub(super) fn sync_pinned(&mut self, pinned: &[String]) {
+    pub(super) fn sync_pinned(&mut self, pinned: &[String], cx: &mut gpui::App) {
+        self.pin_verbs
+            .clone_from(&SettingsStore::global(cx).read(cx).settings.menu_pin_verbs);
         let Some(slot) = self.shell_slot else {
             return;
         };
@@ -296,10 +307,11 @@ impl ContextMenu {
             // their own, and for the ones known to be coming, their row ahead of them. A pinned
             // submenu comes whole, its rows filled the same way as under "More options" (#88).
             for key in pinned {
-                if let Some(entry) = find_pinned(children, key).or_else(|| {
+                let verb = self.pin_verbs.get(key).map(String::as_str);
+                if let Some(entry) = find_pinned_as(children, key, verb).or_else(|| {
                     self.parts
                         .iter()
-                        .find_map(|(_, entries)| find_pinned(entries, key))
+                        .find_map(|(_, entries)| find_pinned_as(entries, key, verb))
                 }) {
                     if own_terminal && is_system_terminal(entry)
                         || own_file_favorite && is_system_file_favorite(entry)
@@ -497,12 +509,15 @@ impl Explorer {
         }
         menu.add_packaged();
         menu.apply_send_to();
+        if let Some(rows) = menu.shell_children() {
+            super::SeenMenu::note(rows, cx);
+        }
         let pinned = SettingsStore::global(cx)
             .read(cx)
             .settings
             .menu_pinned
             .clone();
-        menu.sync_pinned(&pinned);
+        menu.sync_pinned(&pinned, cx);
         let slot = menu.shell_slot;
         // What the items came to, for the empty rows that hold their place next time.
         let learned = menu
@@ -572,14 +587,35 @@ impl Explorer {
 
     /// Pins or unpins a Windows command (pin icon on rows in "Show more options"); an open menu
     /// updates immediately.
+    #[cfg(test)]
     pub(crate) fn toggle_shell_pin(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.toggle_pin_verb(key, None, cx);
+    }
+
+    pub(super) fn toggle_pin_verb(
+        &mut self,
+        key: &str,
+        verb: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let key = key.to_string();
         let mut added = true;
         let pinned = SettingsStore::global(cx).update(cx, |store, cx| {
             store.update(
                 |s| {
                     if let Some(at) = s.menu_pinned.iter().position(|k| *k == key) {
+                        if let Some(v) = verb
+                            && s.menu_pin_verbs
+                                .get(&key)
+                                .is_some_and(|old| !old.eq_ignore_ascii_case(v))
+                        {
+                            s.menu_pin_verbs.insert(key.clone(), v.to_owned());
+                            s.menu_pin_owners.remove(&key);
+                            s.menu_pin_seen.remove(&key);
+                            return;
+                        }
                         added = false;
+                        s.menu_pin_verbs.remove(&key);
                         s.menu_pinned.remove(at);
                         s.menu_pin_seen.remove(&key);
                         if let Some(owner) = s.menu_pin_owners.remove(&key)
@@ -588,6 +624,9 @@ impl Explorer {
                             s.menu_pin_types.remove(&owner);
                         }
                     } else {
+                        if let Some(v) = verb {
+                            s.menu_pin_verbs.insert(key.clone(), v.to_owned());
+                        }
                         s.menu_pinned.push(key);
                     }
                 },
@@ -596,7 +635,7 @@ impl Explorer {
             store.settings.menu_pinned.clone()
         });
         if let Some(menu) = self.context_menu.open.as_mut() {
-            menu.sync_pinned(&pinned);
+            menu.sync_pinned(&pinned, cx);
         }
         // Pinned from the whole Windows menu, which is in: where it comes from is learned now,
         // so it shows on its own from the very next menu, not the one after.
@@ -693,7 +732,7 @@ fn remember_rows(kind: &'static str, count: usize, cx: &mut Context<Explorer>) {
 
 /// Windows menu items that only File Explorer itself may run: from any other program Windows
 /// answers "access denied" (#344). Files hides them too.
-const EXPLORER_ONLY_VERBS: &[&str] = &["pintostartscreen", "unpinfromstartscreen"];
+const EXPLORER_ONLY_VERBS: &[&str] = &["unpinfromstartscreen"];
 
 /// Windows titles in languages outside Iris's translation catalog.
 const WINDOWS_NEW_LABELS: &[&str] = &["Nuovo", "Nieuw", "Nowy", "Yeni"];
@@ -1153,12 +1192,20 @@ pub(super) fn entry_pin(entry: &MenuEntry) -> Option<&str> {
 /// Finds the row with pin key `key` in a Windows menu, an item or a whole submenu, including
 /// inside submenus.
 pub(super) fn find_pinned<'a>(entries: &'a [MenuEntry], key: &str) -> Option<&'a MenuEntry> {
+    find_pinned_as(entries, key, None)
+}
+
+fn find_pinned_as<'a>(
+    entries: &'a [MenuEntry],
+    key: &str,
+    verb: Option<&str>,
+) -> Option<&'a MenuEntry> {
     entries.iter().find_map(|entry| {
-        if entry_pin(entry) == Some(key) {
+        if entry_pin(entry) == Some(key) && verb.is_none_or(|expected|matches!(entry,MenuEntry::Item(item) if item.verb.as_deref().is_some_and(|v|v.eq_ignore_ascii_case(expected)))) {
             return Some(entry);
         }
         match entry {
-            MenuEntry::Submenu { children, .. } => find_pinned(children, key),
+            MenuEntry::Submenu { children, .. } => find_pinned_as(children,key,verb),
             _ => None,
         }
     })

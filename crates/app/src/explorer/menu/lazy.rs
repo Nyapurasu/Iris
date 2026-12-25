@@ -59,6 +59,40 @@ pub(crate) struct Filled {
 }
 
 impl ContextMenu {
+    // Compute the intersection only on open. An untagged target ends the walk.
+    fn check_tags(&mut self, level: usize, ix: usize, cx: &gpui::App) {
+        let Some(MenuEntry::Submenu { children, .. }) = self.level(level).get(ix) else {
+            return;
+        };
+        if !children.iter().any(|row| matches!(row,MenuEntry::Item(i) if matches!(i.command,super::MenuCommand::Tag(_)))) {return;}
+        let Some(tags) = cx.try_global::<crate::tags::Tags>() else {
+            return;
+        };
+        let mut targets = self.targets.iter();
+        let Some((first, _)) = targets.next() else {
+            return;
+        };
+        let mut common = tags.items.of(&iris_core::path::key(first)).to_vec();
+        for (p, _) in targets {
+            if common.is_empty() {
+                break;
+            }
+            let ids = tags.items.of(&iris_core::path::key(p));
+            common.retain(|t| ids.contains(t));
+        }
+        if let Some(MenuEntry::Submenu { children, .. }) =
+            self.level_mut(level).and_then(|rows| rows.get_mut(ix))
+        {
+            for row in children {
+                if let MenuEntry::Item(i) = row
+                    && let super::MenuCommand::Tag(id) = i.command
+                {
+                    i.checked = common.contains(&iris_core::tags::TagId(id));
+                }
+            }
+        }
+    }
+
     /// The entries at `level`, to change.
     fn level_mut(&mut self, level: usize) -> Option<&mut Vec<MenuEntry>> {
         let mut entries = &mut self.entries;
@@ -293,11 +327,12 @@ fn put_filled(
 impl Explorer {
     /// Row `ix` at `level` is a submenu opening: if Windows fills it only when opened, ask the
     /// menu host to, once.
-    pub(super) fn fill_lazy_submenu(&mut self, level: usize, ix: usize) {
+    pub(super) fn fill_lazy_submenu(&mut self, level: usize, ix: usize, cx: &gpui::App) {
         // Iris's own submenu filled as it opens: a file's "Open with" (#821).
         let Some(menu) = self.context_menu.open.as_mut() else {
             return;
         };
+        menu.check_tags(level, ix, cx);
         let (whole, serial) = (menu.shell_session, menu.serial);
         let Some(MenuEntry::Submenu {
             lazy: Some(lazy), ..
@@ -335,7 +370,7 @@ impl Explorer {
             (ix < slot && ix + m.pinned_rows >= slot).then_some(ix)
         });
         if let Some(ix) = open_pin {
-            self.fill_lazy_submenu(0, ix);
+            self.fill_lazy_submenu(0, ix, cx);
         }
         let pinned = SettingsStore::global(cx)
             .read(cx)
@@ -497,7 +532,7 @@ impl Explorer {
             .settings
             .menu_pinned
             .clone();
-        menu.sync_pinned(&pinned);
+        menu.sync_pinned(&pinned, cx);
         self.fill_lazy_for_pins(cx);
         cx.notify();
     }

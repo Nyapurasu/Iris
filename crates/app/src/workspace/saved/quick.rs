@@ -1,5 +1,5 @@
 //! Workspace button and its non-modal quick switcher.
-use super::{Workspace, WorkspaceStore, WorkspacesPanel, workspace_label_of, workspaces_control};
+use super::{Workspace, WorkspaceStore, WorkspacesPanel, workspaces_control};
 use crate::{components::IconButtonSize, theme};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, MouseDownEvent, Pixels, WeakEntity, Window, div,
@@ -8,9 +8,7 @@ use gpui::{
 use rust_i18n::t;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-mod label;
 mod preview;
-pub(in crate::workspace) use label::LabelMotion;
 
 const OPEN_DELAY_MS: u64 = 360;
 
@@ -31,21 +29,16 @@ pub(super) struct Quick {
 
 pub(in crate::workspace) fn button(
     owner: WeakEntity<Workspace>,
-    name: Option<String>,
     compact: bool,
-    frame: Option<label::Frame>,
+    horizontal: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let horizontal = frame.is_some();
     let title = t!("workspaces.title").into_owned();
-    let label = name
-        .as_deref()
-        .map_or_else(|| title.clone(), |s| crate::a11y::item_label(&title, &[s]));
     let size = if compact {
         IconButtonSize::Large
     } else {
         IconButtonSize::Compact
     };
-    let control = workspaces_control(owner.clone(), size, label);
+    let control = workspaces_control(owner.clone(), size, title.clone());
     let control = if horizontal {
         control
     } else {
@@ -56,20 +49,8 @@ pub(in crate::workspace) fn button(
     control
         .into_div()
         .relative()
-        .when_some(frame, |d, frame| {
-            let d = d
-                .h(theme::h_ctl_sm())
-                .w(frame.width)
-                .overflow_hidden()
-                .rounded(theme::r_8());
-            if frame.opacity <= 0. {
-                return d;
-            }
-            let inset = (theme::h_ctl_sm() - theme::icon()) * 0.5;
-            d.justify_start()
-                .gap(theme::s_6() * frame.opacity)
-                .px(inset + (theme::s_8() - inset) * frame.opacity)
-                .children(workspace_label_of(frame.name).map(|label| label.opacity(frame.opacity)))
+        .when(horizontal, |d| {
+            d.size(theme::h_ctl_sm()).rounded(theme::r_8())
         })
         .when(!compact && !horizontal, |d| {
             d.w_auto()
@@ -80,14 +61,14 @@ pub(in crate::workspace) fn button(
                 .justify_start()
                 .gap(theme::s_6())
                 .px(theme::s_8())
-                .child(workspace_label_of(name).unwrap_or_else(|| {
+                .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_size(theme::fs_12())
                         .text_color(theme::text_subtle())
-                        .child(title)
-                }))
+                        .child(title),
+                )
         })
         .child(
             gpui::canvas(move |b, _, _| measured.set(b), |_, (), _, _| {})
@@ -181,7 +162,7 @@ impl Workspace {
 impl WorkspacesPanel {
     pub(super) fn undo_row(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (_, saved) = self.deleted.last()?;
-        let message = t!("workspaces.deleted", name = saved.name.as_str()).into_owned();
+        let message = t!("workspaces.deleted", name = saved.preset.name.as_str()).into_owned();
         Some(
             div()
                 .flex()

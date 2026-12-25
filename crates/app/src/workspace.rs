@@ -32,6 +32,7 @@ mod drag_watch;
 pub(crate) mod edit_layout;
 mod events;
 mod follow_rename;
+mod groups;
 mod home_page;
 mod look;
 pub(crate) mod menuprefs;
@@ -103,6 +104,9 @@ impl gpui::Global for LastActiveWindow {}
 actions!(
     workspace,
     [
+        ToggleSplit,
+        ToggleTakeover,
+        Quit,
         NewTab,
         /// Another tab on this tab's folder, next to it (the tab menu's "Duplicate", #632).
         DuplicateTab,
@@ -181,6 +185,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 struct Pane {
+    side_motion: panes::SideMotion,
+    group: crate::settings::SideGroup,
     view: Entity<Explorer>,
     /// Folder this pane last finished opening, to tell what kind of move the next one was
     /// (synchronized browsing repeats it in the other pane).
@@ -193,6 +199,7 @@ struct Pane {
 }
 
 struct Tab {
+    workspace: Option<Box<groups::Group>>,
     /// Stable identity across reorders.
     id: u64,
     /// One pane normally, two in dual pane.
@@ -222,6 +229,7 @@ impl Tab {
     fn new(pane: Pane) -> Self {
         Self {
             id: tabdrag::next_tab_id(),
+            workspace: None,
             panes: vec![pane],
             active_pane: 0,
             ratio: 0.5,
@@ -806,6 +814,8 @@ impl Workspace {
         // Tab titles and the sidebar follow the current folder.
         let observe = cx.observe(&view, |_, _, cx| cx.notify());
         Pane {
+            side_motion: panes::SideMotion::default(),
+            group: crate::settings::SideGroup::default(),
             view,
             last: None,
             early: None,

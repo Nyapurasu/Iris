@@ -33,6 +33,7 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::media::MediaKey;
 use crate::press_guard::is_double_click;
+use crate::press_guard::once;
 use crate::text_input::TextInput;
 use crate::theme;
 
@@ -212,9 +213,7 @@ impl Explorer {
         } else {
             format_size(entry.size)
         };
-        let modified = entry
-            .modified
-            .map_or_default(|t| self.services.shell.format_time(t));
+        let modified = self.date_text(entry.modified, false).to_string();
         // Nested tree rows are named by relative path; read the file name. A folder's localized
         // name is read as it is shown (#370).
         let name = entry
@@ -256,6 +255,24 @@ impl Explorer {
                 |n| n.to_string_lossy().into_owned(),
             )
         })
+    }
+
+    fn entry_tip(
+        ix: usize,
+        cx: &Context<Self>,
+    ) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView + use<> {
+        let weak = cx.weak_entity();
+        move |window, cx| {
+            let text = weak
+                .upgrade()
+                .and_then(|entity| {
+                    let view = entity.read(cx);
+                    let entries = view.view()?;
+                    entries.get(ix).map(|entry| view.item_a11y_label(entry))
+                })
+                .unwrap_or_default();
+            crate::workspace::tooltip(text)(window, cx)
+        }
     }
 
     fn row_shell(
@@ -494,6 +511,8 @@ impl Explorer {
                 Some(press),
                 rename_box_h(self.row_height()),
             ))
+            .children(self.version_badge(entry))
+            .children(self.tag_badge(entry, cx))
             .children(super::super::compare::compare_badge(
                 self.compare_mark(&entry.name),
             ))
@@ -526,6 +545,8 @@ impl Explorer {
         tips: &[bool],
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.verify_tag_rows(std::slice::from_ref(&range), cx);
+        self.request_rates(range.clone(), cx);
         let started = Instant::now();
         let Some(entries) = self.view() else {
             return Vec::new();
@@ -562,9 +583,10 @@ impl Explorer {
                     .show_checkboxes
                     .then(|| Self::item_checkbox(ix, is_selected, false, cx));
                 self.row_shell(ix, is_selected, is_cursor, focused, cx)
-                    .when(tips.get(k).copied().unwrap_or(false), |d| {
+                    .when(!tips.is_empty() && tips.get(k).copied().unwrap_or(false), |d| {
                         d.tooltip(crate::workspace::tooltip(SharedString::from(&*entry.name)))
                     })
+                    .when(tips.is_empty() && rename_input.is_none(), |row| row.tooltip(Self::entry_tip(ix,cx)))
                     .a11y_item(ix, is_selected, cursor == Some(ix), || {
                         self.item_a11y_label(entry)
                     })
@@ -864,6 +886,7 @@ impl Explorer {
         let Some(entries) = self.view() else {
             return Vec::new();
         };
+        self.verify_tag_rows(&rows, cx);
         let mut visible_ranges: Vec<Range<usize>> = Vec::new();
         for row in &rows {
             if let Some(last) = visible_ranges
@@ -915,6 +938,7 @@ impl Explorer {
                             .as_ref()
                             .filter(|(name, _)| *name == entry.name)
                             .map(|(_, rename)| rename.clone());
+                        let can_tip = rename_input.is_none();
                         let item = images.next().flatten();
                         let thumbnail = item.as_ref().is_some_and(|item| item.thumbnail);
                         let image = item.map(|item| item.image);
@@ -931,7 +955,13 @@ impl Explorer {
                         let cloud = cloud_badge(ix, self.cloud.google_status(&entry.name));
                         let compare =
                             super::super::compare::compare_badge(self.compare_mark(&entry.name));
-                        let badges = (cloud.is_some() || compare.is_some()).then(|| {
+                        let version = self.version_badge(entry);
+                        let tags = self.tag_badge(entry, cx);
+                        let badges = (cloud.is_some()
+                            || compare.is_some()
+                            || version.is_some()
+                            || tags.is_some())
+                        .then(|| {
                             div()
                                 .absolute()
                                 .top(theme::s_4())
@@ -939,6 +969,8 @@ impl Explorer {
                                 .flex()
                                 .items_center()
                                 .gap(theme::s_4())
+                                .children(tags)
+                                .children(version)
                                 .children(cloud)
                                 .children(compare)
                         });
@@ -946,6 +978,7 @@ impl Explorer {
                         let check = self.tile_check(ix, is_selected, cx);
                         let drops = (self.drop_dir(ix), self.drop_program(ix, cx));
                         self.item_shell(ix, is_selected, is_cursor, focused, drops, cx)
+                            .when(can_tip,|row|row.tooltip(Self::entry_tip(ix,cx)))
                             .a11y_item(ix, is_selected, cursor == Some(ix), || {
                                 self.item_a11y_label(entry)
                             })
@@ -1860,11 +1893,11 @@ impl Explorer {
             .on_action(cx.listener(Self::invert_selection))
             .on_action(cx.listener(Self::toggle_cursor))
             .on_action(cx.listener(Self::escape))
-            .on_action(cx.listener(Self::open_selected))
-            .on_action(cx.listener(Self::open_in_new_tab))
-            .on_action(cx.listener(Self::open_in_split))
-            .on_action(cx.listener(Self::show_properties))
-            .on_action(cx.listener(Self::open_location))
+            .on_action(once(cx.listener(Self::open_selected)))
+            .on_action(once(cx.listener(Self::open_in_new_tab)))
+            .on_action(once(cx.listener(Self::open_in_split)))
+            .on_action(once(cx.listener(Self::show_properties)))
+            .on_action(once(cx.listener(Self::open_location)))
             .on_action(cx.listener(Self::move_left))
             .on_action(cx.listener(Self::move_right))
             .on_action(cx.listener(|this, _: &super::super::LookZoomIn, window, cx| {
@@ -1916,4 +1949,77 @@ fn outline_button(
 fn sideways_is_not_down(mut list: gpui::UniformList) -> gpui::UniformList {
     list.style().restrict_scroll_to_axis = Some(true);
     list
+}
+
+impl Explorer {
+    fn verify_tag_rows(&mut self, ranges: &[Range<usize>], cx: &mut Context<Self>) {
+        let Some(tags) = cx
+            .try_global::<crate::tags::Tags>()
+            .filter(|s| !s.items.is_empty())
+        else {
+            return;
+        };
+        let (Some(model), Some(rows)) = (&self.model, self.view()) else {
+            return;
+        };
+        let stamp = (
+            model.generation,
+            model.version,
+            self.tree_revision(),
+            tags.items.revision(),
+        );
+        self.tag_checks.check(
+            stamp,
+            &model.path,
+            ranges
+                .iter()
+                .flat_map(|r| rows.get(r.clone()).unwrap_or_default()),
+            cx,
+        );
+    }
+
+    fn tag_badge(&self, entry: &Entry, cx: &gpui::App) -> Option<AnyElement> {
+        let s = cx.try_global::<crate::tags::Tags>()?;
+        if s.items.is_empty() {
+            return None;
+        }
+        let ids = s.items.of(&iris_core::path::key(
+            &self.current_path()?.join(&*entry.name),
+        ));
+        if ids.is_empty() {
+            return None;
+        }
+        let mut dots = div().flex().flex_none().gap(theme::s_2());
+        for tag in s.list.iter().filter(|t| ids.contains(&t.id)).take(3) {
+            dots = dots.child(
+                div()
+                    .size(theme::s_8())
+                    .rounded(theme::r_4())
+                    .bg(theme::folder_swatch(crate::tags::Tags::color(tag))),
+            );
+        }
+        Some(dots.into_any_element())
+    }
+    fn version_badge(&self, entry: &Entry) -> Option<AnyElement> {
+        use iris_core::vcs::VcsStatus as V;
+        if !self.display.status_marks || !self.version_marks.marks(&entry.name) {
+            return None;
+        }
+        let (symbol, ink) = match self.version_marks.of(&entry.name) {
+            Some(V::Modified) => ("M", theme::signal()),
+            Some(V::Added) => ("+", theme::synced()),
+            Some(V::Unchanged) => ("✓", theme::synced()),
+            Some(V::Conflicted) => ("!", theme::danger()),
+            Some(V::Untracked) => ("?", theme::text_subtle()),
+            None => ("◆", theme::signal()),
+        };
+        Some(
+            div()
+                .flex_none()
+                .text_size(theme::fs_12())
+                .text_color(ink)
+                .child(symbol)
+                .into_any_element(),
+        )
+    }
 }

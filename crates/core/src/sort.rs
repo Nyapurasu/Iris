@@ -637,13 +637,67 @@ fn type_cmp(a: &Entry, b: &Entry, types: &TypeKeys) -> Ordering {
 
 /// File Explorer's name order (`collate.rs`), or the natural, case-insensitive order where Windows
 /// can't give it; then the exact name so the order is total.
-fn name_cmp(a: &Entry, b: &Entry) -> Ordering {
+pub fn name_cmp(a: &Entry, b: &Entry) -> Ordering {
     let ord = if crate::collate::available() {
         a.collation().cmp(b.collation())
     } else {
         natural_cmp(&a.shown_key(), &b.shown_key())
     };
     ord.then_with(|| a.name.cmp(&b.name))
+}
+
+/// [`name_cmp`] for two names on their own, in any case. It makes both keys each time: to sort a
+/// list, sort its entries.
+pub fn text_cmp(a: &str, b: &str) -> Ordering {
+    let ord = if crate::collate::available() {
+        crate::collate::key(a).cmp(&crate::collate::key(b))
+    } else {
+        natural_cmp(&a.to_lowercase(), &b.to_lowercase())
+    };
+    ord.then_with(|| a.cmp(b))
+}
+
+/// A name's place in [`text_cmp`]'s order, made once so that a sort doesn't make it at every
+/// comparison. It ignores case, so two names can share a place: settle those by the names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameKey(KeyOrder);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum KeyOrder {
+    /// Windows' sort key.
+    Collated(Arc<[u8]>),
+    /// The lowercased name, for [`natural_cmp`] where Windows can't give a key.
+    Natural(String),
+}
+
+impl NameKey {
+    /// The key of `name`, in any case.
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self(if crate::collate::available() {
+            KeyOrder::Collated(crate::collate::key(name))
+        } else {
+            KeyOrder::Natural(name.to_lowercase())
+        })
+    }
+}
+
+impl Ord for NameKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (&self.0, &other.0) {
+            (KeyOrder::Collated(a), KeyOrder::Collated(b)) => a.cmp(b),
+            (KeyOrder::Natural(a), KeyOrder::Natural(b)) => natural_cmp(a, b),
+            // One process makes one kind only.
+            (KeyOrder::Collated(_), KeyOrder::Natural(_)) => Ordering::Less,
+            (KeyOrder::Natural(_), KeyOrder::Collated(_)) => Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for NameKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Natural sort: digit runs compare numerically (file2 < file10), everything else per char, with
@@ -702,7 +756,7 @@ const fn char_rank(c: u8) -> (u8, u8) {
 }
 
 /// A column of the search results that can be sorted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SearchColumn {
     /// Name in natural order.
     Name,
@@ -735,7 +789,7 @@ impl SearchColumn {
 
 /// How the search results are ordered when a header was clicked. Without one they stay in the
 /// search's own relevance order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchSort {
     /// Column compared.
     pub column: SearchColumn,

@@ -41,7 +41,7 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => Icon::TabOpen,
-        A::OpenInSplit(_) | A::Unsplit(_) => Icon::Split,
+        A::OpenInSplit(_) | A::SplitTab(_) | A::Unsplit(_) => Icon::Split,
         A::OpenInNewWindow(_) => Icon::External,
         A::CopyFolder(_) | A::ShelfToHere { is_move: false } => Icon::Copy,
         A::TogglePin(_) | A::SetRecyclePinned(_) | A::TogglePinTab(_) => Icon::Pin,
@@ -106,7 +106,7 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
     use SidebarAction as A;
     Some(match action {
         A::OpenInNewTab(_) | A::OpenRecycleInNewTab => "open_tab",
-        A::OpenInSplit(_) => "open_split",
+        A::OpenInSplit(_) | A::SplitTab(_) => "open_split",
         A::OpenInNewWindow(_) => "new_window",
         A::CopyFolder(_) => "copy",
         // "Add" and "Remove" are one row with two texts, and each has its own letter.
@@ -222,7 +222,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::CloseDuplicateTabs
         | A::CloseAllTabs
         | A::ReopenClosedTab => 5,
-        A::Unsplit(_) | A::CloseSide(_) => 6,
+        A::SplitTab(_) | A::Unsplit(_) | A::CloseSide(_) => 6,
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
         A::OpenSettings => 8,
         A::ShelfToHere { .. } => 9,
@@ -365,6 +365,20 @@ impl Workspace {
         let places = &view.places;
         let settings = &store.read(cx).settings;
         let favorite = matches!(at, MenuFor::Favorite | MenuFor::HomeFavorite);
+        if favorite && settings.program_favorite(path, places) {
+            return vec![
+                row(t!("menu.open"), SidebarAction::OpenFile(place.clone())),
+                row(
+                    t!("sidebar.remove_favorite"),
+                    SidebarAction::TogglePin(place.clone()),
+                ),
+                row(t!("menu.copy_path"), SidebarAction::CopyPath(place.clone())),
+                row(
+                    t!("menu.properties"),
+                    SidebarAction::Properties(place, false),
+                ),
+            ];
+        }
         // The place itself (a drive, a network place, a favorite), not a folder in its tree.
         let top = !matches!(at, MenuFor::Tree { depth } if depth > 0);
         let remote = iris_core::remote::is_remote(path);
@@ -1301,6 +1315,17 @@ impl Workspace {
             t!("sidebar.reopen_closed_tab").to_string().into(),
             SidebarAction::ReopenClosedTab,
         ));
+        if !split
+            && self
+                .tabs
+                .get(ix)
+                .is_some_and(|t| t.view().read(cx).page().is_none())
+        {
+            items.push((
+                t!("cmd.toggle_split").into_owned().into(),
+                SidebarAction::SplitTab(ix),
+            ));
+        }
         if split {
             items.push((
                 t!("sidebar.unsplit").to_string().into(),

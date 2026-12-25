@@ -188,6 +188,7 @@ mod tests {
             tabs: vec![TabState {
                 active_pane: 0,
                 panes: vec![PaneState {
+                    rename: None,
                     location: Location::Search {
                         path: Some(r"C:\Work".into()),
                         query: "private".into(),

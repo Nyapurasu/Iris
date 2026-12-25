@@ -60,19 +60,7 @@ pub(crate) fn install_tray(
                         cx.activate(true);
                     }
                 }
-                platform::tray::TrayCommand::ToggleTakeover => {
-                    settings::SettingsStore::global(cx).update(cx, |store, cx| {
-                        store.update(
-                            |st| {
-                                st.open_folders_in_iris = !st.open_folders_in_iris;
-                                if st.open_folders_in_iris {
-                                    st.keep_running = true;
-                                }
-                            },
-                            cx,
-                        );
-                    });
-                }
+                platform::tray::TrayCommand::ToggleTakeover => toggle_takeover(cx),
                 platform::tray::TrayCommand::Quit => {
                     platform::tray::remove();
                     update_quiet::quit(update_quiet::QuitReason::User, cx);
@@ -116,4 +104,18 @@ pub(crate) fn install_tray(
         });
     })
     .detach();
+}
+
+pub(crate) fn toggle_takeover(cx: &mut gpui::App) {
+    settings::SettingsStore::global(cx).update(cx, |store, cx| {
+        store.update(
+            |st| {
+                st.open_folders_in_iris = !st.open_folders_in_iris;
+                if st.open_folders_in_iris {
+                    st.keep_running = true;
+                }
+            },
+            cx,
+        );
+    });
 }

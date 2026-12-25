@@ -332,6 +332,7 @@ pub(super) fn load_svg(
     };
     let rendered_size = image.size(0);
     PreviewData::Image {
+        source_pixels: false,
         width: u32::try_from(rendered_size.width.0).unwrap_or(1),
         height: u32::try_from(rendered_size.height.0).unwrap_or(1),
         image,
@@ -407,21 +408,13 @@ pub(super) fn picture_data(picture: iris_core::thumbs::Thumbnail) -> PreviewData
     let (width, height) = (picture.width, picture.height);
     crate::media::to_render_image(picture).map_or(PreviewData::Nothing, |image| {
         PreviewData::Image {
+            source_pixels: false,
             image,
             width,
             height,
             info: None,
         }
     })
-}
-
-/// Whether an image preview's size is the file's own, to show as its dimensions: not for the
-/// picture that stands for a video, an audio file or a design file, nor for a drawing (SVG), which
-/// has no pixel size of its own.
-pub(super) fn shows_pixel_size(path: &Path, entry: &Entry) -> bool {
-    !matches!(known_kind(path, entry), FileKind::Video | FileKind::Audio)
-        && entry.extension() != "svg"
-        && iris_core::filetype::design_file(entry.extension()).is_none()
 }
 
 /// Media details already read, per file as listed (path, modified, size): moving back to a video
@@ -438,7 +431,7 @@ pub(super) const MEDIA_DETAILS_MAX: usize = 512;
 /// A video's or audio file's details (#574), from the shell (Windows: the property system, in the
 /// thumbnail host), cached like the pictures. `None` for other files, files that aren't here
 /// (cloud placeholders, servers) and files the system knows nothing about. Background thread.
-pub(super) fn media_details_of(
+pub(in crate::explorer) fn media_details_of(
     shell: &dyn Shell,
     path: &Path,
     entry: &Entry,
@@ -570,6 +563,7 @@ pub(super) fn load(
                 Ok(photo) => crate::media::to_render_image(photo.image).map_or(
                     PreviewData::Nothing,
                     |image| PreviewData::Image {
+                        source_pixels: true,
                         image,
                         width: photo.width,
                         height: photo.height,
@@ -583,7 +577,7 @@ pub(super) fn load(
         FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
         // A frame, or an audio file's cover art, as in the icons view (made by Windows in the
         // thumbnail host). The picture's size is not the file's, so no dimensions are shown for
-        // it ([`shows_pixel_size`]).
+        // it.
         FileKind::Video | FileKind::Audio if size > 0 && !entry.is_cloud_placeholder() => shell
             .shell_thumbnail(path, IMAGE_SIDE)
             .ok()
@@ -624,6 +618,7 @@ pub(super) fn load(
                 }),
             })
         }
+        FileKind::Other if size <= iris_core::filetype::MAX_THUMBNAIL_SOURCE => native_picture(),
         _ => PreviewData::Nothing,
     }
 }

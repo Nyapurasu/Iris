@@ -9,7 +9,7 @@ use gpui::{Bounds, Pixels, px};
 fn long_file() -> Entry {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
     Entry::new(
-        "quarterly-schema-migration-2026.backup-archive",
+        "quarterly-schema-migration-2026.backup-archive-compressed-document",
         EntryKind::File,
         1536,
         Some(at),
@@ -111,12 +111,17 @@ fn narrow_preview_pane_shows_every_detail_in_full(cx: &mut TestAppContext) {
         actions.top() >= name.bottom(),
         "actions below the name: {actions:?} / {name:?}"
     );
-    // The type label is wider than the value column: it takes two lines where the size takes one.
+    // Values now get the full row under the caption. The longer file type
+    // still needs to wrap, and no part of the value should extend past the edge.
     let kind = bounds(cx, "pane-info-value-0");
     let size = bounds(cx, "pane-info-value-1");
     assert!(
         kind.size.height > size.size.height * 1.5,
         "the type wraps: {kind:?} / {size:?}"
+    );
+    assert!(
+        kind.size.width >= px(165.),
+        "stacked values use the width of the pane"
     );
     assert!(kind.right() <= name.right() + px(1.), "inside the pane");
 }

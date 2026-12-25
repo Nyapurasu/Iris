@@ -310,6 +310,7 @@ pub(crate) struct FakeShell {
     /// The sizes those type icons were asked at, in the same order.
     type_icon_sizes: Mutex<Vec<u32>>,
     /// Files asked for a shell thumbnail; ones named 'broken*' have none.
+    no_thumbnails: bool,
     video_thumbs: Mutex<Vec<PathBuf>>,
     folder_thumbs: Mutex<Vec<PathBuf>>,
     thumbnail_handler_queries: Mutex<Vec<String>>,
@@ -1122,7 +1123,7 @@ impl Shell for FakeShell {
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<usize, ShellError> {
         assert!(
             !iris_core::fs::is_ui_thread(),
             "recycle bin read on the UI thread"
@@ -1142,13 +1143,13 @@ impl Shell for FakeShell {
                 break;
             }
             if !found(batch.to_vec()) {
-                return Ok(());
+                return Ok(0);
             }
         }
         let error = self.recycle_error.lock().clone();
         match error {
             Some(why) => Err(ShellError::Io(std::io::Error::other(why))),
-            None => Ok(()),
+            None => Ok(0),
         }
     }
 
@@ -2178,10 +2179,12 @@ impl Shell for FakeShell {
             return Err(ShellError::Host("can't start".into()));
         }
         Ok(
-            (!name.starts_with("broken")).then(|| iris_core::thumbs::Thumbnail {
-                width: max_side,
-                height: max_side * 9 / 16,
-                rgba: vec![128; (max_side * (max_side * 9 / 16) * 4) as usize],
+            (!name.starts_with("broken") && !self.no_thumbnails).then(|| {
+                iris_core::thumbs::Thumbnail {
+                    width: max_side,
+                    height: max_side * 9 / 16,
+                    rgba: vec![128; (max_side * (max_side * 9 / 16) * 4) as usize],
+                }
             }),
         )
     }
@@ -3056,6 +3059,9 @@ fn cold_window(
 
 fn saved_tab(path: &str, home: bool) -> crate::settings::SessionTab {
     crate::settings::SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![PathBuf::from(path)],
         active_pane: 0,
         ratio: 0.5,

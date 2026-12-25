@@ -14,6 +14,11 @@ pub fn resolve_input(current: &Path, input: &str) -> Option<PathBuf> {
     if let Some(url) = crate::remote::RemoteUrl::parse_input(trimmed) {
         return Some(url.to_path());
     }
+    // An address that names no server or device (`mtp://`, `sftp://`) stays as typed, so opening
+    // it says there is nothing there, and no name like it is looked for in this folder (#2443).
+    if crate::remote::names_no_target(trimmed) {
+        return Some(PathBuf::from(trimmed));
+    }
     // Don't turn rejected FTP URLs (including password-bearing ones) into relative paths.
     if crate::remote::is_remote(Path::new(trimmed))
         && trimmed
@@ -286,6 +291,11 @@ pub fn unverbatim(path: &Path) -> PathBuf {
 const SEP: char = '\\';
 #[cfg(not(windows))]
 const SEP: char = '/';
+
+/// Canonical key for an entry under an already normalized local folder.
+pub fn child_key(folder: &str, name: &str) -> String {
+    key(&Path::new(folder).join(name))
+}
 
 /// The one rule for "is this the same file or folder": two paths name the same item exactly when
 /// their keys are equal. String work only; never asks the file system (no links, no 8.3 names, no
@@ -662,6 +672,17 @@ mod tests {
         );
         assert_eq!(parent(Path::new("sftp://h/")), None);
         assert_eq!(breadcrumbs(Path::new("https://h/a"))[0].0, "h");
+    }
+
+    /// #2443: a scheme with nothing after it is not a name in the folder shown.
+    #[test]
+    fn resolve_an_address_without_a_target() {
+        for cur in [r"D:\", "sftp://h/home"] {
+            for typed in ["mtp://", "sftp://", " ftp:// ", "https://"] {
+                let resolved = resolve_input(Path::new(cur), typed).expect(typed);
+                assert_eq!(resolved, PathBuf::from(typed.trim()), "{typed} in {cur}");
+            }
+        }
     }
 
     #[test]

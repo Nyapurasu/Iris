@@ -171,6 +171,7 @@ pub(crate) struct Guide {
     /// The Windows integration choices; `None` until changed (the settings' values).
     connect: Option<Connect>,
     pins: Pins,
+    pin_places: Arc<[crate::shell::Place]>,
     /// The window it is shown in.
     window: Option<AnyWindowHandle>,
     focus: Vec<FocusHandle>,
@@ -423,7 +424,7 @@ impl Workspace {
             Step::Pins => {
                 if let Pins::Read(list) = &guide(cx).pins {
                     let list = list.clone();
-                    let places = Arc::clone(&self.active_view().read(cx).places);
+                    let places = Arc::clone(&guide(cx).pin_places);
                     set(cx, |s| {
                         for (path, _) in list.iter().filter(|(_, on)| *on) {
                             s.pin(path, &places);
@@ -451,10 +452,15 @@ impl Workspace {
         let places = Arc::clone(&self.active_view().read(cx).places);
         let (tx, rx) = flume::bounded(1);
         crate::explorer::spawn_thread("guide-pins", move || {
-            let _ = tx.send(shell.quick_access_pinned());
+            let places = if places.is_empty() {
+                shell.load_places().into()
+            } else {
+                places
+            };
+            let _ = tx.send((shell.quick_access_pinned(), places));
         });
         cx.spawn(async move |_, cx| {
-            let pinned = rx.recv_async().await.ok().flatten();
+            let (pinned, places) = rx.recv_async().await.unwrap_or_default();
             cx.update(|cx| {
                 let pins = match pinned {
                     None => Pins::Failed,
@@ -471,6 +477,7 @@ impl Workspace {
                 };
                 let g = guide(cx);
                 if g.pins == Pins::Reading {
+                    g.pin_places = places;
                     g.pins = pins;
                     cx.refresh_windows();
                 }

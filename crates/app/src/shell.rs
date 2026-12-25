@@ -540,6 +540,11 @@ impl From<PlatformError> for ShellError {
             PlatformError::VirtualNone => {
                 std::io::Error::other(t!("ops.virtual_none").into_owned()).into()
             }
+            PlatformError::VirtualShort { got, size } => {
+                let [got, size] = [got, size].map(iris_core::format::format_size);
+                let message = t!("ops.virtual_short", got = got, size = size).into_owned();
+                std::io::Error::other(message).into()
+            }
             PlatformError::DropRefused => {
                 std::io::Error::other(t!("ops.drop_refused").into_owned()).into()
             }
@@ -987,13 +992,14 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Vec::new()
     }
     /// Recycle Bin contents across all drives, handed to `found` a few items at a time as they are
-    /// read (#660); `found` returns `false` to stop there. Read only. Background thread.
+    /// read (#660); `found` returns `false` to stop there. Returns how many records couldn't be
+    /// read, and so are not among them. Read only. Background thread.
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<RecycledItem>) -> bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<usize, ShellError> {
         let _ = found;
-        Ok(())
+        Ok(0)
     }
     /// Restores Recycle Bin items to their original location, recreating missing folders.
     /// Windows asks if a file with the same name already exists. Background thread.

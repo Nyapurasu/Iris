@@ -158,6 +158,8 @@ struct CardMotion {
 pub(crate) struct SettingsPanel {
     /// Only drawn for the exit animation after Settings gives up focus.
     dismissing: bool,
+    system_scale: u32,
+    drive_choices: Vec<crate::shell::Place>,
     /// The window's file system, which the background image's thumbnail is read from.
     fs: Arc<dyn iris_core::Fs>,
     recent_files: Entity<RecentFiles>,
@@ -196,13 +198,17 @@ pub(crate) struct SettingsPanel {
     import_input: Entity<TextInput>,
     /// Path input for adding an "Open with" app.
     app_input: Entity<TextInput>,
+    pub(super) menu_fields: [Entity<TextInput>; 5],
     /// About › Updates: the download route (`update_route.rs`).
     route_input: Entity<TextInput>,
     index_interval_input: Entity<TextInput>,
     /// The external copy and preview programs' command lines (`external.rs`).
+    tag_input: Entity<TextInput>,
     copy_input: Entity<TextInput>,
     preview_input: Entity<TextInput>,
     preview_switch_input: Entity<TextInput>,
+    start_folder_input: Entity<TextInput>,
+    new_tab_folder_input: Entity<TextInput>,
     /// Keyboard shortcuts: search and the key being recorded.
     shortcuts: shortcuts::Page,
     /// Unified mouse & touchpad gesture editors.
@@ -539,7 +545,19 @@ impl Workspace {
         let fs = Arc::clone(&self.services.fs);
         let shell = Arc::clone(&self.services.shell);
         let popup = Rc::clone(&self.dropdown_window);
-        let panel = cx.new(|cx| SettingsPanel::new(fs, shell, popup, window, cx));
+        let drives = self
+            .active_view()
+            .read(cx)
+            .places
+            .iter()
+            .filter(|p| matches!(p.kind, crate::shell::PlaceKind::Drive { .. }))
+            .cloned()
+            .collect();
+        let panel = cx.new(|cx| {
+            let mut panel = SettingsPanel::new(fs, shell, popup, window, cx);
+            panel.drive_choices = drives;
+            panel
+        });
         let focus = panel.read(cx).focus.clone();
         window.focus(&focus, cx);
         let events = cx.subscribe_in(&panel, window, Self::on_settings_event);
@@ -866,6 +884,14 @@ impl SettingsPanel {
         let import_input =
             cx.new(|cx| TextInput::new(t!("backup.import_placeholder").to_string(), cx).key_stop());
         subscriptions.push(cx.subscribe_in(&import_input, window, Self::on_import_input));
+        let menu_fields = [
+            t!("menuorder.group_name"),
+            t!("owncmd.name_hint"),
+            t!("openwith.placeholder"),
+            t!("owncmd.arguments"),
+            t!("owncmd.types_hint"),
+        ]
+        .map(|hint| cx.new(|cx| TextInput::new(hint.into_owned(), cx).key_stop()));
         let app_input =
             cx.new(|cx| TextInput::new(t!("openwith.placeholder").to_string(), cx).key_stop());
         subscriptions.push(cx.subscribe_in(&app_input, window, Self::on_app_input));
@@ -934,6 +960,30 @@ impl SettingsPanel {
                 this.on_command_input(input, event, |s| &mut s.external_preview_switch, window, cx);
             },
         ));
+        let new_tab_folder_input = cx.new(|cx| {
+            let mut input = TextInput::new("C:\\", cx).key_stop();
+            input.set_text(settings.new_tab_folder.clone(), cx);
+            input
+        });
+        subscriptions.push(cx.subscribe_in(
+            &new_tab_folder_input,
+            window,
+            |this, input, event, window, cx| {
+                this.on_command_input(input, event, |s| &mut s.new_tab_folder, window, cx);
+            },
+        ));
+        let start_folder_input = cx.new(|cx| {
+            let mut input = TextInput::new("C:\\", cx).key_stop();
+            input.set_text(settings.start_folder.clone(), cx);
+            input
+        });
+        subscriptions.push(cx.subscribe_in(
+            &start_folder_input,
+            window,
+            |this, input, event, window, cx| {
+                this.on_command_input(input, event, |s| &mut s.start_folder, window, cx);
+            },
+        ));
         // The settings change from anywhere (the swatches, an image's context menu, another
         // window): the boxes follow and the page redraws.
         let store = SettingsStore::global(cx);
@@ -968,6 +1018,8 @@ impl SettingsPanel {
                 | Stores::FOLDER_VIEWS,
             cx,
         ));
+        subscriptions
+            .push(cx.observe_global::<crate::explorer::menu::SeenMenu>(|_, cx| cx.notify()));
         let shortcuts = shortcuts::Page::new(window, cx);
         let gestures = gestures::GesturesState::new(&settings, cx);
         subscriptions.extend(gestures.subscribe(cx));
@@ -995,6 +1047,8 @@ impl SettingsPanel {
         .detach();
         let mut this = Self {
             dismissing: false,
+            system_scale: crate::platform::sys::system_text_scale(),
+            drive_choices: Vec::new(),
             fs,
             recent_files,
             focus: cx.focus_handle(),
@@ -1021,12 +1075,16 @@ impl SettingsPanel {
             category_glide: crate::motion::Glide::default(),
             category_bounds: ScrollHandle::new(),
             import_input,
+            menu_fields,
             app_input,
             route_input,
             index_interval_input,
+            tag_input: cx.new(|cx| TextInput::new(t!("tag.name").into_owned(), cx).key_stop()),
             copy_input,
             preview_input,
             preview_switch_input,
+            start_folder_input,
+            new_tab_folder_input,
             shortcuts,
             gestures,
             favorites,
@@ -1755,6 +1813,11 @@ impl Render for SettingsPanel {
                                 .min_w_0()
                                 .h_full()
                                 .child(body)
+                                .children(crate::explorer::edge_scroller(
+                                    self.scroll.clone(),
+                                    crate::explorer::ScrollAxis::Vertical,
+                                    cx,
+                                ))
                                 .children(file_search),
                         ),
                     )

@@ -110,6 +110,11 @@ fn next_request() -> u64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuCommand {
+    ShareFolder,
+    Own(u64),
+    Tag(u32),
+    FindTag(u32),
+    UndoTag,
     /// The drop menu (Alt, or a right drag): on a folder move, copy, create shortcut; on the
     /// Recycle Bin recycle, delete permanently; and cancel.
     DropMove,
@@ -126,6 +131,10 @@ pub(crate) enum MenuCommand {
     Cut,
     Copy,
     Paste,
+    PasteShortcut,
+    AddToStart,
+    ExtractPeer,
+    CompressPeer,
     Rename,
     BatchRename,
     Delete,
@@ -274,9 +283,10 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Open => Icon::Open,
         C::OpenInNewTab => Icon::TabOpen,
         C::OpenInSplit => Icon::Split,
-        C::OpenInNewWindow | C::DropShortcut => Icon::External,
+        C::OpenInNewWindow | C::DropShortcut | C::ShareFolder | C::Own(_) => Icon::External,
         C::Cut | C::DropMove | C::MoveToPeer => Icon::Cut,
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer => Icon::Copy,
+        C::AddToStart => Icon::WindowStart,
         C::Paste => Icon::Paste,
         C::Rename | C::BatchRename | C::EditAddress => Icon::Rename,
         C::Delete
@@ -289,12 +299,12 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
             Icon::CopyPath
         }
         C::NewFolder | C::NewFolderIn | C::MoveToNewFolder => Icon::FolderPlus,
-        C::Undo => Icon::Undo,
+        C::Undo | C::UndoTag => Icon::Undo,
         C::Redo => Icon::Redo,
         C::OpenTerminal => Icon::Terminal,
-        C::Compress => Icon::Zip,
+        C::Compress | C::CompressPeer => Icon::Zip,
         C::ExtractHere => Icon::Extract,
-        C::ExtractToFolder | C::ArchiveExtractSelected => Icon::ExtractFolder,
+        C::ExtractPeer | C::ExtractToFolder | C::ArchiveExtractSelected => Icon::ExtractFolder,
         C::Refresh => Icon::Refresh,
         C::ViewDetails => Icon::ViewList,
         C::ViewIcons => Icon::ViewGrid,
@@ -311,13 +321,13 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::ImportSettings => Icon::Settings,
         C::SetBackground => Icon::Image,
         C::KeepOnDevice => Icon::Drive,
-        C::OpenFileLocation | C::GoToLinkTarget => Icon::Folder,
+        C::OpenFileLocation | C::GoToLinkTarget | C::Tag(_) | C::FindTag(_) => Icon::Folder,
         C::ExpandAllGroups => Icon::Subfolders,
         C::CollapseAllGroups => Icon::ChevronRight,
         C::ToggleSearchNetwork | C::SearchInFolder => Icon::Search,
         C::FreeUpSpace => Icon::Cloud,
         C::AddToShelf => Icon::Shelf,
-        C::ToggleSync => Icon::Link,
+        C::PasteShortcut | C::ToggleSync => Icon::Link,
         C::ToggleCompare => Icon::Compare,
         _ => return None,
     })
@@ -423,6 +433,34 @@ pub(crate) enum MenuEntry {
     Separator,
 }
 
+/// A bounded snapshot of the most recent Windows menu. No bitmap, file or COM handles.
+#[derive(Default)]
+pub(crate) struct SeenMenu(pub(crate) Vec<(String, Option<String>)>);
+impl gpui::Global for SeenMenu {}
+impl SeenMenu {
+    fn note(rows: &[MenuEntry], cx: &mut gpui::App) {
+        let items = rows
+            .iter()
+            .filter_map(|e| {
+                let key = windows_menu::entry_pin(e)?;
+                if key.len() > 160 || key.is_empty() {
+                    return None;
+                }
+                let verb = match e {
+                    MenuEntry::Item(item) if item.enabled => item.verb.clone(),
+                    MenuEntry::Submenu { .. } => None,
+                    _ => return None,
+                };
+                Some((key.to_owned(), verb))
+            })
+            .take(48)
+            .collect::<Vec<_>>();
+        if !items.is_empty() {
+            cx.set_global(Self(items));
+        }
+    }
+}
+
 impl MenuEntry {
     const fn selectable(&self) -> bool {
         match self {
@@ -464,13 +502,25 @@ impl MenuEntry {
                 let mut path = parent.to_vec();
                 path.push(&label);
                 let pin = Some(pin_key(&path));
+                let start = verb
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("pintostartscreen"));
+                let (label, access) = if start {
+                    (t!("menu.add_to_start").into_owned(), None)
+                } else {
+                    (label, access)
+                };
                 Self::Item(MenuItem {
                     label: label.into(),
                     access,
                     shortcut: None,
-                    command: match session {
-                        Some(session) => MenuCommand::ShellPart { session, id },
-                        None => MenuCommand::Shell(id),
+                    command: if start {
+                        MenuCommand::AddToStart
+                    } else {
+                        match session {
+                            Some(session) => MenuCommand::ShellPart { session, id },
+                            None => MenuCommand::Shell(id),
+                        }
                     },
                     enabled,
                     icon: icon(i),
@@ -737,6 +787,7 @@ pub(crate) struct ContextMenu {
     loading_rows: usize,
     /// While `expanded`: the pinned keys last synced, whose rows are drawn at the top instead.
     pinned_keys: Vec<String>,
+    pin_verbs: std::collections::BTreeMap<String, String>,
     /// Expanded for the first time: a strip at the top says the items can be pinned, and the
     /// first pin flashes.
     pin_tip: bool,
@@ -859,6 +910,7 @@ impl ContextMenu {
             inline_len: 0,
             loading_rows: 1,
             pinned_keys: Vec::new(),
+            pin_verbs: std::collections::BTreeMap::new(),
             pin_tip: false,
             pin_hint: false,
             pin_hint_shown: std::cell::Cell::new(false),

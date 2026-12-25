@@ -48,7 +48,8 @@ pub(super) struct DriveSpace {
     /// Free and total bytes, for the row's tooltip.
     bytes: (u64, u64),
 }
-/// Max subfolders listed per folder; past that a tree is not useful.
+/// Max subfolders listed per folder, the first in the tree's order; past that a tree is not useful.
+/// Needed as long as every row of an open folder is drawn, on screen or not.
 const TREE_MAX_CHILDREN: usize = 500;
 
 /// Subfolders of a tree node; `None` while listing.
@@ -516,7 +517,7 @@ impl Sidebar {
                         Rc::clone(&shared), depth, favorite, expanded, cue, cx,
                     ))
                 })
-                .child(if let Some(rgb) = crate::prefs::favorite_color(path) {
+                .child(if let Some(glyph)=crate::prefs::favorite_icon(path) { crate::assets::tinted(glyph,theme::icon(),theme::signal()) }else if let Some(rgb) = crate::prefs::favorite_color(path) {
                     crate::explorer::colored_folder_icon(rgb, theme::icon())
                 } else {
                     system_icon.map_or_else(
@@ -851,6 +852,10 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.here_row.set(None);
+        let places = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .sidebar_places(places);
         for place in places.iter().filter(|p| in_this_pc(p.kind, mapped)) {
             self.render_device(place, current, items, cx);
         }
@@ -891,7 +896,10 @@ impl Sidebar {
             return;
         }
         let start = out.len();
-        for place in places
+        for place in SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .sidebar_places(places)
             .iter()
             .filter(|p| matches!(p.kind, PlaceKind::Drive { remote: true, .. }))
         {
@@ -905,7 +913,7 @@ impl Sidebar {
             // Stored newest first (for eviction) but listed by name, so rows don't jump around as
             // shares are visited.
             let mut shares = settings.net_places.clone();
-            shares.sort_by_cached_key(|s| s.to_string_lossy().to_lowercase());
+            shares.sort_by_cached_key(|s| iris_core::sort::NameKey::new(&s.to_string_lossy()));
             let shares: Vec<(PathBuf, String)> = shares
                 .into_iter()
                 .map(|share| {
@@ -1002,6 +1010,57 @@ impl Sidebar {
     }
 }
 
+fn snapshot_folders(
+    entries: &[iris_core::Entry],
+    ordered: bool,
+    dir: &Path,
+    hiding: Hiding,
+    cancel: &AtomicBool,
+) -> Option<Vec<PathBuf>> {
+    let mut names = Vec::with_capacity(TREE_MAX_CHILDREN);
+    let mut heap = std::collections::BinaryHeap::new();
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if !entry.is_dir_like() || hiding.conceals(entry) {
+            continue;
+        }
+        if ordered {
+            names.push(Arc::clone(&entry.name));
+            if names.len() == TREE_MAX_CHILDREN {
+                break;
+            }
+        } else {
+            keep_folder(&mut heap, entry);
+        }
+    }
+    names.extend(heap.into_sorted_vec().into_iter().map(|(_, name)| name));
+    Some(
+        names
+            .into_iter()
+            .map(|name| iris_core::remote::canonical(dir.join(&*name)))
+            .collect(),
+    )
+}
+
+fn keep_folder(
+    names: &mut std::collections::BinaryHeap<(iris_core::sort::NameKey, Arc<str>)>,
+    e: &iris_core::Entry,
+) {
+    let item = (
+        iris_core::sort::NameKey::new(&e.shown_key()),
+        Arc::clone(&e.name),
+    );
+    if names.len() < TREE_MAX_CHILDREN {
+        names.push(item);
+    } else if let Some(mut largest) = names.peek_mut()
+        && item < *largest
+    {
+        *largest = item;
+    }
+}
+
 /// Stream one level and sort on the existing keys. Visible rows are checked after layout.
 fn list_subfolders(
     fs: &dyn iris_core::Fs,
@@ -1012,20 +1071,21 @@ fn list_subfolders(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let mut names = Vec::new();
+    // Enumeration order is arbitrary. Keep the smallest names with bounded storage.
+    let mut names = std::collections::BinaryHeap::with_capacity(TREE_MAX_CHILDREN);
     let result = fs.scan_folders(dir, &mut |folder| {
         if let Some(e) = folder
             && !hiding.conceals(&e)
         {
-            names.push((e.sort_key, e.name));
+            keep_folder(&mut names, &e);
         }
-        names.len() < TREE_MAX_CHILDREN && !cancel.load(Ordering::Relaxed)
+        !cancel.load(Ordering::Relaxed)
     });
     if cancel.load(Ordering::Relaxed) || result.is_err() {
         return None;
     }
-    names.sort_by(|a, b| iris_core::sort::natural_cmp(&a.0, &b.0));
     let dirs: Vec<_> = names
+        .into_sorted_vec()
         .into_iter()
         .map(|(_, name)| iris_core::remote::canonical(dir.join(&*name)))
         .collect();
@@ -1193,7 +1253,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.list_tree_folder(path, cx);
+        self.list_tree_folder(path, true, cx);
     }
 
     pub(in crate::workspace) fn tree_folder_renamed(
@@ -1222,14 +1282,31 @@ impl Workspace {
             s.tree.children.contains_key(dir)
         });
         if known {
-            self.list_tree_folder(dir.to_owned(), cx);
+            self.list_tree_folder(dir.to_owned(), false, cx);
         }
     }
 
-    fn list_tree_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn list_tree_folder(&mut self, path: PathBuf, reuse: bool, cx: &mut Context<Self>) {
         let fs = Arc::clone(&self.services.fs);
         let hiding = Hiding::of(&SettingsStore::global(cx).read(cx).settings);
         let (tx, rx) = flume::bounded(1);
+        // Refreshes from operations may precede the watcher. Never serve those from a snapshot.
+        if reuse && self.sidebar.read(cx).tree.reading.contains_key(&path) {
+            return;
+        }
+        let snapshot = reuse
+            .then(|| {
+                self.active_view()
+                    .read(cx)
+                    .tree_snapshot(&path, hiding.show_hidden)
+                    .map(|m| {
+                        (
+                            Arc::clone(&m.entries),
+                            m.sorted_by == iris_core::SortSpec::default(),
+                        )
+                    })
+            })
+            .flatten();
         let dir = path.clone();
         let token = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&token);
@@ -1237,7 +1314,12 @@ impl Workspace {
             .name("tree".into())
             .spawn(move || {
                 if !cancel.load(Ordering::Relaxed) {
-                    let _ = tx.send(list_subfolders(fs.as_ref(), &dir, hiding, &cancel));
+                    let result = if let Some((entries, ordered)) = snapshot {
+                        snapshot_folders(&entries, ordered, &dir, hiding, &cancel)
+                    } else {
+                        list_subfolders(fs.as_ref(), &dir, hiding, &cancel)
+                    };
+                    let _ = tx.send(result);
                 }
             });
         if spawned.is_err() {
@@ -1271,7 +1353,7 @@ impl Workspace {
             return;
         };
         for dir in open {
-            self.list_tree_folder(dir, cx);
+            self.list_tree_folder(dir, false, cx);
         }
         cx.notify();
     }
@@ -1638,7 +1720,8 @@ fn expanding_a_large_folder_reads_only_one_level() {
     let root = Path::new(r"C:\collection");
     fs.insert_dir(
         root,
-        (0..500)
+        (0..550)
+            .rev()
             .map(|i| {
                 iris_core::Entry::new(format!("dir{i}"), iris_core::EntryKind::Dir, 0, None, 0x10)
             })
@@ -1656,8 +1739,25 @@ fn expanding_a_large_folder_reads_only_one_level() {
     .unwrap();
 
     assert_eq!(dirs.len(), 500);
+    assert_eq!(dirs.first(), Some(&root.join("dir0")));
+    assert_eq!(dirs.last(), Some(&root.join("dir499")));
     assert!(
         list_subfolders(fs.as_ref(), root, Hiding::default(), &AtomicBool::new(true)).is_none()
+    );
+    assert_eq!(fs.read_dir_calls(), 1);
+    let mut entries: Vec<_> = (0..550)
+        .rev()
+        .map(|i| iris_core::Entry::new(format!("dir{i}"), iris_core::EntryKind::Dir, 0, None, 0x10))
+        .collect();
+    let cancel = AtomicBool::new(false);
+    assert_eq!(
+        snapshot_folders(&entries, false, root, Hiding::default(), &cancel).unwrap(),
+        dirs
+    );
+    iris_core::SortSpec::default().sort(&mut entries);
+    assert_eq!(
+        snapshot_folders(&entries, true, root, Hiding::default(), &cancel).unwrap(),
+        dirs
     );
     assert_eq!(fs.read_dir_calls(), 1);
 }

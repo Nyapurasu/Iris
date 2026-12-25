@@ -98,6 +98,7 @@ pub(super) enum SidebarAction {
     CloseAllTabs,
     TogglePinTab(usize),
     ReopenClosedTab,
+    SplitTab(usize),
     Unsplit(usize),
     /// Close a split tab's active side (Ctrl+W).
     CloseSide(usize),
@@ -280,6 +281,7 @@ pub(super) struct TabRow {
     pub(super) id: u64,
     /// Each pane's title: the page's name over it (Home, Settings...) or its folder's.
     pub(super) titles: Vec<SharedString>,
+    pub(super) positions: [Option<SharedString>; 2],
     pub(super) glyph: TabGlyph,
     pub(super) other_glyph: Option<Box<TabGlyph>>,
     pub(super) pinned: bool,
@@ -973,7 +975,7 @@ impl Workspace {
 
     /// The page over each of `tab`'s panes, as [`Self::page_title`] gives it. A tab's row asks
     /// for them once, for its titles, its tooltip and its icon.
-    fn pane_pages(&self, tab: &Tab) -> Vec<Option<(String, Icon)>> {
+    pub(super) fn pane_pages(&self, tab: &Tab) -> Vec<Option<(String, Icon)>> {
         tab.panes
             .iter()
             .map(|p| self.page_title(p.view.entity_id()))
@@ -981,18 +983,25 @@ impl Workspace {
     }
 
     /// [`Self::tab_tip`] from `pages`, the [`Self::pane_pages`] of `tab`.
-    fn tip_of(tab: &Tab, pages: &[Option<(String, Icon)>], cx: &App) -> Option<String> {
+    pub(super) fn tip_of(tab: &Tab, pages: &[Option<(String, Icon)>], cx: &App) -> Option<String> {
         let lines: Vec<String> = tab
             .panes
             .iter()
             .zip(pages)
-            .filter_map(|(p, page)| match page {
-                Some((title, _)) => Some(title.clone()),
-                None => p
-                    .view
-                    .read(cx)
-                    .display_path()
-                    .map(|path| path.display().to_string()),
+            .filter_map(|(p, page)| {
+                let title = match page {
+                    Some((title, _)) => Some(title.clone()),
+                    None => p
+                        .view
+                        .read(cx)
+                        .display_path()
+                        .map(|path| path.display().to_string()),
+                }?;
+                Some(if let Some(position) = p.group.position() {
+                    format!("{position}  {title}")
+                } else {
+                    title
+                })
             })
             .collect();
         (!lines.is_empty()).then(|| {
@@ -1012,35 +1021,52 @@ impl Workspace {
         for (ix, tab) in self.tabs.iter().enumerate() {
             // Tabs showing Home, Settings or the Recycle Bin use that page's name and icon.
             let pages = self.pane_pages(tab);
-            let titles: Vec<SharedString> = tab
-                .panes
-                .iter()
-                .zip(&pages)
-                .map(|(p, page)| {
-                    page.as_ref().map_or_else(
-                        || p.view.read(cx).tab_title(),
-                        |(title, _)| title.clone().into(),
-                    )
-                })
-                .collect();
+            let group = tab.workspace.as_ref();
+            let split = tab.is_split() && group.is_none();
+            let active = if split { tab.active_pane } else { 0 };
+            let titles: Vec<SharedString> = if let Some(group) = group {
+                vec![group.state.name.clone().into()]
+            } else {
+                tab.panes
+                    .iter()
+                    .zip(&pages)
+                    .map(|(p, page)| {
+                        page.as_ref().map_or_else(
+                            || p.view.read(cx).tab_title(),
+                            |(title, _)| title.clone().into(),
+                        )
+                    })
+                    .collect()
+            };
             let glyph = |side: usize| {
+                if group.is_some() {
+                    return TabGlyph {
+                        page: Some(Icon::Workspaces),
+                        location_icon: Icon::Workspaces,
+                        folder: None,
+                    };
+                }
                 let view = tab.panes[side].view.read(cx);
                 let page = pages[side].as_ref().map(|&(_, icon)| icon);
                 TabGlyph::for_view(view, page)
             };
-            let (split_progress, split_exit) =
-                self.tab_lifecycle.split_visual(tab.id, tab.is_split(), cx);
+            let (split_progress, split_exit) = if group.is_some() {
+                (0., None)
+            } else {
+                self.tab_lifecycle.split_visual(tab.id, split, cx)
+            };
             rows.push(TabRow {
                 id: tab.id,
-                glyph: glyph(tab.active_pane),
-                other_glyph: tab.is_split().then(|| Box::new(glyph(1 - tab.active_pane))),
+                glyph: glyph(active),
+                other_glyph: split.then(|| Box::new(glyph(1 - active))),
                 tip: Self::tip_of(tab, &pages, cx),
                 titles,
+                positions: std::array::from_fn(|side| {
+                    tab.panes.get(side).and_then(|p| p.group.position())
+                }),
                 pinned: tab.pinned,
-                active_pane: tab.active_pane,
-                pane_position: self
-                    .tab_lifecycle
-                    .pane_position(tab.id, tab.active_pane, cx),
+                active_pane: active,
+                pane_position: self.tab_lifecycle.pane_position(tab.id, active, cx),
                 split_progress,
                 preferred_width: gpui::px(0.),
                 left_share: 0.5,
@@ -1088,7 +1114,7 @@ impl Workspace {
             #[cfg(feature = "plugins")]
             plugin_panels: self.pages.plugin_sidebar.clone(),
             view: Some(self.active_view().clone()),
-            workspace_name: self.shown_workspace_name(cx),
+            workspace_name: self.shown_workspace_name(),
             tabs,
         }
     }

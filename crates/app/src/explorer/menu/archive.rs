@@ -33,6 +33,108 @@ pub(crate) struct ExtractJob {
     claim: Option<(PathBuf, String)>,
 }
 
+/// An existing destination can contain both conflicts and links. Unpack once on its
+/// volume, then use the regular move dialog. A new directory needs no staging at all.
+struct ExtractionLanding {
+    ask: flume::Sender<AppEvent>,
+    progress: Arc<OpProgress>,
+}
+
+impl ExtractionLanding {
+    fn place(
+        &self,
+        stage: &Path,
+        dest: &Path,
+        shell: &dyn crate::shell::Shell,
+        mut summary: ExtractSummary,
+    ) -> Result<ExtractSummary, archive::ArchiveError> {
+        use crate::explorer::conflicts::{self, Ask, Choice};
+        use crate::shell::{FileOp, OpOutcome};
+        let failed = |error: String| archive::ArchiveError::Component {
+            message: error,
+            unsupported: false,
+        };
+        let cancel = || {
+            Ok(ExtractSummary {
+                cancelled: true,
+                files: 0,
+                dirs: 0,
+                ..summary
+            })
+        };
+        if summary.cancelled || self.progress.cancel.load(Ordering::Relaxed) {
+            return cancel();
+        }
+        let sources = std::fs::read_dir(stage)
+            .and_then(|dir| {
+                dir.map(|p| p.map(|e| e.path()))
+                    .collect::<std::io::Result<Vec<_>>>()
+            })
+            .map_err(|e| failed(e.to_string()))?;
+        if sources.is_empty() {
+            return Ok(summary);
+        }
+        let op = FileOp::Move {
+            sources,
+            dest: dest.to_owned(),
+        };
+        let Some(scan) = conflicts::scan_for(&iris_core::RealFs, &op, &self.progress.cancel, true)
+        else {
+            return cancel();
+        };
+        let scan = Arc::new(scan);
+        let choices = if scan.conflicts.is_empty() {
+            Vec::new()
+        } else {
+            let (reply, answer) = flume::bounded(1);
+            let event = AppEvent::ConflictAsk(Box::new(Ask {
+                scan: Arc::clone(&scan),
+                progress: Arc::clone(&self.progress),
+                reply,
+            }));
+            let Some(decisions) =
+                conflicts::ask_user(&self.ask, event, &answer, &self.progress).flatten()
+            else {
+                return cancel();
+            };
+            decisions
+        };
+        if self.progress.cancel.load(Ordering::Relaxed) {
+            return cancel();
+        }
+        let skipped = choices.iter().filter(|&&c| c == Choice::Skip).count() as u64;
+        summary.skipped_existing += skipped;
+        summary.files = summary.files.saturating_sub(skipped);
+        if let Some(settled) = conflicts::settle(&scan, &choices) {
+            if settled.replaced.is_empty() {
+                // Both paths are on the staging volume. Commit each new name with
+                // no replacement, even if a concurrent writer created it after the scan.
+                for item in &settled.items {
+                    if self.progress.cancel.load(Ordering::Relaxed) {
+                        summary.cancelled = true;
+                        break;
+                    }
+                    let target = item
+                        .target()
+                        .ok_or_else(|| failed("Missing extraction target".to_owned()))?;
+                    crate::platform::sys::move_extracted(&item.source, &target)
+                        .map_err(|err| failed(err.to_string()))?;
+                }
+                return Ok(summary);
+            }
+            let outcome = shell
+                .file_op_settled(&settled, None, &self.progress)
+                .0
+                .map_err(|e| failed(e.to_string()))?;
+            summary.cancelled = outcome == OpOutcome::Cancelled;
+        } else {
+            summary.files = 0;
+            summary.dirs = 0;
+        }
+        Ok(summary)
+    }
+}
+
 /// The file's name says it is an archive Iris extracts.
 pub(super) fn is_archive(path: &Path) -> bool {
     path.file_name()
@@ -182,6 +284,10 @@ impl Explorer {
             .parent()
             .zip(dest.file_name())
             .map(|(p, n)| (p.to_owned(), n.to_string_lossy().to_lowercase()));
+        let landing = ExtractionLanding {
+            ask: self.events_tx.clone(),
+            progress: Arc::clone(&ops),
+        };
         self.queue_archive_job(
             ExtractJob {
                 name,
@@ -205,9 +311,19 @@ impl Explorer {
                 let created = std::fs::create_dir(&dest).is_ok();
                 // Only a directory created by this job can be undone as a unit.
                 let made = (created && folder.is_some()).then(|| dest.clone());
+                let stage = if created {
+                    None
+                } else {
+                    tempfile::Builder::new()
+                        .prefix(".iris-unpack-")
+                        .tempdir_in(&dest)
+                        .ok()
+                };
                 let result = archive::extract(
                     &archive_path,
-                    &dest,
+                    stage
+                        .as_ref()
+                        .map_or(dest.as_path(), tempfile::TempDir::path),
                     kind,
                     &ExtractOptions {
                         test_only: false,
@@ -220,7 +336,11 @@ impl Explorer {
                         workers: archive_workers(shell, &archive_path, &dest),
                     },
                 )
-                .map_err(|e| archive::password_error(kind, e));
+                .map_err(|e| archive::password_error(kind, e))
+                .and_then(|summary| match stage {
+                    Some(stage) => landing.place(stage.path(), &dest, shell, summary),
+                    None => Ok(summary),
+                });
                 drop(password);
                 // Stopped before writing anything (a password to ask for, a method Iris can't
                 // read): the new folder goes. Only while it is empty, so nothing extracted is lost.
@@ -242,11 +362,22 @@ impl Explorer {
     /// items (made unique). Runs in the background with cancellable progress in the banner, after
     /// this tab's extraction or compression running now, if any (#407).
     pub(super) fn start_compress(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
-        let (Some((first, _)), Some(model)) = (targets.first(), self.model.as_ref()) else {
+        let Some(model) = self.model.as_ref() else {
             return;
         };
-        let stem = zip_stem_for_targets(Some(&model.path), targets);
-        let parent = model.path.clone();
+        self.compress_into(targets, model.path.clone(), cx);
+    }
+
+    pub(super) fn compress_into(
+        &mut self,
+        targets: &[(PathBuf, bool)],
+        parent: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((first, _)) = targets.first() else {
+            return;
+        };
+        let stem = zip_stem_for_targets(self.current_path(), targets);
         let taken = self.taken_names(&parent);
         let name = iris_core::path::unique_file_name(&stem, "zip", |n| taken.contains(n));
         let dest = parent.join(&name);

@@ -488,13 +488,15 @@ impl MediaKey {
         Self::windows_icon(PathBuf::new(), WindowsIconSource::ThisPc, logical, scale)
     }
 
-    pub(crate) fn windows_recycle_bin(logical: f32, scale: f32) -> Self {
-        Self::windows_icon(
+    pub(crate) fn windows_recycle_bin(logical: f32, scale: f32, full: bool) -> Self {
+        let mut key = Self::windows_icon(
             PathBuf::new(),
             WindowsIconSource::RecycleBin,
             logical,
             scale,
-        )
+        );
+        key.size = u64::from(full);
+        key
     }
 
     pub(crate) fn windows_place(
@@ -998,6 +1000,10 @@ fn load_windows_icon(
         Drive | NetworkDrive => shell.drive_icon(source == NetworkDrive, px),
         Home => shell.home_icon(px),
         ThisPc => shell.this_pc_icon(px),
+        #[cfg(windows)]
+        RecycleBin if key.size == 1 => {
+            crate::platform::sys::full_bin_icon(px).or_else(|| shell.recycle_bin_icon(px))
+        }
         RecycleBin => shell.recycle_bin_icon(px),
         DrivePath => shell.custom_drive_icon(&key.path, px),
         FolderPath => return folder_icon(fs, shell, &key.path, px).image(),
@@ -1115,6 +1121,9 @@ pub(crate) struct MediaStore {
     resend: bool,
     // Bumped once per refresh. Only visible icons read stale slots, never folder previews.
     icon_generation: Arc<AtomicU64>,
+    pub(crate) bin_full: bool,
+    #[cfg(windows)]
+    _bin_task: Option<Task<()>>,
     local_disk: HashMap<PathBuf, bool>,
     local_pending: HashSet<PathBuf>,
     tx: flume::Sender<MediaEvent>,
@@ -1840,6 +1849,47 @@ impl MediaStore {
             })
         };
         thumb_cache().count_in_background();
+        #[cfg(windows)]
+        let bin_task = services.shell.supports_stock_warmup().then(|| {
+            cx.spawn(async move |this, cx| {
+                let mut delay = Duration::from_secs(1);
+                loop {
+                    cx.background_executor().timer(delay).await;
+                    delay = Duration::from_secs(15);
+                    let Ok(visible) = this.read_with(cx, |media, _| {
+                        media.pins.wanted().iter().any(|key| {
+                            matches!(
+                                key.kind,
+                                MediaKind::WindowsIcon {
+                                    source: WindowsIconSource::RecycleBin,
+                                    ..
+                                }
+                            )
+                        })
+                    }) else {
+                        break;
+                    };
+                    if !visible {
+                        continue;
+                    }
+                    let full = cx
+                        .background_executor()
+                        .spawn(async { crate::platform::sys::bin_has_items() })
+                        .await;
+                    if this
+                        .update(cx, |media, cx| {
+                            if media.bin_full != full {
+                                media.bin_full = full;
+                                cx.refresh_windows();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
         if services.shell.supports_stock_warmup() {
             let shell = Arc::clone(&services.shell);
             let tx = tx.clone();
@@ -1897,6 +1947,9 @@ impl MediaStore {
             decoded_in_frame: false,
             sync_decode_elapsed: Duration::ZERO,
             icon_generation,
+            bin_full: false,
+            #[cfg(windows)]
+            _bin_task: bin_task,
             resend: false,
             local_disk: HashMap::new(),
             local_pending: HashSet::new(),
@@ -2049,7 +2102,7 @@ impl MediaStore {
                 WindowsIconSource::NetworkDrive => Some(StockIcon::NetworkDrive),
                 WindowsIconSource::Home => Some(StockIcon::Home),
                 WindowsIconSource::ThisPc => Some(StockIcon::ThisPc),
-                WindowsIconSource::RecycleBin => Some(StockIcon::RecycleBin),
+                WindowsIconSource::RecycleBin if key.size == 0 => Some(StockIcon::RecycleBin),
                 _ => None,
             };
             if let Some(stock) = stock {
@@ -2528,7 +2581,7 @@ impl MediaStore {
                     WindowsIconSource::NetworkDrive => Some(StockIcon::NetworkDrive),
                     WindowsIconSource::Home => Some(StockIcon::Home),
                     WindowsIconSource::ThisPc => Some(StockIcon::ThisPc),
-                    WindowsIconSource::RecycleBin => Some(StockIcon::RecycleBin),
+                    WindowsIconSource::RecycleBin if key.size == 0 => Some(StockIcon::RecycleBin),
                     _ => None,
                 }
                 && let Some(img) = STOCK_ICONS.lock().get(&(stock, key.px)).cloned()

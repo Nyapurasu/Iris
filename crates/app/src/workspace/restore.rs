@@ -6,7 +6,7 @@ use std::time::Instant;
 use gpui::{App, Context, Entity, Window};
 use iris_core::NavKind;
 
-use super::{Startup, Tab, Workspace, saved};
+use super::{Startup, Tab, Workspace};
 use crate::explorer::{Explorer, StartClock};
 use crate::settings::{Session, SessionPage, SettingsStore};
 
@@ -19,8 +19,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let session = without_settings_tab(session);
-        let ids = self.restore_tabs(&session, true, window, cx);
-        self.restore_shown_workspace(session.workspace.as_ref(), &ids, None);
+        self.restore_tabs(&session, true, window, cx);
         self.active = session.active.min(self.tabs.len() - 1);
         self.keep_pins_first();
         self.focus_active(window, cx);
@@ -43,32 +42,18 @@ impl Workspace {
             .map(Path::to_path_buf);
         // The folder asked for is open already: no second tab of it.
         let mut session = without_settings_tab(session).into_owned();
-        // The tab open now, when it stands for a tab of the session's workspace.
-        let mut kept_in_workspace = None;
         if let Some(path) = showing
             && let Some(ix) = session
                 .tabs
                 .iter()
-                .position(|t| t.panes.len() == 1 && t.panes[0] == path)
+                .position(|t| t.workspace.is_none() && t.panes.len() == 1 && t.panes[0] == path)
         {
             let saved = session.tabs.remove(ix);
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 tab.pinned |= saved.pinned;
             }
-            if let Some(shown) = session.workspace.as_mut() {
-                if shown.tabs.contains(&ix) {
-                    kept_in_workspace = self.tabs.get(self.active).map(|t| t.id);
-                }
-                shown.tabs.retain(|&t| t != ix);
-                for t in &mut shown.tabs {
-                    if *t > ix {
-                        *t -= 1;
-                    }
-                }
-            }
         }
-        let ids = self.restore_tabs(&session, false, window, cx);
-        self.restore_shown_workspace(session.workspace.as_ref(), &ids, kept_in_workspace);
+        self.restore_tabs(&session, false, window, cx);
         self.keep_pins_first();
         self.active = self
             .tabs
@@ -79,45 +64,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The workspace name the last session showed comes back with the tabs that came from it
-    /// (#269). `ids` are the restored tabs, by session index; `kept` a tab open before that
-    /// stands for one of them.
-    fn restore_shown_workspace(
-        &mut self,
-        shown: Option<&crate::settings::SessionWorkspace>,
-        ids: &[Option<u64>],
-        kept: Option<u64>,
-    ) {
-        let Some(shown) = shown else {
-            return;
-        };
-        let tabs: Vec<u64> = shown
-            .tabs
-            .iter()
-            .filter_map(|&ix| ids.get(ix).copied().flatten())
-            .chain(kept)
-            .collect();
-        if !tabs.is_empty() {
-            self.saved
-                .restore_shown(saved::ShownWorkspace::new(shown.name.clone(), tabs));
-        }
-    }
-
     /// Opens `session`'s tabs: from the first tab on when `reuse_first` (it is open already on
-    /// the session's first folder), else as new tabs before the ones open now. Returns the id of
-    /// the tab made for each of the session's tabs.
+    /// the session's first folder), else as new tabs before the ones open now.
     fn restore_tabs(
         &mut self,
         session: &crate::settings::Session,
         reuse_first: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<Option<u64>> {
+    ) {
         let mut next = 0;
-        let mut ids = Vec::with_capacity(session.tabs.len());
         for (ix, saved) in session.tabs.iter().enumerate() {
             let Some(first) = saved.panes.first() else {
-                ids.push(None);
                 continue;
             };
             let tab_ix = if ix == 0 && reuse_first {
@@ -135,10 +93,33 @@ impl Workspace {
                 }
             }
             if let Some(tab) = self.tabs.get_mut(tab_ix) {
+                tab.workspace = saved.workspace.clone().and_then(super::groups::Group::new);
+                for (pane, group) in tab.panes.iter_mut().zip(&saved.groups) {
+                    pane.group.clone_from(group);
+                }
+                if !saved.home
+                    && saved.page.is_none()
+                    && crate::settings::SettingsStore::global(cx)
+                        .read(cx)
+                        .settings
+                        .restore_searches
+                {
+                    for ((p, path), search) in
+                        tab.panes.iter().zip(&saved.panes).zip(&saved.searches)
+                    {
+                        if let Some(search) = search
+                            && !search.query.is_empty()
+                            && search.query.len() <= 4096
+                        {
+                            p.view.update(cx, |v, _| {
+                                v.restored_search = Some((path.clone(), search.clone()));
+                            });
+                        }
+                    }
+                }
                 tab.pinned = saved.pinned;
                 tab.synced = saved.synced && tab.is_split();
             }
-            ids.push(self.tabs.get(tab_ix).map(|t| t.id));
             if saved.home {
                 // Home over its folder, as it was left; back shows the folder.
                 self.active = tab_ix;
@@ -155,7 +136,6 @@ impl Workspace {
                 }
             }
         }
-        ids
     }
 
     /// Settings loaded: if no path was given and the start location is the last session, switch once.
@@ -219,6 +199,14 @@ impl Workspace {
             pinned = Some(store.settings.last_pinned_tabs()).filter(|s| !s.tabs.is_empty());
         }
         match start {
+            crate::settings::StartLocation::Folder => {
+                if let Some(folder) = crate::settings::chosen_folder(&store.settings.start_folder) {
+                    self.active_view()
+                        .update(cx, |v, cx| v.navigate(folder, NavKind::New, cx));
+                } else {
+                    self.open_home_as(false, true, window, cx);
+                }
+            }
             crate::settings::StartLocation::Home => {}
             crate::settings::StartLocation::HomePage => self.open_home_as(false, true, window, cx),
             crate::settings::StartLocation::LastFolder => {

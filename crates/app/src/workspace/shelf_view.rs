@@ -21,6 +21,7 @@ use super::sidebar::{Sidebar, SidebarAction, section_menu};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::{DragPreview, DraggedFiles, ShelfDrag, TakesDrops as _, kind_icon};
+use crate::keynav::KeyStop as _;
 use crate::settings::SidebarSection;
 use crate::shelf::{ShelfItem, ShelfStore};
 use crate::theme;
@@ -207,7 +208,7 @@ impl Sidebar {
             None => glyph.with_transformation(turn(1.)).into_any_element(),
         };
         let mut header = div()
-            .id("shelf-row")
+            .id("shelf-row").key_stop()
             .debug_selector(|| "shelf-row".to_owned())
             .a11y(gpui::Role::Button, t!("shelf.title"))
             .a11y_open_close(open, self.workspace.clone(), |this: &mut Workspace, _, cx| {
@@ -254,7 +255,7 @@ impl Sidebar {
                         .flex_none()
                         .text_size(theme::fs_12())
                         .text_color(theme::text_subtle())
-                        .child(iris_core::format::format_count(held.len())),
+                        .child(if held.picked_count()==0 {iris_core::format::format_count(held.len())}else{format!("{}/{}",held.picked_count(),held.len())}),
                 )
             })
             // Explains itself until it's in use.
@@ -315,7 +316,7 @@ impl Sidebar {
             );
         } else {
             for (ix, item) in held.items().iter().enumerate() {
-                rows.push(self.shelf_item_row(ix, item, &source));
+                rows.push(self.shelf_item_row(ix, item, held.picked(&item.path), &source));
             }
             rows.push(self.shelf_actions(&held, cx));
         }
@@ -334,6 +335,7 @@ impl Sidebar {
         &self,
         ix: usize,
         item: &ShelfItem,
+        picked: bool,
         source: &gpui::WeakEntity<crate::explorer::Explorer>,
     ) -> AnyElement {
         let path = item.path.clone();
@@ -357,11 +359,12 @@ impl Sidebar {
                 SidebarAction::ShelfRemove(path.clone()),
             ),
         ];
+        let check = path.clone();
         let remove = path.clone();
         let reveal = path.clone();
         let spoken = (name.clone(), folder, missing);
         let row = div()
-            .id(("shelf-item", ix))
+            .id(("shelf-item", ix)).key_stop()
             .a11y_lazy(gpui::Role::ListItem, move || {
                 let (name, folder, missing) = &spoken;
                 let state = if *missing {
@@ -384,6 +387,15 @@ impl Sidebar {
             .cursor_pointer()
             .hover(|s| s.bg(theme::sidebar_hover()))
             .when(missing, |d| d.opacity(0.5))
+            .when(picked,|d|d.bg(theme::signal_wash()))
+            .child(div().id(("shelf-check",ix)).key_stop()
+                .debug_selector(move || format!("shelf-check-{ix}"))
+                .a11y_button(name.clone())
+                .px(theme::s_4()).child(if picked {"☑"}else{"☐"})
+                .on_click(move |_,_,cx| {
+                    cx.stop_propagation();
+                    ShelfStore::global(cx).update(cx,|s,cx|s.toggle_item(&check,cx));
+                }))
             .child(kind_icon(item_kind(item), theme::icon()))
             .child(
                 div()
@@ -478,6 +490,7 @@ impl Sidebar {
                 .variant(ButtonVariant::Subtle)
                 .disabled(!can)
                 .into_div()
+                .key_stop()
                 .when_some(tip, |d, tip| d.tooltip(crate::workspace::tooltip(tip)))
         };
         let to_here = |is_move: bool| match &here {

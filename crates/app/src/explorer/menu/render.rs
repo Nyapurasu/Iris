@@ -435,11 +435,12 @@ impl Explorer {
                                     .map(|key| key_badge(key, enabled, command)),
                             )
                     }))
-                    .child(access_text(
+                    .min_w_0().overflow_hidden()
+                    .child(div().max_w_full().truncate().child(access_text(
                         item.label.clone(),
                         button_text_access(item.access),
                         menu.cues,
-                    ))
+                    )))
             }))
             .into_any_element()
     }
@@ -448,11 +449,11 @@ impl Explorer {
     fn pin_button(
         key: usize,
         pin: String,
-        pinned: &[String],
+        verb: Option<String>,
+        on: bool,
         group: SharedString,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let on = pinned.contains(&pin);
         div()
             .id(("menu-pin", key))
             .a11y_button(if on {
@@ -487,7 +488,7 @@ impl Explorer {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.toggle_shell_pin(&pin, cx);
+                    this.toggle_pin_verb(&pin,verb.as_deref(),cx);
                 }),
             )
     }
@@ -555,7 +556,18 @@ impl Explorer {
             .or_else(|| menu.popups.get(level))
             .is_some_and(|p| p.state.opens_left());
         let group: SharedString = format!("menu-row-{key}").into();
-        let pin_button = pin.map(|pin| Self::pin_button(key, pin, pinned, group.clone(), cx));
+        let pin_button = pin.map(|pin| {
+            let verb = match entry {
+                MenuEntry::Item(i) => i.verb.clone(),
+                _ => None,
+            };
+            let on = pinned.contains(&pin)
+                && menu.pin_verbs.get(&pin).is_none_or(|expected| {
+                    verb.as_ref()
+                        .is_none_or(|actual| actual.eq_ignore_ascii_case(expected))
+                });
+            Self::pin_button(key, pin, verb, on, group.clone(), cx)
+        });
         div()
             .id(("menu-item", key))
             .a11y_menu_item(label.clone(), enabled, checked, highlighted)

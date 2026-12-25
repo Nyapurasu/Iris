@@ -496,6 +496,13 @@ pub(in crate::workspace) fn choice_with<T: Copy + PartialEq + 'static>(
             move || id.to_string()
         })
         .a11y_combo(label.clone(), open)
+        .when_some(
+            cursor
+                .filter(|_| crate::a11y::active())
+                .and_then(|ix| options.get(ix))
+                .map(|(_, name)| name.to_string()),
+            gpui::StatefulInteractiveElement::aria_value,
+        )
         .key_stop()
         .h(theme::h_ctl())
         .min_w(dropdown_min_w())

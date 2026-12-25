@@ -501,7 +501,7 @@ impl Explorer {
         self.icons.zoom_keys.clear();
     }
 
-    fn zoom_top_item(&self) -> Option<usize> {
+    pub(super) fn zoom_top_item(&self) -> Option<usize> {
         let scroll = self.scroll.0.borrow();
         let height = scroll.last_item_size?.item.height;
         if height <= px(0.) {

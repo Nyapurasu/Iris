@@ -104,6 +104,12 @@ pub fn is_remote(path: &Path) -> bool {
     path.to_str().is_some_and(|s| split_scheme(s).is_some())
 }
 
+/// Whether `text` starts as an address but names no server or device (`mtp://`, `https://`): there
+/// is nothing to open or list there, and it is no name in a folder either.
+pub fn names_no_target(text: &str) -> bool {
+    split_scheme(text).is_some_and(|(_, rest)| rest.trim_start_matches(['/', '\\']).is_empty())
+}
+
 /// A path as the log shows it: a remote location without the user name in its address, since a log
 /// is shared (Report a problem) and `https://alice@host/dir` names who signed in where. Everything
 /// else prints as it is, so this costs a local path no more than `Path::display` does.

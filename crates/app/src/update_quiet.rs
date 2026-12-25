@@ -94,6 +94,9 @@ struct HostGlobal(Arc<dyn Host>);
 
 impl Global for HostGlobal {}
 
+pub(crate) fn asks_permission(file: &Path, cx: &App) -> bool {
+    update::is_setup(file) && !host(cx).installs_silently()
+}
 fn host(cx: &App) -> Arc<dyn Host> {
     cx.try_global::<HostGlobal>()
         .map_or_else(|| Arc::new(RealHost) as Arc<dyn Host>, |h| Arc::clone(&h.0))
@@ -722,7 +725,9 @@ impl Host for RealHost {
                 .create_new(true)
                 .open(&probe)
                 .is_ok();
-            let _ = std::fs::remove_file(&probe);
+            if writable {
+                let _ = std::fs::remove_file(&probe);
+            }
             writable
         })
     }
@@ -733,6 +738,10 @@ impl Host for RealHost {
 
     fn apply(&self, file: &Path, launch: Launch) -> Result<Applied, UpdateError> {
         if update::is_setup(file) {
+            #[cfg(windows)]
+            if launch == Launch::Window && !self.installs_silently() {
+                return Ok(Applied::Installer(update::admin_setup(file.to_owned())));
+            }
             let checked = update::check_download(file)?;
             let mut setup = std::process::Command::new(file);
             setup.args(update::setup_flags(self.installs_silently()));

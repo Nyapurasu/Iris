@@ -220,7 +220,10 @@ impl Explorer {
             refresh_due: false,
             watch: None,
         });
-        if query.trim().is_empty() {
+        if query.trim().is_empty() || query.trim().starts_with("tag:") {
+            if let Some(draft) = &mut self.top_row.draft {
+                draft.pending.fill(false);
+            }
             if let Some(workers) = self.top_row.draft_workers.as_mut() {
                 workers.stop();
             }

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{Context, Window};
+use gpui::{BorrowAppContext as _, Context, Window};
 use rust_i18n::t;
 
 use super::archive::is_archive;
@@ -59,6 +59,34 @@ impl Explorer {
         let direct_targets = menu.direct_targets;
         let pending_drop = self.pending_drop.take();
         match command {
+            C::Tag(id) => {
+                let paths = cx.update_global::<crate::tags::Tags, _>(|tags, _| {
+                    tags.toggle(&targets, iris_core::tags::TagId(id));
+                    targets
+                        .into_iter()
+                        .filter_map(|(p, _)| tags.items.get(&iris_core::path::key(&p)).map(|_| p))
+                        .collect()
+                });
+                crate::tags::Tags::identify(paths, cx);
+            }
+            C::UndoTag => cx.update_global::<crate::tags::Tags, _>(|tags, _| tags.undo()),
+            C::FindTag(id) => {
+                if let Some(tag) = cx
+                    .try_global::<crate::tags::Tags>()
+                    .and_then(|s| s.list.iter().find(|t| t.id.0 == id))
+                {
+                    self.search_computer(format!("tag:{}", tag.name), window, cx);
+                }
+            }
+            C::ShareFolder => {
+                if let [(path, true)] = targets.as_slice() {
+                    let path = path.clone();
+                    crate::explorer::spawn_thread("sharing-sheet", move || {
+                        crate::platform::sys::sharing_sheet(&path);
+                    });
+                }
+            }
+            C::Own(key) => crate::own_commands::confirm(key, targets, window, cx),
             C::DropMove | C::DropCopy => {
                 if let Some(drop) = pending_drop
                     && let Some(dest) = drop.dest
@@ -73,6 +101,18 @@ impl Explorer {
                             cx,
                         ),
                     }
+                }
+            }
+            C::AddToStart =>
+            {
+                #[cfg(windows)]
+                if let Some(base) = crate::paths::roaming_root() {
+                    let dest = base.join(r"Microsoft\Windows\Start Menu\Programs");
+                    self.create_shortcuts(
+                        targets.into_iter().map(|(path, _)| path).collect(),
+                        dest,
+                        cx,
+                    );
                 }
             }
             C::DropShortcut => {
@@ -129,6 +169,44 @@ impl Explorer {
             ),
             C::Cut => self.cut_files(&CutFiles, window, cx),
             C::Copy => self.copy_files(&CopyFiles, window, cx),
+            C::PasteShortcut => {
+                let dest = match targets.as_slice() {
+                    [(path, true)] => Some(path.clone()),
+                    [] => self.current_path().map(std::path::Path::to_owned),
+                    _ => None,
+                };
+                if let Some(dest) =
+                    dest.filter(|p| p.is_absolute() && !iris_core::remote::is_remote(p))
+                {
+                    self.paste_shortcuts(dest, cx);
+                }
+            }
+            C::ExtractPeer | C::CompressPeer => {
+                if let Some(peer) = self
+                    .pane
+                    .peer
+                    .clone()
+                    .filter(|p| p.is_absolute() && !iris_core::remote::is_remote(p))
+                {
+                    if command == C::CompressPeer {
+                        self.compress_into(&targets, peer, cx);
+                    } else {
+                        for (path, dir) in targets {
+                            if !dir && is_archive(&path) {
+                                self.extract_archive_to(
+                                    path,
+                                    peer.clone(),
+                                    None,
+                                    None,
+                                    crate::archive_tools::NameEncoding::default(),
+                                    None,
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             C::Paste => match targets.as_slice() {
                 [(path, true)] => self.paste_into(path.clone(), cx),
                 _ => self.paste_files(&PasteFiles, window, cx),

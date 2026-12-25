@@ -518,16 +518,24 @@ fn saved_workspaces_save_open_and_show_in_ctrl_t(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| {
         assert_eq!(
             all_pane_paths(ws, cx),
-            [vec![p(r"C:\t")], vec![p(r"C:\t\one"), p(r"C:\t\two")]]
+            [
+                vec![p(r"C:\t")],
+                vec![p(r"C:\x")],
+                vec![p(r"C:\t\one"), p(r"C:\t\two")]
+            ]
         );
-        assert_eq!(pinned_tabs(ws, cx), [true, false]);
-        assert_eq!(ws.active, 1, "the tab that was active when saved");
+        assert_eq!(pinned_tabs(ws, cx), [true, false, false]);
+        assert_eq!(ws.active, 2);
     });
-    // The replaced tab comes back with Ctrl+Shift+T.
+    cx.simulate_keystrokes("ctrl-w");
+    settle(cx);
+    assert_eq!(shown_workspace(cx), None);
     cx.simulate_keystrokes("ctrl-shift-t");
-    cx.run_until_parked();
+    settle(cx);
+    assert_eq!(shown_workspace(cx).as_deref(), Some("Work"));
     ws.update(cx, |ws, cx| {
-        assert!(all_pane_paths(ws, cx).contains(&vec![p(r"C:\x")]));
+        assert_eq!(all_pane_paths(ws, cx)[1], [p(r"C:\x")]);
+        assert_eq!(ws.pane_views().len(), 2);
     });
 
     // Ctrl+T lists it by name.
@@ -545,9 +553,12 @@ fn saved_workspaces_save_open_and_show_in_ctrl_t(cx: &mut TestAppContext) {
     );
 }
 
-/// The saved workspace a window shows is named beside the tabs (#269): once the tabs are saved
-/// as one or one is opened, following a rename, and gone once its tabs are closed or it is
-/// deleted.
+fn choose_saved(cx: &mut VisualTestContext, row: &'static str) {
+    cx.dispatch_action(OpenWorkspaces);
+    settle(cx);
+    click_group(cx, row);
+}
+
 #[gpui::test]
 fn the_tabs_show_the_workspace_name(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -564,8 +575,13 @@ fn the_tabs_show_the_workspace_name(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(workspaces_panel_shown(cx), "panel open");
     save_workspace_as(cx, "Work");
-    assert_eq!(shown(cx).as_deref(), Some("Work"), "saved as Work");
-    assert!(cx.debug_bounds("tabs-workspace").is_some(), "drawn");
+    assert_eq!(shown(cx), None);
+    assert!(cx.debug_bounds("tab-1").is_none());
+    assert!(cx.debug_bounds("workspace-pills").is_none());
+    choose_saved(cx, "ws-row-0");
+    assert_eq!(shown(cx).as_deref(), Some("Work"));
+    assert!(cx.debug_bounds("tab-1").is_some());
+    assert!(cx.debug_bounds("tabs-workspace").is_none());
 
     // Renamed in the panel: the name follows.
     cx.dispatch_action(OpenWorkspaces);
@@ -577,25 +593,21 @@ fn the_tabs_show_the_workspace_name(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
-    // Its tab closed: the window no longer shows it.
     ws.update_in(cx, |ws, window, cx| {
         ws.open_tab(p(r"C:\x"), 1, true, window, cx);
-        ws.close_tab(0, window, cx);
+        ws.open_saved_workspace("office", window, cx);
+        assert_eq!(ws.active, 2);
+        assert_eq!(ws.tab_views().count(), 3);
+        ws.close_tab(2, window, cx);
     });
-    cx.run_until_parked();
-    assert_eq!(shown(cx), None, "its tabs are closed");
-
-    // Opened again, then deleted.
-    ws.update_in(cx, |ws, window, cx| {
-        ws.open_saved_workspace("Office", window, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(shown(cx).as_deref(), Some("Office"), "opened");
-    cx.update(|_, cx| {
-        WorkspaceStore::global(cx).update(cx, |s, cx| s.update(|w| w.take("office"), cx));
-    });
-    cx.run_until_parked();
-    assert_eq!(shown(cx), None, "deleted");
+    settle(cx);
+    assert_eq!(shown(cx), None);
+    choose_saved(cx, "ws-row-0");
+    assert_eq!(shown(cx).as_deref(), Some("Office"));
+    assert_eq!(
+        first,
+        ws.update(cx, |ws, _| ws.tab_views().next().unwrap().clone())
+    );
     assert!(cx.debug_bounds("tabs-workspace").is_none());
 }
 #[gpui::test]
@@ -625,15 +637,15 @@ fn workspace_label_and_preview_follow_changes_without_jumping(cx: &mut TestAppCo
     let partial = button(cx).size.width;
     tick(cx, 220);
     let full = button(cx).size.width;
-    assert!(small < partial && partial < full);
+    assert_eq!([partial, full], [small, small]);
     cx.update(|_, cx| {
         WorkspaceStore::global(cx).update(cx, |s, cx| s.update(|w| w.take("Workspace One"), cx));
     });
     settle(cx);
     tick(cx, 50);
     let shrinking = button(cx).size.width;
-    assert!(small < shrinking && shrinking < full);
-    assert!(cx.debug_bounds("tabs-workspace").is_some());
+    assert_eq!(shrinking, small);
+    assert!(cx.debug_bounds("tabs-workspace").is_none());
     tick(cx, 220);
     assert_eq!(button(cx).size.width, small);
     assert!(cx.debug_bounds("tabs-workspace").is_none());
@@ -788,19 +800,15 @@ fn workspace_hover_switcher_follows_the_button_in_both_layouts(cx: &mut TestAppC
         settle(cx);
         save_workspace_as(cx, name);
     }
-    let mut size = None;
     for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
         change(cx, move |st| {
             st.tab_layout = layout;
         });
         settle(cx);
         let button = cx.debug_bounds("open-workspaces").unwrap();
-        let label = cx.debug_bounds("tabs-workspace").unwrap();
-        assert!(button.contains(&label.center()));
-        if let Some(previous) = size {
-            assert_eq!(button.size, previous);
-        }
-        size = Some(button.size);
+        assert!(cx.debug_bounds("tabs-workspace").is_none());
+        let label = button;
+        assert!(button.size.width > gpui::px(0.));
         let focus = cx.update(|window, cx| window.focused(cx));
         cx.simulate_mouse_move(label.center(), None, Modifiers::none());
         settle(cx);
@@ -910,7 +918,7 @@ fn a_deleted_workspace_comes_back_with_undo(cx: &mut TestAppContext) {
                 .workspaces()
                 .list()
                 .iter()
-                .map(|w| w.name.clone())
+                .map(|w| w.preset.name.clone())
                 .collect::<Vec<_>>()
         })
     };
@@ -984,16 +992,17 @@ fn updating_a_saved_workspace_replaces_its_tabs_and_can_be_undone(cx: &mut TestA
     assert_eq!(saved_size(cx), 1);
 }
 
-/// The workspace name comes back with the last session (#269): only on the tabs that came from
-/// it, and the next snapshot carries it again.
 #[gpui::test]
 fn the_workspace_name_comes_back_with_the_session(cx: &mut TestAppContext) {
-    use crate::settings::{Session, SessionTab, SessionWorkspace};
+    use crate::settings::{Session, SessionTab};
     let fs = folders(&[r"C:\p", r"C:\q", r"C:\r"]);
     iris_core::fs::mark_ui_thread();
     rust_i18n::set_locale("en");
     cx.executor().allow_parking();
     let tab = |path: &str| SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![p(path)],
         active_pane: 0,
         ratio: 0.5,
@@ -1003,26 +1012,17 @@ fn the_workspace_name_comes_back_with_the_session(cx: &mut TestAppContext) {
         page: None,
         other: serde_json::Map::new(),
     };
-    cx.update(|cx| {
-        WorkspaceStore::global(cx).update(cx, |s, cx| {
-            s.update(
-                |w| {
-                    let _ = w.save("Work", vec![tab(r"C:\p"), tab(r"C:\r")], 0);
-                },
-                cx,
-            );
-        });
-    });
-    let session = Session {
-        tabs: vec![tab(r"C:\p"), tab(r"C:\q"), tab(r"C:\r")],
+    let mut mixed = tab(r"C:\p");
+    mixed.workspace = Some(Arc::new(crate::saved_workspaces::SavedWorkspace {
+        name: "Work".to_owned(),
+        tabs: vec![tab(r"C:\p"), tab(r"C:\r")],
         active: 0,
-        workspace: Some(SessionWorkspace {
-            name: "Work".to_owned(),
-            tabs: vec![0, 2],
-            other: serde_json::Map::new(),
-        }),
-        other: serde_json::Map::new(),
+    }));
+    let session = Session {
+        tabs: vec![mixed, tab(r"C:\q")],
+        ..Session::default()
     };
+    let session: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
     let services = Services {
         fs,
         shell: Arc::new(FakeShell::default()),
@@ -1043,20 +1043,12 @@ fn the_workspace_name_comes_back_with_the_session(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(shown_workspace(cx).as_deref(), Some("Work"));
     ws.update(cx, |ws, cx| {
-        assert_eq!(ws.tab_views().count(), 3);
-        assert_eq!(
-            ws.session_snapshot(cx).workspace,
-            Some(SessionWorkspace {
-                name: "Work".to_owned(),
-                tabs: vec![0, 2],
-                other: serde_json::Map::new(),
-            }),
-            "saved again with the same tabs"
-        );
+        assert_eq!(ws.tab_views().count(), 2);
+        let saved = ws.session_snapshot(cx);
+        assert_eq!(saved.tabs[0].workspace.as_ref().unwrap().tabs.len(), 2);
+        assert!(saved.tabs[1].workspace.is_none());
     });
-    // Its two tabs closed: the other tab doesn't keep the name.
     ws.update_in(cx, |ws, window, cx| {
-        ws.close_tab(2, window, cx);
         ws.close_tab(0, window, cx);
     });
     cx.run_until_parked();
@@ -4155,6 +4147,9 @@ fn saved_workspaces_match_pinned_tabs_in_any_spelling(cx: &mut TestAppContext) {
     wait_until(cx, &first, "work", loaded(r"C:\Work"));
     ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
     let tab = |path: &str, pinned: bool| SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![p(path)],
         active_pane: 0,
         ratio: 0.5,
@@ -4292,6 +4287,9 @@ fn restored_pinned_tabs_are_locked(cx: &mut TestAppContext) {
         crate::workspace::bind_keys(cx);
     });
     let tab = |path: &str, pinned: bool| SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![p(path)],
         active_pane: 0,
         ratio: 0.5,
@@ -4706,6 +4704,9 @@ fn session_restore_brings_back_several_home_tabs(cx: &mut TestAppContext) {
     rust_i18n::set_locale("en");
     cx.executor().allow_parking();
     let tab = |path: &str, home: bool| SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![p(path)],
         active_pane: 0,
         ratio: 0.5,
@@ -4761,6 +4762,9 @@ fn session_restore_skips_legacy_settings_tabs(cx: &mut TestAppContext) {
     rust_i18n::set_locale("en");
     cx.executor().allow_parking();
     let tab = |path: &str, page: Option<SessionPage>| SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![p(path)],
         active_pane: 0,
         ratio: 0.5,
@@ -5300,4 +5304,448 @@ fn a_pinned_tab_dragged_into_a_split_stays_pinned(cx: &mut TestAppContext) {
         assert_eq!(pinned_tabs(ws, cx), [true, false]);
         assert_eq!(all_pane_paths(ws, cx), [vec![p(r"C:\a")], vec![p(r"C:\b")]]);
     });
+}
+
+#[gpui::test]
+fn side_tabs_keep_the_measured_address_bar_and_fit_names(cx: &mut TestAppContext) {
+    let longer = r"C:\a\long-folder-label";
+    let fs = folders(&[r"C:\a", longer, r"C:\right"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    cx.simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    let (left, right) = split_to(&ws, cx, r"C:\right");
+    ws.update_in(cx, |ws, w, cx| ws.side_select(0, None, false, w, cx));
+    settle(cx);
+    assert_eq!(left, ws.update(cx, |ws, _| ws.pane_views()[0].clone()));
+    left.update(cx, |e, cx| e.navigate(p(longer), NavKind::New, cx));
+    wait_until(cx, &left, "longer", loaded(longer));
+    settle(cx);
+    let short = cx.debug_bounds("side-tab-0-0").unwrap();
+    let long = cx.debug_bounds("side-tab-0-1").unwrap();
+    assert!(short.size.width < long.size.width);
+    assert!(short.right() <= long.left());
+    assert!(cx.debug_bounds("tab-position-0-0").is_some());
+    assert!(cx.debug_bounds("tab-position-0-1").is_none());
+    ws.update_in(cx, |ws, w, cx| {
+        let width = left.read(cx).path_bar_slot_width();
+        assert!(width > gpui::px(0.));
+        ws.side_select(0, Some(0), false, w, cx);
+        let pane = &ws.pane_views()[0];
+        assert_eq!(*pane, left);
+        assert_eq!(pane.read(cx).path_bar_slot_width(), width);
+        assert_eq!(
+            pane.read(cx).display_path(),
+            Some(std::path::Path::new(r"C:\a"))
+        );
+    });
+    wait_until(cx, &left, "previous", loaded(r"C:\a"));
+    assert!(!left.update(cx, |e, _| e.can_go(true)));
+    ws.update_in(cx, |ws, w, cx| ws.side_select(0, None, true, w, cx));
+    wait_until(cx, &left, "adjacent", loaded(longer));
+    settle(cx);
+    assert!(cx.debug_bounds("tab-position-0-0").is_none());
+    assert_eq!(right, ws.update(cx, |ws, _| ws.pane_views()[1].clone()));
+}
+
+#[gpui::test]
+fn split_tab_close_buttons_act_only_on_their_own_pill(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\one", r"C:\two", r"C:\right"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\one");
+    cx.simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "one", loaded(r"C:\one"));
+    let (left, right) = split_to(&ws, cx, r"C:\right");
+    settle(cx);
+    assert!(cx.debug_bounds("side-close-0-0").is_none());
+    ws.update_in(cx, |ws, w, cx| ws.side_select(0, None, false, w, cx));
+    left.update(cx, |e, cx| e.navigate(p(r"C:\two"), NavKind::New, cx));
+    wait_until(cx, &left, "two", loaded(r"C:\two"));
+    settle(cx);
+    let pill = cx.debug_bounds("side-tab-0-0").unwrap();
+    let close = cx.debug_bounds("side-close-0-0").unwrap();
+    assert!(close.left() > pill.left() && close.right() < pill.right());
+    let current = cx.debug_bounds("side-tab-0-1").unwrap();
+    let mark = cx.debug_bounds("side-highlight-0").unwrap();
+    assert!((current.left() - mark.left()).abs() <= gpui::px(1.));
+    assert!((current.right() - mark.right()).abs() <= gpui::px(1.));
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("side-close-0-0").is_none());
+    assert!(left.update(cx, |e, _| loaded(r"C:\two")(e) && e.can_go(true)));
+    assert!(right.update(cx, |e, _| loaded(r"C:\right")(e)));
+
+    ws.update_in(cx, |ws, w, cx| ws.side_select(0, None, false, w, cx));
+    left.update(cx, |e, cx| e.navigate(p(r"C:\one"), NavKind::New, cx));
+    wait_until(cx, &left, "one again", loaded(r"C:\one"));
+    settle(cx);
+    let close = cx.debug_bounds("side-close-0-1").unwrap();
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    wait_until(cx, &left, "neighbour", loaded(r"C:\two"));
+    settle(cx);
+    assert!(cx.debug_bounds("side-tab-0-1").is_none());
+    assert!(cx.debug_bounds("side-close-0-0").is_none());
+}
+
+fn click_group(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    settle(cx);
+}
+
+#[gpui::test]
+fn workspace_pills_share_one_strip_and_duplicate_both_sides(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+    let fs = folders(&[r"C:\left", r"C:\right"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\left");
+    cx.simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "first", loaded(r"C:\left"));
+    let (left, right) = split_to(&ws, cx, r"C:\right");
+    cx.dispatch_action(OpenWorkspaces);
+    settle(cx);
+    save_workspace_as(cx, "Work");
+    assert!(cx.debug_bounds("workspace-pills").is_none());
+    choose_saved(cx, "ws-row-0");
+    for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
+        change(cx, move |st| st.tab_layout = layout);
+        settle(cx);
+        let visible = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+        wait_until(cx, &visible, "workspace", loaded(r"C:\left"));
+        let bar = cx.debug_bounds("workspace-pills").unwrap();
+        let rect = visible.update(cx, |e, _| e.path_bar_bounds_for_test());
+        assert!(rect.bottom() <= bar.top(), "{rect:?} {bar:?}");
+        assert!(cx.debug_bounds("tab-0").is_some() && cx.debug_bounds("tab-1").is_some());
+        assert!(cx.debug_bounds("pane-tabs-0").is_none());
+        assert!(cx.debug_bounds("pane-tabs-1").is_none());
+        click_group(cx, "workspace-add");
+        ws.update(cx, |ws, cx| {
+            let paths = all_pane_paths(ws, cx);
+            assert_eq!(paths.len(), 2);
+            assert_eq!(paths[0], paths[1]);
+            assert_eq!(ws.active, 1);
+        });
+        click_group(cx, "workspace-split");
+        assert_eq!(ws.update(cx, |ws, _| ws.pane_views().len()), 1);
+        click_group(cx, "workspace-split");
+        assert_eq!(ws.update(cx, |ws, _| ws.pane_views().len()), 2);
+        click_group(cx, "workspace-close-1");
+        let pair = ws.update(cx, |ws, _| ws.pane_views());
+        wait_until(cx, &pair[0], "left restored", loaded(r"C:\left"));
+        wait_until(cx, &pair[1], "right restored", loaded(r"C:\right"));
+        assert!(cx.debug_bounds("workspace-close-0").is_none());
+        click_group(cx, "tab-0");
+        assert_eq!(
+            ws.update(cx, |ws, _| ws.pane_views()),
+            [left.clone(), right.clone()]
+        );
+        click_group(cx, "tab-1");
+        assert_eq!(ws.update(cx, |ws, _| ws.pane_views()), pair);
+    }
+}
+
+#[gpui::test]
+fn workspace_uses_regular_close_and_stays_in_picker(cx: &mut TestAppContext) {
+    use crate::settings::TabLayout;
+    let (ws, cx) = setup_workspace(cx, folders(&[r"C:\one", r"C:\two"]), r"C:\one");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "ordinary", loaded(r"C:\one"));
+    cx.dispatch_action(OpenWorkspaces);
+    settle(cx);
+    save_workspace_as(cx, "Shared");
+    for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
+        change(cx, move |s| s.tab_layout = layout);
+        settle(cx);
+        assert!(cx.debug_bounds("tab-1").is_none());
+        choose_saved(cx, "ws-row-0");
+        assert!(cx.debug_bounds("workspace-pills").is_some());
+        click_group(cx, "workspace-add");
+        click_group(cx, "tab-0");
+        assert!(cx.debug_bounds("workspace-pills").is_none());
+        ws.update(cx, |ws, cx| {
+            assert_eq!(ws.active_view(), &first);
+            assert!(ws.duplicate_tabs(cx).is_empty());
+        });
+        click_group(cx, "tab-1");
+        assert!(cx.debug_bounds("workspace-pill-1").is_some());
+        let at = cx.debug_bounds("tab-1").unwrap().center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        settle(cx);
+        click_group(cx, "tab-close-1");
+        assert!(cx.debug_bounds("workspace-pills").is_none());
+        ws.update(cx, |ws, cx| {
+            assert_eq!(ws.tab_views().count(), 1);
+            assert_eq!(ws.active_view(), &first);
+            let store = WorkspaceStore::global(cx);
+            let saved = store.read(cx).workspaces().get("Shared").unwrap();
+            assert_eq!(saved.tabs.len(), 1);
+            assert_eq!(saved.tabs[0].panes, [p(r"C:\one")]);
+        });
+    }
+    choose_saved(cx, "ws-row-0");
+    assert!(cx.debug_bounds("workspace-pill-2").is_some());
+    assert!(cx.debug_bounds("workspace-pill-3").is_none());
+    change(cx, |s| {
+        s.set_sidebar_collapsed(true);
+        s.sidebar_peek = false;
+    });
+    settle(cx);
+    click_group(cx, "rail-tab-0");
+    assert!(cx.debug_bounds("workspace-pills").is_none());
+    click_group(cx, "rail-tab-1");
+    assert!(cx.debug_bounds("workspace-pills").is_some());
+}
+
+#[gpui::test]
+fn workspace_reopens_the_last_live_split_and_remembers_removed_pages(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\one", r"C:\two", r"C:\three"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\one");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "base", loaded(r"C:\one"));
+    cx.dispatch_action(OpenWorkspaces);
+    settle(cx);
+    save_workspace_as(cx, "Keep");
+    choose_saved(cx, "ws-row-0");
+    click_group(cx, "workspace-add");
+    let second = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &second, "copy", loaded(r"C:\one"));
+    second.update(cx, |e, cx| e.navigate(p(r"C:\two"), NavKind::New, cx));
+    wait_until(cx, &second, "moved", loaded(r"C:\two"));
+    split_to(&ws, cx, r"C:\three");
+    click_group(cx, "tab-0");
+    ws.update_in(cx, |ws, w, cx| ws.close_other_tabs(0, w, cx));
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), first);
+    choose_saved(cx, "ws-row-0");
+    let pair = ws.update(cx, |ws, _| ws.pane_views());
+    assert_eq!(pair.len(), 2);
+    wait_until(cx, &pair[0], "restored left", loaded(r"C:\two"));
+    wait_until(cx, &pair[1], "restored right", loaded(r"C:\three"));
+    assert_eq!(&pair[1], &ws.update(cx, |ws, _| ws.active_view().clone()));
+    click_group(cx, "workspace-close-0");
+    assert!(cx.debug_bounds("workspace-pill-1").is_none());
+    cx.simulate_keystrokes("ctrl-w");
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 1);
+    choose_saved(cx, "ws-row-0");
+    assert!(cx.debug_bounds("workspace-pill-1").is_none());
+    let pair = ws.update(cx, |ws, _| ws.pane_views());
+    wait_until(cx, &pair[0], "left", loaded(r"C:\two"));
+    wait_until(cx, &pair[1], "right", loaded(r"C:\three"));
+}
+
+#[gpui::test]
+fn workspace_large_group_only_lists_the_visible_pair(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\base", r"C:\a", r"C:\b", r"C:\cold", r"C:\new"]);
+    let (ws, cx) = setup_workspace(cx, Arc::clone(&fs), r"C:\base");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "initial", loaded(r"C:\base"));
+    let mut seed = ws.update(cx, |ws, cx| ws.session_snapshot(cx).tabs.remove(0));
+    seed.panes = vec![p(r"C:\cold")];
+    let mut tabs = vec![seed; 64];
+    tabs[31].panes = vec![p(r"C:\a"), p(r"C:\b")];
+    cx.update(|_, cx| {
+        WorkspaceStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |list| {
+                    list.save("Large", tabs, 31).unwrap();
+                },
+                cx,
+            );
+        });
+    });
+    settle(cx);
+    choose_saved(cx, "ws-row-0");
+    let panes = ws.update(cx, |ws, _| ws.pane_views());
+    wait_until(cx, &panes[0], "left", loaded(r"C:\a"));
+    wait_until(cx, &panes[1], "right", loaded(r"C:\b"));
+    settle(cx);
+    assert_eq!(fs.listings_of(&p(r"C:\cold")), 0);
+    assert_eq!(fs.watcher_count(&p(r"C:\cold")), 0);
+    assert_eq!(fs.listings_of(&p(r"C:\a")), 1);
+    assert_eq!(fs.listings_of(&p(r"C:\b")), 1);
+    // Broadcast outside the window update so GPUI can dispatch to this window too.
+    cx.cx.update(|cx| {
+        crate::workspace::follow_rename_everywhere(&p(r"C:\cold"), &p(r"C:\new"), cx);
+    });
+    settle(cx);
+    assert_eq!(fs.listings_of(&p(r"C:\new")), 0);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(
+            ws.session_snapshot(cx).tabs[1]
+                .workspace
+                .as_ref()
+                .unwrap()
+                .tabs[0]
+                .panes,
+            [p(r"C:\new")]
+        );
+    });
+    let old = panes[0].downgrade();
+    drop(panes);
+    ws.update_in(cx, |ws, w, cx| ws.close_tab(1, w, cx));
+    settle(cx);
+    assert!(old.upgrade().is_none());
+    assert_eq!(fs.listings_of(&p(r"C:\cold")), 0);
+}
+
+#[gpui::test]
+fn workspace_switches_restore_temporary_paths_and_defer_background_listings(
+    cx: &mut TestAppContext,
+) {
+    let fs = folders(&[r"C:\base", r"C:\one", r"C:\two", r"C:\temp", r"C:\moved"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\base");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "base", loaded(r"C:\base"));
+    open_tabs(&ws, cx, &[r"C:\one", r"C:\two"]);
+    let snap = ws.update(cx, |ws, cx| ws.session_snapshot(cx));
+    cx.update(|_, cx| {
+        WorkspaceStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |list| {
+                    list.save("A", snap.tabs[1..].to_vec(), 0).unwrap();
+                    list.save("B", vec![snap.tabs[0].clone()], 0).unwrap();
+                },
+                cx,
+            );
+        });
+    });
+    settle(cx);
+    choose_saved(cx, "ws-row-0");
+    let a = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &a, "A", loaded(r"C:\one"));
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 4);
+    click_group(cx, "workspace-pill-1");
+    let background = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert_eq!(a, background);
+    wait_until(cx, &background, "lazy folder", loaded(r"C:\two"));
+    background.update(cx, |e, cx| e.navigate(p(r"C:\temp"), NavKind::New, cx));
+    wait_until(cx, &background, "temporary path", loaded(r"C:\temp"));
+    settle(cx);
+    choose_saved(cx, "ws-row-1");
+    let b = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &b, "B", loaded(r"C:\base"));
+    // Broadcast outside the window update so GPUI can dispatch to this window too.
+    cx.cx.update(|cx| {
+        crate::workspace::follow_rename_everywhere(&p(r"C:\temp"), &p(r"C:\moved"), cx);
+    });
+    choose_saved(cx, "ws-row-0");
+    let restored = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &restored, "resumed", loaded(r"C:\moved"));
+    assert_eq!(active(&ws, cx), 3);
+    cx.update(|_, cx| {
+        assert_eq!(
+            WorkspaceStore::global(cx)
+                .read(cx)
+                .workspaces()
+                .get("A")
+                .unwrap()
+                .tabs[1]
+                .panes,
+            [p(r"C:\two")]
+        );
+    });
+    click_group(cx, "tab-2");
+    ws.update(cx, |ws, cx| {
+        assert_eq!(ws.active, 2);
+        assert_eq!(all_pane_paths(ws, cx)[2], [p(r"C:\two")]);
+    });
+}
+
+#[gpui::test]
+fn split_groups_survive_a_saved_workspace_switch(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    for path in [r"C:\left", r"C:\right", r"C:\other"] {
+        fs.insert_many(path, 1);
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\left");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\left"));
+    let (_, right) = split_to(&ws, cx, r"C:\right");
+    ws.update_in(cx, |ws, w, cx| ws.side_select(0, None, false, w, cx));
+    let left = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+    wait_until(cx, &left, "new side", loaded(r"C:\left"));
+    left.update(cx, |e, cx| e.navigate(p(r"C:\other"), NavKind::New, cx));
+    wait_until(cx, &left, "new path", loaded(r"C:\other"));
+    settle(cx);
+    assert_eq!(right, ws.update(cx, |ws, _| ws.pane_views()[1].clone()));
+    assert!(
+        cx.debug_bounds("pane-tabs-0").unwrap().right()
+            <= cx.debug_bounds("pane-tabs-1").unwrap().left()
+    );
+    cx.dispatch_action(OpenWorkspaces);
+    settle(cx);
+    save_workspace_as(cx, "Split");
+    ws.update_in(cx, |ws, w, cx| ws.open_saved_workspace("Split", w, cx));
+    let active = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+    wait_until(cx, &active, "restored left", loaded(r"C:\other"));
+    settle(cx);
+    assert!(cx.debug_bounds("pane-tabs-0").is_none());
+    assert!(cx.debug_bounds("pane-tabs-1").is_none());
+    assert!(cx.debug_bounds("workspace-pill-2").is_none());
+    let earlier_tab = cx
+        .debug_bounds("workspace-pill-1")
+        .expect("promoted earlier folder");
+    cx.simulate_click(earlier_tab.center(), gpui::Modifiers::none());
+    settle(cx);
+    let earlier = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+    wait_until(cx, &earlier, "earlier left tab", loaded(r"C:\left"));
+    let other = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    wait_until(cx, &other, "right unchanged", loaded(r"C:\right"));
+}
+
+#[gpui::test]
+fn tag_search_follows_an_item_and_undo(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![file("note.txt", 1), file("other.txt", 3)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    cx.update(|_, cx| {
+        let mut tags = crate::tags::Tags::default();
+        tags.add("  Review  ");
+        tags.add("Review");
+        assert_eq!(tags.list.len(), 1);
+        let id = tags.list[0].id;
+        let selection = [(p(r"C:\t\note.txt"), false)];
+        tags.toggle(&selection, id);
+        tags.undo();
+        assert!(tags.items.is_empty());
+        tags.toggle(&selection, id);
+        cx.set_global(tags);
+        crate::tags::Tags::moved(&[(p(r"C:\t\note.txt"), p(r"C:\t\other.txt"))], cx);
+    });
+    view.update_in(cx, |e, w, cx| {
+        e.search_computer("tag:Review".to_owned(), w, cx);
+    });
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(180));
+    wait_until(cx, &view, "tag result", |e| {
+        e.search
+            .results
+            .as_ref()
+            .is_some_and(|r| r.hits.len() == 1 && &*r.hits[0].entry.name == "other.txt")
+    });
+}
+
+#[gpui::test]
+fn close_home_in_a_side_group_returns_to_its_neighbour(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\a", r"C:\b"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    let (_, right) = split_to(&ws, cx, r"C:\b");
+    ws.update_in(cx, |ws, w, cx| ws.side_select(0, None, false, w, cx));
+    let left = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+    wait_until(cx, &left, "side", loaded(r"C:\a"));
+    open_home(cx, false);
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-w");
+    settle(cx);
+    let next = ws.update(cx, |ws, _| ws.pane_views()[0].clone());
+    assert_ne!(next, left);
+    wait_until(cx, &next, "restored", loaded(r"C:\a"));
+    assert_eq!(right, ws.update(cx, |ws, _| ws.pane_views()[1].clone()));
 }

@@ -813,11 +813,19 @@ fn extract_zip_from_context_menu(cx: &mut TestAppContext) {
         "extracted folder should be selected"
     );
 
-    // Extract here again: all files already exist and are skipped, not overwritten.
+    // Extract here again, skip a conflicting file and commit the other item.
     std::fs::write(sandbox.join("readme.txt"), "user").unwrap();
     let skipped = before_mark(&t!("extract.skipped_existing_other", count = MARK));
     right_click(&view, cx, Some(0));
     run_command(&view, cx, MenuCommand::ExtractHere);
+    wait_until(cx, &view, "asks before replacing", |v| {
+        v.conflict_rows().is_some()
+    });
+    assert_eq!(
+        std::fs::read_to_string(sandbox.join("readme.txt")).unwrap(),
+        "user"
+    );
+    cx.simulate_keystrokes("ctrl-3 enter");
     wait_until(cx, &view, "extract here", |v| {
         v.archives.jobs.is_empty()
             && v.notice
@@ -825,6 +833,10 @@ fn extract_zip_from_context_menu(cx: &mut TestAppContext) {
                 .as_deref()
                 .is_some_and(|n| n.contains(skipped.as_str()))
     });
+    assert_eq!(
+        std::fs::read_to_string(sandbox.join("2026/photo.txt")).unwrap(),
+        "one"
+    );
     assert_eq!(
         std::fs::read_to_string(sandbox.join("readme.txt")).unwrap(),
         "user"

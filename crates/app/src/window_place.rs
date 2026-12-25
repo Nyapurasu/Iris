@@ -39,7 +39,7 @@ fn remembered_size(
 ) -> gpui::Size<gpui::Pixels> {
     let fit = |want: f32, lo: f32, room: gpui::Pixels| px(want.max(lo)).min(room);
     size(
-        fit(place.width, 720., usable.width),
+        fit(place.width, 500., usable.width),
         fit(place.height, 480., usable.height),
     )
 }
@@ -133,8 +133,12 @@ pub(crate) struct Restored {
 
 /// Last window position, on the screen that shows most of it.
 pub(crate) fn restored_bounds(place: settings::WindowPlace, cx: &App) -> Option<Restored> {
-    let screens: Vec<_> = cx.displays().iter().map(|d| (d.id(), d.bounds())).collect();
-    let main = cx.primary_display().map(|d| d.bounds());
+    let screens: Vec<_> = cx
+        .displays()
+        .iter()
+        .map(|d| (d.id(), d.visible_bounds()))
+        .collect();
+    let main = cx.primary_display().map(|d| d.visible_bounds());
     place_on_screens(place, &screens, main)
 }
 
@@ -149,7 +153,7 @@ fn place_on_screens(
 ) -> Option<Restored> {
     let bounds = Bounds::new(
         gpui::point(px(place.x), px(place.y)),
-        size(px(place.width.max(720.)), px(place.height.max(480.))),
+        size(px(place.width.max(500.)), px(place.height.max(480.))),
     );
     let shown = |screen: &Bounds<gpui::Pixels>| {
         let overlap = screen.intersect(&bounds);
@@ -162,14 +166,29 @@ fn place_on_screens(
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(id, _)| id);
     match screen {
-        Some(id) => Some(Restored {
-            bounds: if place.maximized {
-                WindowBounds::Maximized(bounds)
-            } else {
-                WindowBounds::Windowed(bounds)
-            },
-            display: Some(id),
-        }),
+        Some(id) => {
+            let screen = screens.iter().find(|(key, _)| *key == id)?.1;
+            let size = bounds.size.min(&screen.size);
+            let origin = gpui::point(
+                bounds.origin.x.clamp(
+                    screen.origin.x,
+                    screen.origin.x + (screen.size.width - size.width),
+                ),
+                bounds.origin.y.clamp(
+                    screen.origin.y,
+                    screen.origin.y + (screen.size.height - size.height),
+                ),
+            );
+            let bounds = Bounds::new(origin, size);
+            Some(Restored {
+                bounds: if place.maximized {
+                    WindowBounds::Maximized(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                },
+                display: Some(id),
+            })
+        }
         None if place.maximized => main.map(|main| {
             let size = bounds.size.min(&main.size);
             let origin = gpui::point(
@@ -302,7 +321,7 @@ mod tests {
         };
         assert_eq!(
             place_on_screens(small, &screens, Some(main)).map(|r| r.bounds),
-            Some(WindowBounds::Windowed(screen(10., 10., 720., 480.)))
+            Some(WindowBounds::Windowed(screen(10., 10., 500., 480.)))
         );
     }
 
@@ -398,12 +417,12 @@ mod tests {
         };
         assert_eq!(
             remembered_size(tiny.clone(), usable),
-            size(px(720.), px(480.))
+            size(px(500.), px(480.))
         );
         // A screen smaller than the minimum wins over the minimum.
         assert_eq!(
             remembered_size(tiny, size(px(640.), px(400.))),
-            size(px(640.), px(400.))
+            size(px(500.), px(400.))
         );
     }
 }

@@ -13,7 +13,10 @@
 //! ([`publish`]), and `open` and `run` are checked as far as they can be there and then queued
 //! for the UI thread ([`Action`]), with `{"v":1,"ok":true}` as the reply at once.
 
+use crate::text_input::TextInput;
+use iris_core::index_query::{Clock, Kind};
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,6 +97,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// A parsed request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
+    RenameText {
+        text: String,
+        caret: Option<usize>,
+    },
+    Search(Search),
     State {
         /// List each pane's selected items (`"selection": false` leaves them out: a launcher that
         /// only wants the folders asks often, and thousands of selected items make a large reply)
@@ -121,8 +129,10 @@ pub(crate) enum ErrorCode {
     UnsupportedVersion,
     /// `run` of a command that changes files
     NotAllowed,
-    /// `open` of a path that doesn't exist
+    /// `open` or `search` of a path that doesn't exist
     NotFound,
+    /// `rename_text` with no rename box open
+    NotRenaming,
     /// `iris.exe --api` only: Iris is running but didn't answer in time
     Unavailable,
 }
@@ -135,6 +145,7 @@ impl ErrorCode {
             Self::UnsupportedVersion => "unsupported_version",
             Self::NotAllowed => "not_allowed",
             Self::NotFound => "not_found",
+            Self::NotRenaming => "not_renaming",
             Self::Unavailable => "unavailable",
         }
     }
@@ -197,6 +208,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Request, ApiError> {
             Some(_) => Err(bad("\"selection\" is not true or false")),
         },
         "commands" => Ok(Request::Commands),
+        "rename_text" => parse_rename_text(object),
+        "search" => parse_search(object),
         "open" => parse_open(object),
         "run" => match object.get("id") {
             Some(Value::String(id)) => Ok(Request::Run { id: id.clone() }),
@@ -208,6 +221,120 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Request, ApiError> {
             format!("unknown cmd \"{other}\""),
         )),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Search {
+    /// Iris's own search syntax (`report ext:pdf`)
+    pub(crate) query: String,
+    /// Most hits to return, 1 to [`MAX_SEARCH_LIMIT`]
+    pub(crate) limit: usize,
+    /// Only below this folder (#953)
+    pub(crate) folder: Option<PathBuf>,
+    /// Only files or only folders (#953)
+    pub(crate) kind: Option<Kind>,
+}
+
+impl Search {
+    /// The query with [`Self::kind`] as the filter it stands for. In front, where nothing the
+    /// query leaves open (a quote) can swallow it.
+    fn text(&self) -> String {
+        match self.kind {
+            Some(Kind::File) => format!("file: {}", self.query),
+            Some(Kind::Folder) => format!("folder: {}", self.query),
+            None => self.query.clone(),
+        }
+    }
+}
+
+const fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::File => "file",
+        Kind::Folder => "folder",
+    }
+}
+
+/// How many hits a `search` returns when it doesn't say.
+const DEFAULT_SEARCH_LIMIT: usize = 50;
+/// The most hits one `search` returns; a larger `limit` is cut to this.
+const MAX_SEARCH_LIMIT: usize = 1_000;
+/// How long a `search` may take before it is answered as `unavailable`. Shorter than the
+/// command line's wait for Iris's reply ([`crate::instance::CLIENT_TIMEOUT`]).
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
+fn parse_search(object: &Map<String, Value>) -> Result<Request, ApiError> {
+    let query = match object.get("query") {
+        Some(Value::String(query)) if !query.trim().is_empty() => query.clone(),
+        Some(Value::String(_)) => return Err(bad("\"query\" is empty")),
+        None => return Err(bad("\"query\" is missing")),
+        Some(_) => return Err(bad("\"query\" is not a string")),
+    };
+    let limit = match object.get("limit") {
+        None | Some(Value::Null) => DEFAULT_SEARCH_LIMIT,
+        // A larger one is cut, not refused.
+        Some(Value::Number(n)) => match (n.as_u64(), n.as_i64()) {
+            (Some(0), _) | (None, Some(_)) => return Err(bad("\"limit\" is less than 1")),
+            (Some(limit), _) => {
+                usize::try_from(limit).map_or(MAX_SEARCH_LIMIT, |l| l.min(MAX_SEARCH_LIMIT))
+            }
+            (None, None) => return Err(bad("\"limit\" is not a whole number")),
+        },
+        Some(_) => return Err(bad("\"limit\" is not a number")),
+    };
+    let folder = match object.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(PathBuf::from(path)),
+        Some(Value::String(_)) => return Err(bad("\"path\" is empty")),
+        Some(_) => return Err(bad("\"path\" is not a string")),
+    };
+    match object.get("scope") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(scope)) => match (scope.as_str(), &folder) {
+            ("computer", None) | ("folder", Some(_)) => {}
+            ("computer", Some(_)) => {
+                return Err(bad("\"scope\" \"computer\" doesn't go with a \"path\""));
+            }
+            ("folder", None) => return Err(bad("\"scope\" \"folder\" needs a \"path\"")),
+            (other, _) => {
+                return Err(bad(format!(
+                    "\"scope\" \"{other}\" is not supported, only \"computer\" and \"folder\""
+                )));
+            }
+        },
+        Some(_) => return Err(bad("\"scope\" is not a string")),
+    }
+    let kind = match object.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(kind)) if kind == kind_name(Kind::File) => Some(Kind::File),
+        Some(Value::String(kind)) if kind == kind_name(Kind::Folder) => Some(Kind::Folder),
+        Some(_) => return Err(bad("\"kind\" is not \"file\" or \"folder\"")),
+    };
+    Ok(Request::Search(Search {
+        query,
+        limit,
+        folder,
+        kind,
+    }))
+}
+fn parse_rename_text(object: &Map<String, Value>) -> Result<Request, ApiError> {
+    let text = match object.get("text") {
+        // A box of one line: a line break or tab can't be typed there either.
+        Some(Value::String(text)) if text.contains(char::is_control) => {
+            return Err(bad("\"text\" holds a control character"));
+        }
+        Some(Value::String(text)) => text.clone(),
+        None => return Err(bad("\"text\" is missing")),
+        Some(_) => return Err(bad("\"text\" is not a string")),
+    };
+    let caret = match object.get("caret") {
+        None | Some(Value::Null) => None,
+        Some(caret) => Some(
+            caret
+                .as_u64()
+                .and_then(|caret| usize::try_from(caret).ok())
+                .ok_or_else(|| bad("\"caret\" is not a whole number"))?,
+        ),
+    };
+    Ok(Request::RenameText { text, caret })
 }
 
 fn parse_open(object: &Map<String, Value>) -> Result<Request, ApiError> {
@@ -265,6 +392,12 @@ pub(crate) fn encode_request(request: &Request) -> String {
             "new_tab": new_tab,
             "select": select,
         }),
+        Request::Search(search) => {
+            json!({"v":VERSION,"cmd":"search","query":search.query,"limit":search.limit,"kind":search.kind.map(kind_name),"path":search.folder})
+        }
+        Request::RenameText { text, caret } => {
+            json!({"v":VERSION,"cmd":"rename_text","text":text,"caret":caret})
+        }
         Request::Run { id } => json!({ "v": VERSION, "cmd": "run", "id": id }),
     };
     value.to_string()
@@ -272,19 +405,18 @@ pub(crate) fn encode_request(request: &Request) -> String {
 
 /// A request from the command line with its relative path made absolute: it means the folder the
 /// command runs in, not the resident Iris's.
-pub(crate) fn absolute(request: Request) -> Request {
-    match request {
-        Request::Open {
-            path,
-            new_tab,
-            select,
-        } if !path.is_absolute() && !iris_core::remote::is_remote(&path) => Request::Open {
-            path: std::path::absolute(&path).unwrap_or(path),
-            new_tab,
-            select,
-        },
-        request => request,
+pub(crate) fn absolute(mut request: Request) -> Request {
+    if let Request::Open { path, .. }
+    | Request::Search(Search {
+        folder: Some(path), ..
+    }) = &mut request
+        && !path.is_absolute()
+        && !iris_core::remote::is_remote(path)
+        && let Ok(full) = std::path::absolute(&*path)
+    {
+        *path = full;
     }
+    request
 }
 
 // ─── Replies
@@ -340,6 +472,24 @@ fn location_json(location: &Location) -> Value {
     }
 }
 
+/// An open rename box: `extension` only when the box leaves one out.
+fn rename_json(rename: &RenameState) -> Value {
+    let RenameState {
+        text,
+        selected,
+        extension,
+    } = rename;
+    let units = |at: usize| text[..at].encode_utf16().count();
+    let mut value = json!({
+        "text": text,
+        "selection": [units(selected.start), units(selected.end)],
+    });
+    if !extension.is_empty() {
+        value["extension"] = json!(extension);
+    }
+    value
+}
+
 /// The `state` reply: windows front to back, the first being the one used last. Without
 /// `selection` the panes have no `selection` field.
 pub(crate) fn state_json(snapshot: &Snapshot, selection: bool) -> Value {
@@ -364,6 +514,9 @@ pub(crate) fn state_json(snapshot: &Snapshot, selection: bool) -> Value {
                             });
                             if selection {
                                 value["selection"] = json!(pane.selection);
+                            }
+                            if let Some(rename) = &pane.rename {
+                                value["rename"] = rename_json(rename);
                             }
                             value
                         })
@@ -402,6 +555,12 @@ pub(crate) enum Action {
     Run {
         target: Target,
         id: &'static str,
+    },
+    /// [`Request::RenameText`], the caret as a byte offset in `text`
+    RenameText {
+        target: Target,
+        text: String,
+        caret: usize,
     },
 }
 
@@ -459,12 +618,7 @@ fn respond(
                 return Err(bad("\"path\" is not a full path"));
             }
             let path = match env.probe(&path) {
-                Probe::Missing => {
-                    return Err(ApiError::new(
-                        ErrorCode::NotFound,
-                        format!("{} does not exist", path.display()),
-                    ));
-                }
+                Probe::Missing => return Err(missing(&path)),
                 // A file: its folder, with it selected.
                 Probe::File => {
                     let parts = path.parent().map(Path::to_path_buf).zip(
@@ -491,6 +645,8 @@ fn respond(
                 }),
             ))
         }
+        Request::RenameText { text, caret } => rename_text(&env.snapshot(), target, text, caret),
+        Request::Search(query) => Ok((launcher_search(&query, env)?, None)),
         Request::Run { id } => {
             let Some(command) = crate::commands::find(&id) else {
                 return Err(ApiError::new(
@@ -513,6 +669,123 @@ fn respond(
             ))
         }
     }
+}
+
+fn launcher_search(search: &Search, env: &impl Env) -> Result<Value, ApiError> {
+    let unavailable = || ApiError::new(ErrorCode::Unavailable, "Search index unavailable or busy");
+    let mut hits = Vec::new();
+    let mut total = 0;
+    let query = search.text();
+    let mut push = |path: PathBuf, is_dir: bool, size: u64| {
+        if hits.len() < search.limit {
+            hits.push(json!({"path":path,"is_dir":is_dir,"size":(!is_dir).then_some(size)}));
+        }
+    };
+    if let Some(folder) = &search.folder {
+        if !folder.is_absolute() || iris_core::remote::is_remote(folder) {
+            return Err(bad("An absolute filesystem folder is required"));
+        }
+        if !matches!(env.probe(folder), Probe::Folder) {
+            return Err(missing(folder));
+        }
+        let (tx, rx) = flume::bounded(1);
+        let service = iris_core::SearchService::with_index(
+            Arc::new(iris_core::RealFs),
+            Arc::new(move |result| {
+                if !result.searching {
+                    let _ = tx.try_send(result);
+                }
+            }),
+            Some(Arc::new(crate::global_search::indexed_tree)),
+        );
+        service.set_result_limit(search.limit);
+        service.start(folder.clone(), false, &query, Clock::default());
+        let result = rx.recv_timeout(SEARCH_TIMEOUT);
+        service.stop();
+        let result = result.map_err(|_err| unavailable())?;
+        for hit in result.hits.iter() {
+            push(
+                folder.join(&*hit.rel),
+                hit.entry.is_dir_like(),
+                hit.entry.size,
+            );
+        }
+        total = result.matched as usize;
+    } else {
+        let services = crate::global_search::live_indexes();
+        if services.is_empty() {
+            return Err(unavailable());
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for index in services {
+            let (rows, n) = index
+                .search_until_counted(
+                    &query,
+                    Clock::default(),
+                    iris_core::index_query::NameMatch::Any,
+                    search.limit,
+                    false,
+                    &cancel,
+                    None,
+                )
+                .ok_or_else(unavailable)?;
+            total += n;
+            for row in rows {
+                push(row.path, row.is_dir, row.size);
+            }
+        }
+    }
+    Ok(json!({"v":VERSION,"hits":hits,"more":total>hits.len(),"total":total}))
+}
+
+fn missing(path: &Path) -> ApiError {
+    ApiError::new(
+        ErrorCode::NotFound,
+        format!("{} does not exist", path.display()),
+    )
+}
+
+/// Checks a [`Request::RenameText`] against the pane it is for: the active one of the window.
+fn rename_text(
+    snapshot: &Snapshot,
+    target: Target,
+    text: String,
+    caret: Option<usize>,
+) -> Result<(Value, Option<Action>), ApiError> {
+    let rename = snapshot
+        .window(target)
+        .and_then(WindowState::active_pane)
+        .and_then(|pane| pane.rename.as_ref())
+        .ok_or_else(|| ApiError::new(ErrorCode::NotRenaming, "no item is being renamed"))?;
+    // What the box takes when typed into: a name with the extension it leaves out.
+    let room = iris_core::path::NAME_MAX.saturating_sub(rename.extension.len());
+    if text.encode_utf16().count() > room {
+        return Err(bad(format!("\"text\" is longer than {room} characters")));
+    }
+    let caret = byte_at(&text, caret);
+    Ok((
+        ok_json(),
+        Some(Action::RenameText {
+            target,
+            text,
+            caret,
+        }),
+    ))
+}
+
+/// The byte where the `units`th UTF-16 unit of `text` starts (the character's own start for one
+/// in the middle of a pair), its end past the last one or with none given.
+fn byte_at(text: &str, units: Option<usize>) -> usize {
+    let Some(units) = units else {
+        return text.len();
+    };
+    let mut before = 0;
+    text.char_indices()
+        .find(|(_, c)| {
+            before += c.len_utf16();
+            before > units
+        })
+        .map_or(text.len(), |(at, _)| at)
 }
 
 /// The live state: the windows this process published, in Z-order.
@@ -611,6 +884,18 @@ pub(crate) struct PaneState {
     pub(crate) location: Location,
     /// Full paths (URLs on a server)
     pub(crate) selection: Vec<String>,
+    /// The rename box, while one is open
+    pub(crate) rename: Option<RenameState>,
+}
+
+/// An open rename box (#1879).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenameState {
+    pub(crate) text: String,
+    /// The bytes selected in it (empty: the caret)
+    pub(crate) selected: Range<usize>,
+    /// The extension left out of the box, with its dot; empty when it holds the whole name
+    pub(crate) extension: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -626,16 +911,36 @@ pub(crate) struct WindowState {
     pub(crate) active_tab: usize,
 }
 
+impl WindowState {
+    fn active_pane(&self) -> Option<&PaneState> {
+        let tab = self.tabs.get(self.active_tab)?;
+        tab.panes.get(tab.active_pane)
+    }
+}
+
 /// The windows a reply describes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Snapshot {
     pub(crate) windows: Vec<Arc<WindowState>>,
 }
 
+impl Snapshot {
+    /// The window a request is for (see [`Target`]).
+    fn window(&self, target: Target) -> Option<&WindowState> {
+        let sent_to = match target {
+            Target::Window(hwnd) => self.windows.iter().find(|w| w.hwnd == hwnd),
+            Target::LastUsed => None,
+        };
+        sent_to.or_else(|| self.windows.first()).map(Arc::as_ref)
+    }
+}
+
 /// A pane as a window renders it, for [`publish`].
 pub(crate) struct PaneInput<'a> {
     pub(crate) explorer: &'a Explorer,
     pub(crate) page: Option<Page>,
+    /// The rename box, while one is open: what it holds, and the extension left out of it.
+    pub(crate) rename: Option<(&'a TextInput, &'a str)>,
 }
 
 pub(crate) struct TabInput<'a> {
@@ -657,6 +962,8 @@ struct PaneKey {
     entries: (u64, u64),
     /// Search results shown: see [`SearchKey`].
     search: Option<SearchKey>,
+    /// The rename box, compared in place.
+    rename: Option<RenameState>,
 }
 
 /// Search results shown: the hits (by address), the cursor, whether the user picked a
@@ -716,6 +1023,7 @@ impl PaneKey {
             selection: explorer.selection.revision(),
             entries: entries_key(explorer),
             search: search_key(explorer),
+            rename: rename_of(pane),
         }
     }
 
@@ -726,6 +1034,15 @@ impl PaneKey {
             && self.entries == entries_key(explorer)
             && self.search == search_key(explorer)
             && self.spot.is(pane)
+            && match (&self.rename, pane.rename) {
+                (None, None) => true,
+                (Some(was), Some((input, extension))) => {
+                    was.text == input.text()
+                        && was.selected == input.selection()
+                        && was.extension == extension
+                }
+                _ => false,
+            }
     }
 }
 
@@ -831,6 +1148,14 @@ fn path_text(path: &Path) -> String {
     }
 }
 
+fn rename_of(pane: &PaneInput<'_>) -> Option<RenameState> {
+    pane.rename.map(|(input, extension)| RenameState {
+        text: input.text().to_owned(),
+        selected: input.selection(),
+        extension: extension.to_owned(),
+    })
+}
+
 /// The listing's generation and version (see [`PaneKey::entries`]).
 fn entries_key(explorer: &Explorer) -> (u64, u64) {
     explorer
@@ -927,6 +1252,7 @@ pub(crate) fn window_state(hwnd: isize, active_tab: usize, tabs: &[TabInput<'_>]
                     .map(|pane| PaneState {
                         location: location_of(pane),
                         selection: selection_of(pane),
+                        rename: rename_of(pane),
                     })
                     .collect(),
             })
@@ -1117,6 +1443,23 @@ mod tests {
     }
 
     #[test]
+    fn scoped_search_and_rename_inputs() {
+        let Ok(Request::Search(request))=parse(br#"{"v":1,"cmd":"search","query":"test","kind":"file","scope":"folder","path":"C:\\w","limit":50000}"#) else {panic!("folder search")};
+        assert_eq!(request.folder, Some(PathBuf::from(r"C:\w")));
+        assert_eq!(request.limit, MAX_SEARCH_LIMIT);
+        assert_eq!(request.kind, Some(Kind::File));
+        for bad in [
+            r#"{"v":1,"cmd":"search","query":"x","scope":"folder"}"#,
+            r#"{"v":1,"cmd":"search","query":"x","path":"C:\\w","scope":"computer"}"#,
+            r#"{"v":1,"cmd":"search","query":"x","kind":"other"}"#,
+            r#"{"v":1,"cmd":"search","query":"x","limit":0}"#,
+            r#"{"v":1,"cmd":"rename_text","text":"x\nbad"}"#,
+        ] {
+            assert_eq!(code(bad), "bad_request");
+        }
+    }
+
+    #[test]
     fn every_error_code() {
         for request in [
             "not json",
@@ -1256,6 +1599,7 @@ mod tests {
                     panes: vec![PaneState {
                         location,
                         selection: Vec::new(),
+                        rename: None,
                     }],
                     active_pane: 0,
                 }],

@@ -18,7 +18,8 @@ use iris_core::net::{NetProbe, Reach, Share};
 use iris_core::wide;
 use windows::Win32::Foundation::{HWND, WIN32_ERROR};
 use windows::Win32::NetworkManagement::WNet::{
-    NETRESOURCEW, RESOURCETYPE_DISK, WNetConnectionDialog, WNetDisconnectDialog, WNetGetConnectionW,
+    NETRESOURCEW, RESOURCETYPE_DISK, WNetConnectionDialog, WNetDisconnectDialog,
+    WNetGetConnectionW, WNetGetProviderNameW, WNetGetResourceInformationW,
 };
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::core::{PCWSTR, PWSTR};
@@ -272,7 +273,7 @@ fn drive_target(letter: char) -> Option<(PathBuf, bool)> {
 /// The drive letter of `path` if it's on a mapped drive Windows remembers but hasn't connected:
 /// after a restart, a mapped drive stays "unavailable" until something reconnects it (File
 /// Explorer does when it's opened). No network access.
-fn unavailable_drive(path: &Path) -> Option<char> {
+pub fn unavailable_drive(path: &Path) -> Option<char> {
     let (letter, _) = drive_letter(path)?;
     let (_, connected) = drive_target(letter)?;
     (!connected).then_some(letter)
@@ -535,6 +536,87 @@ pub fn drive_dialog(owner: Option<WindowRef>, map: bool) -> Result<bool, NetErro
     }
 }
 
+/// Whether the share `root` (`\\server\share`, or a mapped drive `Z:`) is connected to by Windows'
+/// own file sharing (SMB), and not by another network client. False when nothing tells. Asks the
+/// network clients, which may ask the server: background threads only.
+pub fn is_windows_share(root: &Path) -> bool {
+    /// `WNNC_NET_SMB`: the type of Windows' own network client.
+    const SMB: u32 = 0x0002_0000;
+    if !mpr() {
+        return false;
+    }
+    let share = match drive_letter(root) {
+        Some((letter, _)) => match drive_target(letter) {
+            Some((share, true)) => share,
+            _ => return false,
+        },
+        None => root.to_path_buf(),
+    };
+    let client = client_of(&share);
+    log::info!(
+        "{}: connected to by {}",
+        root.display(),
+        client.as_deref().unwrap_or("an unknown network client")
+    );
+    client.is_some() && client == client_name(SMB)
+}
+
+/// The name of the network client that connects to `share` (`\\server\share`).
+fn client_of(share: &Path) -> Option<String> {
+    /// The buffer is too small, and how large it has to be was written.
+    const ERROR_MORE_DATA: u32 = 234;
+    let mut name = wide(share);
+    let asked = NETRESOURCEW {
+        dwType: RESOURCETYPE_DISK,
+        lpRemoteName: PWSTR(name.as_mut_ptr()),
+        ..Default::default()
+    };
+    // u64s: the answer starts with a structure of pointers.
+    let mut buf = vec![0u64; 256];
+    loop {
+        let mut bytes = u32::try_from(size_of_val(buf.as_slice())).ok()?;
+        let mut rest = PWSTR::null();
+        // SAFETY: `asked` and the name it points to outlive the call; `buf` is `bytes` long, and
+        // the out pointers are valid.
+        let result = unsafe {
+            WNetGetResourceInformationW(
+                &raw const asked,
+                buf.as_mut_ptr().cast(),
+                &raw mut bytes,
+                &raw mut rest,
+            )
+        };
+        let needed = (bytes as usize).div_ceil(size_of::<u64>());
+        if result.0 == ERROR_MORE_DATA && needed > buf.len() {
+            buf.resize(needed, 0);
+            continue;
+        }
+        if result.0 != 0 {
+            log::debug!("{}: {}", share.display(), net_error(result));
+            return None;
+        }
+        break;
+    }
+    // SAFETY: the call succeeded, so the buffer starts with a NETRESOURCEW, whose strings are in
+    // the buffer and NUL-terminated.
+    let client = unsafe { (*buf.as_ptr().cast::<NETRESOURCEW>()).lpProvider };
+    if client.is_null() {
+        return None;
+    }
+    // SAFETY: as above.
+    unsafe { client.to_string() }.ok()
+}
+
+/// The name of the network client of this type (`WNNC_NET_*`), in Windows' language.
+fn client_name(kind: u32) -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` is `len` u16s long; both outlive the call.
+    let result = unsafe { WNetGetProviderNameW(kind, PWSTR(buf.as_mut_ptr()), &raw mut len) };
+    let end = buf.iter().position(|&c| c == 0)?;
+    (result.0 == 0).then(|| String::from_utf16_lossy(&buf[..end]))
+}
+
 #[cfg(test)]
 mod tests {
     /// The credential is stored for the bare server and the user as typed, except `.\user`, which
@@ -643,6 +725,7 @@ mod tests {
         assert!(matches!(drive_dialog(None, true), Err(NetError::Os(_))));
         assert!(drive_target('Z').is_none());
         assert!(mapped_drive_label('Z').is_none());
+        assert!(!is_windows_share(Path::new(r"\\iris-test-server\share")));
         assert!(reconnect_drive('Z').is_err());
         assert!(server_shares("arke-test-server").is_err());
         crate::windows::dll::assert_not_loaded(

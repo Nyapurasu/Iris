@@ -389,7 +389,7 @@ impl Explorer {
                 .into_iter()
                 .filter(Entry::is_dir_like)
                 .collect();
-            folders.sort_by(|a, b| iris_core::sort::natural_cmp(&a.sort_key, &b.sort_key));
+            folders.sort_by(iris_core::sort::name_cmp);
             let _ = tx.send(AppEvent::PathFolders {
                 request,
                 dir,
@@ -555,7 +555,7 @@ impl Explorer {
             .settings
             .net_places
             .clone();
-        shares.sort_by_cached_key(|s| s.to_string_lossy().to_lowercase());
+        shares.sort_by_cached_key(|s| iris_core::sort::NameKey::new(&s.to_string_lossy()));
         let mut group = true;
         for share in shares {
             let name = crate::place_names::shown_name(&self.display.place_names, &share)

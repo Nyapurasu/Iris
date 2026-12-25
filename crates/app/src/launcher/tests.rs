@@ -866,10 +866,14 @@ fn launcher_embeds_the_existing_text_preview(cx: &mut TestAppContext) {
         vec![
             Entry::new("note.txt", EntryKind::File, bytes.len() as u64, None, 0),
             Entry::new("binary.bin", EntryKind::File, 64, None, 0),
+            Entry::new("none.bin", EntryKind::File, 64, None, 0),
         ],
     );
     let bin_path = PathBuf::from(r"C:\docs\binary.bin");
     fs.set_content(&bin_path, vec![0; 64]);
+    // The test thumbnail host offers a picture except for names starting with "none".
+    let unsupported = PathBuf::from(r"C:\docs\none.bin");
+    fs.set_content(&unsupported, vec![0; 64]);
     let services = crate::explorer::Services {
         fs,
         shell: Arc::new(crate::platform::SystemShell),
@@ -886,7 +890,11 @@ fn launcher_embeds_the_existing_text_preview(cx: &mut TestAppContext) {
             },
         )
     });
-    for (request_id, path, status) in [(1, path, "ready"), (2, bin_path, "unsupported")] {
+    for (request_id, path, status) in [
+        (1, path, "ready"),
+        (2, bin_path, "ready"),
+        (3, unsupported, "unsupported"),
+    ] {
         cx.update(|window, cx| {
             view.update(cx, |preview, cx| {
                 preview.select(request_id, Some(path), window, cx);

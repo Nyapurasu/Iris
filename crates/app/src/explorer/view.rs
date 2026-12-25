@@ -300,12 +300,46 @@ impl Explorer {
         self.sync_link_targets();
         self.sync_folder_sizes(cx);
         self.sync_cloud_states(window, cx);
+        self.sync_version_marks(cx);
+        if cx
+            .try_global::<crate::tags::Tags>()
+            .is_some_and(|s| s.warning.replace(false))
+        {
+            self.notice.text = Some(rust_i18n::t!("tag.save_failed").into_owned());
+            self.schedule_notice_dismiss(cx);
+        }
     }
 }
 
+impl Explorer {
+    fn resume_search(&mut self, cx: &mut Context<Self>) {
+        // Only the first paint after a successful listing starts a restored query.
+        if self.restored_search.is_some()
+            && self.model.is_some()
+            && let Some((folder, search)) = self.restored_search.take()
+            && self.current_path() == Some(folder.as_path())
+            && self.query.is_empty()
+            && self.page().is_none()
+            && !self.path_bar.editing
+            && crate::settings::SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .restore_searches
+        {
+            self.query = search.query;
+            self.search.sort = search.sort;
+            if search.scope == super::scope::Scope::Here {
+                self.on_query_changed(cx);
+            } else {
+                self.set_scope(search.scope, cx);
+            }
+        }
+    }
+}
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
+        self.resume_search(cx);
         crate::a11y::sync(window);
         #[cfg(test)]
         {

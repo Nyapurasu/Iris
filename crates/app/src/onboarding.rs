@@ -298,6 +298,9 @@ impl Item {
             Self::DecimalSizes(true) => t!("settings.size_units_decimal"),
             Self::DecimalSizes(false) => t!("settings.size_units_binary"),
             Self::NewTab(NewTabAction::GoToFolder) => t!("settings.new_tab_box"),
+            Self::Start(StartLocation::Folder) | Self::NewTab(NewTabAction::Folder) => {
+                t!("settings.chosen_folder")
+            }
             Self::NewTab(NewTabAction::Home) => t!("settings.new_tab_home"),
             Self::NewTab(NewTabAction::CurrentFolder) => t!("settings.new_tab_here"),
             Self::Start(StartLocation::HomePage) => t!("home.title"),

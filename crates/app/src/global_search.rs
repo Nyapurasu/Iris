@@ -183,6 +183,16 @@ pub(crate) fn indexed_filenames(
         .find_map(|s| s.indexed_items_under(dir, show_hidden, cancel, found))
 }
 
+pub(crate) fn live_indexes() -> Vec<Arc<IndexService>> {
+    let mut services: Vec<_> = LOCAL_SERVICE
+        .read()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    services.extend(NET_SERVICES.read().iter().cloned());
+    services
+}
+
 #[derive(Default)]
 pub(crate) struct SearchArea {
     pub(crate) best: iq::BestBy,

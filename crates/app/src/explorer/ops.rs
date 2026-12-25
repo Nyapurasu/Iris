@@ -64,6 +64,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let root = Some("Explorer");
     cx.bind_keys([
         KeyBinding::new("ctrl-c", CopyFiles, root),
+        KeyBinding::new("ctrl-insert", CopyFiles, root),
+        KeyBinding::new("shift-insert", PasteFiles, root),
         KeyBinding::new("ctrl-x", CutFiles, root),
         KeyBinding::new("ctrl-v", PasteFiles, root),
         KeyBinding::new("delete", DeleteFiles, root),
@@ -2108,6 +2110,29 @@ impl Explorer {
         self.paste_into(dest, cx);
     }
 
+    pub(in crate::explorer) fn paste_shortcuts(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
+        let (tx, rx) = flume::bounded(1);
+        let shell = Arc::clone(&self.services.shell);
+        spawn_thread("paste-shortcuts", move || {
+            let _ = tx.send(shell.clipboard_files());
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.recv_async().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some((files, _))) if !files.paths.is_empty() => {
+                    this.create_shortcuts(files.paths, dest, cx);
+                }
+                _ => {
+                    this.notice.text = Some(t!("shelf.nothing_to_do").into_owned());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Pastes clipboard files or virtual drops into `dest` (current folder or right-clicked subfolder).
     #[expect(
         clippy::too_many_lines,
@@ -2447,9 +2472,6 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.context_menu.open.is_some() {
-            return;
-        }
         self.delete(false, window, cx);
     }
 
@@ -2741,6 +2763,19 @@ impl Explorer {
             renaming.problem = problem;
             cx.notify();
         }
+    }
+
+    /// Puts `text` in the open rename box with the caret at byte `caret`, as if it had been typed
+    /// (one Undo takes it back); Enter still renames. For another program's request (`api.rs`).
+    pub(crate) fn set_rename_text(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.as_ref() else {
+            return;
+        };
+        renaming.input.update(cx, |input, cx| {
+            input.replace_text(text, cx);
+            input.select_range(caret..caret, cx);
+        });
+        self.rename_edited(cx);
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {

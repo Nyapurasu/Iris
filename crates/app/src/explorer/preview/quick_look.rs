@@ -17,7 +17,7 @@ use iris_core::text::TextEncoding;
 use rust_i18n::t;
 
 use super::super::{AppEvent, kind_icon};
-use super::load::{gzip_summary, shows_pixel_size};
+use super::load::gzip_summary;
 use super::pane::{
     PANE_IMAGE_RATIO, PreviewEvent, PreviewPane, archive_summary, media_placeholder,
 };
@@ -1050,9 +1050,12 @@ impl PreviewPane {
                     }
                 }
                 match body {
-                    PreviewBody::Image { width, height, .. }
-                        if shows_pixel_size(&preview.path, entry) =>
-                    {
+                    PreviewBody::Image {
+                        width,
+                        height,
+                        source_pixels: true,
+                        ..
+                    } => {
                         parts.push(format!("{width} × {height}"));
                     }
                     PreviewBody::Pdf(view) => {
@@ -1611,7 +1614,7 @@ impl PreviewPane {
             "a" => {
                 let last = match &preview.body {
                     PreviewBody::Workbook(view) => view.last_cell(),
-                    _ => document.as_ref().and_then(|doc| doc.count().checked_sub(1)),
+                    _ => document.as_ref().and_then(|doc| doc.last_selection_row()),
                 };
                 self.text_selection.select_all(last);
                 cx.notify();

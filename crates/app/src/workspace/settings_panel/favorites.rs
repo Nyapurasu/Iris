@@ -43,6 +43,31 @@ enum FavDest {
     Group(String),
 }
 
+#[derive(Clone)]
+struct DraggedFavorite(PathBuf);
+
+impl Render for DraggedFavorite {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(theme::s_8())
+            .py(theme::s_4())
+            .rounded(theme::R_FULL)
+            .bg(theme::signal_wash())
+            .text_color(theme::text())
+            .child(default_folder_label(&self.0))
+    }
+}
+
+fn place_favorite(st: &mut Settings, path: &Path, dest: &FavDest, target: usize) {
+    move_favorite(st, path, dest);
+    let Some(list) = favorite_list(st, dest) else {
+        return;
+    };
+    if target < list.len() {
+        list[target..].rotate_right(1);
+    }
+}
+
 /// JSON transfer format for Chrome-style Import/Export of Iris favorites.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct FavoritesTransfer {
@@ -244,7 +269,82 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         vec![toolbar, scopes, list],
     )];
     sections.push(group(Some(t!("favorites_mgr.group_add")), vec![add]));
+    if !panel.drive_choices.is_empty() || !s.hidden_drives.is_empty() || !s.drive_order.is_empty() {
+        sections.push(drive_controls(s, &panel.drive_choices));
+    }
     sections
+}
+
+fn drive_controls(s: &Settings, drives: &[crate::shell::Place]) -> AnyElement {
+    let mut sorted = drives.iter().collect::<Vec<_>>();
+    sorted.sort_by_key(|p| s.drive_rank(&p.path));
+    let mut rows = Vec::new();
+    let paths: Vec<_> = sorted.iter().map(|p| p.path.clone()).collect();
+    for (ix, drive) in sorted.iter().enumerate() {
+        let path = drive.path.clone();
+        let mut buttons = div().flex().items_center().gap(theme::s_4());
+        for (up, target, icon, label) in [
+            (
+                true,
+                ix.saturating_sub(1),
+                Icon::ArrowUp,
+                t!("favorites_mgr.move_up"),
+            ),
+            (false, ix + 1, Icon::Sort, t!("favorites_mgr.move_down")),
+        ] {
+            let order = paths.clone();
+            buttons = buttons.child(small_action_btn(
+                (if up { "drive-up" } else { "drive-down" }, ix),
+                icon,
+                label.into_owned(),
+                target != ix && target < paths.len(),
+                move |cx| {
+                    let mut order = order.clone();
+                    order.swap(ix, target);
+                    set(cx, move |st| {
+                        for p in &st.drive_order {
+                            if !order.contains(p) {
+                                order.push(p.clone());
+                            }
+                        }
+                        st.drive_order = order;
+                    });
+                },
+            ));
+        }
+        let visible = !s.hidden_drives.contains(&path);
+        buttons = buttons.child(super::rows::switch_action(
+            format!("show-drive-{ix}"),
+            visible,
+            move |cx| {
+                let path = path.clone();
+                set(cx, move |st| {
+                    if visible {
+                        st.hidden_drives.push(path);
+                    } else {
+                        st.hidden_drives.retain(|p| *p != path);
+                    }
+                });
+            },
+        ));
+        rows.push(card(
+            Icon::Drive,
+            Cow::Owned(drive.label.clone()),
+            None,
+            buttons.into_any_element(),
+        ));
+    }
+    rows.push(text_button(
+        "reset-drives",
+        t!("menupref.reset"),
+        |_, _, cx| {
+            set(cx, |st| {
+                st.drive_order.clear();
+                st.hidden_drives.clear();
+            });
+        },
+    ));
+    group(Some(t!("home.drives")), rows)
 }
 
 fn draw_toolbar(
@@ -374,8 +474,20 @@ fn draw_scope_bar(
         |id: SharedString, label: String, count: usize, dot: Option<u32>, scope: FavScope| {
             let active = panel.favorites.scope == scope;
             let p = panel_entity.clone();
+            let dest = match &scope {
+                FavScope::All => None,
+                FavScope::List => Some(FavDest::List),
+                FavScope::Tiles => Some(FavDest::Tiles),
+                FavScope::Group(name) => Some(FavDest::Group(name.clone())),
+            };
             div()
                 .id(id)
+                .when_some(dest, |d, target| {
+                    d.drag_over::<DraggedFavorite>(|s, _drag, _, _| s.bg(theme::signal_wash()))
+                        .on_drop(move |drag: &DraggedFavorite, _, cx| {
+                            set(cx, |st| move_favorite(st, &drag.0, &target));
+                        })
+                })
                 .key_stop()
                 .h(theme::scaled_px(28.))
                 .px(theme::s_12())
@@ -761,7 +873,13 @@ fn draw_fav_row(
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
+    let custom = crate::prefs::favorite_icon(&item.path);
     let icon_el = match item.color {
+        _ if custom.is_some() => crate::assets::tinted(
+            custom.unwrap_or(Icon::Folder),
+            theme::icon_lg(),
+            theme::signal(),
+        ),
         Some(rgb) => crate::explorer::colored_folder_icon(rgb, theme::icon_lg()),
         None => crate::explorer::kind_icon(FileKind::Folder, theme::icon_lg()),
     };
@@ -943,7 +1061,14 @@ fn draw_fav_row(
             },
         ));
 
+    let dest = item.dest.clone();
+    let target = item.index_in_dest;
     div()
+        .id(("favorite-place", row_ix))
+        .drag_over::<DraggedFavorite>(|s, _drag, _, _| s.bg(theme::signal_wash()))
+        .on_drop(move |drag: &DraggedFavorite, _, cx| {
+            set(cx, |st| place_favorite(st, &drag.0, &dest, target));
+        })
         .w_full()
         .px(theme::s_16())
         .py(theme::s_8())
@@ -958,13 +1083,44 @@ fn draw_fav_row(
                 .flex()
                 .items_center()
                 .gap(theme::s_8())
-                .child(icon_el)
+                .child({
+                    let key = crate::place_names::key(&item.path);
+                    div()
+                        .id(("fav-cycle-icon", row_ix))
+                        .cursor_pointer()
+                        .a11y_button(t!("favorites_mgr.change_icon").into_owned())
+                        .key_stop()
+                        .tooltip(crate::workspace::tooltip(
+                            t!("favorites_mgr.change_icon").into_owned(),
+                        ))
+                        .child(icon_el)
+                        .on_click(move |_, _, cx| {
+                            let key = key.clone();
+                            set(cx, move |s| {
+                                let next = s
+                                    .favorite_icons
+                                    .get(&key)
+                                    .map_or(0, |n| n.saturating_add(1));
+                                if usize::from(next) < crate::prefs::FAVORITE_GLYPHS.len() {
+                                    s.favorite_icons.insert(key, next);
+                                } else {
+                                    s.favorite_icons.remove(&key);
+                                }
+                            });
+                        })
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .id(("fav-drag", row_ix))
+                        .when(!is_renaming, |d| {
+                            d.on_drag(DraggedFavorite(item.path.clone()), |drag, _, _, cx| {
+                                cx.new(|_| drag.clone())
+                            })
+                        })
                         .child(name_block)
                         .child(
                             div()
@@ -1234,8 +1390,8 @@ fn move_favorite(st: &mut Settings, path: &Path, dest: &FavDest) {
     }
 }
 
-fn reorder_favorite(st: &mut Settings, dest: &FavDest, ix: usize, delta: isize) {
-    let list: Option<&mut Vec<PathBuf>> = match dest {
+fn favorite_list<'a>(st: &'a mut Settings, dest: &FavDest) -> Option<&'a mut Vec<PathBuf>> {
+    match dest {
         FavDest::Tiles => st.favorites.as_mut(),
         FavDest::List => Some(&mut st.pinned),
         FavDest::Group(name) => st
@@ -1243,8 +1399,11 @@ fn reorder_favorite(st: &mut Settings, dest: &FavDest, ix: usize, delta: isize) 
             .iter_mut()
             .find(|g| g.name.eq_ignore_ascii_case(name))
             .map(|g| &mut g.folders),
-    };
-    let Some(list) = list else {
+    }
+}
+
+fn reorder_favorite(st: &mut Settings, dest: &FavDest, ix: usize, delta: isize) {
+    let Some(list) = favorite_list(st, dest) else {
         return;
     };
     let Ok(target) = usize::try_from(ix.cast_signed() + delta) else {
@@ -1270,5 +1429,27 @@ fn rename_group(st: &mut Settings, old: &str, new: &str) {
         .find(|g| g.name.eq_ignore_ascii_case(old))
     {
         new.clone_into(&mut g.name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dragged_favorite_moves_both_ways_and_between_groups() {
+        let mut st = Settings::default();
+        let a = PathBuf::from(r"C:\a");
+        let b = PathBuf::from(r"C:\b");
+        let c = PathBuf::from(r"C:\c");
+        st.pinned = vec![a.clone(), b.clone(), c.clone()];
+        place_favorite(&mut st, &a, &FavDest::List, 2);
+        assert_eq!(st.pinned, [b.clone(), c.clone(), a.clone()]);
+        place_favorite(&mut st, &a, &FavDest::List, 0);
+        assert_eq!(st.pinned, [a.clone(), b.clone(), c.clone()]);
+        let group = FavDest::Group("Work".to_owned());
+        place_favorite(&mut st, &a, &group, 0);
+        place_favorite(&mut st, &c, &group, 0);
+        assert_eq!(st.pinned, [b]);
+        assert_eq!(*favorite_list(&mut st, &group).unwrap(), [c, a]);
     }
 }

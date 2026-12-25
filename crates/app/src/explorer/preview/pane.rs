@@ -22,7 +22,7 @@ use rust_i18n::t;
 
 use super::super::details::DateTexts;
 use super::super::{AppEvent, Services, kind_icon};
-use super::load::{PdfCache, gzip_summary, shows_pixel_size};
+use super::load::{PdfCache, gzip_summary};
 use super::quick_look::media_loading;
 use super::zoom::{DOC_ZOOM_NORMAL, Zoom, fit_rect};
 use super::{LOADING_GRACE, PdfPage, Preview, PreviewBody, SKELETON_PULSE};
@@ -727,6 +727,10 @@ impl PreviewPane {
     /// The details as a titled list: label on the left, value on the right, grouped by spacing
     /// rather than lines. Values wrap instead of being cut, so a narrow pane still shows all of
     /// them. `raised`: drawn on Quick Look's card, which needs the stronger subtle text.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one shared layout for stacked and side-by-side property rows"
+    )]
     pub(super) fn pane_info(
         &self,
         preview: &Preview,
@@ -747,6 +751,7 @@ impl PreviewPane {
         let reveal = self.props.search_mode;
         let rows = self.preview_details(preview);
         let label_w = detail_label_w(rows.iter().map(|(key, _)| key.as_str()));
+        let narrow = !raised && self.props.width < label_w + theme::scaled_px(192.);
         div()
             .flex()
             .flex_col()
@@ -789,10 +794,11 @@ impl PreviewPane {
                     .when_some(spoken, |d, spoken| d.a11y_text(move || spoken))
                     .flex()
                     .items_start()
-                    .gap(theme::s_12())
+                    .when(narrow, gpui::Styled::flex_col)
+                    .gap(if narrow { theme::s_2() } else { theme::s_12() })
                     .child(
                         div()
-                            .w(label_w)
+                            .when(narrow,gpui::Styled::w_full).when(!narrow,|d|d.w(label_w))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -809,28 +815,36 @@ impl PreviewPane {
                             // for, instead of running over the value (#597).
                             .child(div().flex_1().min_w_0().child(key)),
                     )
-                    .child(div().flex_1().min_w_0().map(|d| {
-                        if link {
-                            d.child(
-                                value
-                                    .id("pane-location")
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme::text()).underline())
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                                        if let Some(path) =
-                                            this.preview.as_ref().map(|p| p.path.clone())
-                                        {
-                                            let _ = this.events_tx.send(AppEvent::RevealPath(path));
-                                        }
-                                    }))
-                                    .tooltip(crate::workspace::tooltip(t!(
-                                        "menu.open_file_location"
-                                    ))),
-                            )
-                        } else {
-                            d.child(value)
-                        }
-                    }))
+                    .child(
+                        div()
+                            .when(narrow, gpui::Styled::w_full)
+                            .when(!narrow, gpui::Styled::flex_1)
+                            .min_w_0()
+                            .map(|d| {
+                                if link {
+                                    d.child(
+                                        value
+                                            .id("pane-location")
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(theme::text()).underline())
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                                                if let Some(path) =
+                                                    this.preview.as_ref().map(|p| p.path.clone())
+                                                {
+                                                    let _ = this
+                                                        .events_tx
+                                                        .send(AppEvent::RevealPath(path));
+                                                }
+                                            }))
+                                            .tooltip(crate::workspace::tooltip(t!(
+                                                "menu.open_file_location"
+                                            ))),
+                                    )
+                                } else {
+                                    d.child(value)
+                                }
+                            }),
+                    )
             }))
             .into_any_element()
     }
@@ -845,9 +859,9 @@ impl PreviewPane {
             width,
             height,
             info,
+            source_pixels: true,
             ..
         } = &preview.body
-            && shows_pixel_size(&preview.path, &preview.entry)
         {
             rows.push((
                 t!("preview.dimensions").to_string(),

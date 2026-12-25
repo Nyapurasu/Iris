@@ -204,12 +204,10 @@ impl WorkspacesPanel {
             return None;
         }
         let store = WorkspaceStore::global(cx);
-        let saved = store
-            .read(cx)
-            .workspaces()
-            .list()
-            .get(*index)
-            .filter(|s| s.name == name)?;
+        let saved = store.read(cx).workspaces().list().get(*index)?.layout();
+        if saved.name != name {
+            return None;
+        }
         let rows = saved
             .tabs
             .iter()
@@ -257,7 +255,7 @@ impl WorkspacesPanel {
                     .line_height(header)
                     .truncate(),
             )
-            .child(name.clone()),
+            .child(name),
         )
         .child(
             div()

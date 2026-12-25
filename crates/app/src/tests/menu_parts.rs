@@ -1331,6 +1331,12 @@ fn pin_to_start_stays_out_of_more_options(cx: &mut TestAppContext) {
     let items = more_options_rows(cx);
     assert!(items.iter().any(|i| i == "Share"), "{items:?}");
     assert!(!items.iter().any(|i| i == "Pin to Start"), "{items:?}");
+    assert!(
+        items
+            .iter()
+            .any(|i| i == &rust_i18n::t!("menu.add_to_start").into_owned()),
+        "{items:?}"
+    );
 }
 
 /// "More options" says once what its pins do: the line is there until the submenu has been open,

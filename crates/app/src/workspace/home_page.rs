@@ -413,6 +413,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let HomeEvent::OpenFolder(path) | HomeEvent::OpenInNewTab { path, .. } = event
+            && self.launch_favorite(path, window, cx)
+        {
+            return;
+        }
         // Middle or Ctrl+click: a new tab, in the background (Home stays) or in front.
         if let HomeEvent::OpenInNewTab { path, activate } = event {
             self.open_child_tab(self.active, path.clone(), *activate, window, cx);

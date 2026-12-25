@@ -26,6 +26,7 @@ static SHOW_SIZE: AtomicBool = AtomicBool::new(true);
 static SHOW_EXTENSION: AtomicBool = AtomicBool::new(false);
 static SHOW_ATTRIBUTES: AtomicBool = AtomicBool::new(false);
 static SHOW_LINK_TARGET: AtomicBool = AtomicBool::new(false);
+static SHOW_BITRATE: AtomicBool = AtomicBool::new(false);
 static SINGLE_CLICK: AtomicBool = AtomicBool::new(false);
 static POINT_TO_SELECT: AtomicBool = AtomicBool::new(true);
 /// Dragged column widths (px, 0 = default), in [`Col`] order
@@ -70,13 +71,14 @@ pub(crate) enum Col {
     Attributes,
     /// Where a symlink or junction points.
     LinkTarget,
+    Bitrate,
     /// The folder a search hit is in. Only search results have it: it isn't toggled or moved,
     /// but it is sized like the others.
     Location,
 }
 
 impl Col {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Name,
         Self::Modified,
         Self::Created,
@@ -85,18 +87,20 @@ impl Col {
         Self::Extension,
         Self::Attributes,
         Self::LinkTarget,
+        Self::Bitrate,
         Self::Location,
     ];
 
     /// The columns after Name in their default order. Size comes last, where it has always been;
     /// the newer ones sit between Type and Size.
-    pub(crate) const MOVABLE: [Self; 7] = [
+    pub(crate) const MOVABLE: [Self; 8] = [
         Self::Modified,
         Self::Created,
         Self::Type,
         Self::Extension,
         Self::Attributes,
         Self::LinkTarget,
+        Self::Bitrate,
         Self::Size,
     ];
 
@@ -115,6 +119,7 @@ impl Col {
             Self::Extension => "extension",
             Self::Attributes => "attributes",
             Self::LinkTarget => "link_target",
+            Self::Bitrate => "bitrate",
             Self::Location => "location",
         }
     }
@@ -135,6 +140,7 @@ impl Col {
             Self::Extension => t!("col.extension"),
             Self::Attributes => t!("col.attributes"),
             Self::LinkTarget => t!("col.link_target"),
+            Self::Bitrate => t!("preview.bitrate"),
             Self::Location => t!("col.location"),
         }
     }
@@ -151,7 +157,7 @@ impl Col {
             Self::Size => S::Size,
             Self::Extension => S::Extension,
             Self::Attributes => S::Attributes,
-            Self::LinkTarget | Self::Location => return None,
+            Self::LinkTarget | Self::Bitrate | Self::Location => return None,
         })
     }
 
@@ -166,6 +172,7 @@ impl Col {
             Self::Extension => SHOW_EXTENSION.load(Ordering::Relaxed),
             Self::Attributes => SHOW_ATTRIBUTES.load(Ordering::Relaxed),
             Self::LinkTarget => SHOW_LINK_TARGET.load(Ordering::Relaxed),
+            Self::Bitrate => SHOW_BITRATE.load(Ordering::Relaxed),
             Self::Location => false,
         }
     }
@@ -181,6 +188,7 @@ impl Col {
             Self::Extension => settings.show_extension,
             Self::Attributes => settings.show_attributes,
             Self::LinkTarget => settings.show_link_target,
+            Self::Bitrate => settings.show_bitrate,
             Self::Location => false,
         }
     }
@@ -196,6 +204,7 @@ impl Col {
             Self::Extension => &mut settings.show_extension,
             Self::Attributes => &mut settings.show_attributes,
             Self::LinkTarget => &mut settings.show_link_target,
+            Self::Bitrate => &mut settings.show_bitrate,
         })
     }
 
@@ -210,7 +219,7 @@ impl Col {
                 _ => px(180.),
             },
             Self::Type => theme::col_type(),
-            Self::Size => theme::col_size(),
+            Self::Size | Self::Bitrate => theme::col_size(),
             Self::Extension => theme::col_extension(),
             Self::Attributes => theme::col_attributes(),
             Self::LinkTarget => theme::col_link_target(),
@@ -428,6 +437,7 @@ pub(crate) fn apply(settings: &Settings, cx: &mut App) {
         (&SHOW_EXTENSION, settings.show_extension),
         (&SHOW_ATTRIBUTES, settings.show_attributes),
         (&SHOW_LINK_TARGET, settings.show_link_target),
+        (&SHOW_BITRATE, settings.show_bitrate),
     ] {
         changed |= slot.swap(value, Ordering::Relaxed) != value;
     }
@@ -471,6 +481,10 @@ pub(crate) fn apply(settings: &Settings, cx: &mut App) {
             next_colors.insert(crate::place_names::key(path), rgb);
         }
     }
+    if *FAVORITE_ICONS.read() != settings.favorite_icons {
+        FAVORITE_ICONS.write().clone_from(&settings.favorite_icons);
+        changed = true;
+    }
     if *FAVORITE_COLORS.read() != next_colors {
         *FAVORITE_COLORS.write() = next_colors;
         changed = true;
@@ -488,6 +502,30 @@ pub(crate) fn apply(settings: &Settings, cx: &mut App) {
 pub(crate) fn date_example(format: DateTimeFormat, time: std::time::SystemTime) -> String {
     use crate::shell::Shell as _;
     crate::platform::SystemShell.format_time_with(time, format)
+}
+
+static FAVORITE_ICONS: std::sync::LazyLock<
+    parking_lot::RwLock<std::collections::BTreeMap<String, u8>>,
+> = std::sync::LazyLock::new(Default::default);
+pub(crate) const FAVORITE_GLYPHS: [crate::assets::Icon; 6] = {
+    use crate::assets::Icon;
+    [
+        Icon::StarFilled,
+        Icon::Camera,
+        Icon::KfMusic,
+        Icon::Terminal,
+        Icon::FtCode,
+        Icon::Link,
+    ]
+};
+pub(crate) fn favorite_icon(path: &std::path::Path) -> Option<crate::assets::Icon> {
+    let icons = FAVORITE_ICONS.read();
+    if icons.is_empty() {
+        return None;
+    }
+    FAVORITE_GLYPHS
+        .get(usize::from(*icons.get(&crate::place_names::key(path))?))
+        .copied()
 }
 
 /// Normalized path -> Iris-only custom favorite folder color (`0xRRGGBB`).
@@ -568,6 +606,7 @@ mod tests {
                 Col::Extension,
                 Col::Attributes,
                 Col::LinkTarget,
+                Col::Bitrate,
                 Col::Modified,
                 Col::Created,
             ]

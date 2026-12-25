@@ -19,12 +19,11 @@ use crate::workspace::{DraggedTab, TooltipBelowExt as _, Workspace};
 impl Sidebar {
     pub(super) fn vertical_tab_height(tab: &super::TabRow) -> Pixels {
         let row = theme::h_row_side();
-        let single = if tab.pinned {
+        if tab.pinned {
             theme::h_row_tight().min(row)
         } else {
             row
-        };
-        single + (row + theme::s_8() - single) * tab.split_progress
+        }
     }
 
     /// The active tab is scrolled into view in the vertical tab list each time it changes (opened,
@@ -77,9 +76,8 @@ impl Workspace {
 
 impl Sidebar {
     /// Full-width rounded Chrome-style New Tab button for the vertical tab list (icon-only, smooth ink).
-    pub(super) fn vertical_new_tab_button(&self) -> Stateful<Div> {
-        let label = t!("sidebar.new_tab").into_owned();
-        let tip = format!("{label} (Ctrl+T)");
+    pub(super) fn vertical_new_tab_button(&self, cx: &gpui::App) -> Stateful<Div> {
+        let (label, key, tip) = crate::workspace::palette_overlay::new_tab_hint(cx);
         let rest = theme::text_muted();
         let ink = crate::components::button_ink(
             theme::wash_strong(),
@@ -90,7 +88,7 @@ impl Sidebar {
             .id("new-tab")
             .debug_selector(|| "vertical-new-tab".to_owned())
             .a11y_button(label)
-            .aria_keyshortcuts("Ctrl+T")
+            .aria_keyshortcuts(key)
             .key_stop()
             .w_full()
             .h(theme::h_row_side())
@@ -119,19 +117,40 @@ impl Sidebar {
     }
 
     /// The final row of the vertical list opens the same picker as Ctrl+T.
-    pub(super) fn new_tab_button(&self) -> Stateful<Div> {
-        let label = t!("sidebar.new_tab").into_owned();
-        let tip = format!("{label} (Ctrl+T)");
+    pub(super) fn new_tab_button(&self, cx: &gpui::App) -> Stateful<Div> {
+        let (label, key, tip) = crate::workspace::palette_overlay::new_tab_hint(cx);
         IconButton::new("new-tab", Icon::Plus, label)
             .size(IconButtonSize::Compact)
             .accent_ink()
             .into_div()
-            .aria_keyshortcuts("Ctrl+T")
+            .aria_keyshortcuts(key)
             .key_stop()
             .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
                 this.open_palette(&super::super::OpenPalette, window, cx);
             }))
             .tooltip_below(tip)
+    }
+
+    fn side_position(tab: &super::TabRow, ix: usize, side: usize, active: bool) -> Option<Div> {
+        let index = match &tab.split_exit {
+            Some(exit) if exit.side == side => return None,
+            Some(_) => 0,
+            None => side,
+        };
+        let position = tab.positions[index].clone()?;
+        let focused = active && index == tab.active_pane;
+        Some(
+            div()
+                .debug_selector(move || format!("tab-position-{ix}-{side}"))
+                .flex_none()
+                .text_size(theme::fs_11())
+                .text_color(if focused {
+                    theme::signal()
+                } else {
+                    theme::text_subtle()
+                })
+                .child(position),
+        )
     }
 
     fn pane_highlight(tab: &super::TabRow, left_share: f32) -> Div {
@@ -223,7 +242,8 @@ impl Sidebar {
                                     .min_w_0()
                                     .truncate()
                                     .child(title),
-                            ),
+                            )
+                            .children(Self::side_position(tab, ix, side, active)),
                     )
                     .when(split, |d| {
                         d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
@@ -290,7 +310,8 @@ impl Sidebar {
                             .px(theme::s_4() * tab.split_progress)
                             .rounded(theme::r_4())
                             .child(icon)
-                            .child(div().min_w_0().truncate().child(title)),
+                            .child(div().min_w_0().truncate().child(title))
+                            .children(Self::side_position(tab, ix, side, active)),
                     )
                     .when(split, |d| {
                         d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
@@ -379,6 +400,64 @@ impl Sidebar {
             .size(theme::icon())
             .flex_none()
             .text_color(theme::text_muted())
+            .into_any_element()
+    }
+
+    /// What a press on tab `ix` does, wherever on it: go to it, close it (middle button) or open
+    /// its menu.
+    fn tab_presses(&self, ix: usize, id: u64, el: Stateful<Div>) -> Stateful<Div> {
+        el.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+            this.activate(ix, window, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Middle,
+            self.on_window(move |this, _: &MouseDownEvent, window, cx| {
+                // Pinned tabs don't close by accident; unpin first.
+                if this
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|t| !t.pinned)
+                {
+                    this.close_tab_by_id(id, window, cx);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            self.on_window(move |this, e: &MouseDownEvent, _, cx| {
+                let items = this.tab_menu(ix, cx);
+                this.open_sidebar_menu(e.position, items, cx);
+                cx.stop_propagation();
+            }),
+        )
+    }
+
+    /// A sidebar tab with the space under it, which takes presses as the tab does and lights it,
+    /// so nothing between two tabs is dead (#2414). The space is laid over the list's own gap:
+    /// the tabs stay where they are. The `last` one has none under it, or the list would scroll by
+    /// that much.
+    fn with_gap(&self, ix: usize, id: u64, last: bool, tab: AnyElement) -> AnyElement {
+        let group = SharedString::from(format!("tab-{ix}"));
+        if last {
+            return div().group(group).child(tab).into_any_element();
+        }
+        let gap = theme::s_2();
+        let space = div()
+            .id(("tab-gap", id))
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(gap)
+            .cursor_pointer();
+        div()
+            .relative()
+            .group(group)
+            .pb(gap)
+            .mb(-gap)
+            .child(tab)
+            .child(self.tab_presses(ix, id, space))
             .into_any_element()
     }
 
@@ -488,26 +567,7 @@ impl Sidebar {
                 d.children(place.spring_bar(cx)).drop_target(place)
             })
             // A tab let go over the tabs: its slot takes it (`Self::tab_drag_shell`).
-            .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
-                this.activate(ix, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                self.on_window(move |this, _: &MouseDownEvent, window, cx| {
-                    // Pinned tabs don't close by accident; unpin first.
-                    if this.tabs.iter().find(|t| t.id == id).is_some_and(|t| !t.pinned) {
-                        this.close_tab_by_id(id, window, cx);
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                self.on_window(move |this, e: &MouseDownEvent, _, cx| {
-                    let items = this.tab_menu(ix, cx);
-                    this.open_sidebar_menu(e.position, items, cx);
-                    cx.stop_propagation();
-                }),
-            );
+            .map(|el| self.tab_presses(ix,id,el));
         // Title on the drag preview; both sides for dual pane.
         let drag_title: SharedString = titles
             .iter()
@@ -551,14 +611,17 @@ impl Sidebar {
         } else {
             let title = titles.into_iter().next().unwrap_or_default();
             let icon = self.tab_glyph(&tab.glyph, request_icon, cx);
-            row.gap(theme::s_8()).child(icon).child(
-                div()
-                    .debug_selector(move || format!("tab-title-{ix}"))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(title),
-            )
+            row.gap(theme::s_8())
+                .child(icon)
+                .child(
+                    div()
+                        .debug_selector(move || format!("tab-title-{ix}"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(title),
+                )
+                .children(Self::side_position(tab, ix, 0, active))
         };
         let row = if tab.pinned {
             // Pinned: a pin instead of the close button, always shown; clicking it unpins.
@@ -590,9 +653,15 @@ impl Sidebar {
                     .child(close_button),
             )
         };
+        let last = ix + 1 >= tabs.rows.len();
         let last_pinned = tab.pinned && tabs.rows.get(ix + 1).is_none_or(|t| !t.pinned);
         let shell = self.tab_drag_shell(ix, row);
-        if last_pinned && !horizontal && ix + 1 < tabs.rows.len() {
+        let shell = if horizontal {
+            shell
+        } else {
+            self.with_gap(ix, tab.id, last, shell)
+        };
+        if last_pinned && !horizontal && !last {
             // A hairline under the pinned group sets it apart from the other tabs.
             div()
                 .flex()

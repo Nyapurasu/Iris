@@ -182,6 +182,7 @@ fn merges(incoming: &Entry, existing: &Entry) -> bool {
 
 /// The scan in progress.
 struct Scanner<'a> {
+    extracting: bool,
     fs: &'a dyn Fs,
     cancel: &'a AtomicBool,
     conflicts: Vec<Conflict>,
@@ -208,10 +209,11 @@ impl Scanner<'_> {
     /// inside it nor around it: the items would land on themselves or inside themselves.
     fn may_enter(&self, source: &Path, target: &Path, existing: &Entry) -> bool {
         existing.kind == EntryKind::Dir
-            || self
-                .fs
-                .read_link(target)
-                .is_ok_and(|points| !is_within(&points, source) && !is_within(source, &points))
+            || !self.extracting
+                && self
+                    .fs
+                    .read_link(target)
+                    .is_ok_and(|points| !is_within(&points, source) && !is_within(source, &points))
     }
 
     /// `name` is put into `folder` under its own name.
@@ -246,6 +248,7 @@ impl Scanner<'_> {
                 });
             }
         }
+        let plain = !self.extracting || (!existing.is_link() && !incoming.is_link());
         let (incoming, existing) = (Side::of(incoming), Side::of(existing));
         let conflict = Conflict {
             source: source.to_path_buf(),
@@ -254,7 +257,8 @@ impl Scanner<'_> {
             existing,
             // Replacing is allowed only while the file there is the one listed, which takes
             // knowing when it was last written.
-            replaceable: !incoming.is_dir
+            replaceable: plain
+                && !incoming.is_dir
                 && !existing.is_dir
                 && (existing.modified.is_some()
                     || iris_core::remote::RemoteUrl::from_path(&target)
@@ -319,6 +323,14 @@ impl Scanner<'_> {
 /// destination that can't be read counts as empty: whatever turns out to be taken there is
 /// refused when the operation runs, never replaced.
 pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan> {
+    scan_for(fs, op, cancel, false)
+}
+pub(super) fn scan_for(
+    fs: &dyn Fs,
+    op: &FileOp,
+    cancel: &AtomicBool,
+    extracting: bool,
+) -> Option<Scan> {
     let (FileOp::Copy { sources, dest } | FileOp::Move { sources, dest }) = op else {
         return Some(Scan {
             op: op.clone(),
@@ -332,6 +344,7 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
     let home = path_key(dest);
     let there = listing(fs, dest).unwrap_or_default();
     let mut scanner = Scanner {
+        extracting,
         fs,
         cancel,
         conflicts: Vec::new(),
@@ -948,6 +961,17 @@ mod tests {
         fs.insert_dir(r"C:\dst\Skill", vec![file("SKILL.md", 1, 10)]);
         fs.insert_link(r"C:\dst\Skill", r"C:\store\Skill");
         fs
+    }
+
+    #[test]
+    fn archive_placement_never_merges_through_an_existing_link() {
+        let fs = linked_tree();
+        let op = moving(&[r"C:\src\Skill"], r"C:\dst");
+        let scan = scan_for(&*fs, &op, &AtomicBool::new(false), true).unwrap();
+        assert!(!scan.merges);
+        assert_eq!(rels(&scan), ["Skill"]);
+        assert!(!scan.conflicts[0].allows(Choice::Replace));
+        assert!(settle(&scan, &[Choice::Skip]).is_none());
     }
 
     /// A folder meeting a link to a folder merges into it like into a folder (#713): only the file

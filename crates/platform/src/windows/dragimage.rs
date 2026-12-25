@@ -266,6 +266,21 @@ pub fn this_pc_icon(px: u32) -> Option<Thumbnail> {
     sized_index_icon(info.iSysImageIndex, px)
 }
 
+/// Native full Recycle Bin from the system image list.
+pub fn full_bin_icon(px: u32) -> Option<Thumbnail> {
+    use windows::Win32::UI::Shell::{
+        SHGSI_SYSICONINDEX, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLERFULL,
+    };
+    let _com = Com::init().ok()?;
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: COM is initialized and info is the correctly sized output buffer.
+    unsafe { SHGetStockIconInfo(SIID_RECYCLERFULL, SHGSI_SYSICONINDEX, &raw mut info) }.ok()?;
+    sized_index_icon(info.iSysImageIndex, px)
+}
+
 /// Native Windows Recycle Bin icon (resolved via the Recycle Bin CLSID or `SIID_RECYCLER`).
 pub fn recycle_bin_icon(px: u32) -> Option<Thumbnail> {
     use windows::Win32::UI::Shell::{

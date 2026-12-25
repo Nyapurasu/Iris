@@ -73,6 +73,9 @@ pub(super) struct DetailsView {
     drag: Option<(Col, Pixels, Pixels)>,
     /// Where the symlinks and junctions in this folder point (Link target column).
     link_targets: LinkTargets,
+    rates: HashMap<Arc<str>, Option<u32>>,
+    rates_seen: Option<(Gen, u64, u64)>,
+    rates_reading: Option<gpui::Task<()>>,
     /// Dates as their columns show them (see [`DateTexts`]); drawing reads them through `&self`.
     dates: RefCell<DateTexts>,
 }
@@ -83,6 +86,9 @@ impl DetailsView {
             resized: false,
             drag: None,
             link_targets: LinkTargets::default(),
+            rates: HashMap::new(),
+            rates_seen: None,
+            rates_reading: None,
             dates: RefCell::default(),
         }
     }
@@ -616,6 +622,7 @@ impl Explorer {
                 Col::Type => text_w(&iris_core::format::type_label(entry), theme::fs_12()),
                 Col::Extension => text_w(&shown_extension(entry), theme::fs_12()),
                 Col::Attributes => text_w(entry.attribute_letters(), theme::fs_12()),
+                Col::Bitrate => text_w(&self.bitrate_text(entry), theme::fs_12()),
                 Col::LinkTarget => match self.details.link_targets.targets.get(&entry.name) {
                     Some(LinkState::Known(target)) => text_w(target, theme::fs_12()),
                     _ => px(0.),
@@ -698,11 +705,98 @@ impl Explorer {
                 Col::Type => text_cell(col, iris_core::format::type_label(entry)),
                 Col::Extension => text_cell(col, shown_extension(entry)),
                 Col::Attributes => text_cell(col, entry.attribute_letters()),
+                Col::Bitrate => text_cell(col, self.bitrate_text(entry)),
                 Col::LinkTarget => self.link_target_cell(entry),
                 // Never listed after Name (Location only exists in search results).
                 Col::Name | Col::Location => div().into_any_element(),
             })
             .collect()
+    }
+
+    fn bitrate_text(&self, entry: &Entry) -> String {
+        self.details
+            .rates
+            .get(&entry.name)
+            .copied()
+            .flatten()
+            .map_or_default(iris_core::media_info::format_bitrate)
+    }
+
+    /// Read at most one small batch for this pane. The preview cache is shared with Quick Look.
+    pub(super) fn request_rates(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        use iris_core::filetype::{FileKind, file_kind};
+        if !Col::Bitrate.shown() || self.view_mode != ViewMode::Details || self.search.mode {
+            return;
+        }
+        let Some(model) = &self.model else {
+            return;
+        };
+        let seen = (model.generation, model.version, self.tree_revision());
+        if self.details.rates_seen != Some(seen) {
+            self.details.rates_seen = Some(seen);
+            self.details.rates.clear();
+            self.details.rates_reading = None;
+        }
+        if self.details.rates_reading.is_some() {
+            return;
+        }
+        let Some(rows) = self.view() else {
+            return;
+        };
+        let mut work = Vec::new();
+        for ix in range {
+            let Some(e) = rows.get(ix) else {
+                break;
+            };
+            if e.is_cloud_placeholder()
+                || e.is_link()
+                || e.size == 0
+                || self.details.rates.contains_key(&e.name)
+                || !matches!(file_kind(e), FileKind::Audio | FileKind::Video)
+            {
+                continue;
+            }
+            work.push((model.path.join(&*e.name), e.clone()));
+            if work.len() == 8 {
+                break;
+            }
+        }
+        if work.is_empty() {
+            return;
+        }
+        let shell = Arc::clone(&self.services.shell);
+        let (tx, rx) = flume::bounded(1);
+        spawn_thread("visible-bitrates", move || {
+            let mut found = Vec::new();
+            for (path, entry) in work {
+                if tx.is_disconnected() {
+                    return;
+                }
+                let rate = if iris_core::fs::is_network_path(&path) {
+                    None
+                } else {
+                    super::preview::media_details_of(shell.as_ref(), &path, &entry)
+                        .and_then(|info| info.bitrate)
+                };
+                found.push((entry.name, rate));
+            }
+            let _ = tx.send(found);
+        });
+        self.details.rates_reading = Some(cx.spawn(async move |this, cx| {
+            let result = rx.recv_async().await;
+            let _ = this.update(cx, |v, cx| {
+                v.details.rates_reading = None;
+                if v.details.rates_seen == Some(seen)
+                    && let Ok(found) = result
+                {
+                    if v.details.rates.len() >= 512 {
+                        v.details.rates.clear();
+                    }
+                    v.details.rates.extend(found);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn link_target_cell(&self, entry: &Entry) -> AnyElement {

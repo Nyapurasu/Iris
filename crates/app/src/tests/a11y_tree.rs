@@ -1584,7 +1584,7 @@ fn the_sort_flyout_works_from_the_keyboard(cx: &mut TestAppContext) {
         "the flyout stays, the focus too"
     );
     cx.simulate_keystrokes("end");
-    assert_eq!(choice(cx).1, t!("settings.descending"), "End: the last");
+    assert_eq!(choice(cx).1, t!("sort.subfolders"), "End: the last");
     cx.simulate_keystrokes("escape");
     assert!(
         !view.update(cx, |v, _| v.sort_options.is_open()),

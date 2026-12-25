@@ -221,7 +221,9 @@ fn favorite_glyph(
     icon: Icon,
     image: Option<std::sync::Arc<gpui::RenderImage>>,
 ) -> AnyElement {
-    if let Some(rgb) = crate::prefs::favorite_color(path) {
+    if let Some(glyph) = crate::prefs::favorite_icon(path) {
+        crate::assets::tinted(glyph, theme::icon(), theme::signal())
+    } else if let Some(rgb) = crate::prefs::favorite_color(path) {
         crate::explorer::colored_folder_icon(rgb, theme::icon())
     } else if let Some(image) = image {
         crate::media::icon_element(image, theme::icon())
@@ -626,10 +628,17 @@ impl Sidebar {
         size: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<Arc<gpui::RenderImage>> {
-        self.window_stock_icon(
-            crate::media::MediaKey::windows_recycle_bin(f32::from(size), self.window_scale.get()),
-            cx,
-        )
+        let full = self
+            .props
+            .view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).media.read(cx).bin_full);
+        let key = crate::media::MediaKey::windows_recycle_bin(
+            f32::from(size),
+            self.window_scale.get(),
+            full,
+        );
+        self.window_stock_icon(key, cx)
     }
 
     pub(in crate::workspace) fn cached_window_place_icon(
@@ -653,9 +662,8 @@ impl Sidebar {
     }
 
     /// Pinned-list row for the Recycle Bin. Click opens it here (Ctrl: new tab; middle click: a new tab behind).
-    fn render_recycle_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.props.recycle_open;
-        let menu = vec![
+    pub(in crate::workspace) fn recycle_menu() -> Vec<super::SidebarRow> {
+        vec![
             (
                 t!("sidebar.open_in_new_tab").to_string().into(),
                 SidebarAction::OpenRecycleInNewTab,
@@ -664,7 +672,11 @@ impl Sidebar {
                 t!("sidebar.remove_favorite").to_string().into(),
                 SidebarAction::SetRecyclePinned(false),
             ),
-        ];
+        ]
+    }
+    fn render_recycle_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.props.recycle_open;
+        let menu = Self::recycle_menu();
         let row_menu = menu.clone();
         let row = div()
             .id("open-recycle")

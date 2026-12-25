@@ -318,6 +318,7 @@ fn open(name: &str, new_window: bool) {
         launched_unix_ms: crate::open_request::unix_ms_now(),
         page,
         new_window,
+        from_handler: new_window,
     });
     let deadline = Instant::now() + PIPE_WAIT;
     loop {

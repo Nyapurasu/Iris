@@ -130,7 +130,9 @@ pub mod pdf_text;
 mod pinyin;
 #[cfg(windows)]
 pub mod session_cache;
+pub mod tags;
 mod transliteration;
+pub mod vcs;
 pub use pinyin::{SearchSpelling, first_reading as pinyin_reading, spellings as pinyin_spellings};
 pub use transliteration::Transliteration;
 pub mod rank;

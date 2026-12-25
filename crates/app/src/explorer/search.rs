@@ -12,11 +12,74 @@ use iris_core::{SearchHit, SearchResults, SearchService, SearchSort};
 
 use super::{Explorer, similar};
 
+type TagCandidate = (PathBuf, Option<iris_core::tags::FileId>);
+
+fn collect_tags(
+    paths: impl Iterator<Item = TagCandidate>,
+    fs: &dyn iris_core::Fs,
+    hidden: bool,
+    generation: iris_core::Gen,
+    root: PathBuf,
+    cancelled: impl Fn() -> bool,
+) -> Option<SearchResults> {
+    let mut hits = Vec::new();
+    let mut errors = 0;
+    let mut truncated = false;
+    let mut scanned = 0;
+    for (path, expected) in paths {
+        if cancelled() {
+            return None;
+        }
+        if iris_core::fs::is_network_path(&path) || iris_core::remote::is_remote(&path) {
+            continue;
+        }
+        scanned += 1;
+        if let Some(expected) = expected
+            && let Some(actual) = crate::platform::sys::tag_identity(&path)
+            && actual != expected
+        {
+            continue;
+        }
+        let Ok(entry) = fs.stat(&path) else {
+            errors += 1;
+            continue;
+        };
+        if entry.concealed(hidden) {
+            continue;
+        }
+        if hits.len() == iris_core::search::MAX_HITS {
+            truncated = true;
+            break;
+        }
+        let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy();
+        hits.push(Arc::new(SearchHit {
+            rel: rel.as_ref().into(),
+            entry,
+            snippet: None,
+        }));
+    }
+    Some(SearchResults {
+        generation,
+        root,
+        matched: hits.len() as u32,
+        hits: Arc::new(hits),
+        scanned,
+        errors,
+        searching: false,
+        truncated,
+        contents: false,
+        index_scope: iris_core::search::IndexScope::Requested,
+        read: 0,
+        similar: 0,
+    })
+}
+
 /// A pane's search: its mode, the walk and what it found. The search ends with
 /// [`Search::end`], which drops all of it at once.
 pub(crate) struct Search {
     /// Walks the folders below the root and reports results.
     pub(super) service: SearchService,
+    pub(super) tag_task: Option<gpui::Task<()>>,
     pub(super) hint_delay: Option<gpui::Task<()>>,
     pub(super) parts: super::search_parts::SearchParts,
     /// The filter box is in search mode (subfolders or this PC).
@@ -56,6 +119,7 @@ impl Search {
     pub(super) fn new(service: SearchService, parts: super::search_parts::SearchParts) -> Self {
         Self {
             service,
+            tag_task: None,
             hint_delay: None,
             parts,
             mode: false,
@@ -76,6 +140,7 @@ impl Search {
     /// Search mode ended: the walk stops and its root, results and order go; the next search
     /// starts with subfolders again.
     pub(super) fn end(&mut self) {
+        self.tag_task = None;
         self.hint_delay = None;
         self.service.stop();
         self.parts.stop();
@@ -155,6 +220,16 @@ impl Explorer {
         self.search.renamed.clear();
         // A new query starts a new selection.
         self.reset_search_pick();
+        self.search.tag_task = None;
+        if self.query.trim().starts_with("tag:") {
+            // A tag query has one source even from the combined search box.
+            if self.search.parts.active {
+                self.search.parts.stop();
+                self.search.parts.active = false;
+            }
+            self.find_tag(cx);
+            return;
+        }
         if self.search.parts.active {
             self.run_combined_search(cx);
             return;
@@ -221,9 +296,113 @@ impl Explorer {
         self.similar.unfocus();
     }
 
+    // Only copy a bounded page from the UI-owned catalogue, after the debounce.
+    // Invalid and hidden candidates do not count towards the result limit.
+    fn tagged_paths(
+        id: Option<iris_core::tags::TagId>,
+        scope: Option<&str>,
+        cursor: &mut Option<String>,
+        cx: &gpui::App,
+    ) -> (Vec<TagCandidate>, bool) {
+        const PAGE: usize = 512;
+        let (Some(tags), Some(id)) = (cx.try_global::<crate::tags::Tags>(), id) else {
+            return (Vec::new(), true);
+        };
+        let mut paths = Vec::new();
+        let mut last = None;
+        let mut count = 0;
+        for (key, item) in tags.items.after(cursor.as_deref()).take(PAGE) {
+            count += 1;
+            last = Some(key);
+            if !item.gone
+                && item.tags.contains(&id)
+                && scope.is_none_or(|root| key != root && iris_core::path::key_within(key, root))
+            {
+                paths.push((item.path.clone(), item.file));
+            }
+        }
+        *cursor = last.map(str::to_owned);
+        (paths, count < PAGE)
+    }
+
+    fn find_tag(&mut self, cx: &mut Context<Self>) {
+        self.pc_query.cancel();
+        self.search.service.stop();
+        self.search.root = None;
+        self.search.results = None;
+        self.search.cursor = None;
+        self.search.gone.clear();
+        self.similar.restart_search();
+        self.search.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        let root = if self.search.global {
+            PathBuf::new()
+        } else {
+            let Some(root) = self
+                .search
+                .within
+                .clone()
+                .or_else(|| self.current_path().map(Path::to_owned))
+            else {
+                return;
+            };
+            root
+        };
+        let name = self.query.trim()[4..].trim().trim_matches('"');
+        let scope = (!self.search.global).then(|| iris_core::path::key(&root));
+        let id = cx
+            .try_global::<crate::tags::Tags>()
+            .and_then(|s| iris_core::tags::named(&s.list, name))
+            .map(|tag| tag.id);
+        let fs = Arc::clone(&self.services.fs);
+        let hidden = self.display.show_hidden;
+        let generation = self.search.service.current_gen();
+        self.search.tag_task = Some(cx.spawn(async move |this, cx| {
+            let (tx, rx) = flume::bounded(1);
+            {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(90))
+                    .await;
+            }
+            let (feed, pages) = flume::bounded::<Vec<TagCandidate>>(1);
+            super::spawn_thread("tag-search", move || {
+                if let Some(results) = collect_tags(
+                    pages.into_iter().flatten(),
+                    fs.as_ref(),
+                    hidden,
+                    generation,
+                    root,
+                    || tx.is_disconnected(),
+                ) {
+                    let _ = tx.send(results);
+                }
+            });
+            let mut cursor = None;
+            loop {
+                let (batch, done) =
+                    cx.update(|cx| Self::tagged_paths(id, scope.as_deref(), &mut cursor, cx));
+                if feed.send_async(batch).await.is_err() || done {
+                    break;
+                }
+                // Yield between pages even when a sparse tag has no match in them.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+            }
+            drop(feed);
+            if let Ok(results) = rx.recv_async().await {
+                let _ = this.update(cx, |this, cx| {
+                    let results = this.arrange_results(results);
+                    this.show_search_results(results);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     pub(super) fn handle_search(&mut self, results: SearchResults, cx: &mut Context<Self>) {
         if !self.search.mode
             || self.search.global
+            || self.search.tag_task.is_some()
             || self.indexed_subfolders(cx)
             || results.generation != self.search.service.current_gen()
         {
@@ -479,4 +658,23 @@ pub(super) fn rename_hits(
         changed = true;
     }
     changed
+}
+
+#[test]
+fn tag_limit_counts_only_reachable_matches() {
+    let fs = iris_core::fake::FakeFs::new();
+    let dir = PathBuf::from(r"C:\tag-limit");
+    fs.insert_many(&dir, 1);
+    let limit = iris_core::search::MAX_HITS;
+    // Repeat the candidate to keep the fake filesystem's linear lookup cheap.
+    for extra in [0, 1] {
+        let paths = std::iter::repeat_n((dir.join("absent"), None), 2).chain(std::iter::repeat_n(
+            (dir.join("file_000000.txt"), None),
+            limit + extra,
+        ));
+        let results = collect_tags(paths, fs.as_ref(), false, 1, dir.clone(), || false).unwrap();
+        assert_eq!(results.hits.len(), limit);
+        assert_eq!(results.truncated, extra == 1);
+        assert_eq!(results.errors, 2);
+    }
 }

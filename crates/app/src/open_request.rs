@@ -31,8 +31,8 @@ fn instant_from_unix_ms(launched_unix_ms: u64) -> Instant {
     now.checked_sub(ago).unwrap_or(now)
 }
 
-/// Answers one request of "Open folders in Iris" ([`open_taken_over`]). A network folder the early
-/// path took without looking ([`platform::takeover::OpenRequest::unchecked`]) is looked at off the
+/// Answers one request of "Open folders in Iris" ([`open_taken_over`]). A folder taken without
+/// looking ([`platform::takeover::OpenRequest::unchecked`]) is looked at off the
 /// UI thread first ([`open_unchecked`]) and answered once that is done; requests after it don't
 /// wait for it.
 pub(crate) fn answer_taken_over(
@@ -61,9 +61,10 @@ pub(crate) fn answer_taken_over(
     .detach();
 }
 
-/// [`open_taken_over`] for a network folder nobody looked at (#285): it is looked at on a thread
-/// of its own, since the server may take seconds to answer. Opens nothing and answers `false` when
-/// it is not a folder (missing, a file, the server unreachable, credentials needed): File Explorer
+/// [`open_taken_over`] for a folder nobody looked at, on the network (#285) or on a drive Iris
+/// can't see: it is looked at on a thread of its own, since a server may take seconds to answer.
+/// Opens nothing and answers `false` when it is not a folder (missing, a file, the server
+/// unreachable, credentials needed, a drive kept from other programs): File Explorer
 /// then gets it back and shows its own prompt or error. Also opens nothing once nobody waits for
 /// the answer: the takeover thread gave it back to File Explorer already.
 async fn open_unchecked(
@@ -89,20 +90,20 @@ async fn open_unchecked(
     let ms = started.elapsed().as_millis();
     if let Some(why) = why {
         log::info!(
-            "takeover: network folder {} given back to File Explorer after {ms} ms: {why}",
+            "takeover: unchecked folder {} given back to File Explorer after {ms} ms: {why}",
             folder.display()
         );
         return false;
     }
     if request.reply.is_disconnected() {
         log::info!(
-            "takeover: network folder {} found after {ms} ms, too late: File Explorer has it",
+            "takeover: unchecked folder {} found after {ms} ms, too late: File Explorer has it",
             folder.display()
         );
         return false;
     }
     log::debug!(
-        "takeover: network folder {} found after {ms} ms",
+        "takeover: unchecked folder {} found after {ms} ms",
         folder.display()
     );
     cx.update(|cx| open_taken_over(cx, services, request))
@@ -279,7 +280,15 @@ pub(crate) fn open_fresh(cx: &mut App, services: &Services, received: Instant) -
     if let Some(host) = tab_host(cx, true) {
         let target = {
             let s = &settings::SettingsStore::global(cx).read(cx).settings;
-            fresh_tab(s.start_location, s.recent.first().cloned(), home_folder())
+            fresh_tab(
+                s.start_location,
+                if s.start_location == crate::settings::StartLocation::Folder {
+                    crate::settings::chosen_folder(&s.start_folder)
+                } else {
+                    s.recent.first().cloned()
+                },
+                home_folder(),
+            )
         };
         if show_in_tab(cx, host, target, Vec::new(), None) {
             return true;
@@ -295,7 +304,7 @@ fn fresh_tab(start: settings::StartLocation, last: Option<PathBuf>, home: PathBu
     match start {
         StartLocation::HomePage | StartLocation::LastSession => Target::Home,
         StartLocation::Home => Target::Folder(home),
-        StartLocation::LastFolder => Target::Folder(last.unwrap_or(home)),
+        StartLocation::Folder | StartLocation::LastFolder => Target::Folder(last.unwrap_or(home)),
     }
 }
 
@@ -312,7 +321,9 @@ pub(crate) fn handle_open(
     // (instance.rs), which `bring_to_front` makes use of.
     if let Some(page) = open.page {
         open_target(cx, services, page.target(), &[], None)
-    } else if bench.is_some() || open.new_window {
+    } else if bench.is_some()
+        || (open.new_window && !(open.from_handler && tab_host(cx, true).is_some()))
+    {
         open_in_front(cx, services, open.path, bench, started_at, received)
     } else if let Some(path) = open.path {
         // A folder handed over by the shell or another program (#11).

@@ -266,6 +266,34 @@ impl Explorer {
     }
 
     /// The user picked a view or sort: remember it for the folder shown.
+    pub(super) fn remembers_children(&self, cx: &mut gpui::App) -> bool {
+        let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+        let (remember, inherit) = (settings.remember_folder_views, settings.inherit_folder_view);
+        remember
+            && self
+                .current_path()
+                .and_then(|p| FolderViewStore::global(cx).read(cx).descendants(p))
+                .unwrap_or(inherit)
+    }
+
+    pub(super) fn toggle_children(&mut self, cx: &mut Context<Self>) {
+        if self.search.mode || self.pending.is_some() || !self.folder_view.enabled {
+            return;
+        }
+        let Some(path) = self.current_path().map(Path::to_owned) else {
+            return;
+        };
+        let enabled = !self.remembers_children(cx);
+        self.remember_folder_view(cx);
+        FolderViewStore::global(cx).update(cx, |store, cx| {
+            if let Some(mut view) = store.lookup_with_inherit(&path, false) {
+                view.descendants = Some(enabled);
+                store.record(&path, view, cx);
+            }
+        });
+        cx.notify();
+    }
+
     pub(super) fn remember_folder_view(&mut self, cx: &mut Context<Self>) {
         if !self.folder_view.enabled || self.search.mode {
             return;
@@ -288,6 +316,7 @@ impl Explorer {
             ascending: self.sort.ascending,
             then: self.sort.then,
             group_by: Some(self.display.group_rows),
+            descendants: FolderViewStore::global(cx).read(cx).descendants(&path),
             mixed: Some(self.sort.mixed),
             always_first: Some(self.sort.always_first),
         };

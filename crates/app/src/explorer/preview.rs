@@ -60,6 +60,7 @@ use super::{AppEvent, Explorer, kind_icon, spawn_thread};
 use office::{SlidesView, WorkbookView};
 
 mod load;
+pub(super) use load::media_details_of;
 mod office;
 mod office_native;
 pub(crate) use office_native::{
@@ -192,7 +193,8 @@ pub(crate) enum PreviewBody {
     Loading(std::time::Instant),
     Image {
         image: Arc<RenderImage>,
-        /// Original size (already rotated per EXIF orientation)
+        /// True only when the decoder reported the file’s actual pixel dimensions.
+        source_pixels: bool,
         width: u32,
         height: u32,
         /// Capture info (photos only)
@@ -252,7 +254,8 @@ pub(crate) struct Preview {
 pub(crate) enum PreviewData {
     Image {
         image: Arc<RenderImage>,
-        /// Original size (already rotated per EXIF orientation)
+        /// True only when the decoder reported the file’s actual pixel dimensions.
+        source_pixels: bool,
         width: u32,
         height: u32,
         /// Capture info (photos only)
@@ -555,11 +558,13 @@ impl Preview {
                 image,
                 width,
                 height,
+                source_pixels,
                 info,
             } => PreviewBody::Image {
                 image,
                 width,
                 height,
+                source_pixels,
                 info,
             },
             PreviewData::Text(head) => PreviewBody::Text {

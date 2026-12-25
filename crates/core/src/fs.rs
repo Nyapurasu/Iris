@@ -103,6 +103,10 @@ pub enum SizeItem {
 
 /// File system operations used by the directory service, search and previews.
 pub trait Fs: Send + Sync + 'static {
+    /// Whether version control should compare names without case.
+    fn folds_case(&self, _: &Path) -> bool {
+        cfg!(windows)
+    }
     /// Starts listing. The iterator is consumed on a background thread.
     fn read_dir(&self, path: &Path) -> io::Result<DirIter>;
     /// Stream one level for a folder tree. Files cost only a callback (None)
@@ -538,6 +542,15 @@ fn arm_watcher(
     .map_err(io::Error::other)?;
     watcher.watch(path, mode).map_err(io::Error::other)?;
     Ok(Box::new(DirWatch(watcher)))
+}
+
+/// Sets how the network shares of Windows' own file sharing are told from those of other network
+/// clients: `check` is given `\\server\share` or a drive (`Z:`), on a background thread. Only
+/// folders on Windows' own are asked what changed with the newer request that tells the details
+/// (see `winfs::share`).
+#[cfg(windows)]
+pub fn set_windows_share_check(check: fn(&Path) -> bool) {
+    crate::winfs::share::set_check(check);
 }
 
 #[cfg(all(test, windows))]

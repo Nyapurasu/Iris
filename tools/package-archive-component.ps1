@@ -2,7 +2,7 @@ param(
     [ValidateSet('x86_64', 'aarch64')]
     [string] $Architecture = 'x86_64',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $Version = '1.4.3',
+    [string] $Version = '1.4.4',
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string] $IrisMin = '0.1.5',
     [ValidatePattern('^\d+\.\d+\.\d+$')]

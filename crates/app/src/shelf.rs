@@ -41,6 +41,7 @@ pub(crate) struct ShelfItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Shelf {
     items: Vec<ShelfItem>,
+    picked: HashSet<PathBuf>,
 }
 
 impl Shelf {
@@ -81,7 +82,9 @@ impl Shelf {
             }
         }
         let over = self.items.len().saturating_sub(MAX_ITEMS);
-        self.items.drain(..over);
+        for item in self.items.drain(..over) {
+            self.picked.remove(&item.path);
+        }
         added
     }
 
@@ -90,19 +93,26 @@ impl Shelf {
         let Some(ix) = self.position(path) else {
             return false;
         };
-        self.items.remove(ix);
+        self.picked.remove(&self.items.remove(ix).path);
         true
     }
 
     pub(crate) fn clear(&mut self) {
         self.items.clear();
+        self.picked.clear();
     }
 
     /// Paths of the items that still exist, for copying or moving.
+    pub(crate) fn picked(&self, path: &Path) -> bool {
+        self.picked.contains(path)
+    }
+    pub(crate) fn picked_count(&self) -> usize {
+        self.picked.len()
+    }
     pub(crate) fn present(&self) -> Vec<PathBuf> {
         self.items
             .iter()
-            .filter(|i| !i.missing)
+            .filter(|i| !i.missing && (self.picked.is_empty() || self.picked(&i.path)))
             .map(|i| i.path.clone())
             .collect()
     }
@@ -118,7 +128,7 @@ impl Shelf {
             };
             match state {
                 None if moved.contains(&folder_key(path)) => {
-                    self.items.remove(ix);
+                    self.picked.remove(&self.items.remove(ix).path);
                     stored_changed = true;
                 }
                 None => self.items[ix].missing = true,
@@ -199,8 +209,8 @@ fn parse(bytes: &[u8], path: &Path) -> Result<Shelf, ShelfError> {
 
 /// Reads the file; a missing file is an empty shelf.
 pub(crate) fn load(path: &Path) -> Result<Shelf, ShelfError> {
-    match std::fs::read(path) {
-        Ok(bytes) => parse(&bytes, path),
+    match crate::profile_io::read(path) {
+        Ok(bytes) => parse(&bytes, path).inspect_err(|_| crate::profile_io::protect(path)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Shelf::default()),
         Err(source) => Err(ShelfError::Read {
             path: path.to_path_buf(),
@@ -224,7 +234,7 @@ fn save(path: &Path, items: Vec<ShelfItem>) -> Result<(), ShelfError> {
     };
     let json = serde_json::to_vec_pretty(&file).map_err(ShelfError::Encode)?;
     let tmp = path.with_extension("json.tmp");
-    iris_core::fs::replace_file(path, &tmp, json).map_err(write_err)
+    crate::profile_io::replace(path, &tmp, json).map_err(write_err)
 }
 
 /// `%APPDATA%\Iris\shelf.json`, next to the settings.
@@ -310,6 +320,12 @@ impl ShelfStore {
         cx.notify();
     }
 
+    pub(crate) fn toggle_item(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.shelf.picked.remove(path) && self.shelf.contains(path) {
+            self.shelf.picked.insert(path.to_owned());
+        }
+        cx.notify();
+    }
     pub(crate) const fn shelf(&self) -> &Shelf {
         &self.shelf
     }
@@ -367,9 +383,21 @@ impl ShelfStore {
         crate::explorer::spawn_thread("shelf-check", move || {
             let found: Vec<(PathBuf, Option<bool>)> = paths
                 .into_iter()
-                .map(|p| {
-                    let state = fs.stat(&p).ok().map(|e| e.is_dir_like());
-                    (p, state)
+                .filter_map(|p| {
+                    match fs.stat(&p) {
+                        Ok(entry) => Some((p, Some(entry.is_dir_like()))),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            // A missing root is not evidence that this item was deleted.
+                            if let Some(root) = p.ancestors().last()
+                                && root.is_absolute()
+                                && fs.stat(root).is_err()
+                            {
+                                return None;
+                            }
+                            Some((p, None))
+                        }
+                        Err(_) => None,
+                    }
                 })
                 .collect();
             let _ = tx.send(found);

@@ -96,11 +96,15 @@ fn request(path: Option<&str>, new_window: bool) -> OpenRequest {
         launched_unix_ms: 0,
         page: None,
         new_window,
+        from_handler: false,
     }
 }
 
 fn tab(path: &str) -> SessionTab {
     SessionTab {
+        workspace: None,
+        groups: Vec::new(),
+        searches: Vec::new(),
         panes: vec![p(path)],
         active_pane: 0,
         ratio: 0.5,
@@ -271,6 +275,24 @@ fn single_window_mode_opens_what_comes_from_outside_as_tabs(cx: &mut TestAppCont
         3,
         "the first window keeps its tabs"
     );
+
+    // The folder handler's `opennewwindow`, which Windows also runs for a plain open: the
+    // setting wins there (#2300).
+    let handled = cx.update(|cx| {
+        let from_handler = OpenRequest {
+            from_handler: true,
+            ..request(Some(r"C:\d"), true)
+        };
+        crate::open_request::handle_open(cx, &services, from_handler, Instant::now())
+    });
+    assert!(handled);
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "no third window");
+    let shown: usize = workspaces(cx)
+        .into_iter()
+        .map(|w| tabs_of(w, cx).len())
+        .sum();
+    assert_eq!(shown, 5, "a tab in the window used last");
 }
 
 /// Single window mode off: as before, each folder from outside gets a window of its own.
@@ -1081,6 +1103,9 @@ fn saved_window_with_pins(paths: &[&str], pinned: &[&str]) -> SessionWindow {
             tabs: paths
                 .iter()
                 .map(|path| SessionTab {
+                    workspace: None,
+                    groups: Vec::new(),
+                    searches: Vec::new(),
                     pinned: pinned.contains(path),
                     ..tab(path)
                 })

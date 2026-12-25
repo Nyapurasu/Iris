@@ -74,6 +74,22 @@ impl Workspace {
         for (from, to) in pairs {
             self.tree_folder_renamed(from, to, cx);
         }
+        // Background workspace pages have no views to receive the live pane notification.
+        // Only update this window's temporary locations, never the saved preset.
+        for group in self.tabs.iter_mut().filter_map(|t| t.workspace.as_mut()) {
+            let state = std::sync::Arc::make_mut(&mut group.state);
+            for tab in &mut state.tabs {
+                for path in tab.panes.iter_mut().chain(
+                    tab.groups
+                        .iter_mut()
+                        .flat_map(|group| group.before.iter_mut().chain(&mut group.after)),
+                ) {
+                    if let Some(new) = renames.rebased(path) {
+                        *path = new;
+                    }
+                }
+            }
+        }
         let views: Vec<_> = self
             .tabs
             .iter()
@@ -87,6 +103,7 @@ impl Workspace {
 
 /// Every window's panes and tree follow the renames, given as `pairs` too.
 fn windows_follow(renames: &Renames, pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
+    crate::tags::Tags::moved(pairs, cx);
     for window in cx.windows() {
         if let Some(workspace) = window.downcast::<Workspace>() {
             let _ = workspace.update(cx, |ws, _, cx| ws.follow_renames(renames, pairs, cx));
@@ -101,12 +118,22 @@ fn saved_paths(settings: &crate::settings::Settings) -> impl Iterator<Item = &Pa
         .flatten()
         .chain(&settings.pinned)
         .chain(&settings.home_pinned_files)
+        .chain(
+            settings
+                .favorite_groups
+                .iter()
+                .flat_map(|group| &group.folders),
+        )
 }
 
 pub(crate) fn is_saved_folder(path: &Path, cx: &mut App) -> bool {
     let store = SettingsStore::global(cx);
     let key = iris_core::path::key(path);
-    saved_paths(&store.read(cx).settings)
+    cx.try_global::<crate::tags::Tags>().is_some_and(|s| {
+        s.items
+            .iter()
+            .any(|(k, _)| iris_core::path::key_within(k, &key))
+    }) || saved_paths(&store.read(cx).settings)
         .any(|saved| iris_core::path::key_within(&iris_core::path::key(saved), &key))
 }
 

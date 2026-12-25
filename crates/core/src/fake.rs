@@ -28,6 +28,7 @@ struct State {
     failing: HashMap<PathBuf, io::ErrorKind>,
     listing_errors: HashMap<PathBuf, i32>,
     contents: HashMap<PathBuf, Vec<u8>>,
+    folds: bool,
     links: HashMap<PathBuf, PathBuf>,
     watchers: Vec<(PathBuf, Weak<WatchCallback>)>,
     /// How often each directory was listed ([`FakeFs::listings_of`]).
@@ -156,6 +157,14 @@ impl FakeFs {
         state.dirs.retain(|dir, _| !dir.starts_with(path));
     }
 
+    /// Remove a simulated file payload.
+    pub fn clear_content(&self, path: impl AsRef<Path>) {
+        self.state.lock().contents.remove(path.as_ref());
+    }
+    /// Override path comparison for case-sensitive fixtures.
+    pub fn set_folds_case(&self, folds: bool) {
+        self.state.lock().folds = folds;
+    }
     /// Sets file content for `read`. `hang` works on file paths too.
     pub fn set_content(&self, path: impl Into<PathBuf>, bytes: Vec<u8>) {
         self.state.lock().contents.insert(path.into(), bytes);
@@ -288,6 +297,9 @@ impl FakeFs {
 }
 
 impl Fs for FakeFs {
+    fn folds_case(&self, _: &Path) -> bool {
+        self.state.lock().folds
+    }
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         Self::guard("read_link", path);
         self.block_on(path);
@@ -364,6 +376,17 @@ impl Fs for FakeFs {
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         self.statted.lock().push(path.to_path_buf());
         Self::guard("stat", path);
+        if path.is_absolute()
+            && path.parent().is_none()
+            && self
+                .state
+                .lock()
+                .dirs
+                .keys()
+                .any(|dir| dir.starts_with(path))
+        {
+            return Ok(Entry::new("", EntryKind::Dir, 0, None, 0));
+        }
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(io::ErrorKind::NotFound.into());
         };

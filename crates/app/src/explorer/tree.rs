@@ -309,6 +309,12 @@ impl Explorer {
     }
 
     /// The listing of the expanded folder row `name`, while the tree is shown.
+    pub(super) fn expanded_listings(&self) -> impl Iterator<Item = (&Arc<str>, &DirModel)> {
+        self.tree
+            .nodes
+            .iter()
+            .map(|(name, node)| (name, &node.model))
+    }
     pub(super) fn tree_folder(&self, name: &str) -> Option<&DirModel> {
         if !self.tree_active() {
             return None;

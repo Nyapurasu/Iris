@@ -21,6 +21,9 @@ fn restores_last_session_tabs(cx: &mut TestAppContext) {
         workspace: None,
         tabs: vec![
             SessionTab {
+                workspace: None,
+                groups: Vec::new(),
+                searches: Vec::new(),
                 panes: vec![PathBuf::from(r"C:\t")],
                 active_pane: 0,
                 ratio: 0.5,
@@ -31,6 +34,9 @@ fn restores_last_session_tabs(cx: &mut TestAppContext) {
                 other: serde_json::Map::new(),
             },
             SessionTab {
+                workspace: None,
+                groups: Vec::new(),
+                searches: Vec::new(),
                 panes: vec![PathBuf::from(r"C:\t\one"), PathBuf::from(r"C:\t\two")],
                 active_pane: 0,
                 ratio: 0.3,
@@ -107,6 +113,9 @@ fn restores_home_from_the_last_session(cx: &mut TestAppContext) {
     let session = Session {
         workspace: None,
         tabs: vec![SessionTab {
+            workspace: None,
+            groups: Vec::new(),
+            searches: Vec::new(),
             panes: vec![PathBuf::from(r"C:\t")],
             active_pane: 0,
             ratio: 0.5,

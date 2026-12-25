@@ -592,21 +592,21 @@ fn keys_of_text_boxes_keep_working_whatever_is_assigned(cx: &mut TestAppContext)
 #[test]
 fn only_changes_are_stored_and_a_default_is_not_a_change() {
     let mut overrides = Overrides::new();
-    crate::commands::assign(&mut overrides, "go_up", "ctrl-shift-u", false);
+    crate::commands::assign(&mut overrides, "go_up", Some(0), "ctrl-shift-u", false);
     assert_eq!(overrides.len(), 1);
     // Back to the default: nothing left to store.
-    crate::commands::assign(&mut overrides, "go_up", "alt-up", false);
+    crate::commands::assign(&mut overrides, "go_up", Some(0), "alt-up", false);
     assert!(overrides.is_empty());
 
     // A swap changes both commands; swapping back leaves nothing.
-    crate::commands::assign(&mut overrides, "go_up", "ctrl-t", true);
+    crate::commands::assign(&mut overrides, "go_up", Some(0), "ctrl-t", true);
     assert_eq!(overrides["go_up"], ["ctrl-t"]);
     assert_eq!(overrides["go_to_folder"], ["alt-up"]);
-    crate::commands::assign(&mut overrides, "go_up", "alt-up", true);
+    crate::commands::assign(&mut overrides, "go_up", Some(0), "alt-up", true);
     assert!(overrides.is_empty(), "{overrides:?}");
 
     // A command with two keys loses only the one that was taken.
-    crate::commands::assign(&mut overrides, "go_up", "ctrl-w", true);
+    crate::commands::assign(&mut overrides, "go_up", Some(0), "ctrl-w", true);
     assert_eq!(overrides["close_tab"], ["ctrl-f4", "alt-up"]);
 }
 
@@ -761,4 +761,16 @@ fn the_duplicate_tab_command_opens_this_folder_beside_the_tab(cx: &mut TestAppCo
         loaded(r"C:\a\sub"),
     );
     assert_eq!(current(&ws, cx), PathBuf::from(r"C:\a\sub"));
+}
+
+#[test]
+fn appending_and_resetting_a_binding_only_reclaims_its_own_keys() {
+    use crate::commands::*;
+    let mut keys = Overrides::default();
+    assign(&mut keys, "go_up", None, "ctrl-insert", true);
+    let cmd = find("go_up").unwrap();
+    assert!(keys_of(cmd, &keys).len() >= 2);
+    assert!(!taken_defaults("copy", &keys).is_empty());
+    reset(&mut keys, "copy");
+    assert_eq!(keys_of(cmd, &keys), keys_of(cmd, &Overrides::default()));
 }

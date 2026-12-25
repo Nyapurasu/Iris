@@ -15,7 +15,9 @@ const CLOSED_TABS_MAX: usize = 20;
 
 /// A closed tab: folder of each pane, its index, and which pane was active.
 pub(super) struct ClosedTab {
-    paths: Vec<PathBuf>,
+    workspace: Option<std::sync::Arc<crate::saved_workspaces::SavedWorkspace>>,
+    groups: Vec<crate::settings::SideGroup>,
+    paths: Vec<(PathBuf, iris_core::History)>,
     at: usize,
     active_pane: usize,
     ratio: f32,
@@ -358,12 +360,14 @@ impl Workspace {
                 == crate::settings::LastTabAction::Home
             {
                 // Already on Home: there is nothing left to close.
-                if !self.home_open() {
+                if !self.home_open() || self.tabs[ix].workspace.is_some() {
                     self.remember_closed(ix, cx);
+                    self.tabs[ix].workspace = None;
                     self.open_home_fresh(false, true, window, cx);
                 }
                 return;
             }
+            self.remember_workspace(ix, cx);
             crate::explorer::preview::close_window(window, cx);
             return;
         }
@@ -427,7 +431,7 @@ impl Workspace {
                 icon,
                 active: ix == self.active,
                 width,
-                split: tab.is_split(),
+                split: tab.workspace.is_none() && tab.is_split(),
                 rail_split: row
                     .filter(|r| !horizontal && r.is_split())
                     .cloned()
@@ -440,7 +444,8 @@ impl Workspace {
     }
 
     /// Records a tab about to close, for Ctrl+Shift+T.
-    pub(super) fn remember_closed(&mut self, ix: usize, cx: &App) {
+    pub(super) fn remember_closed(&mut self, ix: usize, cx: &mut App) {
+        self.remember_workspace(ix, cx);
         let Some(tab) = self.tabs.get(ix) else {
             return;
         };
@@ -448,10 +453,13 @@ impl Workspace {
         if self.plugin_tab(tab.view().entity_id()).is_some() {
             return;
         }
-        let paths: Vec<PathBuf> = tab
+        let paths: Vec<_> = tab
             .panes
             .iter()
-            .filter_map(|p| p.view.read(cx).display_path().map(Path::to_path_buf))
+            .filter_map(|p| {
+                let e = p.view.read(cx);
+                Some((e.display_path()?.to_owned(), e.history.clone()))
+            })
             .collect();
         if paths.is_empty() {
             return;
@@ -464,6 +472,8 @@ impl Workspace {
             self.closed.remove(0);
         }
         self.closed.push(ClosedTab {
+            workspace: tab.workspace_state(),
+            groups: tab.panes.iter().map(|p| p.group.clone()).collect(),
             page,
             active_pane: tab.active_pane.min(paths.len() - 1),
             ratio: tab.ratio,
@@ -486,6 +496,12 @@ impl Workspace {
         };
         // The Recycle Bin exists once: when it is open in another tab, that tab
         // comes forward instead of a second copy.
+        if let Some(group) = &closed.workspace
+            && let Some(ix) = self.find_workspace(&group.name)
+        {
+            self.activate(ix, window, cx);
+            return;
+        }
         let existing = match closed.page {
             Some(ClosedPage::Recycle) => self.pages.recycle.as_ref().map(|p| p.owner.clone()),
             _ => None,
@@ -493,7 +509,8 @@ impl Workspace {
         if self.go_to_page(existing.as_ref(), window, cx) {
             return;
         }
-        let mut paths = closed.paths.into_iter();
+        let (paths, histories): (Vec<_>, Vec<_>) = closed.paths.into_iter().unzip();
+        let mut paths = paths.into_iter();
         let Some(first) = paths.next() else {
             return;
         };
@@ -513,6 +530,18 @@ impl Workspace {
             }
             self.activate_pane(at, closed.active_pane, window, cx);
         }
+        self.tabs[at].workspace = closed.workspace.and_then(super::groups::Group::new);
+        for (pane, group) in self.tabs[at].panes.iter_mut().zip(closed.groups) {
+            pane.group = group;
+        }
+        let tab = &self.tabs[at];
+        for (pane, history) in tab.panes.iter().zip(histories) {
+            pane.view.update(cx, |e, cx| {
+                e.history = history;
+                cx.notify();
+            });
+        }
+        self.note_kept_histories(&[tab.id], cx);
         // A page tab comes back as that page (#660), in its place.
         self.active = at;
         match closed.page {
@@ -600,7 +629,8 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                if tab.is_split()
+                if tab.workspace.is_some()
+                    || tab.is_split()
                     || self.page_title(tab.view().entity_id()).is_some()
                     || self.tab_has_home(ix)
                 {
@@ -781,7 +811,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_side(self.active, window, cx);
+        let tab = &self.tabs[self.active];
+        if tab.workspace.is_some() {
+            self.close_tab(self.active, window, cx);
+        } else if tab.panes[tab.active_pane].group.empty() {
+            self.close_side(self.active, window, cx);
+        } else {
+            self.side_select(tab.active_pane, None, true, window, cx);
+        }
     }
 
     /// Closes the active side of a split tab (Ctrl+Shift+T brings it back as a tab of its own),
@@ -865,7 +902,12 @@ impl Workspace {
             }
             // Reopens next to the tab, on the side it was on.
             self.closed.push(ClosedTab {
-                paths: vec![path],
+                workspace: None,
+                groups: vec![self.tabs[tab_ix].panes[side].group.clone()],
+                paths: vec![(
+                    path,
+                    self.tabs[tab_ix].panes[side].view.read(cx).history.clone(),
+                )],
                 at: tab_ix + side,
                 active_pane: 0,
                 ratio: 0.5,
@@ -1023,6 +1065,27 @@ impl Workspace {
         self.tabs[self.active].pinned && (!view.locked || view.keeps_folder())
     }
 
+    pub(super) fn launch_favorite(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .program_favorite(path, &self.active_view().read(cx).places)
+        {
+            return false;
+        }
+        self.run_sidebar_action(
+            super::sidebar::SidebarAction::OpenFile(path.to_path_buf()),
+            window,
+            cx,
+        );
+        true
+    }
+
     /// Middle click on a folder in the sidebar: a new tab in the background, in front with Ctrl
     /// (#591).
     pub(super) fn open_middle_clicked(
@@ -1032,6 +1095,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.launch_favorite(&path, window, cx) {
+            return;
+        }
+
         let at = self.tabs.len();
         self.open_folder_tab(path, at, modifiers.control, window, cx);
     }
@@ -1045,6 +1112,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.launch_favorite(&path, window, cx) {
+            return;
+        }
+
         if modifiers.control {
             let at = self.tabs.len();
             self.open_folder_tab(path, at, modifiers.shift, window, cx);

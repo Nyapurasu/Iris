@@ -27,6 +27,7 @@ use crate::explorer::Explorer;
 
 /// A tab on its way to another window: each pane's folder and history, and how the tab was set up.
 pub(crate) struct MovedTab {
+    workspace: Option<std::sync::Arc<crate::saved_workspaces::SavedWorkspace>>,
     panes: Vec<(PathBuf, History)>,
     active_pane: usize,
     ratio: f32,
@@ -367,6 +368,7 @@ impl Workspace {
             })
             .collect();
         (!panes.is_empty()).then(|| MovedTab {
+            workspace: tab.workspace_state(),
             active_pane: tab.active_pane.min(panes.len() - 1),
             ratio: tab.ratio,
             pinned: tab.pinned,
@@ -444,6 +446,7 @@ impl Workspace {
                 cx.notify();
             });
         }
+        tab.workspace = moved.workspace.and_then(super::groups::Group::new);
         tab.active_pane = moved.active_pane.min(tab.panes.len() - 1);
         tab.ratio = moved.ratio.clamp(0.2, 0.8);
         tab.synced = moved.synced && tab.is_split();

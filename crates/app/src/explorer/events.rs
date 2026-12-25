@@ -517,6 +517,15 @@ impl Explorer {
     ) {
         self.refresh_failed();
         let failed_nav = self.pending.take();
+        // A fresh root has no previous directory to fall back to on failure.
+        if failed_nav.as_ref().is_some_and(|p| p.fresh)
+            && let Some(old) = self.model.take()
+        {
+            iris_core::model::free_aside(old.entries);
+            self.selection = Selection::default();
+            self.cursor = None;
+            self.tree_clear();
+        }
         let unlock = (kind == FailKind::BitLockerLocked).then(|| BitLockerRequest {
             path: path.clone(),
             kind: failed_nav.as_ref().map_or(NavKind::Refresh, |nav| nav.kind),
@@ -737,7 +746,8 @@ impl Explorer {
             // Going up selects the folder we came from; "Open file location" selects the given
             // item.
             let mut keep = pending.select;
-            if keep.is_empty()
+            if !pending.fresh
+                && keep.is_empty()
                 && let Some(came_from) = previous
                     .as_deref()
                     .and_then(|prev| child_toward(path, prev))

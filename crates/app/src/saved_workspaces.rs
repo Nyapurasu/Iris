@@ -1,5 +1,5 @@
 //! Saved workspaces: a named set of tabs (with their split panes and folders) to come back to,
-//! like "Work" or "Photos". Opening one replaces the open tabs except the pinned ones.
+//! like "Work" or "Photos". Each opens alongside ordinary tabs.
 //!
 //! Stored in its own file, `%APPDATA%\Iris\workspaces.json`, next to `settings.json` (like
 //! `folder_views.json`): the entries are this computer's paths, so they stay out of settings
@@ -7,6 +7,7 @@
 //! written on background threads only.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
@@ -29,6 +30,22 @@ pub(crate) struct SavedWorkspace {
     /// The tab that was active when it was saved.
     #[serde(default)]
     pub(crate) active: usize,
+}
+
+/// The explicit preset stays intact. Only a changed layout needs a second
+/// snapshot. Neither snapshot contains views or directory services.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct StoredWorkspace {
+    #[serde(flatten)]
+    pub(crate) preset: Arc<SavedWorkspace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_open: Option<Arc<SavedWorkspace>>,
+}
+
+impl StoredWorkspace {
+    pub(crate) fn layout(&self) -> &Arc<SavedWorkspace> {
+        self.last_open.as_ref().unwrap_or(&self.preset)
+    }
 }
 
 /// Why a name can't be used. Display is the localized message shown under the name field.
@@ -82,17 +99,43 @@ fn same_name(a: &str, b: &str) -> bool {
 /// The saved workspaces in the order they were first saved, without GPUI or files.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Workspaces {
-    list: Vec<SavedWorkspace>,
+    list: Vec<StoredWorkspace>,
 }
 
 impl Workspaces {
-    pub(crate) fn list(&self) -> &[SavedWorkspace] {
+    pub(crate) fn list(&self) -> &[StoredWorkspace] {
         &self.list
     }
 
     /// The workspace called `name` (any case).
     pub(crate) fn get(&self, name: &str) -> Option<&SavedWorkspace> {
-        self.list.iter().find(|w| same_name(&w.name, name))
+        self.entry(name).map(|item| item.preset.as_ref())
+    }
+
+    pub(crate) fn entry(&self, name: &str) -> Option<&StoredWorkspace> {
+        self.list.iter().find(|w| same_name(&w.preset.name, name))
+    }
+
+    /// A close must never recreate a deleted workspace. Reverting to the
+    /// preset clears the previous resume snapshot.
+    pub(crate) fn remember(&mut self, mut state: Arc<SavedWorkspace>) {
+        let Some(item) = self
+            .list
+            .iter_mut()
+            .find(|w| same_name(&w.preset.name, &state.name))
+        else {
+            return;
+        };
+        if item.preset.name != state.name {
+            Arc::make_mut(&mut state).name.clone_from(&item.preset.name);
+        }
+        item.last_open = (state != item.preset).then_some(state);
+    }
+
+    pub(crate) fn undo_update(&mut self, after: &StoredWorkspace, before: StoredWorkspace) {
+        if let Some(item) = self.list.iter_mut().find(|item| *item == after) {
+            *item = before;
+        }
     }
 
     /// Saves `tabs` under `name`. An existing workspace of that name (any case) is replaced in
@@ -113,7 +156,15 @@ impl Workspaces {
             name: name.clone(),
             tabs,
         };
-        match self.list.iter_mut().find(|w| same_name(&w.name, &name)) {
+        let saved = StoredWorkspace {
+            preset: Arc::new(saved),
+            last_open: None,
+        };
+        match self
+            .list
+            .iter_mut()
+            .find(|w| same_name(&w.preset.name, &name))
+        {
             Some(old) => *old = saved,
             None => self.list.push(saved),
         }
@@ -129,28 +180,38 @@ impl Workspaces {
         if self
             .list
             .iter()
-            .any(|w| same_name(&w.name, &to) && !same_name(&w.name, from))
+            .any(|w| same_name(&w.preset.name, &to) && !same_name(&w.preset.name, from))
         {
             return Err(NameProblem::Taken);
         }
-        if let Some(w) = self.list.iter_mut().find(|w| same_name(&w.name, from)) {
-            w.name.clone_from(&to);
+        if let Some(w) = self
+            .list
+            .iter_mut()
+            .find(|w| same_name(&w.preset.name, from))
+        {
+            Arc::make_mut(&mut w.preset).name.clone_from(&to);
+            if let Some(state) = &mut w.last_open {
+                Arc::make_mut(state).name.clone_from(&to);
+            }
         }
         Ok(to)
     }
 
     /// Takes the workspace called `name` (any case) out of the list: where it was and what it
     /// held, so Undo can put it back ([`Self::restore`]).
-    pub(crate) fn take(&mut self, name: &str) -> Option<(usize, SavedWorkspace)> {
-        let ix = self.list.iter().position(|w| same_name(&w.name, name))?;
+    pub(crate) fn take(&mut self, name: &str) -> Option<(usize, StoredWorkspace)> {
+        let ix = self
+            .list
+            .iter()
+            .position(|w| same_name(&w.preset.name, name))?;
         Some((ix, self.list.remove(ix)))
     }
 
     /// Puts back a workspace [`Self::take`] took out, at `ix` (the end if the list got shorter).
     /// Not when one of its name was saved meanwhile: that one is newer and stays. Returns whether
     /// it went back.
-    pub(crate) fn restore(&mut self, ix: usize, saved: SavedWorkspace) -> bool {
-        if self.get(&saved.name).is_some() {
+    pub(crate) fn restore(&mut self, ix: usize, saved: StoredWorkspace) -> bool {
+        if self.get(&saved.preset.name).is_some() {
             return false;
         }
         let ix = ix.min(self.list.len());
@@ -168,41 +229,58 @@ impl Workspaces {
 #[derive(Serialize)]
 struct StoredFile<'a> {
     version: u32,
-    workspaces: &'a [SavedWorkspace],
+    workspaces: &'a [StoredWorkspace],
 }
 
 /// Parse the file. Entries that can't be read (a mangled hand edit) are skipped one by one, and a
 /// name listed twice keeps its first entry.
 fn parse(bytes: &[u8], path: &Path) -> Result<Workspaces, WorkspacesError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let value: serde_json::Value =
+    let mut value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|source| WorkspacesError::Parse {
             path: path.to_path_buf(),
             source,
         })?;
     let mut out = Workspaces::default();
     for item in value
-        .get("workspaces")
-        .and_then(serde_json::Value::as_array)
+        .get_mut("workspaces")
+        .and_then(serde_json::Value::as_array_mut)
         .into_iter()
         .flatten()
     {
-        let Ok(saved) = serde_json::from_value::<SavedWorkspace>(item.clone()) else {
+        let resume = item.get_mut("last_open").map(serde_json::Value::take);
+        let Ok(saved) = serde_json::from_value::<SavedWorkspace>(item.take()) else {
             continue;
         };
         let name = clean_name(&saved.name);
         if name.is_empty() || out.get(&name).is_some() {
             continue;
         }
-        out.list.push(SavedWorkspace { name, ..saved });
+        // Read the optional resume data independently: a damaged snapshot
+        // must not make the user's saved workspace disappear.
+        let last_open = resume
+            .and_then(|value| serde_json::from_value::<SavedWorkspace>(value).ok())
+            .filter(|state| {
+                state.name == name
+                    && state.active < state.tabs.len()
+                    && state
+                        .tabs
+                        .iter()
+                        .all(|page| page.workspace.is_none() && (1..=2).contains(&page.panes.len()))
+            })
+            .map(Arc::new);
+        out.list.push(StoredWorkspace {
+            preset: Arc::new(SavedWorkspace { name, ..saved }),
+            last_open,
+        });
     }
     Ok(out)
 }
 
 /// Read the file; a missing file is simply no workspaces yet.
 fn load(path: &Path) -> Result<Workspaces, WorkspacesError> {
-    match std::fs::read(path) {
-        Ok(bytes) => parse(&bytes, path),
+    match crate::profile_io::read(path) {
+        Ok(bytes) => parse(&bytes, path).inspect_err(|_| crate::profile_io::protect(path)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Workspaces::default()),
         Err(source) => Err(WorkspacesError::Read {
             path: path.to_path_buf(),
@@ -212,7 +290,7 @@ fn load(path: &Path) -> Result<Workspaces, WorkspacesError> {
 }
 
 /// Write through a temporary file and a rename, so a crash halfway never leaves a broken file.
-fn save(path: &Path, list: &[SavedWorkspace]) -> Result<(), WorkspacesError> {
+fn save(path: &Path, list: &[StoredWorkspace]) -> Result<(), WorkspacesError> {
     let write_err = |source| WorkspacesError::Write {
         path: path.to_path_buf(),
         source,
@@ -226,7 +304,7 @@ fn save(path: &Path, list: &[SavedWorkspace]) -> Result<(), WorkspacesError> {
     })
     .map_err(WorkspacesError::Encode)?;
     let tmp = path.with_extension("json.tmp");
-    iris_core::fs::replace_file(path, &tmp, json).map_err(write_err)
+    crate::profile_io::replace(path, &tmp, json).map_err(write_err)
 }
 
 /// `%APPDATA%\Iris\workspaces.json`, next to the settings (string work only).
@@ -240,8 +318,14 @@ pub(crate) struct WorkspaceStore {
     /// Changed before the file finished loading (kept over what was on disk).
     dirty: bool,
     path: Option<PathBuf>,
-    writer: Option<flume::Sender<Vec<SavedWorkspace>>>,
+    writer: Option<Writer>,
+    _quit: Option<gpui::Subscription>,
     save_task: Option<Task<()>>,
+}
+
+struct Writer {
+    queue: flume::Sender<Vec<StoredWorkspace>>,
+    finished: flume::Receiver<()>,
 }
 
 struct GlobalWorkspaces(Entity<WorkspaceStore>);
@@ -252,7 +336,10 @@ impl WorkspaceStore {
     /// Create the app-wide list and read the file in the background. `path` is `None` to keep it
     /// in memory only (tests, benchmarks).
     pub(crate) fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
-        let store = cx.new(|_| Self {
+        let store = cx.new(|cx| Self {
+            _quit: path
+                .is_some()
+                .then(|| cx.on_app_quit(Self::flush_before_quit)),
             workspaces: Workspaces::default(),
             dirty: false,
             path: path.clone(),
@@ -322,8 +409,26 @@ impl WorkspaceStore {
         }
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            let _ = this.update(cx, |store, _| store.send_to_writer());
+            let _ = this.update(cx, |store, _| {
+                store.save_task = None;
+                store.send_to_writer();
+            });
         }));
+    }
+
+    // Closing the last tab can quit Iris during the debounce interval.
+    // Drain the same ordered writer, so an older pending write cannot win.
+    fn flush_before_quit(&mut self, _: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        if self.save_task.take().is_some() {
+            self.send_to_writer();
+        }
+        let writer = self.writer.take();
+        async move {
+            if let Some(Writer { queue, finished }) = writer {
+                drop(queue);
+                let _ = finished.recv_async().await;
+            }
+        }
     }
 
     fn send_to_writer(&mut self) {
@@ -332,7 +437,8 @@ impl WorkspaceStore {
         };
         let list = self.workspaces.list.clone();
         let writer = self.writer.get_or_insert_with(|| {
-            let (tx, rx) = flume::unbounded::<Vec<SavedWorkspace>>();
+            let (tx, rx) = flume::unbounded::<Vec<StoredWorkspace>>();
+            let (done, finished) = flume::bounded(1);
             // One thread writes in order, so an older list can never land after a newer one.
             crate::explorer::spawn_thread("workspaces-save", move || {
                 while let Ok(mut list) = rx.recv() {
@@ -343,10 +449,14 @@ impl WorkspaceStore {
                         log::warn!("{err}");
                     }
                 }
+                let _ = done.send(());
             });
-            tx
+            Writer {
+                queue: tx,
+                finished,
+            }
         });
-        if writer.send(list).is_err() {
+        if writer.queue.send(list).is_err() {
             self.writer = None;
         }
     }
@@ -358,6 +468,9 @@ mod tests {
 
     fn tab(paths: &[&str]) -> SessionTab {
         SessionTab {
+            workspace: None,
+            groups: Vec::new(),
+            searches: Vec::new(),
             panes: paths.iter().map(PathBuf::from).collect(),
             active_pane: 0,
             ratio: 0.5,
@@ -379,7 +492,7 @@ mod tests {
         w.save("Photos", vec![tab(&[r"D:\p"])], 0).unwrap();
         w.save("work", vec![tab(&[r"C:\b"]), tab(&[r"C:\c", r"C:\d"])], 5)
             .unwrap();
-        let names: Vec<&str> = w.list().iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = w.list().iter().map(|s| s.preset.name.as_str()).collect();
         assert_eq!(names, ["work", "Photos"], "same spot, the new spelling");
         let work = w.get("WORK").unwrap();
         assert_eq!(work.tabs.len(), 2);
@@ -423,9 +536,9 @@ mod tests {
         assert!(w.take("x").is_none());
         let (ix, b) = w.take("b").unwrap();
         assert_eq!(ix, 1);
-        assert_eq!(b.name, "B");
+        assert_eq!(b.preset.name, "B");
         assert!(w.restore(ix, b));
-        let names: Vec<&str> = w.list().iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = w.list().iter().map(|s| s.preset.name.as_str()).collect();
         assert_eq!(names, ["A", "B", "C"], "back in its place");
 
         // Saved again under its name meanwhile: the newer one stays.
@@ -438,7 +551,7 @@ mod tests {
         // The list got shorter meanwhile: it goes at the end.
         let (_, c) = w.take("C").unwrap();
         assert!(w.restore(10, c));
-        assert_eq!(w.list().last().map(|s| s.name.as_str()), Some("C"));
+        assert_eq!(w.list().last().map(|s| s.preset.name.as_str()), Some("C"));
     }
 
     #[test]
@@ -450,6 +563,40 @@ mod tests {
         assert_eq!(w.free_name("Workspace"), "Workspace");
         w.save("Workspace", vec![tab(&[r"C:\a"])], 0).unwrap();
         assert_ne!(w.free_name("Workspace"), "Workspace");
+    }
+
+    #[test]
+    fn workspace_resume_round_trip_follows_rename_delete_and_manual_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspaces.json");
+        let mut w = Workspaces::default();
+        let original = tab(&[r"C:\base"]);
+        w.save("Work", vec![original.clone()], 0).unwrap();
+        let mut pair = tab(&[r"C:\left", r"C:\right"]);
+        pair.active_pane = 1;
+        pair.ratio = 0.37;
+        pair.synced = true;
+        let state = Arc::new(SavedWorkspace {
+            name: "Work".into(),
+            tabs: vec![original.clone(), pair.clone()],
+            active: 1,
+        });
+        w.remember(Arc::clone(&state));
+        w.rename("work", "New").unwrap();
+        save(&path, w.list()).unwrap();
+        let mut loaded = load(&path).unwrap();
+        let entry = loaded.entry("new").unwrap();
+        assert_eq!(entry.preset.tabs, std::slice::from_ref(&original));
+        assert_eq!(entry.layout().name, "New");
+        assert_eq!(entry.layout().active, 1);
+        assert_eq!(entry.layout().tabs[1], pair);
+        let (ix, removed) = loaded.take("New").unwrap();
+        loaded.remember(Arc::clone(removed.layout()));
+        assert!(loaded.list().is_empty());
+        assert!(loaded.restore(ix, removed));
+        assert_eq!(loaded, w);
+        loaded.save("New", vec![original], 0).unwrap();
+        assert!(loaded.entry("New").unwrap().last_open.is_none());
     }
 
     #[test]
@@ -478,7 +625,11 @@ mod tests {
             ]}"#,
         );
         let parsed = parse(&bytes, &path).unwrap();
-        let names: Vec<&str> = parsed.list().iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = parsed
+            .list()
+            .iter()
+            .map(|s| s.preset.name.as_str())
+            .collect();
         assert_eq!(names, ["One", "Two"]);
         assert!((parsed.get("one").unwrap().tabs[0].ratio - 0.5).abs() < f32::EPSILON);
         assert!(matches!(

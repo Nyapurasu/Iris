@@ -80,6 +80,8 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         accent,
         background,
         font,
+        weight,
+        system_text,
         scale,
         density,
         animations,
@@ -100,6 +102,27 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             cx,
         ),
         font_card(s, &page.fonts, ui),
+        card(
+            Icon::Font,
+            t!("settings.font_weight"),
+            None,
+            choice(
+                "font-weight",
+                &[300u16, 400, 500, 600, 700]
+                    .map(|weight| (weight, Cow::Owned(weight.to_string()))),
+                s.font_weight,
+                |s, v| s.font_weight = v,
+                ui,
+            ),
+        ),
+        card(
+            Icon::Font,
+            t!("settings.text_size_system", percent = page.system_scale),
+            None,
+            switch("system-text", s.system_text, |s| {
+                s.system_text = !s.system_text;
+            }),
+        ),
         card(
             Icon::Dimensions,
             t!("settings.ui_scale"),
@@ -170,7 +193,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         group(Some(t!("settings.group_colors")), colors),
         group(
             Some(t!("settings.group_layout")),
-            vec![font, scale, density, animations],
+            vec![font, weight, system_text, scale, density, animations],
         ),
         group(
             Some(t!("settings.group_tabs_sidebar")),

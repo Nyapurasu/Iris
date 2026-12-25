@@ -168,6 +168,7 @@ fn about_legal() -> AnyElement {
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
         .child(t!("settings.about_legal").into_owned())
+        .child("Modified from Arke · 2026-12-24 · Copyright (C) 2026 Koimsurai")
         .child(
             crate::components::Link::new("about-source", t!("settings.source_code").into_owned())
                 .key_stop()

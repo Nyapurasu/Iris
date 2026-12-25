@@ -99,6 +99,7 @@ mod onboarding;
 mod op_center;
 mod op_queue;
 mod open_request;
+mod own_commands;
 mod page_filter;
 mod palette;
 mod video_conversion;
@@ -110,6 +111,7 @@ mod platform;
 mod plugins;
 mod prefs;
 mod press_guard;
+mod profile_io;
 mod properties;
 mod quick_access;
 mod recycle_bin;
@@ -126,6 +128,7 @@ mod shelf;
 mod shell;
 mod shell_host;
 mod spring;
+mod tags;
 mod thumb_host;
 mod touch_hold;
 mod tray;
@@ -328,6 +331,8 @@ fn app_main(mut args: Args) {
     theme::set_mica_available(use_mica());
     // From here any filesystem call on this thread trips a debug assertion.
     iris_core::fs::mark_ui_thread();
+    #[cfg(windows)]
+    iris_core::fs::set_windows_share_check(platform::sys::is_windows_share);
 
     // Relative paths resolve against the launching process's cwd, so make them absolute before
     // handing off. std::path::absolute is string handling only (GetFullPathNameW) and never touches
@@ -412,7 +417,19 @@ fn app_main(mut args: Args) {
                 bench_out: args.bench_out.clone(),
                 launched_unix_ms,
                 page: args.page,
-                new_window: args.new_window,
+                new_window: args.new_window || {
+                    #[cfg(windows)]
+                    {
+                        args.path.is_none()
+                            && args.page.is_none()
+                            && crate::platform::sys::shift_down()
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        false
+                    }
+                },
+                from_handler: false,
             })
         };
         match hand_off(&request) {
@@ -542,6 +559,7 @@ fn app_main(mut args: Args) {
             },
             cx,
         );
+        tags::init(bench.is_some(), cx);
         // The shelf, next to the settings file; benchmarks keep it in memory only
         shelf::ShelfStore::init(
             if bench.is_some() {

@@ -1,6 +1,6 @@
 //! Settings › Global: language, startup, Windows integration and settings backup.
 
-use gpui::{AnyElement, App, Context, div, prelude::*};
+use gpui::{AnyElement, App, Context, Focusable as _, div, prelude::*};
 use rust_i18n::t;
 
 use super::rows::{card, choice, expander, group, nested, nested_row, switch};
@@ -24,6 +24,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
         autostart,
         tray,
         location,
+        restore_searches,
         resident,
         takeover,
         single_window,
@@ -62,6 +63,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 &[
                     (StartLocation::HomePage, t!("home.title")),
                     (StartLocation::Home, t!("settings.start_home")),
+                    (StartLocation::Folder, t!("settings.chosen_folder")),
                     (StartLocation::LastFolder, t!("settings.start_last")),
                     (StartLocation::LastSession, t!("settings.start_session")),
                 ],
@@ -69,6 +71,14 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 |st, v| st.start_location = v,
                 ui,
             ),
+        ),
+        card(
+            Icon::Search,
+            t!("settings.restore_searches"),
+            None,
+            switch("restore-searches", s.restore_searches, |st| {
+                st.restore_searches = !st.restore_searches;
+            }),
         ),
         card(
             Icon::Power,
@@ -93,7 +103,18 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             }),
         ),
     ];
-    let mut behavior = vec![location, resident];
+    let mut behavior = vec![location, restore_searches, resident];
+    if s.start_location == StartLocation::Folder {
+        let input = &p.panel.start_folder_input;
+        behavior.push(card(
+            Icon::KfHome,
+            t!("settings.folder_to_open"),
+            None,
+            super::rows::command_field((input, input.focus_handle(cx).is_focused(p.window))),
+        ));
+    } else {
+        search::forget(&t!("settings.folder_to_open"));
+    }
     let mut integration = Vec::new();
     if crate::paths::is_portable() {
         for title in [
@@ -141,6 +162,7 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
                 &[
                     (NewTabAction::GoToFolder, t!("settings.new_tab_box")),
                     (NewTabAction::Home, t!("settings.new_tab_home")),
+                    (NewTabAction::Folder, t!("settings.chosen_folder")),
                     (NewTabAction::CurrentFolder, t!("settings.new_tab_here")),
                 ],
                 s.new_tab,
@@ -164,6 +186,17 @@ pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElem
             ),
         ),
     ]);
+    if s.new_tab == NewTabAction::Folder {
+        let input = &p.panel.new_tab_folder_input;
+        behavior.push(card(
+            Icon::KfHome,
+            t!("settings.folder_to_open"),
+            None,
+            super::rows::command_field((input, input.focus_handle(cx).is_focused(p.window))),
+        ));
+    } else {
+        search::forget(&t!("settings.folder_to_open"));
+    }
     if cfg!(windows) {
         behavior.push(card(
             Icon::Lock,
@@ -315,7 +348,7 @@ fn takeover_card(on: bool, win_e: bool, resident: bool, cx: &App) -> AnyElement 
         Icon::Explorer,
         t!("settings.takeover"),
         Some(t!("settings.takeover_desc")),
-        super::rows::switch_usable("takeover", on, resident, |st| {
+        super::rows::switch_usable("takeover", on, true, |st| {
             st.open_folders_in_iris = !st.open_folders_in_iris;
             if st.open_folders_in_iris {
                 st.keep_running = true;

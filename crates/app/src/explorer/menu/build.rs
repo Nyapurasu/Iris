@@ -551,6 +551,14 @@ impl Explorer {
         } else {
             entries
         };
+        let settings_store = SettingsStore::global(cx);
+        let entries = customize(
+            entries,
+            &targets,
+            on_server,
+            cx,
+            &settings_store.read(cx).settings,
+        );
         let mut menu = ContextMenu::new(position, entries, cx.focus_handle(), targets);
         menu.direct_targets = direct_targets;
         #[cfg(feature = "plugins")]
@@ -636,6 +644,7 @@ impl Explorer {
         }
         menu.at = crate::popup::to_screen(window, menu.position);
         menu.watch = crate::popup::close_with_window(window, cx, Self::close_menu);
+        menu.watch.push(Self::hold_menu_keys(cx));
         if let Some(previous) = self.context_menu.open.replace(menu) {
             previous.dismiss_popups(cx);
         }
@@ -884,6 +893,14 @@ impl Explorer {
                 // Icon size, grouping and the other view switches are in the view options flyout.
                 self.view_submenu(),
             ];
+            if can_paste
+                && !in_search
+                && self
+                    .current_path()
+                    .is_some_and(|p| p.is_absolute() && !iris_core::remote::is_remote(p))
+            {
+                entries.insert(2, item(t!("menu.paste_shortcut"), None, C::PasteShortcut));
+            }
             // Search results keep their own order (relevance, or their headers).
             if !in_search {
                 entries.push(self.sort_submenu());
@@ -967,6 +984,9 @@ impl Explorer {
             }
             if new_in && can_paste {
                 entries.push(item(t!("menu.paste"), None, C::Paste));
+                if path.is_absolute() && !iris_core::remote::is_remote(path) {
+                    entries.push(item(t!("menu.paste_shortcut"), None, C::PasteShortcut));
+                }
             }
             entries.push(item(
                 lab("search_folder", t!("menu.search_in_folder")),
@@ -1056,6 +1076,21 @@ impl Explorer {
                     None,
                     C::Compress,
                 ));
+                if self
+                    .pane
+                    .peer
+                    .as_ref()
+                    .is_some_and(|p| p.is_absolute() && !iris_core::remote::is_remote(p))
+                {
+                    if targets.iter().all(|(path, dir)| !*dir && is_archive(path)) {
+                        entries.push(item(t!("menu.extract_to_other_pane"), None, C::ExtractPeer));
+                    }
+                    entries.push(item(
+                        t!("menu.compress_to_other_pane"),
+                        None,
+                        C::CompressPeer,
+                    ));
+                }
             }
             entries.push(item(
                 lab("move_new", t!("menu.move_to_new_folder")),
@@ -1408,6 +1443,139 @@ impl Explorer {
 
 /// Which "Context menu" setting toggles this entry (`workspace/menuprefs.rs`). Basic entries have
 /// none and can't be hidden.
+fn collected(rows: &mut Vec<MenuEntry>, path: &str, row: MenuEntry) {
+    let mut group = rows;
+    for part in path
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(3)
+    {
+        let pos=group.iter().position(|e|matches!(e,MenuEntry::Submenu{label,shell:false,key:None,glyph:Some(Icon::Folder),..} if label.as_ref()==part)).unwrap_or_else(||{
+            group.push(MenuEntry::Submenu{label:part.to_owned().into(),access:None,enabled:true,icon:None,glyph:Some(Icon::Folder),children:Vec::new(),shell:false,lazy:None,key:None,pin:None});
+            group.len()-1
+        });
+        let MenuEntry::Submenu { children, .. } = &mut group[pos] else {
+            unreachable!()
+        };
+        group = children;
+    }
+    group.push(row);
+}
+
+// Query each drive at most once per menu, even for a cross-folder search selection.
+fn local_tag_targets(targets: &[(PathBuf, bool)]) -> bool {
+    let mut local = [false; 26];
+    targets.iter().all(|(path, _)| {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if let [letter, b':', b'\\' | b'/', ..] = bytes
+            && letter.is_ascii_alphabetic()
+        {
+            let known = &mut local[usize::from(letter.to_ascii_uppercase() - b'A')];
+            if !*known {
+                *known = !iris_core::fs::is_network_path(path);
+            }
+            *known
+        } else {
+            !iris_core::remote::is_remote(path) && !iris_core::fs::is_network_path(path)
+        }
+    })
+}
+
+fn customize(
+    mut entries: Vec<MenuEntry>,
+    targets: &[(PathBuf, bool)],
+    remote: bool,
+    cx: &gpui::App,
+    s: &crate::settings::Settings,
+) -> Vec<MenuEntry> {
+    let mut extra = Vec::new();
+    if !remote {
+        if let [(path, true)] = targets
+            && !iris_core::fs::is_network_path(path)
+        {
+            extra.push(item(t!("props.share"), None, MenuCommand::ShareFolder));
+        }
+        if let Some(tags) = cx.try_global::<crate::tags::Tags>()
+            && (!tags.list.is_empty() || tags.can_undo())
+            && local_tag_targets(targets)
+        {
+            for tag in &tags.list {
+                let row = if targets.is_empty() {
+                    item(tag.name.clone(), None, MenuCommand::FindTag(tag.id.0))
+                } else {
+                    checked_item(tag.name.clone(), None, MenuCommand::Tag(tag.id.0), false)
+                };
+                collected(&mut extra, &t!("tag.list"), row);
+            }
+            if tags.can_undo() {
+                collected(
+                    &mut extra,
+                    &t!("tag.list"),
+                    item(t!("menu.undo"), None, MenuCommand::UndoTag),
+                );
+            }
+        }
+        for cmd in s.own_commands.iter().filter(|c| c.applies(targets)) {
+            collected(
+                &mut extra,
+                &cmd.group,
+                item(cmd.name.clone(), None, MenuCommand::Own(cmd.key())),
+            );
+        }
+    }
+    let mut icons = Vec::new();
+    if !s.menu_groups.is_empty() || !s.menu_icons.is_empty() {
+        let mut kept = Vec::with_capacity(entries.len());
+        for row in entries {
+            if let Some(key) = pref_key(&row) {
+                if let Some(group) = s.menu_groups.get(key) {
+                    collected(&mut extra, group, row);
+                    continue;
+                }
+                if s.menu_icons.iter().any(|k| k == key)
+                    && icons.len() < 4
+                    && let MenuEntry::Item(button) = &row
+                    && super::glyph_for(button.command).is_some()
+                {
+                    icons.push(button.clone());
+                    continue;
+                }
+            }
+            kept.push(row);
+        }
+        entries = kept;
+    }
+    if !icons.is_empty() {
+        if let Some(MenuEntry::Actions(buttons)) = entries
+            .iter_mut()
+            .find(|e| matches!(e, MenuEntry::Actions(_)))
+        {
+            icons.append(buttons);
+            if icons.len() > 5 {
+                extra.extend(icons.drain(5..).map(MenuEntry::Item));
+            }
+            *buttons = icons;
+        } else {
+            entries.push(MenuEntry::Actions(icons));
+        }
+    }
+    if !extra.is_empty() {
+        let at = entries
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    MenuEntry::Submenu { shell: true, .. } | MenuEntry::Actions(_)
+                )
+            })
+            .unwrap_or(entries.len());
+        extra.push(MenuEntry::Separator);
+        entries.splice(at..at, extra);
+    }
+    hide_entries(entries, &[])
+}
+
 fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
     use MenuCommand as C;
     match entry {
@@ -1416,7 +1584,11 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::OpenInNewWindow => Some("new_window"),
             C::TogglePin => Some("pin"),
             C::OpenTerminal => Some("terminal"),
-            C::Compress | C::ExtractToFolder | C::ExtractHere => Some("archive"),
+            C::Compress
+            | C::CompressPeer
+            | C::ExtractPeer
+            | C::ExtractToFolder
+            | C::ExtractHere => Some("archive"),
             C::OpenWith(_) | C::ChooseApp => Some("open_with"),
             C::CopyPath | C::CopyPathPlain | C::CopyPathForwardSlash => Some("copy_path"),
             C::CopyRelativePath => Some("relative_path"),
@@ -1605,6 +1777,45 @@ fn is_backdrop_image(name: &str) -> bool {
 #[cfg(test)]
 mod menu_name_tests {
     use super::menu_name;
+
+    #[gpui::test]
+    fn placement_keeps_commands_and_merges_nested_groups(cx: &mut gpui::TestAppContext) {
+        use super::{MenuCommand as C, MenuEntry, customize, item};
+        let mut settings = crate::settings::Settings::default();
+        settings.menu_icons.push("new_tab".into());
+        for key in ["new_window", "properties"] {
+            settings
+                .menu_groups
+                .insert(key.into(), "Tools/Files".into());
+        }
+        cx.update(|cx| {
+            let entries = customize(
+                vec![
+                    item("tab", None, C::OpenInNewTab),
+                    item("window", None, C::OpenInNewWindow),
+                    item("properties", None, C::Properties),
+                ],
+                &[],
+                false,
+                cx,
+                &settings,
+            );
+            let [
+                MenuEntry::Submenu { children, .. },
+                MenuEntry::Separator,
+                MenuEntry::Actions(actions),
+            ] = entries.as_slice()
+            else {
+                panic!("expected group and action row")
+            };
+            let [MenuEntry::Submenu { children, .. }] = children.as_slice() else {
+                panic!("expected merged submenu")
+            };
+            assert_eq!(children.len(), 2);
+            assert_eq!(actions.len(), 1);
+            assert!(matches!(actions[0].command, C::OpenInNewTab));
+        });
+    }
 
     #[test]
     fn long_names_keep_their_start_and_extension() {

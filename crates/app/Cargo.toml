@@ -42,7 +42,7 @@ log.workspace = true
 env_logger.workspace = true
 unicode-segmentation.workspace = true
 rust-i18n.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
 sevenz-rust2.workspace = true

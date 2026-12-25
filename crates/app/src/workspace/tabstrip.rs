@@ -71,13 +71,13 @@ pub(super) struct Strip {
     /// Measured outer width of the `tab-strip` row from the last layout, used to shrink
     /// unpinned tabs smoothly down to `TAB_MIN_W` before overflowing.
     pub(super) outer_width: Rc<std::cell::Cell<Pixels>>,
-    pub(super) workspace_label: std::cell::RefCell<super::saved::quick::LabelMotion>,
 }
 
 /// Natural size stays independent of available space and hover. A navigation
 /// can interrupt another one, so retarget from the currently displayed size.
 struct TitleFit {
     titles: Vec<gpui::SharedString>,
+    positions: [Option<gpui::SharedString>; 2],
     font: gpui::Font,
     size: Pixels,
     pinned: bool,
@@ -111,7 +111,7 @@ fn natural_size(
     font: &gpui::Font,
     size: Pixels,
 ) -> (Pixels, f32) {
-    let measure = |title: &gpui::SharedString| {
+    let measure = |side: usize, title: &gpui::SharedString| {
         let run = gpui::TextRun {
             len: title.len(),
             font: font.clone(),
@@ -125,14 +125,17 @@ fn natural_size(
             .shape_line(title.clone(), size, &[run], None)
             .width
             .ceil()
+            + row.positions[side].as_ref().map_or(px(0.), |p| {
+                theme::s_8() + theme::fs_11() * 0.62 * p.len() as f32
+            })
             + theme::icon()
             + theme::s_8()
     };
     let base = theme::scaled_px(if row.pinned { TAB_PINNED_W } else { TAB_MAX_W });
-    let left = measure(&row.titles[0]);
+    let left = measure(0, &row.titles[0]);
     let (content, share) = if let Some(second) = row.titles.get(1) {
         let left = left + theme::s_8();
-        let right = measure(second) + theme::s_8();
+        let right = measure(1, second) + theme::s_8();
         let sum = left + right;
         (sum - theme::s_4(), (left / sum).clamp(0.16, 0.84))
     } else {
@@ -164,6 +167,7 @@ impl Strip {
             let previous = self.titles.get(&row.id);
             if previous.is_none_or(|old| {
                 old.titles != row.titles
+                    || old.positions != row.positions
                     || old.size != size
                     || old.font != font
                     || old.pinned != row.pinned
@@ -185,6 +189,7 @@ impl Strip {
                     row.id,
                     TitleFit {
                         titles: row.titles.clone(),
+                        positions: row.positions.clone(),
                         font: font.clone(),
                         size,
                         pinned: row.pinned,

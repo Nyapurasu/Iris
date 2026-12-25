@@ -249,14 +249,34 @@ impl TextDoc {
         self.head.get(ix).map(copy)
     }
 
+    pub(super) fn last_selection_row(&self) -> Option<usize> {
+        if self.source.is_some() && self.reader.is_some() {
+            Some(usize::MAX)
+        } else {
+            self.count().checked_sub(1)
+        }
+    }
+
+    fn copies_whole_file(&self, range: &Range<TextPoint>) -> bool {
+        range.start.row == 0
+            && range.start.byte == 0
+            && range.end.byte == usize::MAX
+            && self.source.is_some()
+            && self.reader.is_some()
+            && range.end.row == usize::MAX
+    }
+
     /// Copies the selected range without decoding off-screen text on the UI thread.
     pub(super) fn copy_range(
         &self,
         range: Range<TextPoint>,
         cx: &mut gpui::Context<super::pane::PreviewPane>,
     ) -> Option<gpui::Task<()>> {
+        let whole = self.copies_whole_file(&range);
         let rows = range.start.row..range.end.row.saturating_add(1);
-        if range.end.row < self.head_whole || !matches!(&*self.file.borrow(), FileState::Indexed(_))
+        if !whole
+            && (range.end.row < self.head_whole
+                || !matches!(&*self.file.borrow(), FileState::Indexed(_)))
         {
             let text = join_lines(rows.filter_map(|row| {
                 let text = &self.head.get(row)?.text;
@@ -269,7 +289,8 @@ impl TextDoc {
         }
         let (source, reader) = self.source.as_ref().zip(self.reader.as_ref())?;
         let index = match &*self.file.borrow() {
-            FileState::Indexed(file) => Arc::clone(&file.index),
+            FileState::Indexed(file) => Some(Arc::clone(&file.index)),
+            _ if whole => None,
             _ => return None,
         };
         let (path, fs, shell) = (
@@ -278,33 +299,64 @@ impl TextDoc {
             Arc::clone(&reader.shell),
         );
         let (tx, rx) = flume::bounded(1);
+        let cancel = Arc::clone(&self.cancel);
+        let (first, encoding) = (source.first, source.encoding);
         spawn_thread("copy-preview-text", move || {
             let text = fs.open(&path).ok().and_then(|mut file| {
+                let index = if let Some(index) = index {
+                    index
+                } else {
+                    file.seek(SeekFrom::Start(first)).ok()?;
+                    Arc::new(LineIndex::build(&mut *file, first, encoding, &cancel).ok()??)
+                };
+                let rows = rows.start..rows.end.min(index.len());
                 let legacy = |bytes: &[u8]| shell.decode_ansi(bytes);
                 // Bound the temporary allocations per read. The final buffer is the clipboard payload.
                 let mut result = String::new();
+                let span = index.span(rows.clone());
+                if whole && file.seek(SeekFrom::End(0)).ok()? != span.end {
+                    log::warn!(
+                        "Preview copy stopped because the index does not cover the whole file"
+                    );
+                    return None;
+                }
+                let bytes = usize::try_from(span.end - span.start).ok()?;
+                let large = bytes >= 1024 * 1024;
+                // A partial selection may cover only a few bytes of a huge line.
+                result
+                    .try_reserve_exact(if whole { bytes } else { bytes.min(LINE_MAX) })
+                    .ok()?;
                 let mut first = true;
-                for start in (rows.start..rows.end).step_by(BLOCK) {
-                    if tx.is_disconnected() {
+                let mut start = rows.start;
+                while start < rows.end {
+                    let end = copy_block_end(&index, start, rows.end);
+                    if tx.is_disconnected() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
                         return None;
                     }
                     let lines = read_lines(
                         &mut *file,
                         &index,
-                        start..(start + BLOCK).min(rows.end),
-                        LINE_MAX,
+                        start..end,
+                        if whole { bytes } else { LINE_MAX },
                         &legacy,
                     )
                     .ok()?;
                     for (offset, line) in lines.iter().enumerate() {
                         if let Some(part) = selected_bytes(start + offset, line, &range) {
                             if !first {
-                                result.push('\n');
+                                result.push_str(if large && cfg!(windows) { "\r\n" } else { "\n" });
                             }
                             first = false;
                             result.push_str(&line[part]);
                         }
                     }
+                    start = end;
+                }
+                if large && !result.is_empty() {
+                    if !tx.is_disconnected() && !cancel.load(Ordering::Relaxed) {
+                        publish_large_copy(shell.as_ref(), &result);
+                    }
+                    return None;
                 }
                 Some(result)
             });
@@ -1167,6 +1219,24 @@ fn plan_frame(
         .map(|ix| (lay.rows(ix, &len), lay.est(len(ix))))
         .collect();
     (plan, sizes, lay.widest)
+}
+
+fn copy_block_end(index: &LineIndex, start: usize, limit: usize) -> usize {
+    let mut end = (start + BLOCK).min(limit);
+    while end > start + 1 {
+        let span = index.span(start..end);
+        if span.end - span.start <= 1024 * 1024 {
+            break;
+        }
+        end = start + (end - start) / 2;
+    }
+    end
+}
+
+fn publish_large_copy(shell: &dyn Shell, text: &str) {
+    if let Err(err) = shell.set_clipboard_text(text) {
+        log::warn!("preview clipboard: {err}");
+    }
 }
 
 #[cfg(test)]

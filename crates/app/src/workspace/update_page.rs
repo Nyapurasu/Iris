@@ -58,7 +58,7 @@ pub(super) fn update_card(
         (t!("update.desc_short"), Some(spoken)),
         summary,
         open,
-        body(s, &state, route, ui, cx.weak_entity()),
+        body(s, &state, route, ui, cx.weak_entity(), cx),
         ui,
         cx,
     )
@@ -74,6 +74,7 @@ fn body(
     route: (&gpui::Entity<crate::text_input::TextInput>, bool),
     ui: &Ui,
     panel: gpui::WeakEntity<SettingsPanel>,
+    cx: &gpui::App,
 ) -> AnyElement {
     // Scoop or winget owns the exe: channels and checks don't apply, point at its command instead.
     if let Some(manager) = update::package_manager() {
@@ -217,7 +218,11 @@ fn body(
         UpdateState::Ready(release, exe) => status_line(
             Icon::Check,
             theme::signal(),
-            t!("update.ready", version = release.version).into_owned(),
+            if crate::update_quiet::asks_permission(&exe, cx) {
+                t!("update.admin_ready").into_owned()
+            } else {
+                t!("update.ready", version = release.version).into_owned()
+            },
             Some(button(
                 "update-restart",
                 t!("update.restart"),
@@ -553,7 +558,13 @@ pub(super) fn update_notice(cx: &mut Context<Workspace>) -> Option<AnyElement> {
     }
     let body = match &state {
         UpdateState::Downloading(r, got, total) => downloading_text(&r.version, *got, *total),
-        UpdateState::Ready(r, _) => t!("update.ready", version = r.version).into_owned(),
+        UpdateState::Ready(r, file) => {
+            if crate::update_quiet::asks_permission(file, cx) {
+                t!("update.admin_ready").into_owned()
+            } else {
+                t!("update.ready", version = r.version).into_owned()
+            }
+        }
         UpdateState::Canceled(r, _) => t!("update.canceled", version = r.version).into_owned(),
         _ => t!("update.notice_body").into_owned(),
     };

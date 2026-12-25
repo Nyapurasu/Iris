@@ -68,11 +68,16 @@ const fn column_key(column: SortColumn) -> &'static str {
 }
 
 /// The flyout's choices in order: the columns, then the directions.
-pub(super) fn sort_choices() -> Vec<Choice> {
+pub(super) fn sort_choices(children: bool) -> Vec<Choice> {
     SORT_COLUMNS
         .into_iter()
         .map(Choice::SortBy)
-        .chain([Choice::SortOrder(true), Choice::SortOrder(false)])
+        .chain([
+            Choice::SortOrder(true),
+            Choice::SortOrder(false),
+            Choice::Switch(super::toolbar::ViewSwitch::GroupRows),
+        ])
+        .chain(children.then_some(Choice::Subfolders))
         .collect()
 }
 
@@ -264,7 +269,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let sort = self.sort;
-        let choices = sort_choices();
+        let choices = self.flyout_choices(cx);
         let mark =
             |choice: Choice| self.flyout_mark(choices.iter().position(|c| *c == choice), window);
         let columns: Vec<AnyElement> = SORT_COLUMNS
@@ -319,7 +324,39 @@ impl Explorer {
             .child(super::viewopts::section_label(t!("settings.sort_by")))
             .children(columns)
             .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
-            .children(directions)
+            .child(
+                div().flex().children(
+                    directions
+                        .into_iter()
+                        .map(|d| div().flex_1().min_w_0().child(d)),
+                ),
+            )
+            .child(choice_row(
+                "sort-grouping".into(),
+                "sort-grouping".into(),
+                t!("settings.group_rows"),
+                (
+                    self.display.group_rows,
+                    mark(Choice::Switch(super::toolbar::ViewSwitch::GroupRows)),
+                ),
+                cx.listener(|this, _, _, cx| this.toggle_group_rows(cx)),
+            ))
+            .when(
+                !self.search.mode
+                    && crate::settings::SettingsStore::global(cx)
+                        .read(cx)
+                        .settings
+                        .remember_folder_views,
+                |d| {
+                    d.child(choice_row(
+                        "sort-children".into(),
+                        "sort-children".into(),
+                        t!("sort.subfolders"),
+                        (self.remembers_children(cx), mark(Choice::Subfolders)),
+                        cx.listener(|this, _, _, cx| this.toggle_children(cx)),
+                    ))
+                },
+            )
     }
 }
 

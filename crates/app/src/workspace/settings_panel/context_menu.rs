@@ -9,7 +9,13 @@ use crate::settings::SettingsStore;
 use crate::text_input::{InputEvent, TextInput};
 
 pub(super) fn draw(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Vec<AnyElement> {
-    let mut rows = super::super::menuprefs::menu_section(p.s, &p.panel.app_input, p.window, cx);
+    let mut rows = super::super::menuprefs::menu_section(
+        p.s,
+        &p.panel.app_input,
+        &p.panel.menu_fields,
+        p.window,
+        cx,
+    );
     rows.insert(
         0,
         super::rows::card(

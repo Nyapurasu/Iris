@@ -339,9 +339,33 @@ pub fn render_clipboard_in_background() {
 
 /// Puts `text` on the clipboard.
 pub fn set_clipboard_text(text: &str) -> Result<(), PlatformError> {
-    let units = wide(text);
-    let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
-    let mut mem = Global::new(&bytes)?;
+    // Encode directly in the system-owned block. Avoid the two full-size
+    // staging vectors that otherwise live alongside the source and HGLOBAL.
+    let units = text.encode_utf16().count() + 1;
+    let bytes = units
+        .checked_mul(size_of::<u16>())
+        .ok_or(PlatformError::ClipboardLock)?;
+    // SAFETY: allocate a movable block and immediately give it an owning guard.
+    let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) }?;
+    let mut mem = Global(Some(handle));
+    // SAFETY: the guard owns the block until SetClipboardData succeeds.
+    let ptr = unsafe { GlobalLock(handle) }.cast::<u16>();
+    if ptr.is_null() {
+        return Err(PlatformError::ClipboardLock);
+    }
+    for (ix, unit) in text
+        .encode_utf16()
+        .map(|unit| if unit == 0 { 32 } else { unit })
+        .chain([0])
+        .enumerate()
+    {
+        // SAFETY: GlobalAlloc is aligned for u16, and the counted units include the terminator.
+        unsafe {
+            ptr.wrapping_add(ix).write(unit);
+        }
+    }
+    // SAFETY: balances the successful lock before handing the memory to Windows.
+    let _ = unsafe { GlobalUnlock(handle) };
     let window = MessageWindow::new()?;
     let _clipboard = OpenedClipboard::open(Some(window.0))?;
     // SAFETY: the clipboard is open on this thread.

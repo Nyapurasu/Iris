@@ -278,6 +278,7 @@ impl Workspace {
             SidebarAction::ReopenClosedTab => {
                 self.reopen_closed_tab(&super::super::ReopenClosedTab, window, cx);
             }
+            SidebarAction::SplitTab(ix) => self.toggle_split_at(ix, window, cx),
             SidebarAction::Unsplit(ix) => self.unsplit(ix, window, cx),
             SidebarAction::CloseSide(ix) => self.close_side(ix, window, cx),
             SidebarAction::MapDrive => {

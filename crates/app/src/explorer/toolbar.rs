@@ -330,6 +330,7 @@ pub(super) enum Choice {
     SortBy(iris_core::SortColumn),
     /// Sort: ascending (`true`) or descending.
     SortOrder(bool),
+    Subfolders,
     /// View options: a layout.
     Layout(ViewMode),
     /// View options: the icon size slider.
@@ -380,9 +381,15 @@ pub(super) type Mark = (bool, bool);
 
 impl Explorer {
     /// The open flyout's choices, in order; none while neither is open.
-    pub(super) fn flyout_choices(&self) -> Vec<Choice> {
+    pub(super) fn flyout_choices(&self, cx: &mut gpui::App) -> Vec<Choice> {
         if self.sort_options.is_open() {
-            super::sortopts::sort_choices()
+            super::sortopts::sort_choices(
+                !self.search.mode
+                    && crate::settings::SettingsStore::global(cx)
+                        .read(cx)
+                        .settings
+                        .remember_folder_views,
+            )
         } else if self.view_options.is_open() {
             self.view_choices()
         } else {
@@ -486,7 +493,7 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
-        let choices = self.flyout_choices();
+        let choices = self.flyout_choices(cx);
         let Some(last) = choices.len().checked_sub(1) else {
             return;
         };
@@ -528,12 +535,13 @@ impl Explorer {
         if !matches!(event, ClickEvent::Keyboard(_)) {
             return;
         }
-        let choices = self.flyout_choices();
+        let choices = self.flyout_choices(cx);
         let Some(&choice) = choices.get(self.flyout.at) else {
             return;
         };
         match choice {
             Choice::SortBy(column) => self.pick_sort_column(column, cx),
+            Choice::Subfolders => self.toggle_children(cx),
             Choice::SortOrder(ascending) => self.pick_sort_direction(ascending, cx),
             Choice::Layout(ViewMode::Details) => {
                 self.view_details(&super::ViewDetails, window, cx);

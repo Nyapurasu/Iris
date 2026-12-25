@@ -11,7 +11,7 @@
 //! The accent (signal color) is configurable ([`set_accent`]). Any color keeps its hue and chroma and only
 //! lightness is adjusted so it stays legible in both light and dark themes ([`accent_for`]).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Rgba, point, px};
 use iris_core::filetype::FileKind;
@@ -54,6 +54,9 @@ pub trait UiFont: gpui::Styled + Sized {
     #[must_use]
     fn ui_font(mut self) -> Self {
         self.text_style().font_family = Some(ui_font());
+        if self.text_style().font_weight.is_none() && body_weight() != FontWeight::NORMAL {
+            self.text_style().font_weight = Some(body_weight());
+        }
         self
     }
 }
@@ -67,7 +70,11 @@ pub fn ui_font_at(weight: FontWeight) -> gpui::Font {
         family: ui_font(),
         features: gpui::FontFeatures::default(),
         fallbacks: None,
-        weight,
+        weight: if weight == FontWeight::NORMAL {
+            body_weight()
+        } else {
+            weight
+        },
         style: gpui::FontStyle::Normal,
     }
 }
@@ -104,6 +111,28 @@ pub const MONO_FONT: &str = "Cascadia Mono";
 
 /// Interface scale in percent (80..=150), applied on top of the Windows DPI scale.
 static SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+static TEXT_PCT: AtomicU32 = AtomicU32::new(100);
+static TEXT_WEIGHT: AtomicU32 = AtomicU32::new(400);
+
+/// System text preferences are independent from monitor DPI and the icon scale.
+pub fn set_text_preferences(percent: u32, weight: u16) {
+    let changed = TEXT_PCT.swap(percent, Ordering::Relaxed) != percent;
+    let weight = u32::from(weight.clamp(300, 700));
+    if TEXT_WEIGHT.swap(weight, Ordering::Relaxed) != weight || changed {
+        touch();
+    }
+}
+fn body_weight() -> FontWeight {
+    FontWeight(TEXT_WEIGHT.load(Ordering::Relaxed) as f32)
+}
+macro_rules! text_size {
+    ($name:ident,$base:expr) => {
+        #[doc = "Text size including the accessibility preference."]
+        pub fn $name() -> Pixels {
+            scaled_px($base * TEXT_PCT.load(Ordering::Relaxed) as f32 / 100.)
+        }
+    };
+}
 
 /// The interface scales Settings offers, in percent.
 pub const SCALES: [u32; 6] = [80, 90, 100, 110, 125, 150];
@@ -140,20 +169,20 @@ macro_rules! scaled {
 
 // Tiny marks beside other text only (a menu button's access key, counts and sort numbers);
 // everything else reads at 12 px or more, key labels too (`components::Keycap`).
-scaled!(fs_11, 11.);
+text_size!(fs_11, 11.);
 // Secondary text: dates, types, sizes, captions, hints; a panel's labels.
-scaled!(fs_12, 12.);
+text_size!(fs_12, 12.);
 // Dense body: card headings, Properties' labels, the corner cards' text.
-scaled!(fs_13, 13.);
+text_size!(fs_13, 13.);
 // Body: list names, menu items, sidebar items, a nav group's heading, settings rows, dialog text
 // (WinUI's body size).
-scaled!(fs_14, 14.);
+text_size!(fs_14, 14.);
 // A dialog's title and a page's section headings, semibold.
-scaled!(fs_15, 15.);
+text_size!(fs_15, 15.);
 // A window's or a hero's title (Properties, About), semibold.
-scaled!(fs_20, 20.);
+text_size!(fs_20, 20.);
 // Page titles (Home, Settings), semibold.
-scaled!(fs_24, 24.);
+text_size!(fs_24, 24.);
 
 // --- Spacing and heights (multiples of 4) ---
 
@@ -702,7 +731,47 @@ pub(crate) const GRAY: Palette = Palette {
     ..DARK
 };
 
-/// What differs between the two dark shades besides the palette.
+/// Dark, pure black (#2402): the window is #000000 throughout, which an OLED panel shows by
+/// turning its pixels off. Menus, dialogs and the like stay a step above it, and lines, washes
+/// and the selection are stronger, as black gives them less to stand on.
+pub(crate) const PURE: Palette = Palette {
+    ground: hex(0x000000),
+    surface: hex(0x000000),
+    overlay: hex(0x1a1b1e),
+    a_line: 0.13,
+    a_line_strong: 0.21,
+    a_wash: 0.07,
+    a_wash_strong: 0.11,
+    a_signal_wash: 0.14,
+    a_fill_disabled: 0.14,
+    ..DARK
+};
+
+/// Which dark theme is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum DarkStyle {
+    /// Near-black ([`DARK`]).
+    #[default]
+    Black,
+    /// The gray of Iris 0.4 ([`GRAY`]).
+    Gray,
+    /// #000000 ([`PURE`]). Nothing may lighten it, so while it shows there is no material and no
+    /// background tint, and the frame is the paper's color.
+    Pure,
+}
+
+impl DarkStyle {
+    const fn palette(self) -> &'static Palette {
+        match self {
+            Self::Black => &DARK,
+            Self::Gray => &GRAY,
+            Self::Pure => &PURE,
+        }
+    }
+}
+
+/// What differs between the dark styles besides the palette.
 struct DarkShade {
     /// Base of the translucent paper under Mica.
     mica_paper: u32,
@@ -723,10 +792,16 @@ const GRAY_SHADE: DarkShade = DarkShade {
     frame_over_mica: 0.35,
     selection: 0.13,
 };
+const PURE_SHADE: DarkShade = DarkShade {
+    // Never over a material ([`mica`]).
+    mica_paper: 0x0000_0000,
+    frame_over_mica: 1.,
+    selection: 0.15,
+};
 
 static IS_DARK: AtomicBool = AtomicBool::new(false);
-/// The dark theme uses the gray shade ([`GRAY`]) instead of the near-black one ([`DARK`]).
-static DARK_GRAY: AtomicBool = AtomicBool::new(false);
+/// The dark theme's [`DarkStyle`], as its number.
+static DARK_STYLE: AtomicU8 = AtomicU8::new(DarkStyle::Black as u8);
 static MICA: AtomicBool = AtomicBool::new(false);
 /// The backdrop is Acrylic rather than Mica (only counts while [`MICA`] is on).
 static ACRYLIC: AtomicBool = AtomicBool::new(false);
@@ -873,13 +948,19 @@ pub fn accent_default() -> Rgba {
 /// Turns a user color into this theme's signal color plus the text color drawn on it.
 ///
 /// Hue and chroma are kept; only lightness moves (darker in light theme, lighter in dark theme) until it reaches
-/// [`ACCENT_CONTRAST`] against both paper and frame. Colors that already pass are left unchanged.
+/// [`ACCENT_CONTRAST`] against both paper and frame, and the text on it does against it (on pure
+/// black a color can pass the first and be too dark for dark text, too light for white). Colors
+/// that already pass are left unchanged.
 fn accent_for(color: Rgba, palette: &Palette) -> (Rgba, Rgba) {
     let (l, c, h) = to_oklch(color);
     let dark_theme = luminance(palette.surface) < 0.2;
+    // Text on it: white or a very dark shade of the same hue, whichever contrasts more.
+    let white = hex(0xffffff);
+    let deep = in_gamut(0.17, 0.02, h);
     let clear_enough = |candidate: Rgba| {
         contrast(candidate, palette.surface) >= ACCENT_CONTRAST
             && contrast(candidate, palette.ground) >= ACCENT_CONTRAST
+            && contrast(white, candidate).max(contrast(deep, candidate)) >= ACCENT_CONTRAST
     };
     let mut signal = Rgba { a: 1., ..color };
     let too_bright = dark_theme && l > ACCENT_DARK_MAX_L;
@@ -899,9 +980,6 @@ fn accent_for(color: Rgba, palette: &Palette) -> (Rgba, Rgba) {
             lightness += step;
         }
     }
-    // Text on it: white or a very dark shade of the same hue, whichever contrasts more.
-    let white = hex(0xffffff);
-    let deep = in_gamut(0.17, 0.02, h);
     let on = if contrast(white, signal) >= contrast(deep, signal) {
         white
     } else {
@@ -984,9 +1062,9 @@ pub fn set_mica(on: bool) {
     }
 }
 
-/// Whether a translucent background (Mica, Mica Alt or Acrylic) is on.
+/// Whether a translucent background (Mica, Mica Alt or Acrylic) is on. Pure black has none.
 pub fn mica() -> bool {
-    MICA.load(Ordering::Relaxed)
+    MICA.load(Ordering::Relaxed) && !pure_black()
 }
 
 /// The material behind the translucent surfaces is Acrylic, which shows the windows behind and
@@ -1141,21 +1219,17 @@ pub struct ModePreview {
     pub accent: Rgba,
 }
 
-/// Colors for a theme tile: light, or dark in the near-black or `gray` shade. The stored tint and
-/// accent are worked out for the shade in use, so the other dark tile shows its plain palette
-/// with the accent.
-pub fn mode_preview(dark: bool, gray: bool) -> ModePreview {
-    let palette = match (dark, gray) {
-        (false, _) => &LIGHT,
-        (true, false) => &DARK,
-        (true, true) => &GRAY,
-    };
+/// Colors for a theme tile: light (`None`), or dark in that style. The stored tint and accent are
+/// worked out for the style in use, so another dark tile shows its plain palette with the accent.
+pub fn mode_preview(style: Option<DarkStyle>) -> ModePreview {
+    let palette = style.map_or(&LIGHT, DarkStyle::palette);
+    let dark = style.is_some();
     let slot = usize::from(dark);
-    let in_use = !dark || gray == DARK_GRAY.load(Ordering::Relaxed);
+    let in_use = style.is_none_or(|style| style == dark_style());
     let stored = |value: u32| (value != NO_ACCENT).then(|| hex(value));
     let tinted = |value: u32| stored(value).filter(|_| in_use);
     ModePreview {
-        frame: if frame_is_paper() {
+        frame: if FRAME_PAPER.load(Ordering::Relaxed) != 0 {
             mix(palette.ground, palette.surface, frame_paper_strength())
         } else {
             tinted(TINT[slot].load(Ordering::Relaxed)).unwrap_or(palette.ground)
@@ -1229,29 +1303,38 @@ pub fn is_dark() -> bool {
     IS_DARK.load(Ordering::Relaxed)
 }
 
-/// Picks the dark theme's shade: gray (Iris 0.4's) or near-black. Returns whether it changed;
-/// set it before the accent and tint, which are worked out against the palette.
-pub fn set_dark_gray(gray: bool) -> bool {
-    let changed = DARK_GRAY.swap(gray, Ordering::Relaxed) != gray;
+/// Picks the dark theme's style. Returns whether it changed; set it before the accent and tint,
+/// which are worked out against the palette.
+pub fn set_dark_style(style: DarkStyle) -> bool {
+    let changed = DARK_STYLE.swap(style as u8, Ordering::Relaxed) != style as u8;
     if changed {
         LOOK.fetch_add(1, Ordering::Relaxed);
     }
     changed
 }
 
+fn dark_style() -> DarkStyle {
+    let stored = DARK_STYLE.load(Ordering::Relaxed);
+    [DarkStyle::Gray, DarkStyle::Pure]
+        .into_iter()
+        .find(|style| *style as u8 == stored)
+        .unwrap_or_default()
+}
+
+/// The window is showing in pure black.
+fn pure_black() -> bool {
+    is_dark() && dark_style() == DarkStyle::Pure
+}
+
 fn dark_palette() -> &'static Palette {
-    if DARK_GRAY.load(Ordering::Relaxed) {
-        &GRAY
-    } else {
-        &DARK
-    }
+    dark_style().palette()
 }
 
 fn dark_shade() -> &'static DarkShade {
-    if DARK_GRAY.load(Ordering::Relaxed) {
-        &GRAY_SHADE
-    } else {
-        &BLACK_SHADE
+    match dark_style() {
+        DarkStyle::Black => &BLACK_SHADE,
+        DarkStyle::Gray => &GRAY_SHADE,
+        DarkStyle::Pure => &PURE_SHADE,
     }
 }
 
@@ -2324,6 +2407,7 @@ mod tests {
             (false, &LIGHT, 0.10),
             (true, &DARK, BLACK_SHADE.selection),
             (true, &GRAY, GRAY_SHADE.selection),
+            (true, &PURE, PURE_SHADE.selection),
         ];
         for (dark, p, selection) in shades {
             for bg in [p.surface, p.ground] {
@@ -2394,7 +2478,7 @@ mod tests {
             0xfff4c2, 0x10203a, 0x808080,
         ]);
         for rgb in colors {
-            for palette in [&LIGHT, &DARK, &GRAY] {
+            for palette in [&LIGHT, &DARK, &GRAY, &PURE] {
                 let (signal, on) = accent_for(hex(rgb), palette);
                 for bg in [palette.surface, palette.ground] {
                     assert!(
@@ -2437,7 +2521,7 @@ mod tests {
     /// Selected rows stand out from the paper the same with any preset accent as with Iris Purple.
     #[test]
     fn accent_washes_stand_out_alike() {
-        for palette in [&LIGHT, &DARK, &GRAY] {
+        for palette in [&LIGHT, &DARK, &GRAY, &PURE] {
             let arke = contrast(
                 mix(palette.surface, palette.signal, palette.a_signal_wash),
                 palette.surface,
@@ -2461,7 +2545,7 @@ mod tests {
         tints.extend((0..36).map(|i| accent_from_hue(i as f32 * 10.)));
         tints.extend([0x000000, 0xffffff, 0xff0000, 0xffff00, 0x0000ff]);
         for rgb in tints {
-            for palette in [&LIGHT, &DARK, &GRAY] {
+            for palette in [&LIGHT, &DARK, &GRAY, &PURE] {
                 let bg = tint_for(hex(rgb), palette);
                 let paper = tint_like(hex(rgb), palette.surface, PAPER_TINT_CHROMA);
                 let ink = |a: f32| alpha(palette.ink, a);
@@ -2740,7 +2824,7 @@ mod tests {
         let mut colors: Vec<u32> = ACCENT_PRESETS.iter().map(|&(_, c)| c).collect();
         colors.push(IRIS_ACCENT);
         colors.extend((0..12).map(|i| accent_from_hue(i as f32 * 30.)));
-        for (dark, palette) in [(false, &LIGHT), (true, &DARK), (true, &GRAY)] {
+        for (dark, palette) in [(false, &LIGHT), (true, &DARK), (true, &GRAY), (true, &PURE)] {
             let fills = colors
                 .iter()
                 .map(|&rgb| accent_for(hex(rgb), palette))
@@ -2787,7 +2871,12 @@ mod tests {
     /// the disabled ink on it reads about as it does on the paper (2:1), in every theme.
     #[test]
     fn disabled_fills_read_as_disabled() {
-        for (name, p) in [("light", &LIGHT), ("dark", &DARK), ("gray", &GRAY)] {
+        for (name, p) in [
+            ("light", &LIGHT),
+            ("dark", &DARK),
+            ("gray", &GRAY),
+            ("pure black", &PURE),
+        ] {
             let fill = mix(p.surface, p.ink, p.a_fill_disabled);
             assert!(
                 contrast(fill, p.surface) >= 1.15,

@@ -367,6 +367,8 @@ fn tint_picker_is_independent_and_all_theme_choices_are_available(cx: &mut TestA
     click(cx, "theme-1");
     assert_eq!(settings(cx).theme, ThemeMode::Dark);
     click(cx, "theme-3");
+    assert_eq!(settings(cx).dark_shade, crate::settings::DarkShade::Pure);
+    click(cx, "theme-4");
     assert_eq!(settings(cx).theme, ThemeMode::System);
     let accent = settings(cx).accent;
     click(cx, "custom-tint");

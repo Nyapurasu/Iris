@@ -266,10 +266,15 @@ pub(crate) fn open_explorer_window(
     let (last, sessions, pinned, place, remembered, single_window, loaded) = {
         let store = settings::SettingsStore::global(cx).read(cx);
         let start = update::start_location(store.settings.start_location);
-        let last =
-            (asked.is_none() && store.loaded && start == settings::StartLocation::LastFolder)
-                .then(|| store.settings.recent.first().cloned())
-                .flatten();
+        let last = (asked.is_none() && store.loaded)
+            .then(|| match start {
+                settings::StartLocation::LastFolder => store.settings.recent.first().cloned(),
+                settings::StartLocation::Folder => {
+                    settings::chosen_folder(&store.settings.start_folder)
+                }
+                _ => None,
+            })
+            .flatten();
         // Restore the last session only when no other window exists, otherwise each new window
         // would duplicate it. Read before any window opens and saves its own tabs over it.
         let sessions = if store.loaded
@@ -484,7 +489,10 @@ fn open_workspace_window(
             }),
             focus: start.focus,
             display_id: start.display,
-            window_min_size: Some(size(theme::scaled_px(720.), theme::scaled_px(480.))),
+            window_min_size: Some(size(
+                theme::scaled_px(500.).min(gpui::px(620.)),
+                theme::scaled_px(480.).min(gpui::px(540.)),
+            )),
             // Windows 11: Mica shows through the frame (sidebar, top bar); the list is a layer on
             // top.
             window_background: if theme::mica() {

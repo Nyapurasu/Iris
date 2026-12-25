@@ -51,7 +51,15 @@ fn quick_look_buttons_move_and_open(cx: &mut TestAppContext) {
     fs.insert_dir(r"C:\q\sub", vec![file("inner.txt", 1)]);
     fs.set_content(Path::new(r"C:\q\a.txt"), b"hello".to_vec());
     fs.set_content(Path::new(r"C:\q\b.bin"), vec![0, 1, 2, 3]);
-    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
+    let (view, cx) = setup(
+        cx,
+        fs,
+        Arc::new(FakeShell {
+            no_thumbnails: true,
+            ..FakeShell::default()
+        }),
+        r"C:\q",
+    );
     wait_until(cx, &view, "load", loaded(r"C:\q"));
     cx.simulate_keystrokes("down space");
     let previewing = |name: &'static str| {
@@ -110,7 +118,10 @@ fn quick_look_uses_windows_file_icons(cx: &mut TestAppContext) {
     let (view, cx) = setup(
         cx,
         fs,
-        Arc::new(FakeShell::default()),
+        Arc::new(FakeShell {
+            no_thumbnails: true,
+            ..FakeShell::default()
+        }),
         dir.to_str().unwrap(),
     );
     wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
@@ -185,7 +196,15 @@ fn space_opens_quick_look_with_text_preview(cx: &mut TestAppContext) {
     fs.set_content(Path::new(r"C:\q\a.txt"), b"hello\nworld".to_vec());
     fs.set_content(Path::new(r"C:\q\b.bin"), vec![0, 1, 2, 3]);
     fs.set_content(Path::new(r"C:\q\c.md"), b"# Title\n- item".to_vec());
-    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
+    let (view, cx) = setup(
+        cx,
+        fs,
+        Arc::new(FakeShell {
+            no_thumbnails: true,
+            ..FakeShell::default()
+        }),
+        r"C:\q",
+    );
     wait_until(cx, &view, "load", loaded(r"C:\q"));
     cx.simulate_keystrokes("down space");
     assert!(view.update(cx, |v, _| v.quick_look.open));
