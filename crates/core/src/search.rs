@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use nucleo::pattern::{CaseMatching, Normalization};
 use nucleo::{Config, Injector, Nucleo};
 
-use crate::content::ContentMatcher;
+use crate::content::{ContentReader, Outcome};
 use crate::entry::{Entry, EntryKind};
 use crate::filter::entry_accepted;
 use crate::fs::Fs;
@@ -90,6 +90,8 @@ pub struct SearchResults {
     pub index_scope: IndexScope,
     /// Files whose contents were read so far.
     pub read: u64,
+    /// Those of them that couldn't be searched ([`ContentReader::unread`]).
+    pub unread: u64,
     /// Hits at the end of `hits` that only match fuzzily, after the exact ones (with
     /// [`NameMatch::Similar`]; 0 otherwise).
     pub similar: usize,
@@ -441,6 +443,7 @@ impl Drop for Walk {
 struct Progress {
     scanned: AtomicU64,
     read: AtomicU64,
+    unread: AtomicU64,
     errors: AtomicU32,
     done: AtomicBool,
     truncated: AtomicBool,
@@ -848,6 +851,7 @@ fn snapshot(nucleo: &Nucleo<Arc<SearchHit>>, a: &Active, searching: bool) -> Sea
                 || p.index_unavailable.load(Ordering::Relaxed),
         ),
         read: p.read.load(Ordering::Relaxed),
+        unread: p.unread.load(Ordering::Relaxed),
         similar,
     }
 }
@@ -937,6 +941,7 @@ fn push_hit(
     });
 }
 
+/// Counts a file a content search is done with, and adds it if it has the text.
 /// Walks the tree; plain searches add every item passing the filters, content searches hand
 /// those files to reader threads, which add the matches.
 fn walk_tree(
@@ -961,7 +966,7 @@ fn walk_tree(
     // know which files are cloud placeholders, which the walk never reads (reading one downloads
     // it), and nothing else decides what's read.
     let index = spec.index.as_ref();
-    let Some(matcher) = spec.query.content_needle().and_then(ContentMatcher::new) else {
+    let Some(reader) = spec.query.content_needle().and_then(ContentReader::new) else {
         gather(
             fs,
             spec,
@@ -987,19 +992,30 @@ fn walk_tree(
     std::thread::scope(|scope| {
         let (tx, rx) = flume::bounded::<SearchHit>(1024);
         for _ in 0..read_threads {
-            let (rx, matcher) = (rx.clone(), &matcher);
+            let (rx, reader) = (rx.clone(), &reader);
             scope.spawn(move || {
-                while let Ok(mut hit) = rx.recv() {
+                let accept = |outcome: Outcome<SearchHit>| {
+                    if matches!(outcome, Outcome::Later) {
+                        return;
+                    }
+                    progress
+                        .unread
+                        .fetch_max(reader.unread(), Ordering::Relaxed);
+                    progress.read.fetch_add(1, Ordering::Relaxed);
+                    if let Outcome::Match(mut hit, line) = outcome {
+                        hit.snippet = Some(Arc::from(line));
+                        push_hit(injector, progress, hit, spec.spelling);
+                    }
+                };
+                while let Ok(hit) = rx.recv() {
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
                     let path = spec.root.join(&*hit.rel);
-                    let found = matcher.find_in(&**fs, &path, cancel);
-                    progress.read.fetch_add(1, Ordering::Relaxed);
-                    if let Some(line) = found {
-                        hit.snippet = Some(Arc::from(line));
-                        push_hit(injector, progress, hit, spec.spelling);
-                    }
+                    accept(reader.read(&**fs, path, hit.entry.size, hit, cancel));
+                }
+                while let Some(outcome) = reader.read_later(&**fs, cancel) {
+                    accept(outcome);
                 }
             });
         }
@@ -2107,7 +2123,7 @@ mod tests {
     fn content_search_reads_files_and_keeps_the_line() {
         let fs = FakeFs::new();
         let mut big = file("big.log");
-        big.size = crate::content::MAX_CONTENT_FILE + 1;
+        big.size = 1 << 40;
         let cloud = Entry::new("cloud.txt", EntryKind::File, 10, None, 0x40_0000);
         fs.insert_dir(
             r"C:\c",
@@ -2139,11 +2155,12 @@ mod tests {
             found,
             [
                 ("b.txt".to_string(), "Invoice 42 due".to_string()),
+                ("big.log".to_string(), "invoice".to_string()),
                 (r"sub\deep.md".to_string(), "see INVOICE list".to_string()),
             ],
-            "the big file and the cloud placeholder are never read"
+            "the cloud placeholder is never read"
         );
-        assert_eq!(r.read, 3);
+        assert_eq!((r.read, r.unread), (4, 0));
         // Name text narrows which files are opened.
         let g = svc.set_query("deep content:invoice", Clock::default());
         assert_eq!(rels(&settle(&rx, g)), [r"sub\deep.md"]);
@@ -2289,10 +2306,10 @@ mod tests {
                 format!("{words}\n{needle}\n").into_bytes(),
             );
         }
-        // One long PDF: 300 pages of text, the needle past the page cap.
+        // One long PDF: 300 pages of text, the needle on the one after.
         let page: Vec<String> = (0..50).map(|n| format!("{words} {n}")).collect();
         let page: Vec<&str> = page.iter().map(String::as_str).collect();
-        let mut pages: Vec<&[&str]> = vec![page.as_slice(); crate::pdf_text::MAX_PAGES];
+        let mut pages: Vec<&[&str]> = vec![page.as_slice(); 300];
         let tail: &[&str] = &["needle"];
         pages.push(tail);
         let long = pdf(&pages, true);
@@ -2346,11 +2363,8 @@ mod tests {
             let started = Instant::now();
             let runs = 20;
             for _ in 0..runs {
-                assert!(
-                    matcher
-                        .find_in(&crate::fs::RealFs, &path, &cancel)
-                        .is_none()
-                );
+                let searched = matcher.search_file(&crate::fs::RealFs, &path, true, &cancel);
+                assert_eq!(searched, crate::office::Searched::Nothing);
             }
             eprintln!(
                 "{name} ({size} bytes): {:?} per file",

@@ -1244,9 +1244,14 @@ pub(crate) fn roll_back(exe: &Path) -> std::io::Result<()> {
             let failed = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
             std::fs::rename(exe, &failed)?;
             if let Err(error) = std::fs::rename(&old, exe) {
-                if let Err(undo) = std::fs::rename(&failed, exe) {
+                // A scanner can deny a rename of a mapped executable but allow
+                // publishing a link or a staged copy. Never overwrite a new owner.
+                if !exe.exists() && restore_missing(exe).is_ok() {
+                    return Ok(());
+                }
+                if let Err(undo) = failed.persist_noclobber(exe) {
                     log::error!("update: could not restore either executable: {undo}");
-                    let _ = failed.keep();
+                    let _ = undo.path.keep();
                 }
                 return Err(error);
             }

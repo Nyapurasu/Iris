@@ -13,11 +13,33 @@ const ITEMS: usize = 4;
 
 /// `label` without what is in quotes, usually a file's name.
 pub(crate) fn without_quoted(label: &str) -> String {
+    quoted_key(label, false)
+}
+
+pub(crate) fn matches_pin(pin: &str, key: &str) -> bool {
+    pin == key || (key.contains(CUT) && without_quoted(pin) == key)
+}
+pub(crate) fn has_pin(keys: &[String], key: &str) -> bool {
+    keys.iter().any(|k| k == key)
+        || keys.iter().filter(|k| matches_pin(k, key)).take(2).count() == 1
+}
+
+pub(crate) fn quoted_key(label: &str, keep_type: bool) -> String {
+    let mut start = 0;
     let mut out = String::with_capacity(label.len());
     let mut closing: Option<char> = None;
-    for c in label.chars() {
+    for (i, c) in label.char_indices() {
         match closing {
             Some(end) if c == end => {
+                if keep_type
+                    && let Some((_, ext)) = label[start..i].rsplit_once('.')
+                    && ext.len() <= 16
+                    && ext.bytes().any(|b| b.is_ascii_alphabetic())
+                    && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    out.push('.');
+                    out.push_str(ext);
+                }
                 out.push(c);
                 closing = None;
             }
@@ -34,6 +56,7 @@ pub(crate) fn without_quoted(label: &str) -> String {
                 };
                 if end.is_some() {
                     out.push(CUT);
+                    start = i + c.len_utf8();
                     closing = end;
                 }
             }
@@ -159,4 +182,14 @@ mod tests {
         assert_eq!(of_items(paths), ["a.txt", "a", "work", "b.txt", "b"]);
         assert!(of_items([Path::new(r"C:\")]).is_empty());
     }
+}
+
+#[test]
+fn legacy_pin_keeps_its_handler_only_when_unambiguous() {
+    let old = without_quoted("Add to \"item.zip\"");
+    let zip = quoted_key("Add to \"other.zip\"", true);
+    let rar = quoted_key("Add to \"other.rar\"", true);
+    assert!(has_pin(std::slice::from_ref(&zip), &old));
+    assert!(!has_pin(&[zip.clone(), rar.clone()], &old));
+    assert!(has_pin(&[zip.clone(), rar], &zip));
 }

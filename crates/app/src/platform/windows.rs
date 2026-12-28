@@ -4,6 +4,7 @@
 
 pub(crate) mod folder_com;
 pub(crate) mod folder_handler;
+pub(crate) mod late_drop;
 pub(crate) mod launch_target;
 pub(crate) mod machine_class;
 pub(crate) mod pipe;
@@ -395,12 +396,15 @@ pub(crate) fn drop_for_shell(
 /// The virtual files of the drop being handled, read from its source now; `None` when the drop
 /// carries no data to read (nothing to do). UI thread, while the drop is handled.
 pub(crate) fn take_virtual_drop() -> Option<Result<virtual_drop::VirtualDrop, ShellError>> {
+    take_dropped_data().map(|data| virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from))
+}
+
+fn take_dropped_data() -> Option<windows::Win32::System::Com::IDataObject> {
     #[cfg(test)]
     if let Some(data) = INJECTED_DROP.with(|d| d.borrow_mut().take()) {
-        return Some(virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from));
+        return Some(data);
     }
     gpui_windows::take_dropped_data_object()
-        .map(|data| virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from))
 }
 
 #[cfg(test)]
@@ -952,8 +956,9 @@ impl Shell for WinShell {
             let removable_space = (drive_type == DRIVE_REMOVABLE && !floppy)
                 .then(|| media_space(&root_w))
                 .flatten();
-            let offline =
-                drive_type == DRIVE_REMOTE && net::unavailable_drive(Path::new(&root)).is_some();
+            let offline = matches!(drive_type, 1 | DRIVE_REMOTE)
+                && net::unavailable_drive(Path::new(&root)).is_some();
+            let drive_type = if offline { DRIVE_REMOTE } else { drive_type };
             let disc = (drive_type == DRIVE_CDROM)
                 .then(|| optical_space(&root_w))
                 .flatten();
@@ -1551,6 +1556,11 @@ impl Shell for WinShell {
         })
     }
 
+    fn keep_cut_if(&self, files: &ClipboardFiles, seq: u32) {
+        if let Err(err) = fileops::keep_cut_if(files, seq) {
+            log::warn!("remaining cut items: {err}");
+        }
+    }
     fn clear_clipboard_if(&self, seq: u32) {
         debug_assert!(!iris_core::fs::is_ui_thread());
         fileops::clear_clipboard_if(seq);
@@ -2162,7 +2172,7 @@ impl Shell for WinShell {
             .arg("-d")
             .arg(&escaped)
             .spawn();
-        if wt.is_ok() {
+        if wt.is_ok() || activate_terminal(&format!("-d {}", quote_terminal_dir(&escaped))) {
             return Ok(());
         }
         std::process::Command::new("powershell.exe")
@@ -2183,7 +2193,7 @@ impl Shell for WinShell {
         // Start PowerShell and cmd through Windows Terminal: launched by a signed host, they avoid
         // antivirus rules that block unknown programs from starting a shell. Else run directly.
         if let Some(wt_args) = through_terminal(program, args, dir)
-            && shell_execute("wt.exe", &wt_args, dir).is_ok()
+            && (shell_execute("wt.exe", &wt_args, dir).is_ok() || activate_terminal(&wt_args))
         {
             return Ok(());
         }
@@ -2402,8 +2412,9 @@ impl Shell for WinShell {
         );
         let _com = crate::platform::windows::fileops::Com::init()?;
         let mut made = Vec::new();
+        let naming = iris_platform::windows::shortcut_naming();
         for source in sources {
-            let path = crate::shell::shortcut_path(source, dest, Path::exists);
+            let path = crate::shell::shortcut_path(source, dest, &naming, Path::exists);
             let target = wide(source.as_os_str());
             let link_path = wide(path.as_os_str());
             // SAFETY: COM is initialized on this thread. ShellLink is a built-in Windows component.
@@ -3459,6 +3470,56 @@ fn open_with_dialog(
 }
 
 /// Starts `program` in `dir` via ShellExecuteEx, which resolves PATH and app execution aliases.
+fn quote_terminal_dir(path: &str) -> String {
+    let extra = "\\".repeat(path.len() - path.trim_end_matches('\\').len());
+    format!("\"{path}{extra}\"")
+}
+
+/// A disabled app execution alias does not imply that the Terminal package is absent.
+fn activate_terminal(args: &str) -> bool {
+    use windows::Win32::System::Com::{
+        CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        AO_NONE, ApplicationActivationManager, IApplicationActivationManager,
+    };
+    // SAFETY: calls and interface release are on this thread. Only balance a successful init.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let args = wide(args);
+    // SAFETY: the class supplies the requested interface and all strings are nul terminated.
+    let opened = unsafe {
+        CoCreateInstance::<_, IApplicationActivationManager>(
+            &ApplicationActivationManager,
+            None,
+            CLSCTX_LOCAL_SERVER,
+        )
+    }
+    .is_ok_and(|manager| {
+        [
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+            "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe!App",
+        ]
+        .iter()
+        .any(|id| {
+            // SAFETY: both UTF-16 buffers are nul terminated and live through the call.
+            unsafe {
+                manager.ActivateApplication(
+                    windows::core::PCWSTR(wide(*id).as_ptr()),
+                    windows::core::PCWSTR(args.as_ptr()),
+                    AO_NONE,
+                )
+            }
+            .is_ok()
+        })
+    });
+    if init.is_ok() {
+        // SAFETY: paired with this thread's successful initialization above.
+        unsafe { CoUninitialize() };
+    }
+    opened
+}
+
 fn shell_execute(program: &str, args: &str, dir: &Path) -> Result<(), ShellError> {
     let file = wide(program);
     let params = wide(args);

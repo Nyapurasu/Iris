@@ -33,10 +33,6 @@ pub(super) use context_bar::file_action_label as toolbar_action_label;
 pub(super) mod list;
 pub(super) mod toasts;
 
-/// Above this many selected items their totals aren't computed (total size, the preview's
-/// summary): only the count is shown
-pub(super) const SIZE_SUM_MAX: usize = 5_000;
-
 // ───────────────────────── Shared components ─────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +85,7 @@ pub(crate) struct Measured {
     pub(super) fit: layout::Fit,
     /// The list's width; decides whether columns and the filter box collapse.
     pub(super) pane_width: Pixels,
+    pub(super) type_last: bool,
     /// Details (or search results) column geometry; `None` in the grid and the column view.
     pub(super) cols: Option<layout::Columns>,
     /// Sideways scroll the header was drawn at in this render (`None`: no header), to redraw it
@@ -115,6 +112,7 @@ impl Measured {
             bar_width: theme::scaled_px(1000.),
             fit: layout::Fit::default(),
             pane_width: theme::scaled_px(1000.),
+            type_last: false,
             cols: None,
             header_x: Rc::default(),
             ui_scale: 1.,
@@ -281,6 +279,9 @@ impl Explorer {
             .holds_name()
             .then(|| self.measured.cols.map(|c| c.name))
             .flatten();
+        if !self.details.holds_name() {
+            self.measured.type_last = self.type_gives_way();
+        }
         self.measured.cols = self.compute_columns(held_name);
         self.measured.header_x.set(None);
         if self.pane.exiting_split {
@@ -300,6 +301,7 @@ impl Explorer {
         self.sync_link_targets();
         self.sync_folder_sizes(cx);
         self.sync_cloud_states(window, cx);
+        self.count_selection(cx);
         self.sync_version_marks(cx);
         if cx
             .try_global::<crate::tags::Tags>()
@@ -415,7 +417,7 @@ impl Render for Explorer {
                     .rounded(theme::r_paper())
                     .bg(theme::paper())
                     .shadow(theme::elev_2())
-                    .children(backdrop_layer())
+                    .children(super::backdrop::layer(window,cx))
 
                     .child(
                         div()
@@ -805,27 +807,6 @@ impl Explorer {
         // it brightens still lands.
         self.view_cue.brighten(list, window).into_any_element()
     }
-}
-
-/// Background image covering the list paper, drawn underneath (gpui reads and decodes it in the
-/// background). None if unset.
-fn backdrop_layer() -> Option<impl IntoElement> {
-    let (path, opacity) = theme::backdrop()?;
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .rounded(theme::r_paper())
-            .overflow_hidden()
-            .opacity(opacity)
-            .child(
-                gpui::img(path)
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover),
-            ),
-    )
 }
 
 impl Explorer {

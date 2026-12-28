@@ -10,6 +10,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-words]
+# Stylus stylesheet extension
+styl = "styl"
 # Windows notification area messages (NIN_BALLOON*)
 NIN = "NIN"
 # Windows shell API: FOF_* flags of SHFILEOPSTRUCT, and the `fo` variable holding one

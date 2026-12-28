@@ -101,7 +101,7 @@ impl Workspace {
             NavKind::Back | NavKind::Forward | NavKind::Jump { .. }
         );
         if stepped_by_history && self.active_view().entity_id() == source.entity_id() {
-            self.recycle_follow_navigation(cx);
+            self.recycle_follow_navigation(window, cx);
             self.home_follow_navigation(cx);
             if !self.page_shown() {
                 self.focus_active(window, cx);

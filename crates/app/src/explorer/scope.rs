@@ -308,6 +308,7 @@ pub(super) fn relative_results(
         contents: false,
         index_scope: iris_core::search::IndexScope::for_fallback(found.uncovered),
         read: 0,
+        unread: 0,
         similar,
     }
 }
@@ -1345,7 +1346,12 @@ impl Explorer {
             .items_center()
             .flex_wrap()
             .gap(theme::s_4())
-            .children(shortcuts.into_iter().map(crate::components::Keycap::new))
+            .children(shortcuts.into_iter().enumerate().map(|(index, key)| {
+                div()
+                    .id(("scope-key", index))
+                    .a11y_row_text(key.clone().into())
+                    .child(crate::components::Keycap::new(key))
+            }))
             .child(div().flex_1())
             .justify_end()
             .text_size(theme::fs_12())

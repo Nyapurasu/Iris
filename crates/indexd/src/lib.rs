@@ -25,6 +25,7 @@ mod install;
 mod logger;
 mod mft;
 mod power;
+mod removal;
 mod server;
 mod service;
 mod usn;

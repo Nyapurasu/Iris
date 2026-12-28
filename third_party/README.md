@@ -63,6 +63,8 @@ When gpui-pre is upgraded:
 
 ## gpui-pre-windows 0.3.14
 
+- Route composition cancellation to its original field and suppress the system beep for handled Alt commands.
+
 Zed's Windows platform crate (Apache-2.0), unchanged except for:
 
 - File transfers (`src/window.rs`, `src/events.rs`, `src/virtual_drop.rs`, `src/gpui_windows.rs`):
@@ -296,6 +298,9 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   against `true`): it only orders the tree against child windows, which Arke's windows don't
   have, and the border visual is in the same tree as the scene. Re-apply on every GPUI upgrade
   until upstream has it, then take upstream's version. (#420)
+- Compile the vertex and fragment shaders in `build.rs` for both Windows profiles.
+  Debug uses FXC with `/Zi /Od`. Release keeps `/O3`. Both embed shader bytecode,
+  so opening a window needs neither the HLSL source tree nor a runtime compiler.
 - DirectX devices made ahead on another thread (`src/directx_devices.rs` `PendingDevices`;
   `src/platform.rs` `new`, `pending_devices`, `attach_pending`, `connect_initially`,
   `finish_attach`, `attach_gpu`, `detach_gpu`, `is_windowed`, `run` and `open_window`). Upstream
@@ -419,6 +424,8 @@ for (its `CHANGELOG.md` is left out):
   the crates.io package of the same version by hand. (#795)
 
 ## gpui-pre 0.3.14
+
+- Keep page-wheel scrolling inside one page and retain Alt text input information.
 
 - `src/window.rs` and `src/elements/div.rs` cache clipped native caption and client rectangles per frame for allocation-free Windows hit tests.
 
@@ -586,3 +593,4 @@ borrowed UTF-32 slices explicit and builds each Unicode normalization table from
 its own mappings, including out-of-order entries, using checked character conversion.
 The copy retains the MPL-2.0 license. Before removing the Cargo patch, verify both
 non-ASCII suffix matching and the Unicode normalization tests in iris-core.
+- Defer temporary files supplied at drop time and dispatch window messages during the wait.

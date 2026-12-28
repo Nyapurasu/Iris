@@ -18,9 +18,7 @@ use rust_i18n::t;
 
 use super::super::{AppEvent, kind_icon};
 use super::load::gzip_summary;
-use super::pane::{
-    PANE_IMAGE_RATIO, PreviewEvent, PreviewPane, archive_summary, media_placeholder,
-};
+use super::pane::{PreviewEvent, PreviewPane, archive_summary, media_placeholder};
 use super::zoom::{
     DOC_ZOOM_NORMAL, actual_size, fit_rect, pinch_notches, shown_rect, wheel_notches,
 };
@@ -1278,7 +1276,8 @@ impl PreviewPane {
                         return;
                     }
                     let line = crate::theme::scaled_px(20.);
-                    let delta = e.delta.pixel_delta(line);
+                    // Set to a screen at a time, a notch is one all the same (three lines here).
+                    let delta = e.delta.pixel_delta_by_page(line, line * 3.);
                     let scale = window.scale_factor();
                     let used = this.update(cx, |this, cx| {
                         if !this.props.look_open {
@@ -1364,6 +1363,9 @@ impl PreviewPane {
                 );
             }
             PreviewBody::Markdown(text) => {
+                if let Some(page) = text.virtual_view(true, zoom, Some(&self.text_selection)) {
+                    return page;
+                }
                 let page = div()
                     .id("preview-markdown")
                     .size_full()
@@ -1482,7 +1484,8 @@ impl PreviewPane {
                             Rc::clone(&self.previewer.look_scrollbar),
                             Rc::clone(&self.previewer.look_hscrollbar),
                         ),
-                        PANE_IMAGE_RATIO,
+                        self.look_area(),
+                        window.scale_factor(),
                     ),
                 };
                 let body = if Self::scrolls(&preview.body) {
@@ -1581,7 +1584,8 @@ impl PreviewPane {
             // make one zoom step.
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                 let line = crate::theme::scaled_px(20.);
-                let notches = wheel_notches(e.delta.pixel_delta(line).y, line);
+                let delta = e.delta.pixel_delta_by_page(line, line * 3.);
+                let notches = wheel_notches(delta.y, line);
                 this.wheel_zoom(e.position, notches, window.scale_factor(), cx);
                 cx.stop_propagation();
             }));

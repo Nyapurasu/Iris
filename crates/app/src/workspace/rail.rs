@@ -244,7 +244,16 @@ fn divider() -> AnyElement {
 /// "C:" for `C:\`; the root's own text otherwise.
 fn drive_letter(root: &Path) -> String {
     let text = root.to_string_lossy();
-    text.trim_end_matches('\\').to_owned()
+    let name = text.trim_end_matches(['\\', '/']);
+    if name.len() == 2 && name.ends_with(':') {
+        return name.to_owned();
+    }
+    name.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .take(3)
+        .collect()
 }
 
 impl Workspace {
@@ -1272,7 +1281,14 @@ impl Sidebar {
                         },
                         |image| crate::media::icon_element(image, theme::icon()),
                     );
-                self.rail_folder(("rail-drive", ix), art, &label, path, (here, false), cx)
+                let hint = if crate::place_names::drive_letter(&path).is_some()
+                    || label == path.to_string_lossy()
+                {
+                    label
+                } else {
+                    format!("{label}\n{}", path.display())
+                };
+                self.rail_folder(("rail-drive", ix), art, &hint, path, (here, false), cx)
                     .into_any_element()
             })
             .collect()

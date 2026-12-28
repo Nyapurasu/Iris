@@ -198,6 +198,27 @@ fn a_file_shows_its_details(cx: &mut TestAppContext) {
     assert!(shell.ops().is_empty());
 }
 
+/// #2993: a long file name is cut off in the title bar instead of pushing the buttons out.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_long_name_leaves_the_caption_buttons_in_the_window(cx: &mut TestAppContext) {
+    let name = format!("{}.txt", "long name ".repeat(20));
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file(&name, 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let path = format!(r"C:\p\{name}");
+    let (view, cx) = props(cx, &fs, &shell, &[(path.as_str(), false)]);
+    ready(cx, &view);
+    cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(700.)));
+    cx.run_until_parked();
+
+    let width = cx.update(|window, _| window.viewport_size().width);
+    for button in ["win-min", "win-max", "win-close"] {
+        let at = cx.debug_bounds(button).expect("the button is drawn");
+        assert!(at.right() <= width, "{button}: {at:?}");
+    }
+}
+
 /// The window has the keyboard from the start, and a screen reader is told where: in the item's
 /// Properties, not in a window with nothing focused (#795).
 #[gpui::test]
@@ -708,8 +729,9 @@ fn alt_enter_opens_the_window(cx: &mut TestAppContext) {
         ("a.txt - Properties".to_owned(), r"C:\p".to_owned())
     );
 
-    // The list still has the focus; a second request opens a second window.
-    cx.simulate_keystrokes("alt-enter");
+    // The list still has the focus; a second request opens a second window. With the right Alt of
+    // a keyboard that has AltGr.
+    cx.simulate_keystrokes("ctrl-alt-enter");
     cx.run_until_parked();
     assert_eq!(windows(cx).len(), 2, "several can be open");
 }

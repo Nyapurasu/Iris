@@ -735,6 +735,10 @@ fn every_file_drop_asks_the_drop_policy() {
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
     (
+        "workspace/tooltips.rs DROPPED",
+        "last drop position used only to suppress a tooltip until the pointer moves",
+    ),
+    (
         "profile_io.rs BLOCKED",
         "Worker-only write protection for profile files that could not be safely loaded. No view reads this.",
     ),
@@ -1291,6 +1295,10 @@ fn shared_state_is_listed() {
 /// GPUI globals no view follows, each with why: not drawn, or drawn only when the window is
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
+    (
+        "explorer/backdrop.rs BackdropHeld",
+        "asset cache key only, theme controls display and GPUI observes the loaded asset",
+    ),
     (
         "workspace/follow_rename.rs PendingRenames",
         "debounce state only, verified results update SettingsStore and refresh places",

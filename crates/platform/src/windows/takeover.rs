@@ -70,7 +70,7 @@ use windows::Win32::Foundation::{
     WPARAM,
 };
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY};
-use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, IConnectionPointContainer, IDispatch_Impl,
@@ -1741,6 +1741,41 @@ fn drive_not_seen(path: &Path, drive_type: impl FnOnce(u8) -> u32) -> bool {
         && matches!(drive_type(bytes[0]), 0 | 1)
 }
 
+/// Whether File Explorer is to open the folder `path`: it is on a program's own drive that Iris
+/// can't read ([`drive_not_seen`]), so opened here it would only say that access is denied. File
+/// Explorer's window on it isn't taken over then. Asked again for every folder, so Iris opens them
+/// once the program lets it in; any other folder costs one look at its drive's type. Background
+/// thread: the drive may take a while to refuse.
+pub fn only_explorer_reads(path: &Path) -> bool {
+    // SAFETY: takes nothing and reads the drive letters in use.
+    let letters = unsafe { GetLogicalDrives() };
+    let kept = kept_from_arke(path, letters, drive_type, |p| std::fs::read_dir(p).is_err());
+    if kept {
+        note_reveal(path, false);
+    }
+    kept
+}
+
+/// [`only_explorer_reads`] for the drive letters in use `letters` (bit 0 is `A:`). A letter no
+/// drive has is Iris's to report.
+fn kept_from_arke(
+    path: &Path,
+    letters: u32,
+    drive_type: impl FnOnce(u8) -> u32,
+    refused: impl FnOnce(&Path) -> bool,
+) -> bool {
+    let in_use = |letter: u8| {
+        letter.is_ascii_alphabetic() && letters & (1 << (letter.to_ascii_uppercase() - b'A')) != 0
+    };
+    drive_not_seen(path, drive_type)
+        && path
+            .as_os_str()
+            .as_encoded_bytes()
+            .first()
+            .is_some_and(|letter| in_use(*letter))
+        && refused(path)
+}
+
 /// `GetDriveTypeW` for the drive `letter`.
 fn drive_type(letter: u8) -> u32 {
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
@@ -1956,6 +1991,30 @@ mod tests {
         assert!(!drive_not_seen(Path::new(r"\\nas\share"), |_| -> u32 {
             panic!("no drive type for a share")
         }));
+    }
+
+    /// A folder on a program's own drive goes to File Explorer only while Iris is refused there.
+    #[test]
+    fn a_folder_iris_is_refused_on_an_unseen_drive_is_explorers() {
+        let m = 1 << 12;
+        let folder = Path::new(r"M:\Users\me\Desktop");
+        for kind in [0, 1] {
+            assert!(kept_from_arke(folder, m, |_| kind, |_| true), "{kind}");
+            assert!(
+                !kept_from_arke(folder, m, |_| kind, |_| false),
+                "{kind}: it reads"
+            );
+        }
+        assert!(
+            !kept_from_arke(folder, 0b100, |_| 1, |_| panic!("no such drive")),
+            "Iris says that the drive isn't there"
+        );
+        assert!(!kept_from_arke(
+            folder,
+            m,
+            |_| DRIVE_FIXED,
+            |_| panic!("an ordinary drive isn't read first")
+        ));
     }
 
     /// A process whose first window came while the state was in use is noted as left alone, and

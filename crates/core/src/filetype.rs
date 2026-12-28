@@ -83,6 +83,7 @@ pub fn kind_for_extension(ext: &str) -> FileKind {
         | "css" | "scss" | "less" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "sql"
         | "sh" | "bash" | "ps1" | "psm1" | "bat" | "cmd" | "lua" | "php" | "swift" | "dart"
         | "zig" | "proto" | "graphql" | "ini" | "cfg" | "conf" | "lock" => FileKind::Code,
+        ext if is_program_code(ext) => FileKind::Code,
         "txt" | "log" | "md" | "markdown" | "rst" | "csv" | "tsv" | "rtf" | "nfo" => FileKind::Text,
         "pdf" => FileKind::Pdf,
         "doc" | "docx" | "odt" | "pages" => FileKind::Document,
@@ -97,8 +98,86 @@ pub fn kind_for_extension(ext: &str) -> FileKind {
     }
 }
 
+/// Source, project, build and script files that are [`FileKind::Code`] to the type filter, the
+/// preview and the sizes by type (#2969), while their icon and thumbnail are still those of a type
+/// Iris has no picture for: their program's ([`wants_type_icon`]).
+/// `.mts` is not one of them: it is also a camcorder's video.
+pub(crate) fn is_program_code(ext: &str) -> bool {
+    matches!(
+        ext,
+        "ipynb"
+            | "pyw"
+            | "pyi"
+            | "kts"
+            | "cxx"
+            | "hxx"
+            | "hh"
+            | "m"
+            | "mm"
+            | "asm"
+            | "s"
+            | "vb"
+            | "vbs"
+            | "fs"
+            | "ahk"
+            | "au3"
+            | "pl"
+            | "pm"
+            | "r"
+            | "jl"
+            | "awk"
+            | "scala"
+            | "groovy"
+            | "gradle"
+            | "clj"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hs"
+            | "ml"
+            | "elm"
+            | "nim"
+            | "cts"
+            | "astro"
+            | "sass"
+            | "styl"
+            | "cshtml"
+            | "razor"
+            | "aspx"
+            | "jsp"
+            | "erb"
+            | "xaml"
+            | "resx"
+            | "plist"
+            | "json5"
+            | "tex"
+            | "bib"
+            | "csproj"
+            | "vbproj"
+            | "fsproj"
+            | "vcxproj"
+            | "sln"
+            | "slnx"
+            | "props"
+            | "targets"
+            | "tf"
+            | "hcl"
+            | "nix"
+            | "cmake"
+            | "mk"
+            | "dockerfile"
+            | "zsh"
+            | "fish"
+            | "psd1"
+            | "reg"
+            | "properties"
+            | "env"
+            | "editorconfig"
+    )
+}
+
 /// Longest extension [`ext_lowercase`] keeps. The ones [`kind_for_extension`] and
-/// [`crate::dirsize::Category::of_extension`] know are at most 8 bytes.
+/// [`crate::dirsize::Category::of_extension`] know are at most 12 bytes.
 pub(crate) const EXT_MAX: usize = 16;
 
 /// `ext` in ASCII lowercase, written into `buf` instead of a new `String`: searches with a
@@ -136,7 +215,8 @@ pub fn wants_type_icon(entry: &Entry) -> bool {
     entry.kind == EntryKind::File
         && !entry.extension().is_empty()
         && !wants_system_icon(entry)
-        && kind_for_extension(entry.extension()) == FileKind::Other
+        && (kind_for_extension(entry.extension()) == FileKind::Other
+            || is_program_code(entry.extension()))
 }
 
 /// Whether a type's registered `DefaultIcon` is the file itself (`%1`, possibly quoted): every
@@ -642,6 +722,24 @@ mod tests {
         assert_eq!(file_kind(&file("Report.docx", 1)), FileKind::Document);
         assert_eq!(file_kind(&file("README", 1)), FileKind::Other);
         assert_eq!(file_kind(&file(".gitignore", 1)), FileKind::Other);
+        // #2969: notebooks, project and script files are code.
+        for name in [
+            "a.IPYNB",
+            "a.csproj",
+            "a.sln",
+            "a.ahk",
+            "a.vbs",
+            "a.tf",
+            "app.dockerfile",
+            "a.editorconfig",
+        ] {
+            assert_eq!(file_kind(&file(name, 1)), FileKind::Code, "{name}");
+        }
+        assert_eq!(file_kind(&file("a.mts", 1)), FileKind::Other, "a video too");
+        for name in ["a.csproj", "a.sln", "a.ahk", "a.ipynb"] {
+            assert!(wants_type_icon(&file(name, 1)), "{name}");
+        }
+        assert!(!wants_type_icon(&file("a.rs", 1)));
         let dir = Entry::new("src.rs", EntryKind::Dir, 0, None, 0);
         assert_eq!(file_kind(&dir), FileKind::Folder);
     }

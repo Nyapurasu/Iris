@@ -414,6 +414,7 @@ pub(in crate::explorer) fn size_cell(
     let (text, subtle) = size_text(entry, folder);
     div()
         .w(crate::prefs::size_width())
+        .text_size(theme::fs_12())
         .flex_none()
         .flex()
         .justify_end()

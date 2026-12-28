@@ -180,15 +180,20 @@ impl ContextMenu {
         }
         let mut rows: Vec<MenuEntry> = Vec::new();
         for entry in &self.source {
+            if is_no_others(entry) {
+                continue;
+            }
             // Hide only the actual row brought to the top, even with duplicate display names.
             if entry_pin(entry).is_some_and(|key| {
-                self.pinned_keys.iter().any(|k| k == key)
-                    && find_pinned_as(
-                        &self.source,
-                        key,
-                        self.pin_verbs.get(key).map(String::as_str),
-                    )
-                    .is_some_and(|p| std::ptr::eq(entry, p))
+                self.pinned_keys.iter().any(|k| {
+                    crate::menu_names::matches_pin(key, k)
+                        && find_pinned_as(
+                            &self.source,
+                            k,
+                            self.pin_verbs.get(k).map(String::as_str),
+                        )
+                        .is_some_and(|p| std::ptr::eq(entry, p))
+                })
             }) {
                 continue;
             }
@@ -205,10 +210,18 @@ impl ContextMenu {
         if matches!(rows.last(), Some(MenuEntry::Separator)) {
             rows.pop();
         }
-        if rows.is_empty() && !self.source.is_empty() {
-            rows.push(placeholder(t!("menu.no_more_options")));
-        }
         rows
+    }
+
+    /// Whether entry `ix` of the main menu is the line above the items there while there are none:
+    /// the line below them, or the menu's end, comes right after it, so it isn't drawn.
+    pub(super) fn is_idle_line(&self, ix: usize) -> bool {
+        let is_line = |entry: &MenuEntry| matches!(entry, MenuEntry::Separator);
+        self.expanded
+            && self.inline_len == 0
+            && self.shell_slot == Some(ix + 1)
+            && self.entries.get(ix).is_some_and(is_line)
+            && self.entries.get(ix + 1).is_none_or(is_line)
     }
 
     /// While expanded: makes the block of the items in the main menu follow `source` (they came
@@ -491,7 +504,7 @@ impl Explorer {
                 .map(|e| MenuEntry::from_shell_in(e, &[], None))
                 .collect();
                 if entries.is_empty() {
-                    vec![placeholder(t!("menu.no_more_options"))]
+                    vec![no_others()]
                 } else if hint {
                     // Once: what the pins next to the commands do.
                     menu.pin_hint = true;
@@ -1036,6 +1049,18 @@ impl ContextMenu {
     }
 }
 
+/// The row under "More options" when the other programs add nothing, so that it isn't an empty box.
+pub(super) fn no_others() -> MenuEntry {
+    placeholder(t!("menu.no_more_options"))
+}
+
+fn is_no_others(entry: &MenuEntry) -> bool {
+    matches!(entry, MenuEntry::Item(item)
+        if !item.enabled
+            && item.command == MenuCommand::MoreOptions
+            && *item.label == *t!("menu.no_more_options"))
+}
+
 /// Whether `row` of the Windows menu is a classic row (not a packaged command) that can be run.
 fn is_classic(row: &MenuEntry) -> bool {
     matches!(row, MenuEntry::Item(i) if i.enabled && !is_class_id(i.verb.as_deref()))
@@ -1120,19 +1145,23 @@ impl Explorer {
 /// key still matches for other files.
 pub(crate) fn pin_key(path: &[&str]) -> String {
     path.iter()
-        .map(|label| crate::menu_names::without_quoted(label))
+        .map(|label| crate::menu_names::quoted_key(label, true))
         .collect::<Vec<_>>()
         .join(" › ")
 }
 
-/// Remembers how pinned row `key` looked, for drawing it ahead next time (`menu_pin_looks`).
 fn remember_pin(key: &str, entry: &MenuEntry) {
+    let label = match entry {
+        MenuEntry::Item(item) => &item.label,
+        MenuEntry::Submenu { label, .. } => label,
+        _ => return,
+    };
     let (icon, submenu) = match entry {
         MenuEntry::Item(item) => (item.icon.as_ref().map(MenuIcon::original), false),
         MenuEntry::Submenu { icon, .. } => (icon.as_ref().map(MenuIcon::original), true),
         MenuEntry::Actions(_) | MenuEntry::Separator => return,
     };
-    crate::menu_pin_looks::remember(key, icon, submenu);
+    crate::menu_pin_looks::remember(key, icon, submenu, label);
 }
 
 /// Whether pinned row `key` was last seen as a whole submenu: drawn ahead as one
@@ -1145,7 +1174,8 @@ pub(crate) fn pin_is_submenu(key: &str) -> bool {
 /// pin key (left out when the key shortened a quoted part), its icon as last seen. A pinned
 /// submenu shows "Loading…" inside until it is in.
 fn coming_row(key: &str, ix: usize) -> Option<MenuEntry> {
-    let label = key.rsplit(" › ").next()?.trim();
+    let known = crate::menu_pin_looks::label(key);
+    let label = known.as_deref().unwrap_or(key.rsplit(" › ").next()?).trim();
     if label.is_empty() || label.contains('…') {
         return None;
     }
@@ -1200,15 +1230,31 @@ fn find_pinned_as<'a>(
     key: &str,
     verb: Option<&str>,
 ) -> Option<&'a MenuEntry> {
-    entries.iter().find_map(|entry| {
-        if entry_pin(entry) == Some(key) && verb.is_none_or(|expected|matches!(entry,MenuEntry::Item(item) if item.verb.as_deref().is_some_and(|v|v.eq_ignore_ascii_case(expected)))) {
-            return Some(entry);
+    fn search<'a>(
+        entries: &'a [MenuEntry],
+        key: &str,
+        verb: Option<&str>,
+        fallback: &mut Option<&'a MenuEntry>,
+        ambiguous: &mut bool,
+    ) -> Option<&'a MenuEntry> {
+        for entry in entries {
+            if let Some(pin)=entry_pin(entry)
+          && verb.is_none_or(|expected|matches!(entry,MenuEntry::Item(item) if item.verb.as_deref().is_some_and(|v|v.eq_ignore_ascii_case(expected)))){
+           if pin==key{return Some(entry);}
+           if crate::menu_names::matches_pin(pin,key) && fallback.replace(entry).is_some(){*ambiguous=true;}
         }
-        match entry {
-            MenuEntry::Submenu { children, .. } => find_pinned_as(children,key,verb),
-            _ => None,
+            if let MenuEntry::Submenu { children, .. } = entry
+                && let Some(found) = search(children, key, verb, fallback, ambiguous)
+            {
+                return Some(found);
+            }
         }
-    })
+        None
+    }
+    let mut fallback = None;
+    let mut ambiguous = false;
+    let exact = search(entries, key, verb, &mut fallback, &mut ambiguous);
+    exact.or(if ambiguous { None } else { fallback })
 }
 
 /// What "More options" leaves out (#702, #735, #731).
@@ -1365,7 +1411,7 @@ mod submenu_tests {
         use super::pin_key;
         assert_eq!(
             pin_key(&["7-Zip", "Add to \"photos.zip\""]),
-            "7-Zip › Add to \"…\""
+            "7-Zip › Add to \"….zip\""
         );
         assert_eq!(
             pin_key(&["7-Zip", "Add to \"report.zip\""]),
@@ -1378,7 +1424,11 @@ mod submenu_tests {
             pin_key(&["7-Zip", "添加到“photos.zip”"]),
             pin_key(&["7-Zip", "添加到“report.zip”"])
         );
-        assert_eq!(pin_key(&["添加到“photos.zip”"]), "添加到“…”");
+        assert_eq!(pin_key(&["添加到“photos.zip”"]), "添加到“….zip”");
+        assert_ne!(
+            pin_key(&["添加到“photos.zip”"]),
+            pin_key(&["添加到“photos.7z”"])
+        );
         assert_eq!(pin_key(&["Send to", "Desktop"]), "Send to › Desktop");
     }
 }

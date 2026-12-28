@@ -70,18 +70,33 @@ impl Explorer {
             BenchStep::Continue => {}
             BenchStep::ScrollTo(row) => self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top),
             BenchStep::Finish => {
-                let header = format!(
+                let mut header = format!(
                     "{}
 media_loaded: {}",
                     self.bench_header(),
                     self.media.read(cx).loaded_count()
                 );
-                if let Some(bench) = &self.bench {
+                if let Some(elapsed) = self.first_visible_preview.get() {
+                    use std::fmt::Write as _;
+                    let _ = write!(
+                        header,
+                        "\nfirst_visible_preview_ms: {:.1}",
+                        elapsed.as_secs_f64() * 1000.
+                    );
+                }
+                if let Some(bench) = self.bench.take() {
                     bench.write_report(&header);
                 }
-                // Close only this window. In background mode the process stays; otherwise closing
-                // the last window exits.
-                window.remove_window();
+                // A resident can produce the first complete listing in the
+                // very draw that creates the window. Let GPUI flush creation
+                // observers before destroying it. The timing ends above.
+                // A next-frame callback itself runs before draw and present.
+                // Close on the executor after the current dispatch returns.
+                window
+                    .spawn(cx, async move |cx| {
+                        let _ = cx.update(|window, _| window.remove_window());
+                    })
+                    .detach();
                 return;
             }
         }

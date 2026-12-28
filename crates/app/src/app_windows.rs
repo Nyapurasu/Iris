@@ -135,6 +135,15 @@ pub(crate) fn last_window(cx: &App) -> Option<gpui::WindowHandle<Workspace>> {
     pick_tab_host(&windows, last, |_| true)
 }
 
+pub(crate) fn windows_last_used_first(cx: &App) -> Vec<Host> {
+    let (mut windows, last) = workspace_windows(cx);
+    windows.reverse();
+    if let Some(pos) = windows.iter().position(|h| Some(*h) == last) {
+        windows[..=pos].rotate_right(1);
+    }
+    windows
+}
+
 type Host = gpui::WindowHandle<Workspace>;
 
 fn workspace_windows(cx: &App) -> (Vec<Host>, Option<Host>) {

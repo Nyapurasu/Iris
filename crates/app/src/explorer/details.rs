@@ -129,14 +129,21 @@ impl Render for HeaderGhost {
 }
 
 impl Explorer {
-    /// The Details columns after Name that are switched on, left to right. A split pane is half
-    /// as wide: Type gives way there only when the columns don't leave Name its minimum, so a
-    /// wide screen's panes show it as the setting says and a narrow one's don't (the other
-    /// columns keep to their sizes and scroll).
+    /// Type follows the other visible columns in narrow split panes. This is only
+    /// the display order, so resizing or leaving split view restores the saved order.
     pub(crate) fn detail_columns(&self) -> impl Iterator<Item = Col> + use<> {
-        let order = crate::prefs::order();
-        let drop_type = self.pane.split && {
-            let others = order
+        let mut order = crate::prefs::order();
+        if self.measured.type_last
+            && let Some(i) = order.iter().position(|&c| c == Col::Type)
+        {
+            order[i..].rotate_left(1);
+        }
+        order.into_iter().filter(|col| col.shown())
+    }
+
+    pub(super) fn type_gives_way(&self) -> bool {
+        self.pane.split && Col::Type.shown() && {
+            let others = crate::prefs::order()
                 .iter()
                 .filter(|col| col.shown())
                 .fold(px(0.), |sum, col| {
@@ -144,10 +151,7 @@ impl Explorer {
                 });
             let pad = layout::row_pad_l() + layout::row_pad_r();
             self.measured.pane_width - layout::list_chrome() < pad + layout::name_min() + others
-        };
-        order
-            .into_iter()
-            .filter(move |&col| col.shown() && !(drop_type && col == Col::Type))
+        }
     }
 
     /// The fixed-width columns of the Details view or search results in this pane (`None` in the
@@ -1014,7 +1018,7 @@ fn text_cell(col: Col, text: impl Into<SharedString>) -> AnyElement {
 }
 
 /// Width of `text` drawn in the UI font at `size` and `weight`.
-pub(super) fn text_width(
+pub(crate) fn text_width(
     window: &Window,
     text: &str,
     size: Pixels,

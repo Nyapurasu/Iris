@@ -305,7 +305,18 @@ pub(crate) fn send(req: &Request, timeout: Duration) -> SendOutcome {
 
 fn send_to(name: Vec<u16>, req: &Request, timeout: Duration) -> SendOutcome {
     let message = encode(req);
-    let window_request = matches!(req, Request::Open(_) | Request::Search(_));
+    let window_request = matches!(
+        req,
+        Request::Open(_) | Request::Search(_) | Request::Select { .. }
+    );
+    // Selection can follow a folder request while the resident is still starting.
+    let busy_ms = if matches!(req, Request::Select { .. }) {
+        u32::try_from(timeout.as_millis())
+            .unwrap_or(3000)
+            .clamp(1, 3000)
+    } else {
+        1000
+    };
     let claimed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writer = std::sync::Arc::clone(&claimed);
     let (tx, rx) = flume::bounded(1);
@@ -316,6 +327,7 @@ fn send_to(name: Vec<u16>, req: &Request, timeout: Duration) -> SendOutcome {
                 &name,
                 &message,
                 window_request.then_some(&*writer),
+                busy_ms,
             ));
         });
     if spawned.is_err() {
@@ -336,8 +348,9 @@ fn exchange(
     name: &[u16],
     message: &[u8],
     claim: Option<&std::sync::atomic::AtomicBool>,
+    busy_ms: u32,
 ) -> SendOutcome {
-    match connect(name) {
+    match connect_wait(name, busy_ms) {
         Ok(pipe) => talk(&pipe, message, claim),
         Err(outcome) => outcome,
     }
@@ -345,6 +358,10 @@ fn exchange(
 
 /// Opens a client end of the resident pipe in message mode.
 fn connect(name: &[u16]) -> Result<Pipe, SendOutcome> {
+    connect_wait(name, 1000)
+}
+
+fn connect_wait(name: &[u16], busy_ms: u32) -> Result<Pipe, SendOutcome> {
     let pipe = loop {
         // SAFETY: name is a NUL-terminated UTF-16 string valid for the call.
         let opened = unsafe {
@@ -368,7 +385,7 @@ fn connect(name: &[u16]) -> Result<Pipe, SendOutcome> {
             }
             Err(err) if err.code() == ERROR_PIPE_BUSY.to_hresult() => {
                 // SAFETY: same as above.
-                if unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), 1000) }.as_bool() {
+                if unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), busy_ms) }.as_bool() {
                     continue;
                 }
                 return Err(SendOutcome::Failed);

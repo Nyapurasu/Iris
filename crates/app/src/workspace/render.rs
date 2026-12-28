@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::tab_lifecycle::TabSlot;
-use super::tooltips::note_menu_open;
+use super::tooltips::{note_drop, note_menu_open};
 use super::{
     CompareFolders, DuplicateTab, OpenPalette, OpenSetupGuide, OpenTerminal, OpenWorkspaces,
     SelectDifferences, ToggleSyncBrowsing, Workspace, drag_area, tabmove, tabstrip, update_page,
@@ -109,7 +109,7 @@ impl Render for Workspace {
         };
         self.tab_layout.borrow_mut().clear();
         self.sync_panes(gesture_overlay, window, cx);
-        self.recycle_follow_navigation(cx);
+        self.recycle_follow_navigation(window, cx);
         self.sync_home_page(window, cx);
         self.sync_history_pages(cx);
         self.whats_new_follow_navigation(cx);
@@ -213,6 +213,17 @@ impl Render for Workspace {
                 .flatten()
         });
         let virtual_page = virtual_page.map(|(toolbar, page)| {
+            let job = crate::op_center::OpCenter::jobs(cx)
+                .iter()
+                .find(|job| job.running() && job.verb != crate::recycle_bin::PURGE_VERB)
+                .map(|job| (std::sync::Arc::clone(&job.progress), job.verb));
+            let progress = job.map(|(progress, verb)| {
+                div()
+                    .absolute()
+                    .bottom(theme::s_12())
+                    .right(theme::s_12())
+                    .child(crate::explorer::Explorer::op_toast(&progress, verb, cx))
+            });
             let (look, bitlocker) = self.active_view().clone().update(cx, |explorer, cx| {
                 explorer.prepare_bitlocker(window, cx);
                 (
@@ -228,6 +239,7 @@ impl Render for Workspace {
                 .min_h_0()
                 .children(look)
                 .child(page)
+                .children(progress)
                 .children(bitlocker)
                 .into_any_element();
             (toolbar, content)
@@ -450,7 +462,7 @@ impl Render for Workspace {
             .capture_action(cx.listener(|this, _: &crate::explorer::DeleteFiles, window, cx| {
                 this.delete_preview_key(window, cx);
             }))
-            .capture_action(cx.listener(|this, _: &crate::recycle_bin::RecyclePurge, window, cx| {
+            .capture_action(cx.listener(|this, _: &crate::explorer::ops::DeletePermanently, window, cx| {
                 this.delete_preview_key(window, cx);
             }))
             .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, _| {
@@ -549,6 +561,9 @@ impl Render for Workspace {
             }))
             // Mouse back/forward act on release, like File Explorer and browsers (#497).
             .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                if event.button == MouseButton::Left && cx.has_active_drag() {
+                    note_drop(window);
+                }
                 let MouseButton::Navigate(direction) = event.button else {
                     return;
                 };
@@ -1503,18 +1518,16 @@ impl Workspace {
             .when(edges.overflow, |d| {
                 d.child(Self::strip_scroll_button(false, edges.back, cx))
             })
-            // Under the tabs: where the active tab's highlight travels.
-            .child(self.sidebar.read(cx).tabs_glide.layer(scroll.clone()))
-            // A drag resting at either end scrolls the tabs that way.
-            .children(crate::explorer::edge_scroller(
-                scroll.clone(),
-                crate::explorer::ScrollAxis::Horizontal,
-                cx,
-            ))
-            // Too many tabs to fit: they scroll sideways (the wheel scrolls them too) instead of
-            // the last ones being cut off.
             .child(
-                div()
+                div().relative().flex().min_w_0().h_full()
+                // Keep overlay elements outside the list so tab indices match the scroll handle.
+                .child(self.sidebar.read(cx).tabs_glide.layer(scroll.clone()))
+                .children(crate::explorer::edge_scroller(
+                    scroll.clone(),
+                    crate::explorer::ScrollAxis::Horizontal,
+                    cx,
+                ))
+                .child(div()
                     .id("tab-strip-tabs")
                     .debug_selector(|| "tab-strip-tabs".to_owned())
                     .h_full()
@@ -1523,7 +1536,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(scroll)
-                    .children(tabs),
+                    .children(tabs)),
             )
             .when(edges.overflow, |d| {
                 d.child(Self::strip_scroll_button(true, edges.forward, cx))

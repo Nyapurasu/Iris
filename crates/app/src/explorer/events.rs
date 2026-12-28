@@ -97,9 +97,12 @@ impl Explorer {
                 _ => self.navigate(path, NavKind::New, cx),
             },
             AppEvent::Io(event) => self.handle_io(event, cx),
-            AppEvent::CloudScan { dir, version, scan } => {
-                self.handle_cloud_scan(dir, version, scan, cx);
-            }
+            AppEvent::CloudScan {
+                dir,
+                version,
+                rows,
+                scan,
+            } => self.handle_cloud_scan(dir, version, rows, scan, cx),
             AppEvent::CloudFolderHint(dir) => self.cloud_folder_hint(&dir),
             AppEvent::CloudPinned(paths) => self.cloud_pinned(&paths),
             AppEvent::CloudItems {
@@ -209,6 +212,28 @@ impl Explorer {
     pub(super) fn handle_io(&mut self, event: IoEvent, cx: &mut Context<Self>) {
         let current = self.dir_service.current_gen();
         match event {
+            IoEvent::PrintServer { generation, path } if generation == current => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind != NavKind::Refresh && p.path == path)
+                {
+                    let shell = Arc::clone(&self.services.shell);
+                    let tx = self.events_tx.clone();
+                    // Retire this generation before the accompanying empty listing
+                    // can commit. Reuse the existing cancelled navigation path.
+                    self.finish_folder_shortcut(generation, path.clone(), None, cx);
+                    if self.dir_service.current_gen() == generation {
+                        self.dir_service.cancel();
+                    }
+                    spawn_thread("print-server", move || {
+                        shell.hand_drive_to_explorer(&path);
+                        if let Err(error) = shell.reveal_in_explorer(&path, false) {
+                            let _ = tx.send(AppEvent::OpenFailed { path, error });
+                        }
+                    });
+                }
+            }
             IoEvent::Listing {
                 generation,
                 path,
@@ -515,6 +540,16 @@ impl Explorer {
         kind: FailKind,
         cx: &mut Context<Self>,
     ) {
+        if kind == FailKind::Offline
+            && self.places.iter().any(|place| {
+                matches!(
+                    place.kind,
+                    crate::shell::PlaceKind::Drive { remote: true, .. }
+                ) && path.starts_with(&place.path)
+            })
+        {
+            self.reload_places();
+        }
         self.refresh_failed();
         let failed_nav = self.pending.take();
         // A fresh root has no previous directory to fall back to on failure.

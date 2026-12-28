@@ -258,14 +258,12 @@ fn drive_target(letter: char) -> Option<(PathBuf, bool)> {
             &raw mut len,
         )
     };
-    let expected = if connected {
-        0
-    } else {
-        ERROR_CONNECTION_UNAVAIL
+    // A dropped mapping can keep DRIVE_REMOTE while its redirector reports it offline.
+    let connected = match result {
+        WIN32_ERROR(0) if connected => true,
+        WIN32_ERROR(ERROR_CONNECTION_UNAVAIL) => false,
+        _ => return None,
     };
-    if result != WIN32_ERROR(expected) {
-        return None;
-    }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     Some((PathBuf::from(OsString::from_wide(&buf[..end])), connected))
 }

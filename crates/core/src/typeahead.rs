@@ -29,6 +29,46 @@ impl TypeAhead {
         entries: &[Entry],
         current: Option<usize>,
     ) -> Option<usize> {
+        self.input_by(
+            text,
+            now,
+            current,
+            entries.len(),
+            |i| entries[i].shown_name(),
+            |prefix, start| find_prefix(entries, prefix, start),
+        )
+    }
+
+    /// A list with its own identities and order, without building a second set of entries.
+    pub fn input_names<'a>(
+        &mut self,
+        text: &str,
+        now: Instant,
+        current: Option<usize>,
+        len: usize,
+        name: impl Fn(usize) -> &'a str + Copy,
+    ) -> Option<usize> {
+        if len == 0 {
+            return None;
+        }
+        self.input_by(text, now, current, len, name, |prefix, start| {
+            let start = start % len;
+            (start..len).chain(0..start).find(|&i| {
+                let mut letters = name(i).chars().flat_map(char::to_lowercase);
+                prefix.chars().all(|c| letters.next() == Some(c))
+            })
+        })
+    }
+
+    fn input_by<'a>(
+        &mut self,
+        text: &str,
+        now: Instant,
+        current: Option<usize>,
+        len: usize,
+        name: impl Fn(usize) -> &'a str + Copy,
+        find: impl Fn(&str, usize) -> Option<usize>,
+    ) -> Option<usize> {
         if self
             .last_input
             .is_none_or(|t| now.duration_since(t) > TYPEAHEAD_TIMEOUT)
@@ -47,14 +87,13 @@ impl TypeAhead {
             let mut buf = [0u8; 4];
             let prefix = first.encode_utf8(&mut buf);
             let start = current.map_or(0, |c| c + 1);
-            return find_prefix(entries, prefix, start)
-                .or_else(|| self.find_spelled(entries, prefix, start));
+            return find(prefix, start).or_else(|| self.find_spelled(len, name, prefix, start));
         }
         // Otherwise search from the current item, inclusive, so typing more letters stays put.
         let start = current.unwrap_or(0);
-        find_prefix(entries, &self.buffer, start).or_else(|| {
+        find(&self.buffer, start).or_else(|| {
             let typed = std::mem::take(&mut self.buffer);
-            let found = self.find_spelled(entries, &typed, start);
+            let found = self.find_spelled(len, name, &typed, start);
             self.buffer = typed;
             found
         })
@@ -64,7 +103,13 @@ impl TypeAhead {
     /// initials, starts with the typed text (`wd` or `wendang` for 文档, #659). Only tried when
     /// no name starts with it. Names without Han characters cost one ASCII check; the others
     /// are spelled once per typing and stop at the first match.
-    fn find_spelled(&mut self, entries: &[Entry], typed: &str, start: usize) -> Option<usize> {
+    fn find_spelled<'a>(
+        &mut self,
+        n: usize,
+        name_at: impl Fn(usize) -> &'a str,
+        typed: &str,
+        start: usize,
+    ) -> Option<usize> {
         let spelling = crate::Transliteration::active();
         if self.spelling != spelling {
             self.spelling = spelling;
@@ -73,27 +118,25 @@ impl TypeAhead {
         if spelling == crate::Transliteration::default() {
             return None;
         }
-        let n = entries.len();
         if n == 0 {
             return None;
         }
         let start = start % n;
         for i in (start..n).chain(0..start) {
-            let entry = &entries[i];
-            let name = entry.shown_name();
+            let name = name_at(i);
             if !spelling.has_aliases(name) {
                 continue;
             }
-            let spelled = self
-                .spelled
-                .entry(Arc::clone(&entry.name))
-                .or_insert_with(|| {
-                    spelling
-                        .spellings(name)
-                        .into_iter()
-                        .map(|s| s.to_lowercase())
-                        .collect()
-                });
+            if self.spelled.len() >= 4096 {
+                self.spelled.clear();
+            }
+            let spelled = self.spelled.entry(Arc::from(name)).or_insert_with(|| {
+                spelling
+                    .spellings(name)
+                    .into_iter()
+                    .map(|s| s.to_lowercase())
+                    .collect()
+            });
             if spelled.iter().any(|s| s.starts_with(typed)) {
                 return Some(i);
             }

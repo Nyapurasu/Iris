@@ -23,10 +23,12 @@ pub(super) fn list(
     #[cfg(windows)]
     {
         if let Some(api) = super::libarchive::api() {
-            return super::libarchive::list(api, kind, path, max, decode_legacy);
+            return super::libarchive::list(api, kind, path, max, decode_legacy)
+                .map_err(|error| reader_error(kind, error));
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
-            return super::bsdtar::list(&tar, kind, path, max, decode_legacy);
+            return super::bsdtar::list(&tar, kind, path, max, decode_legacy)
+                .map_err(|error| reader_error(kind, error));
         }
     }
     #[cfg(not(windows))]
@@ -46,10 +48,12 @@ pub(super) fn extract(
     #[cfg(windows)]
     {
         if let Some(api) = super::libarchive::api() {
-            return super::libarchive::extract(api, kind, archive, dest, opts);
+            return super::libarchive::extract(api, kind, archive, dest, opts)
+                .map_err(|error| reader_error(kind, error));
         }
         if let Some(tar) = super::bsdtar::tar_exe() {
-            return super::bsdtar::extract(&tar, kind, archive, dest, opts);
+            return super::bsdtar::extract(&tar, kind, archive, dest, opts)
+                .map_err(|error| reader_error(kind, error));
         }
     }
     #[cfg(not(windows))]
@@ -72,4 +76,16 @@ pub(super) fn system_dir() -> Option<std::path::PathBuf> {
         return None;
     }
     Some(std::ffi::OsString::from_wide(&buf[..len]).into())
+}
+
+/// The Windows readers have no password input. Retrying the same encrypted RAR through
+/// either one would only ask for the password again.
+#[cfg(windows)]
+fn reader_error(kind: ArchiveKind, error: ArchiveError) -> ArchiveError {
+    if matches!(kind, ArchiveKind::Rar) && matches!(error, ArchiveError::Encrypted) {
+        return ArchiveError::UnsupportedMethod {
+            method: "Encrypted RAR".into(),
+        };
+    }
+    error
 }

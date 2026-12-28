@@ -1001,23 +1001,49 @@ impl PreviewPane {
             .into_any_element()
     }
 
-    /// `frame_ratio`: width over height of the frame the body is drawn in.
+    fn fitted_image(
+        image: &Arc<gpui::RenderImage>,
+        width: u32,
+        height: u32,
+        frame: gpui::Size<Pixels>,
+        scale: f32,
+    ) -> AnyElement {
+        let rect = super::zoom::shown_rect(
+            gpui::Bounds::new(gpui::Point::default(), frame),
+            width,
+            height,
+            scale,
+        );
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(Arc::clone(image))
+                    .w(rect.size.width)
+                    .h(rect.size.height)
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(theme::r_8()),
+            )
+            .into_any_element()
+    }
+
+    /// The display scale keeps small images at their original physical dimensions.
     pub(super) fn preview_body(
         preview: &Preview,
         scroll: &gpui::ScrollHandle,
         bars: super::office::SheetBars,
-        frame_ratio: f32,
+        frame: gpui::Size<Pixels>,
+        scale: f32,
     ) -> AnyElement {
         match &preview.body {
-            // Give the element the frame's aspect ratio; otherwise GPUI sizes by the image's own
-            // ratio and portrait photos overflow (and a frame hugging a wide picture would cut
-            // it off).
-            PreviewBody::Image { image, .. } => img(Arc::clone(image))
-                .size_full()
-                .aspect_ratio(frame_ratio)
-                .object_fit(ObjectFit::Contain)
-                .rounded(theme::r_8())
-                .into_any_element(),
+            PreviewBody::Image {
+                image,
+                width,
+                height,
+                ..
+            } => Self::fitted_image(image, *width, *height, frame, scale),
             PreviewBody::Pdf(view) => img(Arc::clone(&view.render.image))
                 .size_full()
                 .object_fit(ObjectFit::Contain)
@@ -1042,15 +1068,19 @@ impl PreviewPane {
                 ))
                 .child(div().text_center().child(gzip_summary(inner)))
                 .into_any_element(),
-            PreviewBody::Markdown(text) => div()
-                .id("preview-markdown")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .p(theme::s_12())
-                .map(theme::preview_sheet)
-                .child(super::super::markdown_view::markdown(text, false))
-                .into_any_element(),
+            PreviewBody::Markdown(text) => {
+                text.virtual_view(false, 1., None).unwrap_or_else(|| {
+                    div()
+                        .id("preview-markdown")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .p(theme::s_12())
+                        .map(theme::preview_sheet)
+                        .child(super::super::markdown_view::markdown(text, false))
+                        .into_any_element()
+                })
+            }
             PreviewBody::Folder { entries, total } => {
                 Self::folder_list(&preview.path, entries, *total, scroll, None)
             }
@@ -1663,7 +1693,8 @@ impl PreviewPane {
                                     Rc::clone(&self.previewer.scrollbar),
                                     Rc::clone(&self.previewer.hscrollbar),
                                 ),
-                                f32::from(shown.width) / f32::from(shown.height).max(1.),
+                                shown,
+                                self.props.screen.1,
                             );
                             if Self::scrolls(&preview.body) {
                                 // A table reaches past the frame sideways: its own bar.

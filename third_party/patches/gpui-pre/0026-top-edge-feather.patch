@@ -1,7 +1,7 @@
 Fade Acrylic blur and tint inward from the top edge of a floating sidebar.
 
 diff --git a/src/scene.rs b/src/scene.rs
-index e92486447e4a7467eaf04288e84c4c42b37a38b0..c8153c49c7e5c4b5ca7c5f1a75b09b08927be507 100644
+index 83c2d933826b93a62eb4dda8bf7b84ecd37c6279..3a7f54ec2424fc814baf5ad5e495b530cd8c9fc3 100644
 --- a/src/scene.rs
 +++ b/src/scene.rs
 @@ -908,6 +908,7 @@ pub struct BackdropBlur {
@@ -13,10 +13,10 @@ index e92486447e4a7467eaf04288e84c4c42b37a38b0..c8153c49c7e5c4b5ca7c5f1a75b09b08
  }
  
 diff --git a/src/window.rs b/src/window.rs
-index 986214419aafa23b850d03d30d89dba63859107b..f39bf1fad8ba89f73fdbb620a57c0e69ab50efc8 100644
+index 90ec097a8fcf3a19adfe8ceee373cc3c6937baf4..650d3985bac89245470cd430fc734c7a706594f4 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -5038,7 +5038,7 @@ impl Window {
+@@ -5019,7 +5019,7 @@ impl Window {
              bounds,
              corner_radii,
              blur_radius,
@@ -25,7 +25,7 @@ index 986214419aafa23b850d03d30d89dba63859107b..f39bf1fad8ba89f73fdbb620a57c0e69
              Rgba::default(),
              1.,
          );
-@@ -5077,7 +5077,34 @@ impl Window {
+@@ -5058,7 +5058,34 @@ impl Window {
              bounds,
              Corners::default(),
              blur_radius,
@@ -61,7 +61,7 @@ index 986214419aafa23b850d03d30d89dba63859107b..f39bf1fad8ba89f73fdbb620a57c0e69
              tint,
              opacity,
          );
-@@ -5088,7 +5115,7 @@ impl Window {
+@@ -5069,7 +5096,7 @@ impl Window {
          bounds: Bounds<Pixels>,
          corner_radii: Corners<Pixels>,
          blur_radius: Pixels,
@@ -70,7 +70,7 @@ index 986214419aafa23b850d03d30d89dba63859107b..f39bf1fad8ba89f73fdbb620a57c0e69
          tint: Rgba,
          opacity: f32,
      ) {
-@@ -5110,8 +5137,9 @@ impl Window {
+@@ -5091,8 +5118,9 @@ impl Window {
              content_mask: self.snapped_content_mask(),
              corner_radii: corner_radii.scale(scale_factor),
              opacity,

@@ -14,6 +14,8 @@ pub struct Entry {
     pub kind: EntryKind,
     /// Size in bytes; 0 for folders and links.
     pub size: u64,
+    /// Allocation reported by the listing was smaller than the logical file length.
+    pub packed: bool,
     /// Last write time; `None` if unknown.
     pub modified: Option<SystemTime>,
     /// Creation time. Comes with the listing; other sources (search results) may not have it.
@@ -87,6 +89,8 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 /// What the sync client reports beyond the attributes (read per item from the Cloud Files API).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CloudSync {
+    /// Intentionally kept out of synchronization by the provider.
+    Excluded,
     /// A placeholder the sync client hasn't marked in sync: uploading, downloading or waiting.
     Syncing,
     /// A plain file the sync client hasn't converted to a placeholder: not synced yet, or held
@@ -109,21 +113,14 @@ pub enum CloudStatus {
     NotSynced,
 }
 
-/// Sync states for one folder's items from attributes alone, before any per-item reads: plain
-/// files (no reparse point) count as not synced. Only meaningful inside a Cloud Files sync root,
-/// and only when the folder holds at least one placeholder; a folder without any is either fully
-/// outside the client's control or a provider without placeholders, and flagging every item there
-/// would be noise. System files (`desktop.ini`) are left alone.
-pub fn unsynced_by_attributes(entries: &[Entry]) -> Vec<Arc<str>> {
-    let placeholder = |e: &Entry| e.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    if !entries.iter().any(placeholder) {
-        return Vec::new();
-    }
+/// Whether a folder holding `entries` has plain items worth calling not synced
+/// ([`Entry::is_plain_item`]): only one with at least one placeholder. A folder without any is
+/// either fully outside the client's control or a provider without placeholders, and flagging
+/// every item there would be noise. Only meaningful inside a Cloud Files sync root.
+pub fn holds_placeholders(entries: &[Entry]) -> bool {
     entries
         .iter()
-        .filter(|e| !placeholder(e) && !e.is_system() && !matches!(e.kind, EntryKind::Link { .. }))
-        .map(|e| Arc::clone(&e.name))
-        .collect()
+        .any(|e| e.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
 impl Entry {
@@ -142,6 +139,7 @@ impl Entry {
             sort_key,
             kind,
             size,
+            packed: false,
             modified,
             created: None,
             attributes,
@@ -185,6 +183,7 @@ impl Entry {
     pub fn renamed(&self, name: &str) -> Self {
         Self {
             created: self.created,
+            packed: self.packed,
             ..Self::new(name, self.kind, self.size, self.modified, self.attributes)
         }
     }
@@ -303,6 +302,15 @@ impl Entry {
             && !self.is_system()
     }
 
+    /// Whether its attributes say it is no Cloud Files placeholder: the sync client hasn't taken
+    /// it over, so inside a sync root it counts as not synced (see [`holds_placeholders`]). System
+    /// files (`desktop.ini`) are left alone.
+    pub const fn is_plain_item(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && !self.is_system()
+            && !matches!(self.kind, EntryKind::Link { .. })
+    }
+
     /// Cloud state shown after the name. `in_cloud`: the folder is inside a sync root; `sync`:
     /// what the sync client reported for this item, if anything. Online-only wins over everything
     /// (opening it would download); outside sync roots only online-only placeholders are marked.
@@ -318,6 +326,7 @@ impl Entry {
             return None;
         }
         Some(match sync {
+            Some(CloudSync::Excluded) => return None,
             Some(CloudSync::Syncing) => CloudStatus::Syncing,
             Some(CloudSync::NotSynced) => CloudStatus::NotSynced,
             None if self.is_cloud_pinned() => CloudStatus::Pinned,
@@ -533,6 +542,8 @@ mod tests {
         // Outside sync roots nothing else is marked.
         assert_eq!(local.cloud_status(false, Some(CloudSync::Syncing)), None);
         assert_eq!(local.cloud_status(true, None), Some(CloudStatus::Local));
+        assert_eq!(local.cloud_status(true, Some(CloudSync::Excluded)), None);
+        assert_eq!(pinned.cloud_status(true, Some(CloudSync::Excluded)), None);
         assert_eq!(pinned.cloud_status(true, None), Some(CloudStatus::Pinned));
         // A reported state beats the pinned attribute.
         assert_eq!(
@@ -579,10 +590,11 @@ mod tests {
         let synced = entry("synced.txt", FILE_ATTRIBUTE_REPARSE_POINT);
         let fresh = entry("fresh.txt", 0);
         let ini = entry("desktop.ini", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
-        let names = unsynced_by_attributes(&[synced.clone(), fresh.clone(), ini.clone()]);
-        assert_eq!(names, vec![Arc::<str>::from("fresh.txt")]);
+        assert!(fresh.is_plain_item());
+        assert!(!synced.is_plain_item());
+        assert!(!ini.is_plain_item(), "system files are left alone");
+        assert!(holds_placeholders(&[fresh.clone(), synced]));
         // No placeholder at all: nothing is flagged.
-        assert!(unsynced_by_attributes(&[fresh, ini]).is_empty());
-        assert!(unsynced_by_attributes(&[synced]).is_empty());
+        assert!(!holds_placeholders(&[fresh, ini]));
     }
 }

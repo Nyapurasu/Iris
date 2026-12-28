@@ -19,6 +19,138 @@ use crate::theme::{self, UiFont as _};
 const MONO: &str = theme::MONO_FONT;
 
 /// One Markdown document. `large` is Quick Look: bigger text and more room between blocks.
+/// Keep the parser result shared, but keep scroll position local to this preview.
+pub(crate) struct MarkdownPage {
+    doc: std::sync::Arc<Doc>,
+    chunks: Option<(gpui::ListState, Rc<[Chunk]>)>,
+    scale: Cell<Option<(bool, u32)>>,
+}
+
+use std::rc::Rc;
+const BLOCKS_PER_CHUNK: usize = 12;
+const ROWS_PER_CHUNK: usize = 32;
+
+#[derive(Debug, PartialEq)]
+enum Chunk {
+    Blocks(std::ops::Range<usize>),
+    Rows(usize, std::ops::Range<usize>),
+}
+
+fn chunks(blocks: &[Block]) -> Option<Rc<[Chunk]>> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut weight = 0;
+    for (i, block) in blocks.iter().enumerate() {
+        let count = match block {
+            Block::List { items, .. } => items.len(),
+            Block::Table { rows, .. } => rows.len(),
+            _ => 1,
+        };
+        weight += count.max(1);
+        if count > ROWS_PER_CHUNK {
+            if start < i {
+                spans.push(Chunk::Blocks(start..i));
+            }
+            for row in (0..count).step_by(ROWS_PER_CHUNK) {
+                spans.push(Chunk::Rows(i, row..(row + ROWS_PER_CHUNK).min(count)));
+            }
+            start = i + 1;
+        } else if i + 1 - start == BLOCKS_PER_CHUNK || count > 1 {
+            spans.push(Chunk::Blocks(start..i + 1));
+            start = i + 1;
+        }
+    }
+    if weight <= 192 {
+        return None;
+    }
+    if start < blocks.len() {
+        spans.push(Chunk::Blocks(start..blocks.len()));
+    }
+    Some(spans.into())
+}
+
+impl std::ops::Deref for MarkdownPage {
+    type Target = Doc;
+
+    fn deref(&self) -> &Doc {
+        &self.doc
+    }
+}
+
+impl MarkdownPage {
+    pub(super) fn new(doc: Doc) -> Self {
+        let chunks = chunks(&doc.blocks).map(|spans| {
+            let state = gpui::ListState::new(spans.len(), gpui::ListAlignment::Top, px(300.));
+            (state, spans)
+        });
+        Self {
+            doc: std::sync::Arc::new(doc),
+            chunks,
+            scale: Cell::new(None),
+        }
+    }
+
+    pub(super) fn virtual_view(
+        &self,
+        large: bool,
+        zoom: f32,
+        selection: Option<&TextSelection>,
+    ) -> Option<AnyElement> {
+        let (state, spans) = self.chunks.clone()?;
+        let scale = (large, zoom.to_bits());
+        if self
+            .scale
+            .replace(Some(scale))
+            .is_some_and(|last| last != scale)
+        {
+            state.remeasure_items(0..state.item_count());
+        }
+        let doc = std::sync::Arc::clone(&self.doc);
+        let selected = selection.cloned();
+        let list = gpui::list(state, move |i, _, _| {
+            let chunk = match &spans[i] {
+                Chunk::Blocks(range) => markdown_blocks(
+                    &doc.blocks[range.clone()],
+                    large,
+                    zoom,
+                    selected.as_ref(),
+                    None,
+                ),
+                Chunk::Rows(index, range) => markdown_blocks(
+                    &doc.blocks[*index..=*index],
+                    large,
+                    zoom,
+                    selected.as_ref(),
+                    Some(range.clone()),
+                ),
+            };
+            div()
+                .id(("markdown-chunk", i))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .when(large, |el| el.max_w(theme::read_w() * zoom))
+                        .px(theme::s_12())
+                        .pb(theme::s_12())
+                        .child(chunk),
+                )
+                .into_any_element()
+        })
+        .size_full();
+        Some(
+            div()
+                .id("preview-markdown")
+                .size_full()
+                .map(theme::preview_sheet)
+                .child(list)
+                .into_any_element(),
+        )
+    }
+}
+
 pub(super) fn markdown(doc: &Doc, large: bool) -> AnyElement {
     markdown_at(doc, large, 1., None)
 }
@@ -29,6 +161,16 @@ pub(super) fn markdown_at(
     large: bool,
     zoom: f32,
     selection: Option<&TextSelection>,
+) -> AnyElement {
+    markdown_blocks(&doc.blocks, large, zoom, selection, None)
+}
+
+fn markdown_blocks(
+    blocks: &[Block],
+    large: bool,
+    zoom: f32,
+    selection: Option<&TextSelection>,
+    rows: Option<std::ops::Range<usize>>,
 ) -> AnyElement {
     let layout = Layout {
         large,
@@ -48,7 +190,19 @@ pub(super) fn markdown_at(
         .ui_font()
         .text_size(layout.body)
         .text_color(theme::text())
-        .children(doc.blocks.iter().map(|b| layout.block(b, Tone::Normal)))
+        .children(blocks.iter().map(|b| match (b, rows.as_ref()) {
+            (Block::List { start, items }, Some(r)) => layout.list(
+                start.map(|n| n.saturating_add(r.start as u64)),
+                &items[r.clone()],
+                Tone::Normal,
+            ),
+            (Block::Table { aligns, head, rows }, Some(r)) => layout.table(
+                aligns,
+                if r.start == 0 { head } else { &[] },
+                &rows[r.clone()],
+            ),
+            _ => layout.block(b, Tone::Normal),
+        }))
         .into_any_element()
 }
 
@@ -265,7 +419,7 @@ impl Layout<'_> {
             .border_1()
             .border_color(theme::line())
             .overflow_hidden()
-            .child(row(head, true))
+            .when(!head.is_empty(), |d| d.child(row(head, true)))
             .children(
                 rows.iter()
                     .map(|cells| row(cells, false).border_t_1().border_color(theme::line())),
@@ -309,11 +463,11 @@ impl Layout<'_> {
                     open_link(url, cx);
                 }
             })
-            .tooltip(move |at, _, cx| {
+            .tooltip(move |at, window, cx| {
                 let ix = ranges.iter().position(|r| r.contains(&at))?;
                 let url = tips.get(ix)?;
                 let tip = t!("preview.md_link_tip", url = url).into_owned();
-                Some(cx.new(|_| crate::workspace::Tooltip(tip.into())).into())
+                Some(crate::workspace::Tooltip::view(tip, window, cx))
             })
             .into_any_element();
         if let Some(selection) = self.selection {
@@ -402,4 +556,15 @@ fn open_link(url: &str, cx: &mut App) {
     {
         crate::workspace::update_page::open_url(url, cx);
     }
+}
+
+#[test]
+fn long_list_is_windowed_even_when_it_is_one_block() {
+    let blocks = [Block::List {
+        start: Some(3),
+        items: vec![Item::default(); 1001],
+    }];
+    let spans = chunks(&blocks).unwrap();
+    assert_eq!(spans[0], Chunk::Rows(0, 0..32));
+    assert_eq!(spans.last(), Some(&Chunk::Rows(0, 992..1001)));
 }

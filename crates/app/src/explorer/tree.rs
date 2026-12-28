@@ -188,7 +188,8 @@ impl Explorer {
                     u64::try_from(ix).unwrap_or_default(),
                 ))
                 .debug_selector(|| format!("tree-chevron {name}"))
-                .size(theme::tree_chevron())
+                .size(theme::tree_chevron() + theme::s_4())
+                .m(-theme::s_4() / 2.)
                 .flex()
                 .items_center()
                 .justify_center()

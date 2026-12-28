@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 
 #[derive(Clone, Default)]
 struct Look {
+    label: Option<gpui::SharedString>,
     icon: Option<Arc<RenderImage>>,
     submenu: bool,
 }
@@ -42,8 +43,26 @@ pub(crate) fn is_submenu(key: &str) -> bool {
 
 /// Notes how pinned row `key` looks now (an icon left out keeps the one it had); saved a moment
 /// later when that changed anything.
-pub(crate) fn remember(key: &str, icon: Option<&Arc<RenderImage>>, submenu: bool) {
-    if note(&mut LOOKS.lock(), key, icon, submenu) {
+pub(crate) fn label(key: &str) -> Option<gpui::SharedString> {
+    LOOKS.lock().get(key)?.label.clone()
+}
+
+pub(crate) fn remember(
+    key: &str,
+    icon: Option<&Arc<RenderImage>>,
+    submenu: bool,
+    label: &gpui::SharedString,
+) {
+    let mut looks = LOOKS.lock();
+    let changed = note(&mut looks, key, icon, submenu);
+    if let Some(look) = looks.get_mut(key)
+        && !label.is_empty()
+        && !key.contains('…')
+    {
+        look.label = Some(label.clone());
+    }
+    drop(looks);
+    if changed {
         save_soon();
     }
 }
@@ -186,6 +205,7 @@ fn decode(bytes: &[u8]) -> Option<Vec<(String, Look)>> {
         out.push((
             key,
             Look {
+                label: None,
                 icon,
                 submenu: flags & 1 != 0,
             },
@@ -209,6 +229,7 @@ mod tests {
         looks.insert(
             "7-Zip › Add to archive".to_string(),
             Look {
+                label: None,
                 icon: Some(image(16, 16, 7)),
                 submenu: false,
             },
@@ -216,6 +237,7 @@ mod tests {
         looks.insert(
             "Send to".to_string(),
             Look {
+                label: None,
                 icon: None,
                 submenu: true,
             },
@@ -239,6 +261,7 @@ mod tests {
         looks.insert(
             "x".to_string(),
             Look {
+                label: None,
                 icon: Some(image(16, 16, 1)),
                 submenu: false,
             },

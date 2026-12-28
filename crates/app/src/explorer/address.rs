@@ -498,13 +498,20 @@ impl Explorer {
             return false;
         }
         let address = &self.path_bar.address;
-        let offset = usize::from(address.exact().is_some());
-        let row = address.selected.unwrap_or(offset);
-        let Some(Location::Folder(path)) = row
-            .checked_sub(offset)
-            .and_then(|row| address.locations.get(row))
-            .map(|item| &item.location)
-        else {
+        let exact = address.exact();
+        let offset = usize::from(exact.is_some());
+        let typed = self.path_bar.input.read(cx).text();
+        let finish = matches!(exact, Some(Location::Folder(_))) && !typed.ends_with(['\\', '/']);
+        let row = address.selected.unwrap_or(if finish { 0 } else { offset });
+        let choice = if row < offset {
+            exact.as_ref()
+        } else {
+            address
+                .locations
+                .get(row - offset)
+                .map(|item| &item.location)
+        };
+        let Some(Location::Folder(path)) = choice else {
             return false;
         };
         let mut value = path.display().to_string();

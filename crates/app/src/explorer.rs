@@ -25,6 +25,7 @@ pub(crate) mod menu;
 pub(crate) use menu::{
     ContextMenu as ContextMenuForTest, MenuCommand, MenuEntry as MenuEntryForTest,
 };
+mod backdrop;
 mod batch_rename;
 pub(crate) use batch_rename::BatchOptions;
 mod archive;
@@ -40,6 +41,7 @@ mod conflict_dialog;
 mod conflicts;
 mod copying;
 mod details;
+pub(crate) use details::text_width;
 mod dnd;
 pub(crate) use dnd::runs_dropped_files;
 pub(crate) use dnd::stage_temp_drop;
@@ -83,7 +85,7 @@ mod search_dropdown;
 mod search_format_row;
 mod search_parts;
 pub(crate) use preview::popup_preview_column;
-mod list_ime;
+pub(crate) mod list_ime;
 pub(crate) mod search_select;
 mod selection;
 mod selection_totals;
@@ -283,6 +285,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", OpenInNewTab, list),
         KeyBinding::new("shift-enter", OpenLocation, list),
         KeyBinding::new("alt-enter", ShowProperties, list),
+        KeyBinding::new("ctrl-alt-enter", ShowProperties, list),
         KeyBinding::new("backspace", GoUp, list),
         // Grid view: move one cell left or right (no-op in details view).
         // Details view with the folder tree on: expand/collapse.
@@ -522,6 +525,7 @@ pub(crate) enum AppEvent {
     CloudScan {
         dir: PathBuf,
         version: u64,
+        rows: cloud::ScannedRows,
         scan: crate::shell::CloudScan,
     },
     /// The shell hints that the items of this folder changed (`explorer/cloud.rs`).
@@ -1052,6 +1056,7 @@ pub(crate) struct Explorer {
     /// The optical drive being opened (or open) holds a blank disc: the list shows a note instead
     /// of waiting to list nothing (#470).
     pub(crate) blank_disc: Option<PathBuf>,
+    pub(crate) optical_root: Option<PathBuf>,
     /// Scrollbar drag state.
     pub(crate) scrollbar_drag: crate::scrollbar::ScrollbarDrag,
     /// The same for the sideways scrollbar under Details columns wider than the pane.
@@ -1077,6 +1082,7 @@ pub(crate) struct Explorer {
     last_timing: Option<ListTiming>,
     started_at: Instant,
     pub(crate) metrics: Metrics,
+    first_visible_preview: std::cell::Cell<Option<Duration>>,
     bench: Option<Bench>,
     loading_task: Option<Task<()>>,
     /// Watcher changes too many for the UI thread in a large folder, merged in the background
@@ -1407,6 +1413,7 @@ impl Explorer {
             error: None,
             failed: None,
             blank_disc: None,
+            optical_root: None,
             scrollbar_drag: crate::scrollbar::ScrollbarDrag::default(),
             hscrollbar_drag: crate::scrollbar::ScrollbarDrag::default(),
             ring: std::rc::Rc::default(),
@@ -1419,6 +1426,7 @@ impl Explorer {
             bitlocker: bitlocker::BitLockerPrompt::default(),
             last_timing: None,
             started_at,
+            first_visible_preview: std::cell::Cell::default(),
             metrics: Metrics {
                 made: Some(Instant::now()),
                 ..Metrics::default()

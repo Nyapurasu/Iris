@@ -774,7 +774,7 @@ impl Explorer {
             if dialog.wait == AdminWait::Asking {
                 dialog.wait = AdminWait::Approving;
                 let op = dialog.op.clone();
-                self.run_elevated(op, None, Vec::new(), cx);
+                self.run_elevated(op, None, Vec::new(), Vec::new(), cx);
             }
             cx.notify();
             return;

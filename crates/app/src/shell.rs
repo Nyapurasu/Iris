@@ -1106,6 +1106,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(DragOutEnd::Finished)
     }
     /// Clears the clipboard after a cut and paste, only if the sequence is still `seq` so later copies survive. Background thread.
+    fn keep_cut_if(&self, files: &ClipboardFiles, seq: u32) {
+        if self.clipboard_seq() == seq {
+            let _ = self.set_clipboard_files(files);
+        }
+    }
     fn clear_clipboard_if(&self, seq: u32);
     /// Clipboard sequence number; changes on every content change. Does not open the clipboard or block; UI thread safe.
     fn clipboard_seq(&self) -> u32;
@@ -1694,15 +1699,54 @@ pub(crate) trait Shell: Send + Sync + 'static {
 
 /// Shortcut file name such as `notes.txt - Shortcut.lnk` (localized; drive roots use the letter).
 /// Adds a number when `taken` reports the name exists.
-pub(crate) fn shortcut_path(source: &Path, dest: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
+pub(crate) fn shortcut_path(
+    source: &Path,
+    dest: &Path,
+    naming: &(Option<Vec<u8>>, Option<String>),
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let (link, template) = naming;
+    let usual = |name: &str| rust_i18n::t!("dnd.shortcut_name", name = name).into_owned();
     shortcut_path_named(
         source,
         dest,
-        |name| rust_i18n::t!("dnd.shortcut_name", name = name).into_owned(),
+        |name| shortcut_label(name, link.as_deref(), template.as_deref(), usual),
         taken,
     )
 }
 
+/// The name of a shortcut to `name`, without `.lnk`: by the `template` set for them (such as
+/// `"%s.lnk"`), else `name` alone where `link` says no suffix (it begins with four zero bytes),
+/// else `usual`.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "shortcut files (.lnk) are Windows'")
+)]
+pub(crate) fn shortcut_label(
+    name: &str,
+    link: Option<&[u8]>,
+    template: Option<&str>,
+    usual: impl Fn(&str) -> String,
+) -> String {
+    let from_template = template.and_then(|template| {
+        let template = template.trim().trim_matches('"');
+        if !template.to_ascii_lowercase().ends_with(".lnk") {
+            return None;
+        }
+        let (before, after) = template[..template.len() - 4].split_once("%s")?;
+        // Nothing else to fill in, and nothing a file name can't have.
+        let odd = |c| "%\\/:*?\"<>|".contains(c);
+        (!before.contains(odd) && !after.contains(odd)).then(|| format!("{before}{name}{after}"))
+    });
+    match from_template {
+        Some(label) => label,
+        None if link.is_some_and(|value| value.starts_with(&[0; 4])) => name.to_owned(),
+        None => usual(name),
+    }
+}
+
+/// What an item is called in the Start menu's list of apps: a file goes without its extension.
+#[cfg_attr(not(windows), expect(dead_code, reason = "the Start menu is Windows'"))]
 /// [`shortcut_path`] with the naming pattern from `label`, so tests do not depend on the locale.
 pub(crate) fn shortcut_path_named(
     source: &Path,

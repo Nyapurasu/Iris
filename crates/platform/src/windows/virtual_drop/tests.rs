@@ -269,6 +269,7 @@ pub struct FakeSource {
     made_later: Option<MadeLater>,
     /// Says no when asked whether it has the file it lists ([`FakeSource::denying`]).
     denies: bool,
+    bound: Option<std::thread::ThreadId>,
     stuck_describing: bool,
     /// A single-file provider may require a specific lindex, typically -1.
     required_index: Option<i32>,
@@ -288,6 +289,7 @@ impl FakeSource {
             pace: Pace::Instant,
             made_later: None,
             denies: false,
+            bound: None,
             stuck_describing: false,
             required_index: None,
             wait_for_drop: AtomicBool::new(false),
@@ -325,6 +327,13 @@ impl FakeSource {
         let medium = global(&bytes);
         // SAFETY: global creates a TYMED_HGLOBAL with no release object.
         windows::Win32::UI::Shell::HDROP(unsafe { medium.u.hGlobal }.0)
+    }
+
+    /// Answers only the thread this is called on, saying any may call it.
+    #[must_use]
+    pub fn bound_here(mut self) -> Self {
+        self.bound = Some(std::thread::current().id());
+        self
     }
 
     /// Like a browser handing over what a web page drags out (a mail's attachment): `file` is
@@ -519,6 +528,12 @@ impl IDataObject_Impl for FakeSource_Impl {
         reason = "COM's signature: callers pass a valid FORMATETC"
     )]
     fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        if self
+            .bound
+            .is_some_and(|id| id != std::thread::current().id())
+        {
+            return Err(windows::Win32::Foundation::RPC_E_WRONG_THREAD.into());
+        }
         // SAFETY: the caller passes a valid FORMATETC.
         let format = unsafe { &*format };
         if format.cfFormat == self.descriptor_format()

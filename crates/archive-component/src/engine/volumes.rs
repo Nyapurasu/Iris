@@ -17,7 +17,7 @@ pub(super) struct Volumes {
 }
 
 impl Volumes {
-    fn open(paths: Vec<PathBuf>) -> io::Result<Self> {
+    pub(super) fn open(paths: Vec<PathBuf>) -> io::Result<Self> {
         let mut parts = Vec::with_capacity(paths.len());
         let mut len = 0u64;
         for path in paths {

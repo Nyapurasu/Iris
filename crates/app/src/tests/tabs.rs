@@ -4924,8 +4924,7 @@ fn ctrl_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
     assert_eq!(tab_names(cx).len(), 4);
 }
 
-/// A split pane drops the Type column only when its columns leave Name less than its minimum:
-/// switched on, it shows in panes with room for it, as the setting says, and not in narrow ones.
+/// A narrow split keeps Type accessible by scrolling without changing the saved order.
 #[gpui::test]
 fn split_panes_show_the_type_column_when_there_is_room(cx: &mut TestAppContext) {
     use crate::prefs::Col;
@@ -4947,7 +4946,19 @@ fn split_panes_show_the_type_column_when_there_is_room(cx: &mut TestAppContext) 
     assert_eq!(types(cx), 2, "a wide split pane shows Type");
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(900.)));
     cx.run_until_parked();
-    assert_eq!(types(cx), 0, "a narrow one leaves it out");
+    assert_eq!(types(cx), 2, "a narrow one keeps Type at the end");
+    first.update(cx, |v, _| {
+        assert_eq!(v.detail_columns().last(), Some(Col::Type));
+    });
+    cx.simulate_resize(gpui::size(gpui::px(2400.), gpui::px(900.)));
+    cx.run_until_parked();
+    first.update(cx, |v, _| {
+        let order: Vec<_> = crate::prefs::order()
+            .into_iter()
+            .filter(|col| col.shown())
+            .collect();
+        assert_eq!(v.detail_columns().collect::<Vec<_>>(), order);
+    });
 }
 
 /// Tabs drag with the favorites' reorder (`iris_ui::reorder`): the dragged tab's place stays

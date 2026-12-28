@@ -143,6 +143,12 @@ pub(crate) use super::windows::{cancel_source_calls, clipboard_thread, drop_thre
 // a drag move is handled), and whether the drag's source allows an effect (true with no such drag)
 #[cfg(windows)]
 pub(crate) use super::windows::{drop_allows, show_drop_effect};
+// Drags from other programs: whether a drop where the cursor is can start before the files are
+// there (while a drag move is handled), and asking for them in the background as it is dropped
+// (`None`: they are there, or this drop can't wait)
+
+#[cfg(windows)]
+pub(crate) use super::windows::late_drop::{files_after_drop, let_drop_wait};
 // Drags from other programs: whether the one under way is made with the right button, whose drop
 // asks what to do (false with no such drag)
 #[cfg(windows)]
@@ -212,7 +218,8 @@ pub(crate) use super::windows::process::{
     allow_foreground, as_background_helper, attach_parent_console, cap_working_set, end_with_arke,
     has_visible_window, lift_working_set_cap, memory_use, on_crash, process_running,
     set_background_priority, set_memory_priority_low, set_thread_background_priority,
-    trim_working_set, wait_for_process, without_any_console, without_console,
+    start_background_helper, trim_working_set, wait_for_process, without_any_console,
+    without_console,
 };
 #[cfg(all(windows, test))]
 pub(crate) use super::windows::process::{in_helper_job, process_alive};
@@ -348,3 +355,16 @@ pub(crate) fn system_text_scale() -> u32 {
 
 #[cfg(windows)]
 pub(crate) use super::windows::{sharing_sheet, tag_identity};
+
+/// Says whether a drop where the cursor is can start before its files are there: they always are
+/// here.
+#[cfg(not(windows))]
+pub(crate) fn let_drop_wait(_may: bool) {}
+
+/// The files of the drop being handled, asked for in the background: they are there already.
+#[cfg(not(windows))]
+pub(crate) fn files_after_drop<T>(
+    _hold: impl FnOnce(Vec<std::path::PathBuf>) -> T + Send + 'static,
+) -> Option<flume::Receiver<T>> {
+    None
+}

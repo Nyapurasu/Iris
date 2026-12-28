@@ -94,6 +94,13 @@ impl Workspace {
             return;
         }
         let title = self.dragged_tab_title(from, cx);
+        let icon = self.tabs.get(from).and_then(|tab| {
+            if tab.workspace.is_some() {
+                Some(crate::assets::Icon::Workspaces)
+            } else {
+                self.page_icon(tab.view().entity_id())
+            }
+        });
         let ghost = TabGhost {
             popup: Rc::default(),
             hint: Rc::new(RefCell::new(hint)),
@@ -106,7 +113,7 @@ impl Workspace {
                     return None;
                 }
                 crate::popup::pass_mouse_through(window);
-                Some(ghost_chip(title.clone(), hint.borrow().clone()))
+                Some(ghost_chip(title.clone(), hint.borrow().clone(), icon))
             })
         };
         SHOWN.with(|s| s.set(true));
@@ -173,6 +180,9 @@ impl Workspace {
         let Some(tab) = self.tabs.get(ix) else {
             return SharedString::default();
         };
+        if let Some(group) = &tab.workspace {
+            return group.state.name.clone().into();
+        }
         tab.panes
             .iter()
             .map(|p| {
@@ -188,7 +198,11 @@ impl Workspace {
 
 /// The dragged tab as drawn beside the pointer: like the drag image inside the window, with what
 /// letting go there does under it.
-fn ghost_chip(title: SharedString, hint: SharedString) -> AnyElement {
+fn ghost_chip(
+    title: SharedString,
+    hint: SharedString,
+    icon: Option<crate::assets::Icon>,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -206,7 +220,10 @@ fn ghost_chip(title: SharedString, hint: SharedString) -> AnyElement {
                 .gap(theme::s_8())
                 .text_size(theme::fs_14())
                 .text_color(theme::text())
-                .child(crate::explorer::kind_icon(FileKind::Folder, theme::icon()))
+                .child(icon.map_or_else(
+                    || crate::explorer::kind_icon(FileKind::Folder, theme::icon()),
+                    |icon| crate::assets::tinted(icon, theme::icon(), theme::text()),
+                ))
                 .child(title),
         )
         .child(

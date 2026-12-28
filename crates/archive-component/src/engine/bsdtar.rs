@@ -289,6 +289,8 @@ fn status_error(kind: ArchiveKind, code: i32, message: String) -> Option<Archive
     let lower = source.message.to_ascii_lowercase();
     Some(if code.cast_unsigned() == STATUS_ACCESS_VIOLATION {
         ArchiveError::TarNames { source }
+    } else if lower.contains("checksum") || lower.contains("crc error") {
+        ArchiveError::CorruptSystem { source }
     } else if lower.contains("encrypt") {
         ArchiveError::Encrypted
     } else if lower.contains("unrecognized archive format")

@@ -460,6 +460,21 @@ fn recycle_bin_page_restores_and_purges(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn bin_range_keys_keep_the_anchor_and_control_moves_only_the_cursor(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let (_, cx) = open_recycle_page(cx, &shell, &["a.txt", "b.txt", "c.txt"]);
+    cx.simulate_keystrokes("down shift-down shift-down");
+    cx.run_until_parked();
+    assert_eq!(bin_selected(cx).len(), 3);
+    cx.simulate_keystrokes("shift-up");
+    cx.run_until_parked();
+    assert_eq!(bin_selected(cx).len(), 2);
+    cx.simulate_keystrokes("ctrl-up");
+    cx.run_until_parked();
+    assert_eq!(bin_selected(cx).len(), 2);
+}
+
+#[gpui::test]
 fn recycle_marquee_switches_the_toolbar_to_deleting_only_the_selection(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point, px};
 

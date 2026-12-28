@@ -22,7 +22,7 @@ use gpui::{
     AnyElement, Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Task, Window,
     canvas, div, prelude::*,
 };
-use iris_core::content::{ContentMatcher, worth_reading};
+use iris_core::content::{ContentReader, Outcome, worth_reading};
 use iris_core::filter::filter_by_query;
 use iris_core::index_query::{
     self as iq, DatePreset, Facet, FacetState, Query, SizePreset, TypeFilter,
@@ -783,7 +783,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let (Some(matcher), Some(dir)) = (
-            query.content_needle().and_then(ContentMatcher::new),
+            query.content_needle().and_then(ContentReader::new),
             self.model.as_ref().map(|m| m.path.clone()),
         ) else {
             return;
@@ -876,7 +876,7 @@ impl Explorer {
 /// place in the folder, so the list keeps the folder's order.
 fn read_candidates(
     fs: &dyn iris_core::Fs,
-    matcher: &ContentMatcher,
+    matcher: &ContentReader<usize>,
     dir: &std::path::Path,
     candidates: &[Entry],
     cancel: &AtomicBool,
@@ -894,22 +894,30 @@ fn read_candidates(
             let next = &next;
             scope.spawn(move || {
                 let mut last = Instant::now();
-                loop {
-                    let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(entry) = candidates.get(at) else {
-                        return;
-                    };
-                    if cancel.load(Ordering::Relaxed) {
+                let mut accept = |result: Outcome<usize>| {
+                    if matches!(result, Outcome::Later) {
                         return;
                     }
-                    let hit = matcher.find_in(fs, &dir.join(&*entry.name), cancel);
                     read.fetch_add(1, Ordering::Relaxed);
-                    if hit.is_some() {
-                        let _ = tx.send(Found::Match(at, entry.clone()));
+                    if let Outcome::Match(at, _) = result {
+                        let _ = tx.send(Found::Match(at, candidates[at].clone()));
                     } else if last.elapsed() >= STREAM_EVERY {
                         let _ = tx.send(Found::Progress);
                         last = Instant::now();
                     }
+                };
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(entry) = candidates.get(at) else {
+                        break;
+                    };
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    accept(matcher.read(fs, dir.join(&*entry.name), entry.size, at, cancel));
+                }
+                while let Some(result) = matcher.read_later(fs, cancel) {
+                    accept(result);
                 }
             });
         }

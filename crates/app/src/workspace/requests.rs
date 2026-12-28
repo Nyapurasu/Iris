@@ -55,6 +55,22 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn reuse_device_folder(
+        &mut self,
+        path: &std::path::Path,
+        select: Vec<Arc<str>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((tab, pane)) = self.tab_showing(path, cx) else {
+            return false;
+        };
+        self.activate_pane(tab, pane, window, cx);
+        self.active_view()
+            .update(cx, |e, cx| e.select_in_folder(path, select, cx));
+        true
+    }
+
     fn open_external_folder(
         &mut self,
         path: PathBuf,

@@ -1313,3 +1313,28 @@ fn undo_regular_paste_recycles_only_untouched_files(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// File Explorer's settings name shortcuts (#2736): no suffix, or a template of one's own.
+#[test]
+fn shortcut_names_follow_explorers_settings() {
+    let usual = |name: &str| format!("{name} - Shortcut");
+    let label = |link: Option<&[u8]>, template: Option<&str>| {
+        crate::shell::shortcut_label("notes.txt", link, template, usual)
+    };
+    assert_eq!(label(None, None), "notes.txt - Shortcut");
+    // Explorer's own count of the shortcuts made, not the setting turned off.
+    assert_eq!(label(Some(&[0x1e, 0, 0, 0]), None), "notes.txt - Shortcut");
+    assert_eq!(label(Some(&[0, 0, 0, 0]), None), "notes.txt");
+    assert_eq!(label(None, Some("\"%s.lnk\"")), "notes.txt");
+    assert_eq!(
+        label(Some(&[0, 0, 0, 0]), Some("Link to %s.LNK")),
+        "Link to notes.txt"
+    );
+    for unusable in ["", "%s", "shortcut.lnk", r"a\%s.lnk", "%s %d.lnk"] {
+        assert_eq!(
+            label(None, Some(unusable)),
+            "notes.txt - Shortcut",
+            "{unusable:?}"
+        );
+    }
+}

@@ -313,7 +313,13 @@ impl Sidebar {
                 .min_h(theme::h_row_side() * 2.),
         )
         .relative()
-        .when(scrolled, |d| d.child(scroll_shadow()))
+        .on_scroll(cx.listener(|this, _, _, _| {
+              this.reveal.set(false);
+              if let Some(cancel) = this.follow_cancel.take() {
+                  cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+              }
+          }))
+          .when(scrolled, |d| d.child(scroll_shadow()))
         // A drag resting near the top or bottom scrolls the places.
         .children(crate::explorer::edge_scroller(
             self.places_scroll.clone(),

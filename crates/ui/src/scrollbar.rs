@@ -150,7 +150,7 @@ fn scroll_to(
 
 /// Scrollbar overlaid on the right of a list. Place it in a `relative()` container after the list;
 /// its edge can be moved (`right`) to sit in a gutter beside the rows.
-pub fn scrollbar(handle: ScrollHandle, drag: ScrollbarDrag) -> gpui::Canvas<Bounds<Pixels>> {
+pub fn scrollbar(handle: ScrollHandle, drag: ScrollbarDrag) -> gpui::Canvas<gpui::Hitbox> {
     bar(handle, drag, Axis::Vertical, true)
         .absolute()
         .top_0()
@@ -160,10 +160,7 @@ pub fn scrollbar(handle: ScrollHandle, drag: ScrollbarDrag) -> gpui::Canvas<Boun
 }
 
 /// Visual scrollbar for a fading surface. It registers no mouse listeners.
-pub fn passive_scrollbar(
-    handle: ScrollHandle,
-    drag: ScrollbarDrag,
-) -> gpui::Canvas<Bounds<Pixels>> {
+pub fn passive_scrollbar(handle: ScrollHandle, drag: ScrollbarDrag) -> gpui::Canvas<gpui::Hitbox> {
     bar(handle, drag, Axis::Vertical, false)
         .absolute()
         .top_0()
@@ -276,16 +273,21 @@ fn bar(
     drag: ScrollbarDrag,
     axis: Axis,
     interactive: bool,
-) -> gpui::Canvas<Bounds<Pixels>> {
+) -> gpui::Canvas<gpui::Hitbox> {
     canvas(
-        |bounds, _, _| bounds,
-        move |_, track: Bounds<Pixels>, window, _| {
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let track = hitbox.bounds;
             let Some((start, length, max)) = thumb(track, &handle, axis) else {
                 drag.drag.set(None);
                 return;
             };
             let mouse = window.mouse_position();
             let active = drag.drag.get().is_some() || track.contains(&mouse);
+            window.set_cursor_style(gpui::CursorStyle::Arrow, &hitbox);
+            if drag.drag.get().is_some() {
+                window.set_window_cursor_style(gpui::CursorStyle::Arrow);
+            }
             let (grow, moving) = if interactive {
                 drag.step(active)
             } else {

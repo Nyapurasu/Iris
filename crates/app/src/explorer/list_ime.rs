@@ -22,7 +22,7 @@ use crate::theme;
 
 /// The composition under way in the list, and where the list and its cursor item were drawn.
 #[derive(Default)]
-pub(super) struct ListIme {
+pub(crate) struct ListIme {
     /// What the input method is composing (its marked text); empty while nothing is.
     marked: String,
     /// The cursor item's bounds on the last frame (window coordinates), drawn while the list had
@@ -37,7 +37,7 @@ pub(super) struct ListIme {
 
 impl ListIme {
     /// Gives up the composition (the list lost the keyboard). True if there was one.
-    pub(super) fn clear(&mut self) -> bool {
+    pub(crate) fn clear(&mut self) -> bool {
         let had = !self.marked.is_empty();
         self.marked.clear();
         had
@@ -112,15 +112,26 @@ impl Explorer {
     /// Over the list while it has the keyboard: its text input for input methods, and the box
     /// with what one is composing.
     pub(super) fn render_list_ime(&self, focused: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.list_ime.render(focused, &self.list_focus, cx)
+    }
+}
+
+impl ListIme {
+    pub(crate) fn render<T: EntityInputHandler + 'static>(
+        &self,
+        focused: bool,
+        focus: &gpui::FocusHandle,
+        cx: &mut Context<T>,
+    ) -> Vec<AnyElement> {
         // Where the cursor item was on the last frame; this frame's rows note it again (a cursor
         // item scrolled out of the list notes nothing).
-        let anchor = self.list_ime.anchor.take();
+        let anchor = self.anchor.take();
         if !focused {
             return Vec::new();
         }
         let view = cx.entity();
-        let focus = self.list_focus.clone();
-        let area = Rc::clone(&self.list_ime.area);
+        let focus = focus.clone();
+        let area = Rc::clone(&self.area);
         let input = canvas(
             move |bounds, _, _| area.set(Some(bounds)),
             move |bounds, (), window, cx| {
@@ -133,8 +144,8 @@ impl Explorer {
         .size_full()
         .into_any_element();
         let mut out = vec![input];
-        if let Some(area) = self.list_ime.area.get()
-            && !self.list_ime.marked.is_empty()
+        if let Some(area) = self.area.get()
+            && !self.marked.is_empty()
         {
             let at = box_origin(anchor, area) - area.origin;
             out.push(
@@ -156,7 +167,7 @@ impl Explorer {
                     .whitespace_nowrap()
                     // Underlined as text being composed is in a text box.
                     .underline()
-                    .child(SharedString::from(self.list_ime.marked.clone()))
+                    .child(SharedString::from(self.marked.clone()))
                     .into_any_element(),
             );
         }
@@ -231,7 +242,8 @@ impl EntityInputHandler for Explorer {
         // text, after the key message: whether that message was the keyboard repeating a held key
         // is what the window knows (`last_key_down_repeated`).
         let repeated = window.last_key_down_repeated();
-        if text == " " && !self.typeahead.is_typing(std::time::Instant::now()) {
+        if matches!(text, " " | "\u{3000}") && !self.typeahead.is_typing(std::time::Instant::now())
+        {
             if self.list_ime.forwarding_space.get() {
                 return;
             }
@@ -269,6 +281,113 @@ impl EntityInputHandler for Explorer {
     ) {
         // The keys composing it are a key press each: none between the clicks and the rename.
         self.press.rename_wait = None;
+        if !self.takes_composed_text() {
+            return;
+        }
+        new_text.clone_into(&mut self.list_ime.marked);
+        cx.notify();
+    }
+
+    /// Where the input method puts its candidate window: at the start of the composition box.
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let area = self.list_ime.area.get().unwrap_or(element_bounds);
+        let origin = box_origin(self.list_ime.anchor.get(), area);
+        Some(Bounds::new(
+            point(origin.x + theme::s_8(), origin.y),
+            size(Pixels::ZERO, box_height()),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    /// Off where the list takes no type-ahead: the input method is off there too.
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.takes_composed_text()
+    }
+}
+
+impl EntityInputHandler for crate::recycle_bin::RecycleBin {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked = &self.list_ime.marked;
+        let start = byte_offset(marked, range.start);
+        let end = byte_offset(marked, range.end).max(start);
+        adjusted_range.replace(utf16_len(&marked[..start])..utf16_len(&marked[..end]));
+        Some(marked[start..end].to_owned())
+    }
+
+    /// The caret is at the end of the composition (the list has no text of its own).
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = utf16_len(&self.list_ime.marked);
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        (!self.list_ime.marked.is_empty()).then(|| 0..utf16_len(&self.list_ime.marked))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_ime.clear() {
+            cx.notify();
+        }
+    }
+
+    /// Committed text (or a character Windows made of a key the list left): the type-ahead,
+    /// as for typed letters.
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.list_ime.clear() {
+            cx.notify();
+        }
+        if !text.is_empty() && !text.chars().any(char::is_control) && self.takes_composed_text() {
+            self.type_name(text, cx);
+        }
+    }
+
+    /// Text being composed: shown, and nothing is selected until it is committed.
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.takes_composed_text() {
             return;
         }

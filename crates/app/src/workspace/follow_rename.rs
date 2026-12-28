@@ -118,6 +118,7 @@ fn saved_paths(settings: &crate::settings::Settings) -> impl Iterator<Item = &Pa
         .flatten()
         .chain(&settings.pinned)
         .chain(&settings.home_pinned_files)
+        .chain(&settings.recent)
         .chain(
             settings
                 .favorite_groups

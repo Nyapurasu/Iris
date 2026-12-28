@@ -1105,10 +1105,7 @@ impl Explorer {
                         },
                     )
                     .h_full()
-                    .tooltip(|_, cx| {
-                        cx.new(|_| crate::workspace::Tooltip(t!("path.edit_tip").into_owned().into()))
-                            .into()
-                    }),
+                    .tooltip(|window, cx| crate::workspace::Tooltip::view(t!("path.edit_tip").into_owned(),window,cx)),
             )
             .children(self.address_favorite(cx))
             .into_any_element()

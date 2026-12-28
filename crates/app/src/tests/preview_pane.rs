@@ -187,6 +187,24 @@ fn ctrl_shift_enter_opens_with_in_quick_look(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn long_markdown_reaches_past_the_old_head_in_quick_look(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let body = "An extended paragraph for a Markdown document. ".repeat(5) + "\n\n";
+    let data = body.repeat(450) + "# End\n";
+    fs.insert_dir(r"C:\docs", vec![file("long.md", data.len() as u64)]);
+    fs.set_content(Path::new(r"C:\docs\long.md"), data.into_bytes());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\docs");
+    wait_until(cx, &view, "load", loaded(r"C:\docs"));
+    cx.simulate_keystrokes("down space");
+    wait_until_app(cx, &view, "last heading", |v, cx| {
+        matches!(v.preview.read(cx).shown().map(|p|&p.body),
+            Some(PreviewBody::Markdown(doc)) if doc.blocks.len()>400 && matches!(doc.blocks.last(), Some(iris_core::markdown::Block::Heading{text,..}) if text.text == "End"))
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+}
+
+#[gpui::test]
 fn space_opens_quick_look_with_text_preview(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(

@@ -1,5 +1,5 @@
 diff --git a/src/events.rs b/src/events.rs
-index dddf518..f0a788c 100644
+index dddf51887aebf93e8b38eaacfdd3d6fbeac231aa..f0a788c77a98b9e6b524dbc34625c0ff547ebb5b 100644
 --- a/src/events.rs
 +++ b/src/events.rs
 @@ -129,6 +129,10 @@ impl WindowsWindowInner {
@@ -14,7 +14,7 @@ index dddf518..f0a788c 100644
              WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
              WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
 diff --git a/src/gpui_windows.rs b/src/gpui_windows.rs
-index 698b781..c11a917 100644
+index 698b781c54bd6b8ad1daf988505edb4394b330a7..c11a91794b006fe0581ed90de0ca5a1ae43844d4 100644
 --- a/src/gpui_windows.rs
 +++ b/src/gpui_windows.rs
 @@ -61,6 +61,8 @@ pub use window::{
@@ -27,7 +27,7 @@ index 698b781..c11a917 100644
  // the app's cleanup as a window is destroyed.
  pub use window::{COPYDATA_ID, set_copydata_handler, set_destroy_handler};
 diff --git a/src/virtual_drop.rs b/src/virtual_drop.rs
-index 0a3cad0..2f1137b 100644
+index 0a3cad0158fa433c2c246909815ecb7647f210c9..2f1137b084af9ffff64f1b519b0b098c5589b9b6 100644
 --- a/src/virtual_drop.rs
 +++ b/src/virtual_drop.rs
 @@ -100,7 +100,8 @@ fn descriptor_formats() -> [u16; 2] {
@@ -60,7 +60,7 @@ index 0a3cad0..2f1137b 100644
  
  /// Whether `CF_HDROP` is among the formats `data` lists. Some sources (WinSCP) list it and hand it
 diff --git a/src/window.rs b/src/window.rs
-index 86ec6a5..7e9c681 100644
+index 86ec6a5a9885a6e7235a9bc55f881970a687ab63..7e9c681f76e4f486ee451fd3ce519e12c514fef9 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -735,6 +735,9 @@ impl WindowsWindow {

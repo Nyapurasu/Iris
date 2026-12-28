@@ -173,12 +173,23 @@ impl Workspace {
     }
 
     /// Called before paint: closes the page once its tab is gone or has navigated elsewhere.
-    pub(super) fn recycle_follow_navigation(&mut self, cx: &App) {
+    pub(super) fn recycle_follow_navigation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(page) = &self.pages.recycle else {
             return;
         };
         if !self.owner_alive(&page.owner, cx) {
+            let refocus = self.active_view().entity_id() == page.owner.view
+                && self
+                    .recycle_focus(cx)
+                    .is_some_and(|focus| focus.is_focused(window));
             self.pages.recycle = None;
+            if refocus {
+                self.focus_active(window, cx);
+            }
         }
     }
 

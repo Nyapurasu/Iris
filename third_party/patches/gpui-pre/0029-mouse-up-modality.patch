@@ -1,7 +1,8 @@
 diff --git a/src/window.rs b/src/window.rs
+index c07e22e9352a8beef76cb43947daf1d366871f0d..e70fc7950d256ef1adb8bc69445a862c84beb0ad 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -6343,7 +6343,11 @@
+@@ -6343,7 +6343,11 @@ impl Window {
          let old_modality = self.last_input_modality;
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,

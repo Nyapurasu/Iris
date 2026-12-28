@@ -1220,7 +1220,9 @@ fn create_without_eas(
         CreateDirectoryW, FILE_FLAGS_AND_ATTRIBUTES, FindClose, FindFirstStreamW,
         FindStreamInfoStandard, GetFileAttributesW, SetFileAttributesW, WIN32_FIND_STREAM_DATA,
     };
-    if error.code() != ERROR_EAS_NOT_SUPPORTED.to_hresult() {
+    if error.code() != ERROR_EAS_NOT_SUPPORTED.to_hresult()
+        && error.code() != windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult()
+    {
         return Err(error);
     }
     let src = HSTRING::from(source.as_os_str());

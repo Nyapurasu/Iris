@@ -74,14 +74,13 @@ pub(crate) fn kind_of(item: &RecycledItem) -> FileKind {
 }
 
 /// Permanent delete's name in the operation center and its toast (locale key).
-const PURGE_VERB: &str = "op.delete_permanently";
+pub(crate) const PURGE_VERB: &str = "op.delete_permanently";
 
 actions!(
     recycle_bin,
     [
         RecycleClose,
         RecycleSelectAll,
-        RecyclePurge,
         RecycleReload,
         RecycleLeft,
         RecycleRight,
@@ -137,7 +136,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", RecycleClose, Some(CONTEXT)),
         KeyBinding::new("ctrl-a", RecycleSelectAll, Some(CONTEXT)),
-        KeyBinding::new("delete", RecyclePurge, Some(CONTEXT)),
+        KeyBinding::new("delete", crate::explorer::ops::DeleteFiles, Some(CONTEXT)),
+        KeyBinding::new("ctrl-d", crate::explorer::ops::DeleteFiles, Some(CONTEXT)),
+        KeyBinding::new(
+            "shift-delete",
+            crate::explorer::ops::DeletePermanently,
+            Some(CONTEXT),
+        ),
         KeyBinding::new("f5", RecycleReload, Some(CONTEXT)),
         KeyBinding::new("left", RecycleLeft, Some(CONTEXT)),
         KeyBinding::new("right", RecycleRight, Some(CONTEXT)),
@@ -265,6 +270,8 @@ pub(crate) struct RecycleBin {
     runner: Option<gpui::WeakEntity<Explorer>>,
     shell: Arc<dyn Shell>,
     focus: FocusHandle,
+    pub(crate) list_ime: crate::explorer::list_ime::ListIme,
+    typeahead: iris_core::TypeAhead,
     owner: Option<WindowRef>,
     items: Arc<Vec<RecycledItem>>,
     shown_bytes: u64,
@@ -285,6 +292,10 @@ pub(crate) struct RecycleBin {
     list_bounds: crate::explorer::marquee::ListBounds,
     /// Last clicked row: anchor for Shift ranges and arrow keys
     cursor: Option<usize>,
+    selection_anchor: Option<usize>,
+    location_width: Option<Pixels>,
+    location_drag: Option<(Pixels, Pixels)>,
+    show_checks: bool,
     sort: (Column, bool),
     view: ViewMode,
     icon_size: IconSize,
@@ -500,6 +511,8 @@ impl RecycleBin {
             shell,
             runner: None,
             focus,
+            list_ime: crate::explorer::list_ime::ListIme::default(),
+            typeahead: iris_core::TypeAhead::default(),
             owner: Explorer::owner_from(window),
             items: Arc::default(),
             shown_bytes: 0,
@@ -514,10 +527,14 @@ impl RecycleBin {
             marquee: None,
             list_bounds: Rc::default(),
             cursor: None,
+            selection_anchor: None,
             // Most recently deleted first: usually what you're looking for.
+            location_width: None,
+            location_drag: None,
+            show_checks: false,
             sort: (Column::Deleted, false),
             view: ViewMode::Details,
-            icon_size: IconSize::LARGE,
+            icon_size: Self::initial_icon_size(cx),
             columns: 1,
             wheel: 0.,
             view_menu: false,
@@ -844,6 +861,12 @@ impl RecycleBin {
                 .filter_map(|&ix| self.items.get(ix).map(|item| item.now.clone()))
                 .collect()
         });
+        let anchor = self
+            .selection_anchor
+            .and_then(|ix| self.items.get(ix))
+            .map(|item| &item.now);
+        self.selection_anchor =
+            anchor.and_then(|now| items.iter().position(|item| &item.now == now));
         self.items = items;
         self.revision = self.revision.wrapping_add(1);
         self.selected_bytes.take();
@@ -993,16 +1016,26 @@ impl RecycleBin {
             return;
         }
         let m = event.modifiers();
+        if !m.shift {
+            self.selection_anchor = Some(ix);
+        }
         if m.shift {
             // Over the rows shown: items filtered out between the two stay out.
             let to = self.row_of(ix).unwrap_or(0);
-            let from = self.cursor.and_then(|c| self.row_of(c)).unwrap_or(to);
+            let from = self
+                .selection_anchor
+                .or(self.cursor)
+                .and_then(|c| self.row_of(c))
+                .unwrap_or(to);
             let (lo, hi) = (from.min(to), from.max(to));
             if !m.control {
                 self.selected.clear();
             }
             let range: Vec<usize> = (lo..=hi).filter_map(|row| self.item_at(row)).collect();
+            self.selection_anchor
+                .get_or_insert_with(|| self.cursor.unwrap_or(ix));
             self.selected.extend(range);
+            self.cursor = Some(ix);
         } else if m.control {
             if !self.selected.remove(&ix) {
                 self.selected.insert(ix);
@@ -1024,6 +1057,7 @@ impl RecycleBin {
         if !self.selected.contains(&ix) {
             self.selected_bytes.take();
             self.selected = BTreeSet::from([ix]);
+            self.selection_anchor = Some(ix);
             self.cursor = Some(ix);
         }
         self.menu = Some((position, crate::popup::Single::new()));
@@ -1239,7 +1273,68 @@ impl RecycleBin {
         self.ask.is_open()
     }
 
-    fn move_cursor(&mut self, down: bool, step: usize, cx: &mut Context<Self>) {
+    pub(crate) fn takes_composed_text(&self) -> bool {
+        !self.ask.is_open() && self.menu.is_none() && !self.view_menu
+    }
+
+    pub(crate) fn type_name(&mut self, text: &str, cx: &mut Context<Self>) {
+        let current = self.cursor.and_then(|ix| self.row_of(ix));
+        let shown = &self.shown;
+        let items = &self.items;
+        let count = self.row_count();
+        let found = self
+            .typeahead
+            .input_names(text, Instant::now(), current, count, |row| {
+                let ix = shown.as_ref().map_or(row, |rows| rows[row]);
+                &items[ix].name
+            });
+        if let Some(row) = found
+            && let Some(ix) = self.item_at(row)
+        {
+            self.cursor = Some(ix);
+            self.selection_anchor = Some(ix);
+            self.selected = BTreeSet::from([ix]);
+            self.selected_bytes.take();
+            self.reveal_cursor();
+            cx.notify();
+        }
+    }
+
+    fn modified_navigation(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = event.keystroke.modifiers;
+        if !self.focus.is_focused(window)
+            || !self.takes_composed_text()
+            || m.alt
+            || m.platform
+            || !(m.shift || m.control)
+        {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "up" => self.move_cursor(false, self.columns, m, cx),
+            "down" => self.move_cursor(true, self.columns, m, cx),
+            "left" => self.move_cursor(false, 1, m, cx),
+            "right" => self.move_cursor(true, 1, m, cx),
+            "+" | "add" if m.control && self.view == ViewMode::Details => {
+                self.fit_location(window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn move_cursor(
+        &mut self,
+        down: bool,
+        step: usize,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
         let rows = self.row_count();
         if rows == 0 || self.ask.is_open() {
             return;
@@ -1253,8 +1348,20 @@ impl RecycleBin {
         let Some(ix) = self.item_at(next) else {
             return;
         };
+        if modifiers.shift {
+            let anchor = *self
+                .selection_anchor
+                .get_or_insert_with(|| self.cursor.unwrap_or(ix));
+            let from = self.row_of(anchor).unwrap_or(next);
+            let range = from.min(next)..=from.max(next);
+            self.selected = range.filter_map(|row| self.item_at(row)).collect();
+        } else {
+            self.selection_anchor = Some(ix);
+            if !modifiers.control {
+                self.selected = BTreeSet::from([ix]);
+            }
+        }
         self.cursor = Some(ix);
-        self.selected = BTreeSet::from([ix]);
         self.selected_bytes.take();
         self.scroll
             .scroll_to_item(next / self.columns, ScrollStrategy::Nearest);
@@ -1280,6 +1387,7 @@ impl RecycleBin {
             cx.notify();
         } else if !self.selected.is_empty() {
             self.selected.clear();
+            self.selection_anchor = None;
             self.selected_bytes.take();
             cx.notify();
         } else if self.search_open || self.filter.is_active() {
@@ -1473,6 +1581,7 @@ impl RecycleBin {
                 });
                 this.selected.clear();
                 this.selected_bytes.take();
+                this.selection_anchor = None;
                 this.cursor = None;
                 // The Running observer reloads every open page once.
                 cx.emit(RecycleEvent::Changed);
@@ -1493,6 +1602,10 @@ impl Render for RecycleBin {
         self.sync_menu_keys(window, cx);
         self.sync_ask_keys(window, cx);
         self.sync_failure_keys(window, cx);
+        self.show_checks = crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .item_checkboxes();
         let footer = crate::settings::SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -1504,7 +1617,7 @@ impl Render for RecycleBin {
         }
         // The original location column shows while the list leaves Name its minimum beside it,
         // however wide the window is: a sidebar or a dragged column takes room too (#1948).
-        let wide = self.list_bounds.get().size.width >= name_min() + rows_fixed();
+        let wide = self.location_room() >= theme::scaled_px(88.);
         let body = if let Some(error) = self.error.clone().filter(|_| self.items.is_empty()) {
             message(Icon::Trash, error, None)
         } else if self.shows_loading() {
@@ -1545,23 +1658,43 @@ impl Render for RecycleBin {
                 ))
                 .into_any_element()
         };
+        let focused = self.focus.is_focused(window) && self.takes_composed_text();
+        if !focused {
+            self.list_ime.clear();
+            self.typeahead.reset();
+        }
         div()
             .id("recycle-bin")
             .a11y_list(|| t!("recycle.title").into_owned(), self.row_count())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .children(self.list_ime.render(focused, &self.focus, cx))
+            .on_key_down(cx.listener(Self::modified_navigation))
             .on_action(cx.listener(|this, _: &RecycleClose, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &RecycleSelectAll, _, cx| this.select_all(cx)))
-            .on_action(cx.listener(|this, _: &RecyclePurge, _, cx| this.ask_purge_chosen(cx)))
-            .on_action(cx.listener(|this, _: &RecycleReload, _, cx| this.reload(cx)))
             .on_action(
-                cx.listener(|this, _: &RecycleUp, _, cx| this.move_cursor(false, this.columns, cx)),
+                cx.listener(|this, _: &crate::explorer::ops::DeleteFiles, _, cx| {
+                    this.ask_purge_chosen(cx);
+                }),
             )
-            .on_action(cx.listener(|this, _: &RecycleDown, _, cx| {
-                this.move_cursor(true, this.columns, cx);
+            .on_action(
+                cx.listener(|this, _: &crate::explorer::ops::DeletePermanently, _, cx| {
+                    this.ask_purge_chosen(cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &RecycleReload, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &RecycleUp, window, cx| {
+                this.move_cursor(false, this.columns, window.modifiers(), cx);
             }))
-            .on_action(cx.listener(|this, _: &RecycleLeft, _, cx| this.move_cursor(false, 1, cx)))
-            .on_action(cx.listener(|this, _: &RecycleRight, _, cx| this.move_cursor(true, 1, cx)))
+            .on_action(cx.listener(|this, _: &RecycleDown, window, cx| {
+                this.move_cursor(true, this.columns, window.modifiers(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &RecycleLeft, window, cx| {
+                this.move_cursor(false, 1, window.modifiers(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &RecycleRight, window, cx| {
+                this.move_cursor(true, 1, window.modifiers(), cx);
+            }))
             .on_action(cx.listener(|this, _: &ViewDetails, _, cx| {
                 this.set_mode(ViewMode::Details, None, cx);
             }))
@@ -1739,6 +1872,13 @@ impl RecycleBin {
         (((width - theme::s_8() * 2.) / self.icon_size.tile().w).floor() as usize).max(1)
     }
 
+    fn initial_icon_size(cx: &mut App) -> IconSize {
+        crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .default_icon_size
+    }
+
     fn picture_size(&self) -> Pixels {
         match self.view {
             ViewMode::Details | ViewMode::Columns => theme::icon(),
@@ -1904,6 +2044,22 @@ impl RecycleBin {
                             }))
                     }),
             )
+            .when(self.view != ViewMode::Details, |d| {
+                let sort_columns = [
+                    (Column::Name, t!("col.name")),
+                    (Column::From, t!("recycle.col_from")),
+                    (Column::Deleted, t!("recycle.col_deleted")),
+                    (Column::Size, t!("col.size")),
+                ];
+                d.child(div().h(px(1.)).bg(theme::line()))
+                    .children(sort_columns.into_iter().map(|(column, label)| {
+                        div()
+                            .flex()
+                            .px(theme::s_12())
+                            .h(theme::h_row())
+                            .child(self.header_cell(label, column, None, cx))
+                    }))
+            })
             .into_any_element()
     }
 
@@ -2065,6 +2221,40 @@ impl RecycleBin {
             )
     }
 
+    fn location_room(&self) -> Pixels {
+        let checks = if self.show_checks {
+            theme::icon() + theme::s_12()
+        } else {
+            px(0.)
+        };
+        self.list_bounds.get().size.width - name_min() - rows_fixed() + theme::col_location()
+            - checks
+    }
+
+    fn location_width(&self) -> Pixels {
+        let min = theme::scaled_px(88.);
+        self.location_width
+            .unwrap_or_else(theme::col_location)
+            .clamp(min, self.location_room().max(min))
+    }
+
+    fn fit_location(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let longest = self
+            .shown_items()
+            .take(256)
+            .map(|ix| {
+                crate::explorer::text_width(
+                    window,
+                    &self.items[ix].from.to_string_lossy(),
+                    theme::fs_14(),
+                    gpui::FontWeight::NORMAL,
+                )
+            })
+            .fold(px(0.), Pixels::max);
+        self.location_width = Some((theme::s_12() + longest).min(self.location_room()));
+        cx.notify();
+    }
+
     fn render_header(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -2078,15 +2268,59 @@ impl RecycleBin {
             .border_color(theme::line())
             .text_size(theme::fs_12())
             .text_color(theme::text_subtle())
+            .when(self.show_checks, |d| {
+                d.child(div().w(theme::icon()).flex_none())
+            })
             .child(div().w(theme::icon()).flex_none())
             .child(self.header_cell(t!("col.name"), Column::Name, None, cx))
             .when(wide, |d| {
-                d.child(self.header_cell(
-                    t!("recycle.col_from"),
-                    Column::From,
-                    Some(theme::col_location()),
-                    cx,
-                ))
+                d.child(
+                    self.header_cell(
+                        t!("recycle.col_from"),
+                        Column::From,
+                        Some(self.location_width()),
+                        cx,
+                    )
+                    .relative()
+                    .child(
+                        crate::splitter::Splitter::new(
+                            "recycle-fit-from",
+                            gpui::CursorStyle::ResizeColumn,
+                        )
+                        .dragging(self.location_drag.is_some())
+                        .on_start(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.location_drag = Some((e.position.x, this.location_width()));
+                            cx.notify();
+                        }))
+                        .on_double_click(cx.listener(|this, _, window, cx| {
+                            this.location_drag = None;
+                            this.fit_location(window, cx);
+                        }))
+                        .on_drag(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                            if let Some((x, width)) = this.location_drag {
+                                this.location_width = Some(width + e.position.x - x);
+                                this.location_width = Some(this.location_width());
+                                cx.notify();
+                            }
+                        }))
+                        .on_end(cx.listener(|this, _, _, cx| {
+                            this.location_drag = None;
+                            cx.notify();
+                        }))
+                        .render(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .h_full()
+                                .w(theme::s_8())
+                                .flex()
+                                .justify_center(),
+                            div().w(px(1.)).h_full(),
+                        )
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                    ),
+                )
             })
             .child(self.header_cell(
                 t!("recycle.col_deleted"),
@@ -2108,7 +2342,7 @@ impl RecycleBin {
         column: Column,
         width: Option<Pixels>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let active = self.sort.0 == column;
         let arrow = active.then(|| {
             svg()
@@ -2220,6 +2454,10 @@ impl RecycleBin {
         let tile = self.icon_size.tile();
         let range = range.start * cols..(range.end * cols).min(self.row_count());
         let date_format = crate::prefs::date_format();
+        let show_extensions = crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .show_extensions;
         let icons = self.row_icons(range.clone(), self.picture_size(), window, cx);
         let first = range.start;
         let cells = range.filter_map(|row| {
@@ -2254,6 +2492,40 @@ impl RecycleBin {
             let row = div()
                 .id(("recycle-row", ix))
                 .debug_selector(move || format!("recycle-row-{row}"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if !event.modifiers.shift
+                            && !event.modifiers.control
+                            && !this.selected.contains(&ix)
+                        {
+                            let name = &this.items[ix].name;
+                            let checks = if this.show_checks {
+                                theme::icon() + theme::s_12()
+                            } else {
+                                px(0.)
+                            };
+                            let text_end = this.list_bounds.get().left()
+                                + theme::s_8()
+                                + theme::s_12() * 3.
+                                + this.picture_size()
+                                + checks
+                                + crate::explorer::text_width(
+                                    window,
+                                    name,
+                                    theme::fs_14(),
+                                    gpui::FontWeight::NORMAL,
+                                );
+                            if grid || event.position.x <= text_end {
+                                this.selected = BTreeSet::from([ix]);
+                                this.selected_bytes.take();
+                                this.selection_anchor = Some(ix);
+                                this.cursor = Some(ix);
+                                cx.notify();
+                            }
+                        }
+                    }),
+                )
                 .a11y_item(row, selected, self.cursor == Some(ix), label)
                 .relative()
                 .when(grid, |d| {
@@ -2279,12 +2551,37 @@ impl RecycleBin {
                 .when(selected, |d| d.bg(theme::selection()))
                 .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
                 .children(self.cursor_probe(ix))
-                .when(self.view != ViewMode::Details, |d| {
-                    d.tooltip(crate::workspace::tooltip(format!(
-                        "{}\n{}",
-                        item.name,
-                        item.from.display()
-                    )))
+                .tooltip(crate::workspace::tooltip(format!(
+                    "{}\n{}\n{}  {}",
+                    item.name,
+                    item.from.display(),
+                    size,
+                    deleted
+                )))
+                .when(self.show_checks, |d| {
+                    use crate::explorer::checks::{Check, check_box};
+                    d.relative().child(
+                        div()
+                            .id(("recycle-check", ix))
+                            .w(theme::icon())
+                            .flex_none()
+                            .when(grid, |d| d.absolute().top_0().left_0())
+                            .child(check_box(
+                                if selected { Check::On } else { Check::Off },
+                                true,
+                            ))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if !this.selected.remove(&ix) {
+                                    this.selected.insert(ix);
+                                }
+                                this.selected_bytes.take();
+                                this.selection_anchor = Some(ix);
+                                this.cursor = Some(ix);
+                                cx.notify();
+                            })),
+                    )
                 })
                 .child(icons.get(row - first).cloned().flatten().map_or_else(
                     || kind_icon(kind, self.picture_size()),
@@ -2296,13 +2593,21 @@ impl RecycleBin {
                         .min_w_0()
                         .when(grid, |d| d.w_full().overflow_hidden().line_clamp(2))
                         .when(!grid, gpui::Styled::truncate)
-                        .child(SharedString::from(item.name.clone())),
+                        .child(SharedString::from(if show_extensions || item.is_dir {
+                            item.name.clone()
+                        } else {
+                            std::path::Path::new(&item.name)
+                                .file_stem()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(&item.name)
+                                .to_owned()
+                        })),
                 )
                 .when(self.view == ViewMode::Details, |d| {
                     d.when(wide, |d| {
                         d.child(
                             div()
-                                .w(theme::col_location())
+                                .w(self.location_width())
                                 .flex_none()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -2338,9 +2643,9 @@ impl RecycleBin {
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.click_row(ix, event, cx);
                 }))
-                .on_mouse_down(
+                .on_mouse_up(
                     MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
                         this.open_menu(ix, event.position, cx);
                     }),
                 );
@@ -2537,6 +2842,7 @@ impl RecycleBin {
         self.reveal = None;
         self.selected = BTreeSet::from([ix]);
         self.selected_bytes.take();
+        self.selection_anchor = Some(ix);
         self.cursor = Some(ix);
         self.scroll
             .scroll_to_item(row / self.columns, ScrollStrategy::Nearest);
@@ -2640,6 +2946,7 @@ impl FilterItems for RecycleBin {
                 .cursor
                 .is_some_and(|ix| rows.binary_search(&ix).is_err())
             {
+                self.selection_anchor = None;
                 self.cursor = None;
             }
         }
@@ -2669,6 +2976,7 @@ impl FilterItems for RecycleBin {
             && self.cursor.is_none()
             && let Some(first) = self.item_at(0)
         {
+            self.selection_anchor = Some(first);
             self.cursor = Some(first);
             self.selected = BTreeSet::from([first]);
             self.selected_bytes.take();

@@ -532,6 +532,9 @@ impl Explorer {
             pin,
         }) = RowParts::of(entry)
         else {
+            if level == 0 && menu.is_idle_line(ix) {
+                return div().into_any_element();
+            }
             return div()
                 .h(px(1.))
                 .my(theme::s_4())

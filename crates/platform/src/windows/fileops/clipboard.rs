@@ -293,6 +293,19 @@ pub fn set_clipboard_files(files: &ClipboardFiles) -> Result<u32, PlatformError>
         Ok(()) => return Ok(unsafe { GetClipboardSequenceNumber() }),
         Err(err) => log::info!("clipboard falling back to CF_HDROP: {err}"),
     }
+    write_paths(files, None)
+}
+
+/// Replace a partial cut only if nobody has changed the clipboard since paste.
+/// The sequence comparison and replacement both happen under OpenClipboard.
+///
+/// # Errors
+/// The clipboard could not be opened or written.
+pub fn keep_cut_if(files: &ClipboardFiles, seq: u32) -> Result<u32, PlatformError> {
+    write_paths(files, Some(seq))
+}
+
+fn write_paths(files: &ClipboardFiles, expected: Option<u32>) -> Result<u32, PlatformError> {
     let mut hdrop = Global::new(&hdrop_bytes(&files.paths))?;
     // Explorer uses COPY|LINK for copy and MOVE for cut.
     let effect = if files.cut {
@@ -304,6 +317,11 @@ pub fn set_clipboard_files(files: &ClipboardFiles) -> Result<u32, PlatformError>
     let window = MessageWindow::new()?;
     {
         let _clipboard = OpenedClipboard::open(Some(window.0))?;
+        // SAFETY: only reads the sequence while the clipboard is held.
+        let current = unsafe { GetClipboardSequenceNumber() };
+        if expected.is_some_and(|seq| seq != current) {
+            return Ok(current);
+        }
         // SAFETY: the clipboard is open on this thread.
         unsafe { EmptyClipboard() }?;
         // SAFETY: the clipboard is open on this thread; after SetClipboardData succeeds the

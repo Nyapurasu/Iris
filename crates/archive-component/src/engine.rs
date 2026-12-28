@@ -36,6 +36,7 @@ mod sevenz;
 mod system;
 mod volumes;
 mod zip_parallel;
+mod zip_password;
 mod zstd;
 
 const MAX_VOLUMES: u32 = 9999;
@@ -1110,6 +1111,7 @@ struct ZipEntryInfo {
     excluded: bool,
     /// Needs the password (folders never do).
     encrypted: bool,
+    password_bytes: Option<std::sync::Arc<[u8]>>,
     /// Its compression method's id, to name one Iris can't read.
     method: u16,
     /// Where it goes under the destination; `None` for a name that isn't safe.
@@ -1153,7 +1155,7 @@ fn extract_zip(
             }
         })?;
     let mut progress = ExtractProgress::default();
-    let entries: Vec<ZipEntryInfo> = (0..zip.len())
+    let mut entries: Vec<ZipEntryInfo> = (0..zip.len())
         .map(|i| {
             let Ok(entry) = zip.by_index_data(i) else {
                 return ZipEntryInfo::default();
@@ -1174,6 +1176,7 @@ fn extract_zip(
             ZipEntryInfo {
                 excluded: false,
                 encrypted: entry.encrypted() && !entry.is_dir(),
+                password_bytes: None,
                 method,
                 rel: safe_relative_path(name.as_bytes(), opts.decode_legacy),
                 dir: entry.is_dir(),
@@ -1185,9 +1188,30 @@ fn extract_zip(
     // decoding anything) before anything is written, so a mixed archive isn't left half extracted.
     if entries.iter().any(|e| e.encrypted) {
         let password = opts.password.ok_or(ArchiveError::Encrypted)?;
-        for (i, entry) in entries.iter().enumerate().filter(|(_, e)| e.encrypted) {
-            zip.by_index_decrypt(i, password.as_bytes())
-                .map_err(|source| zip_error(source, true, entry.method))?;
+        let encodings: Vec<std::sync::Arc<[u8]>> = zip_password::forms(password)
+            .into_iter()
+            .map(std::sync::Arc::from)
+            .collect();
+        for (i, entry) in entries.iter_mut().enumerate().filter(|(_, e)| e.encrypted) {
+            if cancelled(opts) {
+                return Ok(ExtractSummary {
+                    cancelled: true,
+                    ..Default::default()
+                });
+            }
+            for bytes in &encodings {
+                match zip.by_index_decrypt(i, bytes) {
+                    Ok(_) => {
+                        entry.password_bytes = Some(std::sync::Arc::clone(bytes));
+                        break;
+                    }
+                    Err(zip::result::ZipError::InvalidPassword) => {}
+                    Err(source) => return Err(zip_error(source, true, entry.method)),
+                }
+            }
+            if entry.password_bytes.is_none() {
+                return Err(ArchiveError::WrongPassword);
+            }
         }
     }
     (opts.progress)(progress);
@@ -1234,8 +1258,8 @@ fn extract_zip_entry<R: Read + io::Seek>(
     // zstd is decoded here, from the raw bytes (`zstd.rs`); encrypted, it is left to the
     // zip crate, which says it can't.
     let zstd = info.method == zstd::ZIP_ZSTD && !encrypted;
-    let entry = match opts.password.filter(|_| encrypted) {
-        Some(password) => zip.by_index_decrypt(i, password.as_bytes()),
+    let entry = match info.password_bytes.as_deref() {
+        Some(password) => zip.by_index_decrypt(i, password),
         None if zstd => zip.by_index_raw(i),
         None => zip.by_index(i),
     };

@@ -1173,7 +1173,25 @@ impl Workspace {
         if !self.can_merge_tabs(from, into) {
             return None;
         }
-        let title = self.tabs[from].view().read(cx).tab_title();
+        let source = self.tabs[from].view().read(cx);
+        let target = self.tabs[into].view().read(cx);
+        let title = source.tab_title();
+        let width = self.panes_width_hint(cx);
+        let factor = source
+            .preview_motion
+            .factor_at(cx.background_executor().now(), source.display.preview_pane);
+        let reserve = if source.display.preview_pane || source.preview_motion.is_closing() {
+            crate::explorer::shared_preview(
+                self.last_viewport_width,
+                width,
+                0.5,
+                [target.bare_list_width(), source.bare_list_width()],
+                crate::prefs::preview_width(),
+            )
+            .map_or(px(0.), |shared| shared.reserve() * factor)
+        } else {
+            px(0.)
+        };
         Some(
             div()
                 .id("split-drop-zone")
@@ -1184,8 +1202,8 @@ impl Workspace {
                     theme::h_bar()
                 })
                 .bottom(theme::paper_gap())
-                .right(theme::paper_gap())
-                .w((self.panes_width_hint(cx) - theme::paper_gap()) / 2.)
+                .right(theme::paper_gap() + reserve)
+                .w(((width - reserve - theme::paper_gap()) / 2.).max(px(0.)))
                 .flex()
                 .items_center()
                 .justify_center()

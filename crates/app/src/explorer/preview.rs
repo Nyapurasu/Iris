@@ -103,7 +103,7 @@ const IMAGE_SIDE: u32 = 1600;
 /// Bytes read for text previews (scrolled past, the rest of the file is read as needed)
 const TEXT_HEAD: u64 = 64 * 1024;
 /// Max lines in Markdown previews
-const TEXT_LINES: usize = 400;
+const TEXT_LINES: usize = 16_384;
 /// Max folder preview entries (beyond that only the total is shown)
 const FOLDER_ITEMS: usize = 500;
 /// Max archive preview entries
@@ -212,7 +212,7 @@ pub(crate) enum PreviewBody {
     /// A rendered PDF page
     Pdf(PdfView),
     /// Markdown, parsed
-    Markdown(Arc<iris_core::markdown::Doc>),
+    Markdown(super::markdown_view::MarkdownPage),
     /// Archive contents
     Archive(Arc<ArchiveListing>),
     /// Folder contents (folders first, natural name order) and total count
@@ -607,7 +607,9 @@ impl Preview {
                     pane: pdf_pane::PanePages::default(),
                 })
             }
-            PreviewData::Markdown(doc) => PreviewBody::Markdown(Arc::new(doc)),
+            PreviewData::Markdown(doc) => {
+                PreviewBody::Markdown(super::markdown_view::MarkdownPage::new(doc))
+            }
             PreviewData::Archive(listing) => PreviewBody::Archive(Arc::new(listing)),
             PreviewData::Folder { entries, total } => PreviewBody::Folder {
                 entries: Arc::new(entries),
@@ -1787,14 +1789,12 @@ impl Explorer {
         if self.view().is_none() {
             return pane.into_any_element();
         }
-        if count > super::view::SIZE_SUM_MAX {
-            return pane
-                .child(subtle(t!("preview.too_many").into_owned()))
-                .into_any_element();
-        }
-        // Counted once for the list and the selection, not on every frame.
+        // Counted once for the list and the selection, not on every frame. A long list is counted
+        // in the background.
         let (Some(totals), Some(kinds)) = (self.selection_totals(), self.selection_kinds()) else {
-            return pane.into_any_element();
+            return pane
+                .child(subtle(t!("props.calculating").into_owned()))
+                .into_any_element();
         };
         let (files, dirs) = (totals.files, totals.dirs);
         let mut rows: Vec<(String, String)> = Vec::new();

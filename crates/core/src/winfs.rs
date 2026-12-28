@@ -1151,6 +1151,7 @@ fn entry_of(data: &WIN32_FIND_DATAW, text: &mut Vec<u8>) -> Option<Entry> {
         name: &data.cFileName,
         attributes: data.dwFileAttributes,
         reparse_tag: data.dwReserved0,
+        packed: false,
         size: (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
         modified: ticks(data.ftLastWriteTime),
         created: ticks(data.ftCreationTime),
@@ -1166,6 +1167,7 @@ struct Listed<'a> {
     /// The reparse tag when `attributes` has the reparse point bit (else anything).
     reparse_tag: u32,
     size: u64,
+    packed: bool,
     /// FILETIMEs.
     modified: u64,
     created: u64,
@@ -1200,16 +1202,16 @@ impl Listed<'_> {
             0
         };
         let time = crate::time::system_time_from_filetime;
-        Some(
-            Entry::new(
-                text_of(name, text),
-                kind,
-                size,
-                time(self.modified),
-                self.attributes,
-            )
-            .with_created(time(self.created)),
+        let mut entry = Entry::new(
+            text_of(name, text),
+            kind,
+            size,
+            time(self.modified),
+            self.attributes,
         )
+        .with_created(time(self.created));
+        entry.packed = self.packed;
+        Some(entry)
     }
 }
 

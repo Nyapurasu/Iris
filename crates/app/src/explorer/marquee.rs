@@ -35,6 +35,7 @@ pub(crate) struct Marquee<T = Arc<str>> {
     pub(super) button: MouseButton,
     /// Past the threshold: only then draw the box and change the selection
     pub(crate) dragging: bool,
+    pub(crate) scrolling: Option<gpui::Task<()>>,
 }
 
 pub(super) fn marquee_selection(
@@ -78,6 +79,7 @@ impl<T> Marquee<T> {
             base,
             button,
             dragging: false,
+            scrolling: None,
         }
     }
 
@@ -271,6 +273,38 @@ impl Explorer {
             return;
         }
         self.apply_marquee();
+        if let Some(m) = self.marquee.as_mut() {
+            let outside = position.y < view.top() || position.y > view.bottom();
+            if !outside {
+                m.scrolling = None;
+            } else if m.scrolling.is_none() {
+                m.scrolling = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(super::dnd::SCROLL_TICK)
+                            .await;
+                        let moved = this.update(cx, |this, cx| {
+                            let Some(m) = this.marquee.as_ref() else {
+                                return false;
+                            };
+                            let pos = m.current;
+                            let before = this.scroll_offset();
+                            this.marquee_move(pos, cx);
+                            if before == this.scroll_offset() {
+                                if let Some(m) = this.marquee.as_mut() {
+                                    m.scrolling = None;
+                                }
+                                return false;
+                            }
+                            true
+                        });
+                        if !matches!(moved, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
         cx.notify();
     }
 

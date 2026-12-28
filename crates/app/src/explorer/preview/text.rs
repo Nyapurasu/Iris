@@ -996,9 +996,7 @@ fn line_row(
         .debug_selector(move || format!("preview-line-{ix}"))
         // A line still being read keeps the room it will take.
         .when(pending, |d| d.min_h(look.line_h * model_rows as f32))
-        .when(look.wrap && !pending, |d| {
-            d.child(rows_probe(Rc::clone(layout), ix, est, look.line_h))
-        })
+        .when(look.wrap && !pending, |d| d.child(rows_probe(Rc::clone(layout), ix, est, look.line_h)))
         .into_any_element()
 }
 
@@ -1207,6 +1205,16 @@ fn plan_frame(
         top = (top + look.line_h * lay.shift as f32).max(Pixels::ZERO);
         scroll.set_offset(point(scroll.offset().x, -top));
         lay.shift = 0;
+    }
+    if view.height > Pixels::ZERO {
+        // After a wrap/zoom change the old end offset can now be beyond the entire document.
+        // Lay out a full final viewport before GPUI clamps the scroll handle.
+        let bottom = (look.line_h * lay.runs.iter().sum::<u64>() as f32 + pad * 2. - view.height)
+            .max(Pixels::ZERO);
+        if top > bottom {
+            top = bottom;
+            scroll.set_offset(point(scroll.offset().x, -top));
+        }
     }
     let row_at = ((top - pad).max(Pixels::ZERO) / look.line_h).floor() as u64;
     let view_rows = if view.height > Pixels::ZERO {

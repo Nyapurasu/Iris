@@ -508,6 +508,7 @@ impl Explorer {
         let mut scanned = 0_u64;
         let mut errors = 0_u32;
         let mut read = 0_u64;
+        let mut unread = 0_u64;
         let mut truncated = false;
         let mut contents = false;
 
@@ -527,6 +528,7 @@ impl Explorer {
                 scanned = scanned.saturating_add(result.scanned);
                 errors = errors.saturating_add(result.errors);
                 read = read.saturating_add(result.read);
+                unread = unread.saturating_add(result.unread);
                 contents |= result.contents;
                 truncated |= result.truncated;
                 if !section.collapsed {
@@ -568,6 +570,7 @@ impl Explorer {
                     .is_some_and(SearchResults::index_unavailable),
             ),
             read,
+            unread,
             similar: 0,
         };
         self.show_search_results(results);

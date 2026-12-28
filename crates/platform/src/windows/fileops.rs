@@ -46,8 +46,8 @@ mod undo;
 
 pub use clipboard::{
     Global, clear_clipboard_if, clipboard_content, clipboard_files, clipboard_has_content,
-    clipboard_has_files, clipboard_seq, render_clipboard_in_background, render_clipboard_on_quit,
-    set_clipboard_files, set_clipboard_text,
+    clipboard_has_files, clipboard_seq, keep_cut_if, render_clipboard_in_background,
+    render_clipboard_on_quit, set_clipboard_files, set_clipboard_text,
 };
 pub use drag::{
     DragOutcome, drag_object_out, drag_out, drag_out_recycled, other_window_at_cursor, recycle_ids,
@@ -253,7 +253,8 @@ fn is_gone(hr: HRESULT) -> bool {
     hr == ERROR_FILE_NOT_FOUND.to_hresult() || hr == ERROR_PATH_NOT_FOUND.to_hresult()
 }
 
-fn is_cancel(hr: HRESULT) -> bool {
+/// The user turned down a question Windows asked: nothing went wrong.
+pub(super) fn is_cancel(hr: HRESULT) -> bool {
     hr == ERROR_CANCELLED.to_hresult() || hr == COPYENGINE_E_USER_CANCELLED
 }
 

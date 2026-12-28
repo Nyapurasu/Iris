@@ -95,6 +95,17 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 /// Hidden attribute bit.
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 
+/// Printer queue (the type in the low byte of [`Share::kind`]).
+const STYPE_PRINTQ: u32 = 1;
+
+/// Whether `path` is a `\\server` that shares printers and no folder (hidden `$` ones aside, such
+/// as a print server's `print$` with its drivers): File Explorer lists the printers, Iris folders
+/// only, so it is File Explorer's to show (#2142). Asks the server; call from a background thread.
+pub fn only_print_queues(shares: &[Share]) -> bool {
+    let of = |kind: u32| shares.iter().filter(move |s| s.kind & STYPE_MASK == kind);
+    of(STYPE_PRINTQ).next().is_some() && of(STYPE_DISKTREE).all(|s| s.name.ends_with('$'))
+}
+
 /// The server of a bare server path, `\\server` or `\\server\` (no share). `None` for anything
 /// else, including device paths (`\\?\`, `\\.\`). String handling only.
 pub fn bare_server(path: &Path) -> Option<&str> {
@@ -538,6 +549,15 @@ mod tests {
             name: name.into(),
             kind,
         };
+        assert!(only_print_queues(&[
+            share("Printer", STYPE_PRINTQ),
+            share("print$", STYPE_DISKTREE)
+        ]));
+        assert!(!only_print_queues(&[
+            share("Printer", STYPE_PRINTQ),
+            share("team", STYPE_DISKTREE)
+        ]));
+        assert!(!only_print_queues(&[]));
         let entries = share_entries(&[
             share("team", STYPE_DISKTREE),
             share("報告 — 2026", STYPE_DISKTREE),

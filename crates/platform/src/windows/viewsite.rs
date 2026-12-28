@@ -20,7 +20,8 @@ use std::path::Path;
 
 use iris_core::{SortColumn, SortSpec};
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, POINT, PROPERTYKEY, S_FALSE,
+    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, LPARAM, POINT, PROPERTYKEY,
+    RECT, S_FALSE,
 };
 use windows::Win32::Storage::EnhancedStorage::{
     PKEY_DateCreated, PKEY_DateModified, PKEY_FileAttributes, PKEY_ItemNameDisplay,
@@ -30,16 +31,20 @@ use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CoTaskMemFree, IPersist_Impl, IServiceProvider, IServiceProvider_Impl,
 };
+use windows::Win32::System::Ole::{IObjectWithSite, IOleWindow_Impl};
+use windows::Win32::UI::Controls::LPFNSVADDPROPSHEETPAGE;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    _SVGIO, BHID_SFObject, BHID_SFUIObject, CM_COLUMNINFO, CM_ENUM_FLAGS, FOLDERVIEWMODE,
-    FVM_DETAILS, FVTEXTTYPE, IColumnManager, IColumnManager_Impl, IFolderView, IFolderView_Impl,
-    IFolderView2, IFolderView2_Impl, ILClone, ILFindLastID, ILIsEqual, IPersistIDList,
-    IPersistIDList_Impl, IShellItem, IShellItemArray, SHCreateItemFromIDList,
-    SHCreateShellItemArrayFromShellItem, SHParseDisplayName, SORT_ASCENDING, SORT_DESCENDING,
-    SORTCOLUMN, SVGIO_BACKGROUND, SVGIO_SELECTION, SVGIO_TYPE_MASK, SVSI_FOCUSED, SVSI_SELECT,
+    _SVGIO, BHID_SFObject, BHID_SFUIObject, CM_COLUMNINFO, CM_ENUM_FLAGS, FOLDERSETTINGS,
+    FOLDERVIEWMODE, FVM_DETAILS, FVTEXTTYPE, IColumnManager, IColumnManager_Impl, IFolderView,
+    IFolderView_Impl, IFolderView2, IFolderView2_Impl, ILClone, ILFindLastID, ILIsEqual,
+    IPersistIDList, IPersistIDList_Impl, IShellBrowser, IShellItem, IShellItemArray, IShellView,
+    IShellView_Impl, SHCreateItemFromIDList, SHCreateShellItemArrayFromShellItem,
+    SHParseDisplayName, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SVGIO_BACKGROUND,
+    SVGIO_SELECTION, SVGIO_TYPE_MASK, SVSI_FOCUSED, SVSI_SELECT,
 };
-use windows::core::{BOOL, GUID, Interface, PCSTR, PCWSTR, implement};
+use windows::Win32::UI::WindowsAndMessaging::MSG;
+use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, Ref, implement};
 
 /// The shell property a column sorts by, as the neighboring files query understands it.
 /// `Extension` and `Type` both use the type text (Explorer's Type column): the query rejects
@@ -122,12 +127,7 @@ pub fn site(file: &Path, spec: &SortSpec) -> Option<IServiceProvider> {
         columns,
     }
     .into();
-    Some(
-        com::Site {
-            view: (*view).clone(),
-        }
-        .into(),
-    )
+    Some(com::Site { view: view.into() }.into())
 }
 
 /// Whether a file whose default handler has ProgID `progid` is opened with a site
@@ -148,7 +148,33 @@ pub(crate) fn background_site(folder: &Path) -> Option<IServiceProvider> {
         folder: Pidl::parse(folder).ok()?,
     }
     .into();
-    Some(com::Site { view }.into())
+    Some(com::Site { view: view.into() }.into())
+}
+
+/// Whether `verb` is a command of Windows' own (`Windows.PermanentDelete`, `Windows.CopyToMenu`,
+/// ...: the names its command store gives them), which acts on a view's selection.
+pub(crate) fn acts_on_selection(verb: &str) -> bool {
+    verb.get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("Windows."))
+}
+
+/// Gives `to` (a menu, or a command run on its own) a view whose selection is `items`, in the
+/// window `owner`, as File Explorer's view is the site of its menus. One that has a site keeps it
+/// (an empty-space menu's, [`background_site`]).
+pub(crate) fn show_selection(to: &impl Interface, items: IShellItemArray, owner: HWND) {
+    let Ok(to) = to.cast::<IObjectWithSite>() else {
+        return;
+    };
+    // SAFETY: plain COM call on the thread that made it.
+    if unsafe { to.GetSite::<IUnknown>() }.is_ok() {
+        return;
+    }
+    let view: IShellView = com::Selection { items, owner }.into();
+    let site: IServiceProvider = com::Site { view: view.into() }.into();
+    // SAFETY: as above; it keeps its own reference.
+    if let Err(err) = unsafe { to.SetSite(&site) } {
+        log::debug!("a Windows command gets no view: {err}");
+    }
 }
 
 #[expect(
@@ -173,7 +199,7 @@ mod com {
     /// What a caller of `ShellExecuteEx` is asked for: only the folder view.
     #[implement(IServiceProvider)]
     pub(super) struct Site {
-        pub(super) view: IFolderView,
+        pub(super) view: IUnknown,
     }
 
     impl IServiceProvider_Impl for Site_Impl {
@@ -194,6 +220,94 @@ mod com {
             }
             // SAFETY: riid and ppv are valid; QueryInterface fills ppv on success.
             unsafe { self.view.query(riid, ppv) }.ok()
+        }
+    }
+
+    /// A view in the window `owner` whose selection is `items`; nothing else of it is there.
+    #[implement(IShellView)]
+    pub(super) struct Selection {
+        pub(super) items: IShellItemArray,
+        pub(super) owner: HWND,
+    }
+
+    impl IOleWindow_Impl for Selection_Impl {
+        fn GetWindow(&self) -> Res<HWND> {
+            Ok(self.owner)
+        }
+        fn ContextSensitiveHelp(&self, _: BOOL) -> Res<()> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    impl IShellView_Impl for Selection_Impl {
+        fn TranslateAccelerator(&self, _: *const MSG) -> HRESULT {
+            S_FALSE
+        }
+        fn EnableModeless(&self, _: BOOL) -> Res<()> {
+            Ok(())
+        }
+        fn UIActivate(&self, _: u32) -> Res<()> {
+            Ok(())
+        }
+        /// Iris's list follows the folder by itself.
+        fn Refresh(&self) -> Res<()> {
+            Ok(())
+        }
+        fn CreateViewWindow(
+            &self,
+            _: Ref<IShellView>,
+            _: *const FOLDERSETTINGS,
+            _: Ref<IShellBrowser>,
+            _: *const RECT,
+        ) -> Res<HWND> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DestroyViewWindow(&self) -> Res<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetCurrentInfo(&self) -> Res<FOLDERSETTINGS> {
+            Err(E_NOTIMPL.into())
+        }
+        fn AddPropertySheetPages(&self, _: u32, _: LPFNSVADDPROPSHEETPAGE, _: LPARAM) -> Res<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn SaveViewState(&self) -> Res<()> {
+            Ok(())
+        }
+        fn SelectItem(&self, _: *const ITEMIDLIST, _: u32) -> Res<()> {
+            Err(E_NOTIMPL.into())
+        }
+        /// The selection as `riid`: the items themselves, or what they bind to together
+        /// (`IContextMenu`, `IDataObject`, ...).
+        fn GetItemObject(
+            &self,
+            flags: &_SVGIO,
+            riid: *const GUID,
+            ppv: *mut *mut c_void,
+        ) -> Res<()> {
+            if riid.is_null() || ppv.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: ppv is a valid out pointer supplied by the caller.
+            unsafe { *ppv = std::ptr::null_mut() };
+            if flags.0 & SVGIO_TYPE_MASK.0 != SVGIO_SELECTION.0 {
+                return Err(E_NOTIMPL.into());
+            }
+            // SAFETY: riid and ppv are valid.
+            if unsafe { self.items.query(riid, ppv) }.is_ok() {
+                return Ok(());
+            }
+            // SAFETY: as above; BindToHandler fills ppv on success.
+            unsafe {
+                (Interface::vtable(&self.items).BindToHandler)(
+                    self.items.as_raw(),
+                    std::ptr::null_mut(),
+                    &BHID_SFUIObject,
+                    riid,
+                    ppv,
+                )
+            }
+            .ok()
         }
     }
 
@@ -777,6 +891,59 @@ mod tests {
             // SAFETY: pairs with the successful CoInitializeEx above.
             unsafe { CoUninitialize() };
         }
+    }
+
+    /// Windows' own commands on the items' menu find the items selected in a view, with a menu for
+    /// them (#3000); a menu that has a view keeps its own.
+    #[test]
+    fn a_menu_is_given_a_view_with_its_items_selected() {
+        use windows::Win32::UI::Shell::{BHID_SFUIObject, IContextMenu, SVGIO_ALLVIEW};
+        // SAFETY: COM for this test thread; paired below.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let file = tmp_dir.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        {
+            let pidl = Pidl::parse(&file).unwrap();
+            // SAFETY: the list is valid for the call.
+            let item: IShellItem = unsafe { SHCreateItemFromIDList(pidl.0) }.unwrap();
+            // SAFETY: plain shell call on a valid item.
+            let items: IShellItemArray =
+                unsafe { SHCreateShellItemArrayFromShellItem(&item) }.unwrap();
+            // SAFETY: plain call on a valid array.
+            let menu: IContextMenu =
+                unsafe { items.BindToHandler(None, &BHID_SFUIObject) }.unwrap();
+            let site_of = || {
+                let with_site: IObjectWithSite = menu.cast().unwrap();
+                // SAFETY: plain call on a valid menu.
+                unsafe { with_site.GetSite::<IServiceProvider>() }
+            };
+            assert!(site_of().is_err());
+
+            show_selection(&menu, items.clone(), HWND::default());
+            let site = site_of().unwrap();
+            // SAFETY: valid service id.
+            let view: IShellView = unsafe { site.QueryService(&IFolderView::IID) }.unwrap();
+            // SAFETY: plain call on a valid view.
+            let selected: IShellItemArray = unsafe { view.GetItemObject(SVGIO_SELECTION) }.unwrap();
+            // SAFETY: plain call on a valid array.
+            assert_eq!(unsafe { selected.GetCount() }.unwrap(), 1);
+            // SAFETY: plain call on a valid view.
+            assert!(unsafe { view.GetItemObject::<IContextMenu>(SVGIO_SELECTION) }.is_ok());
+            // SAFETY: plain call on a valid view.
+            assert!(unsafe { view.GetItemObject::<IShellItemArray>(SVGIO_ALLVIEW) }.is_err());
+
+            show_selection(&menu, items, HWND::default());
+            assert_eq!(site_of().unwrap(), site, "it has a view already");
+        }
+        if com.is_ok() {
+            // SAFETY: pairs with the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+        assert!(acts_on_selection("Windows.PermanentDelete"));
+        assert!(acts_on_selection("windows.permanentdelete"));
+        assert!(!acts_on_selection("WindowsTerminal"));
+        assert!(!acts_on_selection("delete"));
     }
 
     /// The empty-space menu's view: its selection, its background and its folder are the folder,

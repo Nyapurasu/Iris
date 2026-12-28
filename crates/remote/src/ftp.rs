@@ -44,7 +44,128 @@ fn resolve(host: &str, port: u16, limit: Duration) -> Result<Vec<SocketAddr>> {
 mod listing;
 
 const TIMEOUT: Duration = Duration::from_secs(25);
-const MAX_LIST: u64 = 32 * 1024 * 1024;
+const MAX_LIST: u64 = 256 * 1024 * 1024;
+const MAX_LIST_LINE: u64 = 64 * 1024;
+const MAX_LIST_ENTRIES: usize = 1_000_000;
+
+pub(crate) type Legacy = Option<&'static encoding_rs::Encoding>;
+
+fn system_encoding() -> Legacy {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetACP has no preconditions. The system may also be configured for UTF-8.
+        let codepage = unsafe { windows::Win32::Globalization::GetACP() };
+        match codepage {
+            932 => Some(encoding_rs::SHIFT_JIS),
+            936 => Some(encoding_rs::GBK),
+            949 => Some(encoding_rs::EUC_KR),
+            950 => Some(encoding_rs::BIG5),
+            874 | 1250..=1258 => {
+                encoding_rs::Encoding::for_label(format!("windows-{codepage}").as_bytes())
+            }
+            _ => None,
+        }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+fn legacy_encoding(bytes: &[u8], preferred: Legacy) -> Legacy {
+    [preferred, Some(encoding_rs::GBK)]
+        .into_iter()
+        .flatten()
+        .find(|enc| {
+            enc.decode_without_bom_handling_and_without_replacement(bytes)
+                .is_some_and(|text| {
+                    !text.contains(['\u{fffd}'])
+                        && !text.chars().any(|c| matches!(c, '\u{80}'..='\u{9f}'))
+                        && enc.encode(&text).0.as_ref() == bytes
+                })
+        })
+}
+
+/// Keep one wire line, never an extra copy of the complete directory or its decoded text.
+// Until the first non-UTF-8 line, entry names still contain the exact wire
+// bytes. Reinterpret those in place once, without retaining the listing twice.
+fn decode_legacy<'a>(
+    bytes: &'a [u8],
+    enc: &'static encoding_rs::Encoding,
+) -> Result<std::borrow::Cow<'a, str>> {
+    let text = enc
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .ok_or_else(invalid)?;
+    if !bytes.is_ascii() && enc.encode(&text).0.as_ref() != bytes {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+fn stream_listing(input: impl BufRead, modern: bool, legacy: &mut Legacy) -> Result<Vec<Entry>> {
+    stream_with_encoding(input, modern, legacy, system_encoding())
+}
+
+fn stream_with_encoding(
+    mut input: impl BufRead,
+    modern: bool,
+    legacy: &mut Legacy,
+    preferred: Legacy,
+) -> Result<Vec<Entry>> {
+    let mut total = 0u64;
+    let mut line = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    loop {
+        line.clear();
+        let n = Read::by_ref(&mut input)
+            .take(MAX_LIST_LINE + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(network)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if n as u64 > MAX_LIST_LINE || total > MAX_LIST {
+            return Err(Error::TooLarge);
+        }
+        let bytes = line.strip_suffix(b"\n").unwrap_or(&line);
+        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        if bytes.is_empty() {
+            continue;
+        }
+        let decoded;
+        let text = if legacy.is_none()
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            text
+        } else {
+            let encoding = if let Some(enc) = *legacy {
+                enc
+            } else {
+                let enc = legacy_encoding(bytes, preferred).ok_or_else(invalid)?;
+                for entry in &mut entries {
+                    if entry.name.is_ascii() {
+                        continue;
+                    }
+                    let name = decode_legacy(entry.name.as_bytes(), enc)?;
+                    if !crate::hub::plain_name(&name) || name.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                    entry.name = std::sync::Arc::from(name.as_ref());
+                }
+                *legacy = Some(enc);
+                enc
+            };
+            decoded = decode_legacy(bytes, encoding)?;
+            decoded.as_ref()
+        };
+        if let Some(entry) = listing::parse_line(text, modern)? {
+            if entries.len() == MAX_LIST_ENTRIES {
+                return Err(Error::TooLarge);
+            }
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
 const MAX_REPLY: u64 = 64 * 1024;
 
 fn invalid() -> Error {
@@ -158,6 +279,9 @@ fn reply(reader: &mut impl BufRead) -> Result<Reply> {
         }
         if let Some(prefix) = end {
             if !line.starts_with(&prefix) {
+                if &prefix == b"211 " && line.trim_ascii().eq_ignore_ascii_case(b"MFMT") {
+                    facts = Some("MFMT".to_owned());
+                }
                 // RFC 3659: the useful MLST line is inside a multi-line 250 reply.
                 if &prefix == b"250 " && line.starts_with(b" ") && facts.is_none() {
                     facts = Some(
@@ -246,8 +370,9 @@ pub(crate) struct Client {
     control: BufReader<Stream>,
     peer: SocketAddr,
     tls: Option<Tls>,
-    legacy: bool,
+    legacy: Legacy,
     mlst_disabled: bool,
+    mfmt: Option<bool>,
     pub(crate) discard: bool,
     directory: Option<Directory>,
 }
@@ -273,7 +398,7 @@ impl Client {
         url: &RemoteUrl,
         password: Option<&str>,
         allow_plain: bool,
-        legacy: bool,
+        legacy: Legacy,
     ) -> Result<Self> {
         if url.scheme == Scheme::Ftp && !allow_plain && (url.user.is_some() || password.is_some()) {
             return Err(Error::Insecure);
@@ -296,6 +421,7 @@ impl Client {
             tls: None,
             legacy,
             mlst_disabled: false,
+            mfmt: None,
             discard: false,
             directory: None,
         };
@@ -339,8 +465,11 @@ impl Client {
             return Err(Error::Denied);
         }
         let stream = self.control.get_mut();
-        if self.legacy && !line.starts_with("PASS ") && !line.starts_with("USER ") {
-            let (bytes, _, failed) = encoding_rs::GBK.encode(line);
+        if let Some(encoding) = self.legacy
+            && !line.starts_with("PASS ")
+            && !line.starts_with("USER ")
+        {
+            let (bytes, _, failed) = encoding.encode(line);
             if failed {
                 return Err(Error::Denied);
             }
@@ -357,7 +486,7 @@ impl Client {
         self.command("NOOP").is_ok_and(|r| r.0 == 200)
     }
 
-    pub(crate) fn legacy(&self) -> bool {
+    pub(crate) fn legacy(&self) -> Legacy {
         self.legacy
     }
 
@@ -438,33 +567,34 @@ impl Client {
     }
 
     fn read_directory(&mut self, url: &RemoteUrl) -> Result<Vec<Entry>> {
-        let modern = self.start(&format!("MLSD {}", url.path))?;
-        let mlsd = modern.is_some();
-        let mut data = match modern {
-            Some(data) => data,
-            None => self
-                .start(&format!("LIST {}", url.path))?
-                .ok_or_else(invalid)?,
+        let (data, modern) = if let Some(data) = self.start(&format!("MLSD {}", url.path))? {
+            (data, true)
+        } else {
+            match self.start(&format!("LIST {}", url.path)) {
+                Ok(Some(data)) => (data, false),
+                Err(Error::Denied) if url.path != "/" => {
+                    // Some servers only list the current directory. This connection must not
+                    // return to the pool with an altered working directory.
+                    self.discard = true;
+                    self.command(&format!("CWD {}", url.path))?.expect(&[250])?;
+                    if let Some(data) = self.start("MLSD")? {
+                        (data, true)
+                    } else {
+                        (self.start("LIST")?.ok_or_else(invalid)?, false)
+                    }
+                }
+                Err(error) => return Err(error),
+                Ok(None) => return Err(invalid()),
+            }
         };
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut data)
-            .take(MAX_LIST + 1)
-            .read_to_end(&mut bytes)
-            .map_err(network)?;
-        if bytes.len() as u64 > MAX_LIST {
-            return Err(Error::TooLarge);
+        let mut buf = BufReader::new(data);
+        let result = stream_listing(&mut buf, modern, &mut self.legacy);
+        if result.is_err() {
+            self.discard = true;
+            return result;
         }
-        self.finish(data)?;
-        if !self.legacy
-            && let Ok(text) = std::str::from_utf8(&bytes)
-        {
-            return listing::parse(text, mlsd);
-        }
-        let text = encoding_rs::GBK
-            .decode_without_bom_handling_and_without_replacement(&bytes)
-            .ok_or_else(invalid)?;
-        self.legacy = true;
-        listing::parse(&text, mlsd)
+        self.finish(buf.into_inner())?;
+        result
     }
 
     pub(crate) fn stat(&mut self, url: &RemoteUrl) -> Result<Entry> {
@@ -480,7 +610,7 @@ impl Client {
         {
             return Ok(entry);
         }
-        if !self.mlst_disabled && !self.legacy {
+        if !self.mlst_disabled && self.legacy.is_none() {
             let response = self.command(&format!("MLST {}", url.path))?;
             match response.0 {
                 250 => {
@@ -529,6 +659,27 @@ impl Client {
         self.command(&format!("RNFR {}", from.path))?
             .expect(&[350])?;
         self.command(&format!("RNTO {}", to.path))?.expect(&[250])
+    }
+
+    /// Ask about MFMT once on the first upload, never while loading a directory.
+    pub(crate) fn set_modified(&mut self, path: &str, time: std::time::SystemTime) -> Result<()> {
+        if self.mfmt.is_none() {
+            let feat = self.command("FEAT")?;
+            self.mfmt = Some(feat.0 == 211 && feat.1 == "MFMT");
+        }
+        if self.mfmt != Some(true) {
+            return Ok(());
+        }
+        let Ok(timestamp) = jiff::Timestamp::try_from(time) else {
+            return Ok(());
+        };
+        let stamp = timestamp.strftime("%Y%m%d%H%M%S");
+        let response = self.command(&format!("MFMT {stamp} {path}"))?;
+        if matches!(response.0, 500..=504) {
+            self.mfmt = Some(false);
+        }
+        self.directory = None;
+        response.expect(&[213, 250])
     }
 
     pub(crate) fn mkdir(&mut self, url: &RemoteUrl) -> Result<()> {
@@ -672,10 +823,34 @@ impl Client {
     }
 }
 
+#[test]
+fn legacy_names_must_round_trip_on_the_same_connection() {
+    let cyrillic = Some(encoding_rs::WINDOWS_1251);
+    let bytes = encoding_rs::WINDOWS_1251.encode("папка").0;
+    assert_eq!(legacy_encoding(&bytes, cyrillic), cyrillic);
+    let bytes = encoding_rs::GBK.encode("目录").0;
+    assert_eq!(legacy_encoding(&bytes, None), Some(encoding_rs::GBK));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn late_gbk_detection_keeps_all_wire_names_distinct() {
+        let raw = b"type=file; \xc3\xa9\r\ntype=file; \xc4\xbf\xc2\xbc\r\ntype=file; \xa8\xa6\r\n";
+        let mut legacy = None;
+        let entries =
+            stream_with_encoding(&raw[..], true, &mut legacy, Some(encoding_rs::GBK)).unwrap();
+        assert_eq!(
+            entries.iter().map(|e| &*e.name).collect::<Vec<_>>(),
+            ["茅", "目录", "é"]
+        );
+        assert_eq!(
+            legacy.unwrap().encode(&entries[0].name).0.as_ref(),
+            b"\xc3\xa9"
+        );
+    }
     #[test]
     fn already_signed_in_greeting_skips_credentials() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -695,7 +870,7 @@ mod tests {
                 reader.get_mut().write_all(b"200 OK\r\n").unwrap();
             }
         });
-        let _client = Client::connect(&url, None, false, false).unwrap();
+        let _client = Client::connect(&url, None, false, None).unwrap();
         server.join().unwrap();
     }
 
@@ -742,8 +917,9 @@ mod tests {
             control: BufReader::new(Stream::Plain(socket(peer).unwrap())),
             peer,
             tls: None,
-            legacy: false,
+            legacy: None,
             mlst_disabled: false,
+            mfmt: None,
             discard: false,
             directory: None,
         };
@@ -833,5 +1009,32 @@ mod tests {
         assert!(cache.lookup("/d", "A").is_none());
         cache.read -= Duration::from_secs(3);
         assert!(cache.lookup("/d", "a").is_none());
+    }
+}
+
+#[cfg(test)]
+mod streamed_listing_tests {
+    use super::*;
+
+    #[test]
+    fn names_across_chunks_and_oversized_lines() {
+        let mut legacy = None;
+        let rows = stream_listing(
+            BufReader::with_capacity(2, "type=file;size=1; 测试\r\ntype=dir; sub".as_bytes()),
+            true,
+            &mut legacy,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&*rows[0].name, "测试");
+        assert!(legacy.is_none());
+        assert!(matches!(
+            stream_listing(
+                &vec![b'A'; MAX_LIST_LINE as usize + 1][..],
+                true,
+                &mut legacy
+            ),
+            Err(Error::TooLarge)
+        ));
     }
 }

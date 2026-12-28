@@ -891,7 +891,7 @@ impl JobEnv {
     pub(crate) fn rename(&self, op: &FileOp, as_admin: bool) -> RenameEnd {
         let progress = Arc::new(OpProgress::default());
         let (result, undo) = if as_admin {
-            (self.run_elevated(op, &progress, &[]).0, None)
+            (self.run_elevated(op, &[], &progress, &[]).0, None)
         } else {
             let (result, undo, ..) = self.run(op, &progress);
             (result, undo)
@@ -1213,6 +1213,7 @@ impl JobEnv {
     fn run_elevated(
         &self,
         op: &FileOp,
+        parts: &[FileOp],
         progress: &Arc<OpProgress>,
         earlier: &[(super::conflicts::Conflict, super::conflicts::Choice)],
     ) -> (Result<OpOutcome, ShellError>, Option<Vec<Arc<str>>>) {
@@ -1233,7 +1234,25 @@ impl JobEnv {
                 Ok(turn) => turn,
                 Err(outcome) => return (Ok(outcome), None),
             };
-            let settled = if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
+            let settled = if !parts.is_empty() {
+                // Keep one permission prompt and one operation, but settle conflicts
+                // at the actual parents of the failed children.
+                let mut combined = SettledOp::plain(op.clone());
+                for part in parts {
+                    match self.settle(part, progress, earlier) {
+                        Ok(one) => {
+                            combined.items.extend(one.items);
+                            combined.replaced.extend(one.replaced);
+                            combined.emptied.extend(one.emptied);
+                        }
+                        Err(outcome) => return (Ok(outcome), None),
+                    }
+                }
+                if combined.items.is_empty() {
+                    return (Ok(OpOutcome::Done), None);
+                }
+                combined
+            } else if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
                 match self.settle(op, progress, earlier) {
                     Ok(settled) => settled,
                     Err(outcome) => return (Ok(outcome), None),
@@ -2272,12 +2291,41 @@ impl Explorer {
                         follow.created = copied_items(undo.as_ref());
                         follow.undo = undo;
                         follow.lossy = lossy;
+                        if cut && !same_folder && !handed_off {
+                            if matches!(result, Ok(OpOutcome::Done)) {
+                                shell.clear_clipboard_if(seq);
+                            } else if let FileOp::Move { sources, .. } = &op
+                                && sources.len() > 1
+                                && !sources.iter().any(|p| iris_core::remote::is_remote(p))
+                                && shell.clipboard_seq() == seq
+                            {
+                                // Partial moves can also leave a half-merged source directory.
+                                // Drop only paths known to have disappeared, never an inaccessible one.
+                                // Only remove sources positively reported as moved. A temporarily
+                                // missing source on an offline share is not proof of success.
+                                if let Some(Undo::PutBack(moved)) = &follow.undo {
+                                    let done: HashSet<_> = moved
+                                        .iter()
+                                        .map(|item| {
+                                            iris_core::path::key(&item.parent.join(&item.name))
+                                        })
+                                        .collect();
+                                    let paths: Vec<_> = sources
+                                        .iter()
+                                        .filter(|path| !done.contains(&iris_core::path::key(path)))
+                                        .cloned()
+                                        .collect();
+                                    if paths.is_empty() {
+                                        shell.clear_clipboard_if(seq);
+                                    } else if paths.len() < sources.len() {
+                                        shell
+                                            .keep_cut_if(&ClipboardFiles { paths, cut: true }, seq);
+                                    }
+                                }
+                            }
+                        }
                         follow.op = Some(Box::new(op));
                         follow.handed_off = handed_off;
-                        // Like Explorer, cut items leave the clipboard once pasted.
-                        if cut && !same_folder && matches!(result, Ok(OpOutcome::Done)) {
-                            shell.clear_clipboard_if(seq);
-                        }
                         result
                     }
                 }
@@ -2595,9 +2643,14 @@ impl Explorer {
             }
             return;
         }
-        let name = self
-            .cursor
-            .and_then(|ix| self.view()?.get(ix).map(|e| Arc::clone(&e.name)));
+        let name = self.view().and_then(|view| {
+            let entry = match self.cursor {
+                Some(ix) => view.get(ix),
+                // Everything was selected before any item was gone to (#2837).
+                None => view.iter().find(|e| self.selection.contains(&e.name)),
+            };
+            entry.map(|e| Arc::clone(&e.name))
+        });
         let Some(name) = name else {
             // Nothing in the list to rename: a mapped drive or network place open here is the
             // one to rename (the workspace checks it can be).
@@ -3618,7 +3671,8 @@ impl Explorer {
                     (Some(job), Some(op)) => {
                         let done = crate::op_center::item_count(op)
                             .saturating_sub(super::elevate::failed_items(op, error));
-                        crate::op_center::OpCenter::ask_admin(cx, job, elevate, done, pane);
+                        let parts = super::elevate::refused_parts(&elevate, error);
+                        crate::op_center::OpCenter::ask_admin(cx, job, elevate, done, parts, pane);
                     }
                     _ => self.admin_ask = Some(elevate),
                 }
@@ -3685,6 +3739,7 @@ impl Explorer {
         op: FileOp,
         job: Option<(u64, Arc<crate::shell::OpProgress>)>,
         answers: super::Answers,
+        parts: Vec<FileOp>,
         cx: &mut Context<Self>,
     ) {
         let env = self.job_env(false, cx);
@@ -3721,7 +3776,7 @@ impl Explorer {
             let _index_yield = crate::global_search::pace::Transfer::begin();
             note_transfer(&op, &progress);
             let listening = super::bin_ask::listen(&op, &progress, &tx, &env.fs);
-            let (result, landed) = env.run_elevated(&op, &progress, &answers);
+            let (result, landed) = env.run_elevated(&op, &parts, &progress, &answers);
             let (follow, op) = follow.after_bin_ask(op, listening.answered(), &progress);
             let refused = progress.refused.load(std::sync::atomic::Ordering::Relaxed);
             let _ = tx.send(AppEvent::OpFinished {

@@ -91,7 +91,7 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<SftpConn>>>>;
 #[derive(Default)]
 struct FtpSlot {
     idle: Option<Ftp>,
-    legacy: bool,
+    legacy: crate::ftp::Legacy,
 }
 
 /// One source recorded before a cross-filesystem move, removed only after publication.
@@ -452,6 +452,20 @@ impl Remotes {
             let path = path.clone();
             async move { c.read_head(&path, len).await }
         })
+    }
+
+    /// Restore the source date after a successful copy. Devices and DAV have no
+    /// portable setter. Metadata is best effort and never unpublishes transferred data.
+    pub fn restore_date(&self, url: &RemoteUrl, modified: Option<SystemTime>) {
+        let Some(time) = modified else {
+            return;
+        };
+        if url.scheme.is_ftp() {
+            let _ = self.with_ftp(url, true, |c| c.set_modified(&url.path, time));
+        } else if !url.scheme.is_mtp() && !url.scheme.is_dav() {
+            let path = url.path.clone();
+            let _ = self.with_sftp_once(url, |c| async move { c.set_modified(&path, time).await });
+        }
     }
 
     /// Creates a folder.

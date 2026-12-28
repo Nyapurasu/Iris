@@ -436,26 +436,24 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// How long another process's empty held-drop folder is left alone: it may be about to be
+/// How long each empty held-drop folder is left alone: it may be about to be
 /// filled (a drop in another Iris, or a test run beside this one).
-const OTHERS_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+const GRACE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Only remove an empty wrapper. Even an empty folder inside can be the user's payload.
 fn prune(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    let own = format!("{}-", std::process::id());
     for entry in entries.flatten() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let ours = entry.file_name().to_string_lossy().starts_with(&own);
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > OTHERS_GRACE));
-        if ours || old {
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > GRACE));
+        if old {
             let _ = std::fs::remove_dir(entry.path());
         }
     }
@@ -525,11 +523,11 @@ mod tests {
             .unwrap();
         assert!(!held[0].exists() && !held[1].exists());
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"gamma");
-        // The next held drop clears the empty folder.
+        // An empty wrapper can still belong to a concurrent transfer.
         let first = held[0].parent().unwrap().to_path_buf();
         std::fs::write(temp.join("d.txt"), b"delta").unwrap();
         let (again, _) = hold_in(vec![temp.join("d.txt")], &temp, &root);
-        assert!(!first.exists(), "emptied folder removed");
+        assert!(first.exists(), "newly created wrapper retained");
         assert!(again[0].exists());
     }
 

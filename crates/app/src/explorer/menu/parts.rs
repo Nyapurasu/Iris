@@ -787,7 +787,9 @@ fn find_owners(
                 let mut have = Vec::new();
                 pin_keys(&menu.entries, &[], &mut have);
                 for key in &rest {
-                    if have.contains(key) && !owners.iter().any(|(k, _)| k == key) {
+                    if crate::menu_names::has_pin(&have, key)
+                        && !owners.iter().any(|(k, _)| k == key)
+                    {
                         owners.push((key.clone(), handler.owner()));
                     }
                 }
@@ -828,7 +830,8 @@ fn find_owners(
             let mut have = Vec::new();
             pin_keys(&menu.entries, &[], &mut have);
             for key in &left {
-                if have.contains(key) && !owners.iter().any(|(k, _)| k == *key) {
+                if crate::menu_names::has_pin(&have, key) && !owners.iter().any(|(k, _)| k == *key)
+                {
                     let owner = handler.owner();
                     types.push((owner.clone(), shell.packaged_item_types(&handler.clsid)));
                     owners.push(((*key).clone(), owner));

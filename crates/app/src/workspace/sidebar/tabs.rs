@@ -515,7 +515,6 @@ impl Sidebar {
             } else {
                 Self::vertical_tab_height(tab)
             })
-            .when(tab.pinned, |d| d.text_size(theme::fs_13()))
             .flex()
             .flex_none()
             .items_center()

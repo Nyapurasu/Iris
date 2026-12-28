@@ -383,6 +383,31 @@ impl Explorer {
         self.show_menu(menu, window, cx);
     }
 
+    pub(in crate::explorer) fn open_column_menu(
+        &mut self,
+        path: PathBuf,
+        folder: bool,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.archive_location.is_some() || iris_core::remote::is_remote(&path) {
+            return;
+        }
+        self.cancel_early_menu();
+        self.release_shell_menu();
+        let menu = self.context_menu_for(
+            event.position,
+            event.modifiers.shift,
+            vec![(path, folder)],
+            true,
+            cx,
+        );
+        window.focus(&menu.focus, cx);
+        self.show_menu(menu, window, cx);
+        cx.stop_propagation();
+    }
+
     fn make_context_menu(
         &mut self,
         position: Point<Pixels>,
@@ -1672,7 +1697,9 @@ pub(crate) fn remote_menu(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
 fn hide_entries(entries: Vec<MenuEntry>, hidden: &[String]) -> Vec<MenuEntry> {
     let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
-        if pref_key(&entry).is_some_and(|key| hidden.iter().any(|h| h == key)) {
+        let unpin = matches!(&entry, MenuEntry::Item(item) if matches!(item.command, MenuCommand::TogglePin)
+            && item.label.as_ref() == t!("sidebar.remove_favorite").as_ref());
+        if !unpin && pref_key(&entry).is_some_and(|key| hidden.iter().any(|h| h == key)) {
             continue;
         }
         let separator = matches!(entry, MenuEntry::Separator);

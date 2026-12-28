@@ -71,6 +71,9 @@ pub struct WindowsWindowState {
     /// Iris: whether the last `WM_KEYDOWN` or `WM_SYSKEYDOWN` was the keyboard repeating a held
     /// key. An input method that took the key (`VK_PROCESSKEY`) gives no key event, only its text.
     pub last_key_down_repeated: Cell<bool>,
+    /// Arke: whether the last key message was Alt let go, so that a character after it is one of
+    /// the number pad's (Alt+0233).
+    pub text_is_alt_code: Cell<bool>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub direct_manipulation: DirectManipulationHandler,
@@ -215,6 +218,7 @@ impl WindowsWindowState {
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
             last_key_down_repeated: Cell::new(false),
+            text_is_alt_code: Cell::new(false),
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
@@ -824,6 +828,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn last_key_down_repeated(&self) -> bool {
         self.state.last_key_down_repeated.get()
+    }
+
+    fn text_is_alt_code(&self) -> bool {
+        self.state.text_is_alt_code.get()
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -1721,7 +1729,14 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         // when asked after the button is released, and deletes that folder once the drop
         // returns. When the list changed, the drag is entered again with it, so the drop sees
         // the real files (and can take them before this returns).
-        let Some(paths) = (unsafe { dropped_paths(idata_obj) }) else {
+        let waits = crate::drop_effect::drop_may_wait()
+            && self.1.borrow().iter().any(|path| !path.exists());
+        let paths = if waits {
+            Some(self.1.borrow().clone())
+        } else {
+            unsafe { dropped_paths(idata_obj) }
+        };
+        let Some(paths) = paths else {
             // Never submit a hover marker or stale paths if the promised transfer failed.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Exited));
@@ -1745,15 +1760,21 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let input = PlatformInput::FileDrop(FileDropEvent::Submit { position });
         crate::drop_effect::dropping(allowed, || {
             let paths = self.1.borrow().clone();
-            if crate::virtual_drop::is_virtual_drop(&paths)
+            if waits
+                || crate::virtual_drop::is_virtual_drop(&paths)
                 || crate::virtual_drop::is_shell_drop(&paths)
             {
-                // Virtual files, or a drop for the shell: the drop handler takes the data object.
+                // Virtual files, files to wait for, or a drop for the shell: the drop handler
+                // takes the data object.
                 crate::virtual_drop::offered_while(idata_obj, || self.handle_drag_drop(input));
             } else {
                 self.handle_drag_drop(input);
             }
         });
+        // Arke: messages are handled during the wait, each marked as busy on its own.
+        if let Some(wait) = crate::virtual_drop::take_wait() {
+            wait();
+        }
 
         Ok(())
     }

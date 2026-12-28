@@ -21,7 +21,7 @@ use crate::folder_views::folder_key;
 
 /// A burst of changes becomes one write.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
-/// Most items kept; adding past this drops the oldest.
+/// Most items kept; new arrivals never evict existing items.
 pub(crate) const MAX_ITEMS: usize = 2000;
 /// Written into the file so a later format can tell old files apart.
 const FILE_VERSION: u32 = 1;
@@ -67,11 +67,14 @@ impl Shelf {
     }
 
     /// Adds items in order, skipping ones already there (same path in any case or spelling).
-    /// Returns how many were new. Past [`MAX_ITEMS`] the oldest go.
+    /// Returns how many were new. Stop at capacity without evicting earlier selections.
     pub(crate) fn add(&mut self, paths: impl IntoIterator<Item = (PathBuf, bool)>) -> usize {
         let mut seen: HashSet<String> = self.items.iter().map(|i| folder_key(&i.path)).collect();
         let mut added = 0;
         for (path, is_dir) in paths {
+            if self.items.len() == MAX_ITEMS {
+                break;
+            }
             if seen.insert(folder_key(&path)) {
                 self.items.push(ShelfItem {
                     path,
@@ -80,10 +83,6 @@ impl Shelf {
                 });
                 added += 1;
             }
-        }
-        let over = self.items.len().saturating_sub(MAX_ITEMS);
-        for item in self.items.drain(..over) {
-            self.picked.remove(&item.path);
         }
         added
     }
@@ -496,11 +495,11 @@ mod tests {
     }
 
     #[test]
-    fn keeps_at_most_the_newest_items() {
+    fn preserves_the_first_items_at_capacity() {
         let mut shelf = Shelf::default();
         shelf.add((0..MAX_ITEMS + 5).map(|n| (p(&format!(r"C:\f{n}")), false)));
         assert_eq!(shelf.len(), MAX_ITEMS);
-        assert_eq!(shelf.items()[0].path, p(r"C:\f5"));
+        assert_eq!(shelf.items()[0].path, p(r"C:\f0"));
     }
 
     #[test]

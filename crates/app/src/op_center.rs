@@ -143,6 +143,7 @@ pub(crate) enum AdminPhase {
 /// operation's other items are done by then.
 #[derive(Clone, Debug)]
 pub(crate) struct AdminAsk {
+    parts: Vec<crate::shell::FileOp>,
     /// What runs as administrator: the refused items.
     pub(crate) op: crate::shell::FileOp,
     /// Items the operation had in all. More than one: the card counts them and offers Skip.
@@ -806,6 +807,7 @@ impl OpCenter {
         id: u64,
         op: crate::shell::FileOp,
         done: usize,
+        parts: Vec<crate::shell::FileOp>,
         pane: EntityId,
     ) {
         if !cx.has_global::<Self>() {
@@ -817,6 +819,7 @@ impl OpCenter {
                     return;
                 };
                 job.admin = Some(AdminAsk {
+                    parts,
                     of: job.subject.as_ref().map_or(1, |(_, count)| *count),
                     op,
                     done,
@@ -837,6 +840,7 @@ impl OpCenter {
         crate::shell::FileOp,
         Arc<OpProgress>,
         crate::explorer::Answers,
+        Vec<crate::shell::FileOp>,
     )> {
         if !cx.has_global::<Self>() {
             return None;
@@ -855,7 +859,7 @@ impl OpCenter {
             job.started = Instant::now();
             job.samples.clear();
             job.was_queued = false;
-            Some((op, progress, job.answers.clone()))
+            Some((op, progress, job.answers.clone(), admin.parts.clone()))
         });
         if started.is_some() {
             Self::keep_ticking(cx);

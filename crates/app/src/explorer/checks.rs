@@ -78,8 +78,8 @@ impl Explorer {
             .a11y(gpui::Role::CheckBox, rust_i18n::t!("a11y.select_item"))
             .aria_toggled(crate::a11y::toggled(selected))
             .flex_none()
-            .p(px(2.))
-            .m(px(-2.))
+            .p(theme::s_4())
+            .m(-theme::s_4())
             .cursor_pointer()
             .child(
                 check_box(state, selected || show_all)

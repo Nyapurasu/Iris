@@ -46,7 +46,11 @@ impl Explorer {
         }
         let count = targets.len();
         let added = ShelfStore::global(cx).update(cx, |s, cx| s.add(targets, cx));
-        self.notice.text = Some(if added == 0 {
+        let full = added < count
+            && ShelfStore::global(cx).read(cx).shelf().len() == crate::shelf::MAX_ITEMS;
+        self.notice.text = Some(if full {
+            t!("shelf.full", added = added, max = crate::shelf::MAX_ITEMS).into_owned()
+        } else if added == 0 {
             tn!("shelf.already", count).into_owned()
         } else {
             tn!("shelf.added", added).into_owned()

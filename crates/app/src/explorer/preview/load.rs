@@ -574,7 +574,20 @@ pub(super) fn load(
             }
         }
         FileKind::Image => native_picture(),
-        FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
+        FileKind::Pdf => match load_pdf(shell, path, 0, pdf_target) {
+            // Windows can't draw it, or lacks what it draws PDFs with: the first page as a PDF
+            // program's thumbnail provider makes it (#2608), as in the icons view.
+            PreviewData::Unreadable(why) => match shell
+                .shell_thumbnail(path, IMAGE_SIDE)
+                .ok()
+                .flatten()
+                .map_or(PreviewData::Nothing, picture_data)
+            {
+                PreviewData::Nothing => PreviewData::Unreadable(why),
+                picture => picture,
+            },
+            page => page,
+        },
         // A frame, or an audio file's cover art, as in the icons view (made by Windows in the
         // thumbnail host). The picture's size is not the file's, so no dimensions are shown for
         // it.
@@ -584,7 +597,16 @@ pub(super) fn load(
             .flatten()
             .map_or(PreviewData::Nothing, picture_data),
         FileKind::Text | FileKind::Code => {
-            let Ok(bytes) = fs.read_head(path, TEXT_HEAD) else {
+            let limit = if is_markdown(path)
+                && !entry.is_cloud_placeholder()
+                && !iris_core::remote::is_remote(path)
+                && !iris_core::fs::is_network_path(path)
+            {
+                1024 * 1024
+            } else {
+                TEXT_HEAD
+            };
+            let Ok(bytes) = fs.read_head(path, limit) else {
                 return PreviewData::Nothing;
             };
             // Detect the encoding (legacy code pages like Big5 go to the system decoder); skip

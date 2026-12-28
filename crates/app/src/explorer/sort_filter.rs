@@ -51,7 +51,13 @@ impl Explorer {
             sections: grouped.then(|| groups::day_buckets(self.services.shell.as_ref())),
             ..self.sort
         };
-        if spec.date_sections().is_some() {
+        if grouped && spec.mixed && spec.column == iris_core::sort::SortColumn::Size {
+            SortSpec {
+                mixed: false,
+                always_first: true,
+                ..self.sort
+            }
+        } else if spec.date_sections().is_some() {
             spec
         } else {
             self.sort

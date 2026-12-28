@@ -270,6 +270,7 @@ impl Explorer {
             self.error = None;
             self.failed = None;
             self.blank_disc = None;
+            self.optical_root = None;
             self.error_action = None;
             self.notice.text = None;
             self.renaming = None;
@@ -326,10 +327,13 @@ impl Explorer {
         cx.spawn(async move |this, cx| {
             let media = rx.recv_async().await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                let target = this.pending.as_ref().map(|p| p.path.as_path());
-                let here = target.or_else(|| this.current_path()) == Some(root.as_path());
-                let blank = here && media == crate::shell::DiscMedia::Blank;
-                if this.blank_disc.is_some() != blank {
+                if this.display_path() != Some(root.as_path()) {
+                    return;
+                }
+                let optical = media != crate::shell::DiscMedia::NotOptical;
+                let blank = media == crate::shell::DiscMedia::Blank;
+                if this.blank_disc.is_some() != blank || this.optical_root.is_some() != optical {
+                    this.optical_root = optical.then(|| root.clone());
                     this.blank_disc = blank.then_some(root);
                     cx.notify();
                 }
@@ -342,7 +346,11 @@ impl Explorer {
     /// drive stays with File Explorer while it burns: the windows it opens on it on the way aren't
     /// taken back (#470).
     pub(crate) fn burn_in_file_explorer(&self) {
-        let Some(root) = self.blank_disc.clone() else {
+        let Some(root) = self
+            .optical_root
+            .clone()
+            .or_else(|| self.blank_disc.clone())
+        else {
             return;
         };
         let shell = Arc::clone(&self.services.shell);

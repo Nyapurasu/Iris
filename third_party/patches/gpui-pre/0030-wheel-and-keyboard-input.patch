@@ -1,0 +1,166 @@
+Arke 0.15.1 input fixes adapted for Iris.
+
+diff --git a/src/app/test_context.rs b/src/app/test_context.rs
+index b861013174408c41891161c15baaaca522420792..04f2d8a2f3e6b8968d6975bb6fd3bc4f18713857 100644
+--- a/src/app/test_context.rs
++++ b/src/app/test_context.rs
+@@ -962,6 +962,19 @@ impl VisualTestContext {
+         self.cx
+             .test_window(self.window)
+             .set_key_down_repeated(repeated);
++        self.hand_over_text(text);
++    }
++
++    /// Arke: text made by letting go of Alt after keys of the number pad arrives, as Alt+0233
++    /// makes it on Windows. Runs until parked.
++    pub fn simulate_alt_code_text(&mut self, text: &str) {
++        let window = self.cx.test_window(self.window);
++        window.set_text_is_alt_code(true);
++        self.hand_over_text(text);
++        window.set_text_is_alt_code(false);
++    }
++
++    fn hand_over_text(&mut self, text: &str) {
+         let window = self.window;
+         self.cx
+             .update_window(window, |_, window, cx| {
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index 3ae1d4ef5c42b6150bc4d6e66d688a7f8cd28c95..11a59af8f037f08541ffee631436081107fec4ca 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -3662,7 +3662,15 @@ impl Interactivity {
+                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                     let mut scroll_offset = scroll_offset.borrow_mut();
+                     let old_scroll_offset = *scroll_offset;
+-                    let mut delta = event.delta.pixel_delta(line_height);
++                    // Arke: a wheel set to scroll one screen at a time keeps a line of the last one
++                    // in view. It goes along x where only that way scrolls (below).
++                    let shown = if overflow.y == Overflow::Scroll {
++                        hitbox.size.height
++                    } else {
++                        hitbox.size.width
++                    };
++                    let page = (shown - line_height).max(line_height);
++                    let mut delta = event.delta.pixel_delta_by_page(line_height, page);
+ 
+                     if restrict_scroll_to_axis
+                         && event.delta.precise()
+diff --git a/src/elements/list.rs b/src/elements/list.rs
+index eaa7236168780493b339b0155c391b4a33ed40d0..906c9c1660d7370b42930a80ca1ee3b5659d9d2d 100644
+--- a/src/elements/list.rs
++++ b/src/elements/list.rs
+@@ -1630,7 +1630,9 @@ impl Element for List {
+         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
++                // Arke: a wheel set to scroll one screen at a time (`pixel_delta_by_page`).
++                let page = (height - px(20.)).max(px(20.));
++                let pixel_delta = accumulated_scroll_delta.pixel_delta_by_page(px(20.), page);
+                 list_state.0.borrow_mut().scroll(
+                     &scroll_top,
+                     height,
+diff --git a/src/interactive.rs b/src/interactive.rs
+index 3dc5edabd7de607cdc80dc6ef8befeee86d669a9..131b749854c9c59f9b72e9611c4f53f545ef04fb 100644
+--- a/src/interactive.rs
++++ b/src/interactive.rs
+@@ -643,6 +643,22 @@ impl ScrollDelta {
+         }
+     }
+ 
++    /// Arke: [`Self::pixel_delta`] for something that shows `page` at a time along the way the wheel
++    /// turns. A mouse wheel set to scroll one screen at a time sends `u32::MAX` lines a notch
++    /// (Windows' `WHEEL_PAGESCROLL`), which is a `page` here and not a jump to the end.
++    pub fn pixel_delta_by_page(&self, line_height: Pixels, page: Pixels) -> Point<Pixels> {
++        const PAGE: f32 = u32::MAX as f32;
++        // The least a wheel turns is 1/120 of a notch; no number of lines a user can set comes
++        // near that much of a page.
++        const LEAST: f32 = PAGE / 240.;
++        match self {
++            ScrollDelta::Lines(lines) if lines.y.abs() >= LEAST => {
++                point(line_height * lines.x, page * (lines.y / PAGE))
++            }
++            _ => self.pixel_delta(line_height),
++        }
++    }
++
+     /// Combines two scroll deltas into one.
+     /// If the signs of the deltas are the same (both positive or both negative),
+     /// the deltas are added together. If the signs are opposite, the second delta
+diff --git a/src/platform.rs b/src/platform.rs
+index fd950febd4b6f71037d23b63bddf1f707df2c417..f5836e706cb7b8c5aa4d5a90b0be836fabb94bb9 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1474,6 +1474,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn last_key_down_repeated(&self) -> bool {
+         false
+     }
++    /// Arke: whether text handed over now was made by letting go of Alt after keys of the number
++    /// pad (Alt+0233 on Windows).
++    fn text_is_alt_code(&self) -> bool {
++        false
++    }
+     fn start_window_move(&self) {}
+     fn can_start_external_drag(&self) -> bool {
+         false
+diff --git a/src/platform/test/window.rs b/src/platform/test/window.rs
+index 9cdd00912cfea54f128dc2db0c6bf26605d7e6b0..a0ced6499232902dbb5547b133b213d5ebd0371a 100644
+--- a/src/platform/test/window.rs
++++ b/src/platform/test/window.rs
+@@ -68,6 +68,7 @@ pub(crate) struct TestWindowState {
+     start_external_drag_result: bool,
+     window_moves: usize,
+     key_down_repeated: bool,
++    text_is_alt_code: bool,
+     a11y: Option<A11yCallbacks>,
+ }
+ 
+@@ -153,6 +154,7 @@ impl TestWindow {
+             start_external_drag_result: false,
+             window_moves: 0,
+             key_down_repeated: false,
++            text_is_alt_code: false,
+             a11y: None,
+         })))
+     }
+@@ -410,6 +412,11 @@ impl TestWindow {
+         self.0.lock().key_down_repeated = repeated;
+     }
+ 
++    /// Arke: what [`Window::text_is_alt_code`] answers from now on.
++    pub fn set_text_is_alt_code(&self, alt_code: bool) {
++        self.0.lock().text_is_alt_code = alt_code;
++    }
++
+     /// How many times the window asked the platform to start moving it ([`Window::start_window_move`]).
+     pub fn window_moves(&self) -> usize {
+         self.0.lock().window_moves
+@@ -773,6 +780,10 @@ impl PlatformWindow for TestWindow {
+         self.0.lock().key_down_repeated
+     }
+ 
++    fn text_is_alt_code(&self) -> bool {
++        self.0.lock().text_is_alt_code
++    }
++
+     fn can_start_external_drag(&self) -> bool {
+         true
+     }
+diff --git a/src/window.rs b/src/window.rs
+index e70fc7950d256ef1adb8bc69445a862c84beb0ad..dde7faf5a119a9d2a148b3e668f73d73f727662b 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -3873,6 +3873,13 @@ impl Window {
+         self.platform_window.last_key_down_repeated()
+     }
+ 
++    /// Arke: whether the text being handed over (`InputHandler::replace_text_in_range`) was made by
++    /// letting go of Alt after keys of the number pad (Alt+0233 on Windows). A program that sends
++    /// Alt+Left as the pad's key makes such a character too, without anyone typing one.
++    pub fn text_is_alt_code(&self) -> bool {
++        self.platform_window.text_is_alt_code()
++    }
++
+     /// The current state of the keyboard's capslock
+     pub fn capslock(&self) -> Capslock {
+         self.capslock

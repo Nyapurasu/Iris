@@ -1,7 +1,8 @@
 diff --git a/src/direct_write.rs b/src/direct_write.rs
+index 219876cf1f41ad7e98c890c5eb4e5856f21a0069..2da8a5eb0d7cb12c8af6447983e6638b994a373b 100644
 --- a/src/direct_write.rs
 +++ b/src/direct_write.rs
-@@ -65,6 +65,8 @@
+@@ -65,6 +65,8 @@ struct DirectWriteState {
      custom_font_collection: IDWriteFontCollection1,
      fonts: Vec<FontInfo>,
      font_to_font_id: HashMap<Font, FontId>,
@@ -10,7 +11,7 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
      font_info_cache: HashMap<usize, FontId>,
      layout_line_scratch: Vec<u16>,
      /// Locale text is laid out in. DirectWrite's font fallback picks fonts by it, so Han
-@@ -123,6 +125,7 @@
+@@ -123,6 +125,7 @@ impl DirectWriteTextSystem {
                  fonts: Vec::new(),
                  font_to_font_id: HashMap::default(),
                  font_info_cache: HashMap::default(),
@@ -18,12 +19,10 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
                  layout_line_scratch: Vec::new(),
                  layout_locale,
              }),
-@@ -265,6 +268,26 @@
-         let font_id = font_id?;
-         self.font_to_font_id.insert(font.clone(), font_id);
+@@ -267,6 +270,26 @@ impl DirectWriteState {
          Some(font_id)
-+    }
-+
+     }
+ 
 +    /// Iris: the font that draws the glyph ids of `face`: `font_id`, found by the face's family,
 +    /// weight and style, when it is from the same font file. The names can lead to another file
 +    /// (two fonts of one name, fonts still being registered as Windows starts), whose glyph ids
@@ -42,10 +41,12 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
 +        };
 +        self.fonts.push(own);
 +        FontId(self.fonts.len() - 1)
-     }
- 
++    }
++
      fn add_fonts(
-@@ -1308,10 +1331,12 @@
+         &mut self,
+         components: &DirectWriteComponents,
+@@ -1308,10 +1331,12 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                              .select_and_cache_font(context.components, &font)
                              .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
                      };
@@ -58,7 +59,7 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
                      windows::core::Result::Ok(font_id)
                  },
                  Ok,
-@@ -1618,6 +1643,37 @@
+@@ -1618,6 +1643,37 @@ fn get_font_names_from_collection(
      }
  }
  
@@ -96,7 +97,7 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
  fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {
      let localized_family_name = unsafe { font_face.GetFamilyNames().log_err() }?;
      let family_name = get_name(localized_family_name, locale).log_err()?;
-@@ -1821,6 +1877,7 @@
+@@ -1821,6 +1877,7 @@ mod tests {
      };
      use std::sync::Arc;
      use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
@@ -104,7 +105,7 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
  
      #[test]
      fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
-@@ -1947,6 +2004,76 @@
+@@ -1947,6 +2004,76 @@ mod tests {
          Ok(())
      }
  
@@ -182,9 +183,10 @@ diff --git a/src/direct_write.rs b/src/direct_write.rs
      fn unicode_line_separators_preserve_shaped_line_cursor() -> Result<()> {
          check_unicode_separator_cursor('\u{2028}')
 diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index e9be35361e4dcb80d9d8017ba73b123950c347ce..c437b42e89d64099009b42c1ff9a81d357d71f30 100644
 --- a/src/directx_renderer.rs
 +++ b/src/directx_renderer.rs
-@@ -3138,6 +3138,7 @@
+@@ -3138,6 +3138,7 @@ mod dxgi {
  #[cfg(test)]
  mod tests {
      use super::*;

@@ -251,7 +251,12 @@ pub fn run() -> std::process::ExitCode {
     let mut args = parse_args();
     // As the folder handler the shell hands over every folder, virtual ones included: what Iris
     // can't show goes to Explorer right away, before anything is initialized.
-    if let Some(target) = args.path.as_deref().and_then(Path::to_str) {
+    if let Some(target) = args
+        .path
+        .as_deref()
+        .filter(|_| !args.own_place)
+        .and_then(Path::to_str)
+    {
         match iris_core::takeover::route_argument(target) {
             iris_core::takeover::Route::Explorer(target) => {
                 crashlog::init();
@@ -434,8 +439,6 @@ fn app_main(mut args: Args) {
         };
         match hand_off(&request) {
             HandOff::Done => {
-                // A "Show in folder" caller may still be selecting: stay until the stand-in
-                // shell window is done.
                 if let Some(linger) = linger {
                     linger.wait();
                 }
@@ -507,10 +510,6 @@ fn app_main(mut args: Args) {
         start_type_names(cx);
         // Read Windows Explorer's "New" (`ShellNew`) registry entries once at startup so the
         // context menu opens immediately without per-click COM latency.
-        #[cfg(windows)]
-        let _ = std::thread::Builder::new()
-            .name("shell-new-cache".into())
-            .spawn(crate::platform::sys::prefetch_new_items);
         platform::sys::sync_ui_settings(cx);
         frame_probe::init();
         // Settings load in the background; benchmarks neither read nor write, so test folders don't
@@ -708,15 +707,16 @@ fn app_main(mut args: Args) {
             search_computer(cx, text);
         }
         if !benchmarking {
-            prewarm_shell_host();
-            // What the system drive's Recycle Bin holds, for the first delete (#379).
-            platform::sys::warm_up_recycle_bin();
-            // Give the first listing and the asynchronous settings load a head start.
-            // In particular, don't scan archive scratch files during the first paint.
+            // None of these services supplies the first folder listing or its
+            // native previews. Keep disk and COM warmup off the first paint.
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(750))
                     .await;
+                #[cfg(windows)]
+                explorer::spawn_thread("shell-new-cache", platform::sys::prefetch_new_items);
+                prewarm_shell_host();
+                platform::sys::warm_up_recycle_bin();
                 let pinned = cx.update(|cx| {
                     settings::SettingsStore::global(cx)
                         .read(cx)

@@ -753,8 +753,16 @@ impl Explorer {
                 let _ = tx.send(AppEvent::OpenFolder(target));
                 return;
             }
-            if let Err(error) = shell.open(&path, Some(sort)) {
-                let _ = tx.send(AppEvent::OpenFailed { path, error });
+            match shell.open(&path, Some(sort)) {
+                Ok(()) if iris_core::remote::is_remote(&path) => {
+                    let _ = tx.send(AppEvent::Notice(Ok(
+                        rust_i18n::t!("remote.copy_opened").into_owned()
+                    )));
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    let _ = tx.send(AppEvent::OpenFailed { path, error });
+                }
             }
         });
     }
@@ -796,7 +804,16 @@ impl Explorer {
                 });
                 return;
             }
-            for (path, error) in shell.open_many(&files, Some(sort)) {
+            let failed = shell.open_many(&files, Some(sort));
+            if files
+                .iter()
+                .any(|p| iris_core::remote::is_remote(p) && !failed.iter().any(|(f, _)| f == p))
+            {
+                let _ = tx.send(AppEvent::Notice(Ok(
+                    rust_i18n::t!("remote.copy_opened").into_owned()
+                )));
+            }
+            for (path, error) in failed {
                 let _ = tx.send(AppEvent::OpenFailed { path, error });
             }
         });

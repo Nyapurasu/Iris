@@ -407,9 +407,13 @@ impl Explorer {
                 let shown = super::view::cells::shown_name(entry, show_ext);
                 let cut = name_width(window, &shown) > width - parent_row_chrome(is_dir);
                 let drop_to = is_dir.then(|| path.clone());
+ let menu_path = path.clone();
                 div()
                     .id(("parent-col", ix))
                     .debug_selector(move || format!("parent-row-{ix}"))
+                .on_mouse_up(gpui::MouseButton::Right, cx.listener(move |this, event, window, cx| {
+                    this.open_column_menu(menu_path.clone(), is_dir, event, window, cx);
+                }))
                     // Its item drags like a list row's (#525).
                     .on_drag(
                         DraggedFiles::from_parent_column(me.downgrade(), ix),
@@ -623,11 +627,11 @@ impl Explorer {
                 .flex_1(),
             )
             // A drag resting near its top or bottom scrolls it, as it does the current column.
-            .children(super::dnd::edge_scroller(
+            .when(self.pane.layout_edit.is_none(), |d| d.children(super::dnd::edge_scroller(
                 scroll.0.borrow().base_handle.clone(),
                 super::dnd::ScrollAxis::Vertical,
                 cx,
-            ))
+            )))
             .into_any_element()
     }
 

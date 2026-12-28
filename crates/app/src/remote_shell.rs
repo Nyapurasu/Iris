@@ -168,6 +168,7 @@ fn upload_tree(
         if let Some(log) = uploads {
             log.folders.push(local.to_owned());
         }
+        remotes.restore_date(url, meta.modified().ok());
         sink.item_done();
         return Ok(());
     }
@@ -176,6 +177,7 @@ fn upload_tree(
     let len = opened.len();
     sink.add_total(len);
     remotes.upload_file(local, url, &mut file, len, sink)?;
+    remotes.restore_date(url, opened.modified().ok());
     if let Some(log) = uploads {
         log.files.push((local.to_owned(), len, opened.modified()?));
     }
@@ -216,6 +218,9 @@ fn download_tree(
                     sink,
                     moves,
                 )?;
+            }
+            if let Some(time) = entry.modified {
+                let _ = iris_core::fs::set_modified(local, time);
             }
         }
         // A folder link on the server is not followed (it may loop).
@@ -259,6 +264,9 @@ fn download_file(
     remotes.download_entry(url, entry, temp.as_file_mut(), sink)?;
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
+    }
+    if let Some(time) = entry.modified {
+        let _ = temp.as_file().set_modified(time);
     }
     temp.as_file().sync_all()?;
     if may_replace()? {
@@ -317,6 +325,7 @@ fn relay_tree(
             remotes.upload_file(Path::new(""), to, &mut file, bytes, sink)?;
         }
     }
+    remotes.restore_date(to, entry.modified);
     if let (Some(log), Some(version)) = (moves, version) {
         log.push(version);
     }
@@ -1084,6 +1093,39 @@ impl RemoteShell {
     }
 
     /// What is at `target` now, on a server or here.
+    /// What the listing of its folder says is at `target` now, which is on a server or device.
+    fn listed_at(&self, target: &Path) -> Option<Found> {
+        let (folder, name) = (remote(target.parent()?)?, target.file_name()?.to_str()?);
+        let entries = self.remotes.list(&folder).ok()?;
+        let entry = entries.iter().find(|entry| &*entry.name == name)?;
+        Some(Found {
+            is_dir: entry.is_dir_like(),
+            size: entry.size,
+            modified: entry.modified,
+        })
+    }
+
+    /// Whether an item can be written at `target`, where `found` is now: nothing, or still the
+    /// file of `replaced` the user chose to replace.
+    fn may_write(&self, replaced: &[Seen], target: &Path, found: Option<&Found>) -> bool {
+        if SettledOp::may_write(replaced, None, target, found) {
+            return true;
+        }
+        let (Some(found), Some(_)) = (found, remote(target)) else {
+            return false;
+        };
+        let key = iris_core::path::key(target);
+        let mut chosen = (replaced.iter())
+            .filter(|seen| iris_core::path::key(&seen.path) == key && seen.size == found.size);
+        chosen.any(|seen| {
+            remote(target).is_some_and(|url| url.scheme == iris_core::remote::Scheme::Ftp)
+                && (seen.modified.is_some() && !found.is_dir)
+                && self
+                    .listed_at(target)
+                    .is_some_and(|listed| seen.is(&listed))
+        })
+    }
+
     fn found_at(&self, target: &Path) -> Option<Found> {
         let found = |is_dir: bool, size: u64, modified: Option<SystemTime>| Found {
             is_dir,
@@ -1169,7 +1211,7 @@ impl RemoteShell {
             let found = self.found_at(&target);
             let replacing = item.landing == Landing::Replaces;
             let replaced: &[Seen] = if replacing { &op.replaced } else { &[] };
-            if !SettledOp::may_write(replaced, None, &target, found.as_ref()) {
+            if !self.may_write(replaced, &target, found.as_ref()) {
                 failed.push(ItemFailure::new(
                     target,
                     FailReason::NameTaken,
@@ -1179,7 +1221,7 @@ impl RemoteShell {
             }
             let may_replace = || {
                 let now = self.found_at(&target);
-                if SettledOp::may_write(replaced, None, &target, now.as_ref()) {
+                if self.may_write(replaced, &target, now.as_ref()) {
                     Ok(now.is_some())
                 } else {
                     Err(RemoteError::Exists)
@@ -1548,6 +1590,11 @@ impl Shell for RemoteShell {
     }
     fn clipboard_virtual_files(&self) -> Result<Option<crate::platform::VirtualDrop>, ShellError> {
         self.inner.clipboard_virtual_files()
+    }
+    fn keep_cut_if(&self, files: &ClipboardFiles, seq: u32) {
+        if !files.paths.iter().any(|p| remote(p).is_some()) {
+            self.inner.keep_cut_if(files, seq);
+        }
     }
     fn clear_clipboard_if(&self, seq: u32) {
         self.inner.clear_clipboard_if(seq);

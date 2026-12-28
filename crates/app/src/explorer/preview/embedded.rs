@@ -322,7 +322,7 @@ impl EmbeddedPreview {
 impl Render for EmbeddedPreview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let ratio = f32::from(viewport.width).max(1.) / f32::from(viewport.height).max(1.);
+
         div()
             .size_full()
             .overflow_hidden()
@@ -332,7 +332,8 @@ impl Render for EmbeddedPreview {
                     preview,
                     &self.scroll,
                     self.bars.clone(),
-                    ratio,
+                    viewport,
+                    window.scale_factor(),
                 ))
             })
             .when(self.missing, |view| {

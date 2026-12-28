@@ -34,8 +34,8 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMINVOKECOMMANDINFO, ECF_HASSUBCOMMANDS, ECF_ISSEPARATOR, ECS_CHECKED, ECS_DISABLED,
     ECS_HIDDEN, IContextMenu, IContextMenu_Impl, IExplorerCommand, IShellItemArray,
-    SEE_MASK_CLASSKEY, SEE_MASK_NOASYNC, SHCreateShellItemArrayFromIDLists, SHDefExtractIconW,
-    SHELLEXECUTEINFOW, SHLoadIndirectString, ShellExecuteExW,
+    SEE_MASK_CLASSKEY, SEE_MASK_NOASYNC, SHDefExtractIconW, SHELLEXECUTEINFOW,
+    SHLoadIndirectString, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetIconInfo, GetSystemMetrics, HICON, HMENU, ICONINFO, SM_CXSMICON, SW_SHOWNORMAL,
@@ -46,6 +46,7 @@ use super::{Pidls, clean_label, fill_single, menu_directory, parse_pidls, read_l
 use crate::error::PlatformError;
 use crate::menu_handler::{HandlerKind, MenuHandler};
 use crate::types::{ShellMenu, ShellMenuEntry};
+use crate::windows::viewsite;
 use iris_core::wide;
 use windows::Win32::Foundation::{E_FAIL, POINTL};
 use windows::Win32::Storage::FileSystem::{
@@ -174,9 +175,7 @@ fn command(
             CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
         )
     }?;
-    let ids: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| p.cast_const()).collect();
-    // SAFETY: the PIDLs are valid absolute ones, owned by `pidls` for the call.
-    let items: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&ids) }?;
+    let items = pidls.items()?;
     // The command holding the view site; the menu clears it when it is dropped, so the two
     // never keep each other alive.
     let mut sited: Option<IObjectWithSite> = None;
@@ -254,6 +253,7 @@ fn shown(
     actions.push(Action::Command {
         command: command.clone(),
         items: items.clone(),
+        on_selection: viewsite::acts_on_selection(verb),
     });
     let id = u32::try_from(actions.len()).unwrap_or(u32::MAX);
     Some(item(
@@ -276,7 +276,7 @@ fn sub_commands(
     actions: &mut Vec<Action>,
 ) -> Vec<ShellMenuEntry> {
     // Holds the submenu's place, so the rows below are never taken for the top command.
-    actions.push(Action::None);
+    actions.push(Action::Submenu(Some(command.clone())));
     let mut rows = Vec::new();
     // SAFETY: plain COM call on this STA thread.
     let Ok(list) = (unsafe { command.EnumSubCommands() }) else {
@@ -458,14 +458,17 @@ enum Action {
     Command {
         command: IExplorerCommand,
         items: IShellItemArray,
+        /// It acts on a view's selection (`viewsite::acts_on_selection`).
+        on_selection: bool,
     },
     /// A "Send to" target: the items dropped on it.
     Drop {
         target: PathBuf,
         items: IShellItemArray,
     },
-    /// No row: a submenu's own place, so ids and places stay in step.
-    None,
+    /// No row: a submenu's own place, so ids and places stay in step. Its command is held as long
+    /// as the menu: those it gave may still use it when they run (#2921).
+    Submenu(#[expect(dead_code, reason = "held, never asked again")] Option<IExplorerCommand>),
 }
 
 /// Runs a registry verb from `class` alone: Windows reads that class's verb and runs it (its
@@ -561,9 +564,7 @@ pub(super) fn send_to(
     window: HWND,
 ) -> Result<ShellMenu, PlatformError> {
     let pidls = parse_pidls(paths)?;
-    let ids: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| p.cast_const()).collect();
-    // SAFETY: the PIDLs are valid absolute ones, owned by `pidls` for the call.
-    let items: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&ids) }?;
+    let items = pidls.items()?;
     let mut actions = Vec::new();
     let mut children = Vec::new();
     let drives = removable_drives().into_iter().map(|(name, root)| {
@@ -819,7 +820,7 @@ fn drop_on(target: &Path, items: &IShellItemArray, owner: HWND) -> windows::core
 mod single {
     use super::{
         Action, CMINVOKECOMMANDINFO, E_NOTIMPL, HMENU, HRESULT, HWND, IContextMenu,
-        IContextMenu_Impl, IObjectWithSite, PSTR, drop_on, run_verb,
+        IContextMenu_Impl, IObjectWithSite, PSTR, drop_on, run_verb, viewsite,
     };
 
     /// The rows' actions: row id `n` at place `n - 1`, and the command given a view site, whose
@@ -862,10 +863,19 @@ mod single {
                     file,
                     folder,
                 } => run_verb(class, verb, file, folder, owner),
-                // SAFETY: plain COM call on the thread that created it.
-                Action::Command { command, items } => unsafe { command.Invoke(items, None) },
+                Action::Command {
+                    command,
+                    items,
+                    on_selection,
+                } => {
+                    if *on_selection {
+                        viewsite::show_selection(command, items.clone(), owner);
+                    }
+                    // SAFETY: plain COM call on the thread that created it.
+                    unsafe { command.Invoke(items, None) }
+                }
                 Action::Drop { target, items } => drop_on(target, items, owner),
-                Action::None => Err(E_NOTIMPL.into()),
+                Action::Submenu(_) => Err(E_NOTIMPL.into()),
             }
         }
 
@@ -980,9 +990,7 @@ mod tests {
     /// `file` as the items of a "Send to" menu.
     fn sent(file: &Path) -> IShellItemArray {
         let pidls = parse_pidls(&[file.to_path_buf()]).unwrap();
-        let ids: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| p.cast_const()).collect();
-        // SAFETY: the PIDLs are valid for the call.
-        unsafe { SHCreateShellItemArrayFromIDLists(&ids) }.unwrap()
+        pidls.items().unwrap()
     }
 
     #[test]
@@ -1011,7 +1019,8 @@ mod tests {
             file: PathBuf::from(r"C:\"),
             folder: PathBuf::from(r"C:\"),
         };
-        let menu: IContextMenu = super::single::Single(vec![Action::None, missing], None).into();
+        let actions = vec![Action::Submenu(None), missing];
+        let menu: IContextMenu = super::single::Single(actions, None).into();
         let directory = wide("");
         fill_single(
             menu,

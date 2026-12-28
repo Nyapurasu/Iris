@@ -1032,6 +1032,8 @@ pub type CloudItem = (Arc<str>, bool, u32);
 /// Status returned by a provider for the visible items in a folder.
 #[derive(Default)]
 pub struct CloudItems {
+    /// Visible items excluded from syncing by their provider.
+    pub excluded: Vec<Arc<str>>,
     /// Cloud Files items reported as uploading by the shell property store.
     pub pending: Vec<Arc<str>>,
     /// Status reported by a Google Drive overlay handler.

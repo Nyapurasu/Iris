@@ -1185,6 +1185,16 @@ impl Render for Sidebar {
             self.rendered_recycle_win_icon.set(false);
         }
         let collapsed = self.props.collapsed && !self.props.use_drawer;
+        if !collapsed {
+            let scroll = self.places_scroll.clone();
+            let previous = (scroll.bounds().size, scroll.max_offset());
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                if (scroll.bounds().size, scroll.max_offset()) != previous {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                }
+            });
+        }
         let contents = if let Some(offset) = self.props.dock_offset {
             let width = if self.props.vertical {
                 self.props.fusion_width

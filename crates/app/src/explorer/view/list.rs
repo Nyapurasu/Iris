@@ -138,6 +138,11 @@ impl Explorer {
     /// pressed from the keyboard.
     fn press_failed(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match ix {
+            0 if self.optical_root.is_some()
+                && self.optical_root.as_deref() == self.display_path() =>
+            {
+                self.burn_in_file_explorer();
+            }
             0 if self.error_action.is_some() => self.run_error_action(window, cx),
             0 => {
                 if let Some(path) = self.failed.as_ref().map(|f| f.path.clone()) {
@@ -723,6 +728,21 @@ impl Explorer {
             let media = self.media.read(cx);
             for (image, picture) in images.iter_mut().zip(visible) {
                 if let Some(thumbnail) = picture.and_then(|picture| media.get_or_nearby(&picture)) {
+                    if self.first_visible_preview.get().is_none()
+                        && self.metrics.timed_listing.is_none_or(|generation| {
+                            self.model
+                                .as_ref()
+                                .is_some_and(|m| m.generation == generation)
+                        })
+                    {
+                        let elapsed = self.started_at.elapsed();
+                        self.first_visible_preview.set(Some(elapsed));
+                        if let super::super::StartClock::Cold(at)
+                        | super::super::StartClock::Request(at) = self.metrics.clock
+                        {
+                            log::debug!(target:"iris::open","opening: first visible preview {:.1} ms",at.elapsed().as_secs_f64()*1000.);
+                        }
+                    }
                     *image = Some(ListImage {
                         image: thumbnail,
                         thumbnail: true,
@@ -1052,7 +1072,7 @@ impl Explorer {
             |g| (g.slots.len(), super::super::groups::slot_height(tile.h)),
         );
         let list = uniform_list(
-            "grid",
+            ("grid", self.dir_service.current_gen() as usize),
             count + tail_items(item_h),
             cx.processor(
                 move |this, range: Range<usize>, window, cx| {
@@ -1086,7 +1106,7 @@ impl Explorer {
     /// laid out together.
     fn details_list(&mut self, len: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let list = uniform_list(
-            "files",
+            ("files", self.dir_service.current_gen() as usize),
             self.display_len(len) + tail_items(self.row_height()),
             cx.processor(
                 move |this, range: Range<usize>, window, cx| {
@@ -1256,6 +1276,7 @@ impl Explorer {
         );
         let has_parent = iris_core::path::parent(&failed.path).is_some();
         let action_label = match self.error_action {
+            _ if self.optical_root.as_ref() == Some(&failed.path) => t!("menu.open_in_explorer"),
             Some(ErrorAction::Login(_)) => t!("toast.login"),
             Some(ErrorAction::UnlockDrive(_)) => t!("bitlocker.unlock"),
             _ => t!("toast.retry"),
@@ -1916,11 +1937,11 @@ impl Explorer {
             .children(self.index_footer(cx))
             .children(self.render_marquee(cx))
             // A drag resting near the top or bottom scrolls the list.
-            .children(super::super::dnd::edge_scroller(
+            .when(self.pane.layout_edit.is_none(), |d| d.children(super::super::dnd::edge_scroller(
                 self.marquee_list().0.borrow().base_handle.clone(),
                 super::super::dnd::ScrollAxis::Vertical,
                 cx,
-            ))
+            )))
             .children(self.render_list_ime(focused,cx))
             .child(self.render_gestures(cx))
     }

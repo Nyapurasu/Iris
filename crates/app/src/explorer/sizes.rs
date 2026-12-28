@@ -1053,13 +1053,12 @@ impl Explorer {
             let mut names = in_list;
             names.extend(rest);
             names
-        } else if self.selection.len() > super::view::SIZE_SUM_MAX {
-            // No total is shown for that many.
-            return;
         } else {
-            self.selection
-                .names()
-                .filter(|n| self.folder_sizes.waiting.contains_key(*n))
+            // Through what is waiting, which gets shorter, not the selection, which can be
+            // every file of a big folder.
+            let waiting = self.folder_sizes.waiting.keys();
+            waiting
+                .filter(|n| self.selection.contains(n))
                 .cloned()
                 .collect()
         };
@@ -1429,6 +1428,8 @@ impl Explorer {
             cx.notify();
             return;
         }
+        let stamp = self.folder_sizes.totals_revision();
+        let old_size = self.folder_size(&name);
         self.folder_sizes.pending.remove(&name);
         self.folder_sizes.freshness += 1;
         self.folder_sizes.provisional.remove(&name);
@@ -1452,6 +1453,7 @@ impl Explorer {
             };
             self.folder_sizes.rev += 1;
         }
+        self.selected_size_changed(&name, stamp, old_size);
         // A worker that stopped on a folder (see `SizeWorker`) left the rest queued: go on.
         if let Some(queue) = self.folder_sizes.queue.clone() {
             let restart = {

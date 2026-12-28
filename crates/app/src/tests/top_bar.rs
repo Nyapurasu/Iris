@@ -2699,6 +2699,35 @@ fn hover_for_tooltip(cx: &mut VisualTestContext, at: Point<Pixels>) {
     settle(cx);
 }
 
+/// What something was just dropped on says nothing until the pointer comes back to it.
+#[gpui::test]
+fn no_tooltip_where_something_was_dropped(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1200.);
+    let blank = bounds(cx, "path-blank");
+    let at = point(blank.center().x, blank.top() + px(4.));
+    let away = point(px(600.), px(500.));
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Entered {
+                position: at,
+                paths: gpui::ExternalPaths(vec![std::path::PathBuf::from("a.txt")].into()),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position: at }),
+            cx,
+        );
+    });
+    settle(cx);
+    hover_for_tooltip(cx, at + point(px(1.), px(0.)));
+    assert!(cx.debug_bounds("tooltip-card").is_none(), "just dropped");
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    settle(cx);
+    hover_for_tooltip(cx, at + point(px(10.), px(0.)));
+    assert!(cx.debug_bounds("tooltip-card").is_some(), "back again");
+}
+
 /// #246: a tooltip at the mouse starts below the pointer's arrow, not at its tip, so the arrow
 /// doesn't cover it; the sidebar button's sits under the button like Back and Forward beside it.
 #[gpui::test]
@@ -4578,6 +4607,41 @@ fn a_tooltip_goes_when_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
 
     hover_for_tooltip(cx, button);
     assert!(cx.debug_bounds("tooltip-card").is_some(), "back over it");
+}
+
+/// #3042: the row comes to rest however wide the pane is. At 125 % and 150 %, where widths have
+/// fractions, a row that fits to the pixel went back and forth between two layouts for ever: at
+/// 125 % in the reporter's window with a sidebar of 248 px and several items selected. The
+/// sidebar goes through every width it can have on that screen.
+#[gpui::test]
+fn the_pane_row_comes_to_rest_at_every_width(cx: &mut TestAppContext) {
+    /// More frames than any change takes.
+    const FRAMES: usize = 12;
+    let (_ws, view, cx) = open_deep(cx, 1600.);
+    cx.simulate_keystrokes("ctrl-a");
+    for scale in [1.25_f32, 1.5] {
+        cx.simulate_scale_factor_change(scale);
+        cx.simulate_resize(size(px(1395. / scale), px(650.)));
+        settle(cx);
+        let on_screen = |width: f32| (width * scale).ceil() as u16;
+        for sidebar in on_screen(180.)..=on_screen(420.) {
+            cx.update(|window, _| {
+                crate::theme::set_sidebar_base(f32::from(sidebar) / scale);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let mut frames = 0;
+            while cx.update(gpui::Window::simulate_next_frame) > 0 {
+                cx.run_until_parked();
+                frames += 1;
+                assert!(
+                    frames < FRAMES,
+                    "at {scale} with a sidebar {sidebar} pixels wide it never rests: {}",
+                    view.update(cx, |v, _| v.row_debug_for_test())
+                );
+            }
+        }
+    }
 }
 
 /// #2129: going up selects the folder left, which swaps the row's info for the selection's

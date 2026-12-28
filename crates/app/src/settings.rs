@@ -442,6 +442,22 @@ pub(crate) struct SessionTab {
     pub(crate) other: serde_json::Map<String, serde_json::Value>,
 }
 
+impl SessionTab {
+    pub(crate) fn same_pin(&self, other: &Self) -> bool {
+        match (&self.workspace, &other.workspace) {
+            (Some(a), Some(b)) => a.name == b.name,
+            (None, None) if self.page.is_some() || other.page.is_some() => self.page == other.page,
+            (None, None) => {
+                self.home == other.home
+                    && self.panes == other.panes
+                    && self.groups == other.groups
+                    && self.searches == other.searches
+            }
+            _ => false,
+        }
+    }
+}
+
 /// A page other than Home that a saved tab was showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -927,7 +943,7 @@ impl Settings {
                 }
             }
         }
-        for path in &mut self.home_pinned_files {
+        for path in self.home_pinned_files.iter_mut().chain(&mut self.recent) {
             if let Some(new) = renames.rebased(path) {
                 *path = new;
             }
@@ -939,6 +955,8 @@ impl Settings {
             tiles.retain(|path| seen.insert(key(path)));
         }
         self.pinned.retain(|path| seen.insert(key(path)));
+        seen.clear();
+        self.recent.retain(|path| seen.insert(key(path)));
     }
 
     pub(crate) fn transliteration(&self) -> iris_core::Transliteration {
@@ -3226,15 +3244,8 @@ impl Settings {
             .flat_map(|w| w.session.tabs.iter())
             .filter(|t| t.pinned)
         {
-            if !tabs.iter().any(|t| t.panes == tab.panes) {
-                tabs.push(SessionTab {
-                    workspace: None,
-                    groups: Vec::new(),
-                    searches: Vec::new(),
-                    home: false,
-                    page: None,
-                    ..tab.clone()
-                });
+            if !tabs.iter().any(|t| t.same_pin(tab)) {
+                tabs.push(tab.clone());
             }
         }
         Session {

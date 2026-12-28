@@ -47,7 +47,13 @@ pub(crate) fn elevation_of(op: &FileOp, error: &ShellError) -> Option<FileOp> {
         ShellError::Io(e) => return (from_io(e) == FailReason::AccessDenied).then(|| op.clone()),
         _ => return None,
     };
-    roots_with(op, &denied)
+    let again = roots_with(op, &denied)?;
+    if matches!(again, FileOp::Copy { .. } | FileOp::Move { .. })
+        && denied.iter().any(|path| !matches_denial(&again, path))
+    {
+        return None;
+    }
+    Some(again)
 }
 
 /// The part of `op` on the items `failed` names: each by itself, inside it, or (a copy or move)
@@ -110,6 +116,94 @@ fn roots_with(op: &FileOp, failed: &[&Path]) -> Option<FileOp> {
         FileOp::Rename { .. } | FileOp::NewFolder { .. } | FileOp::NewFile { .. } => op.clone(),
     };
     Some(again)
+}
+
+/// A merge may have copied every sibling of an inaccessible child already.
+/// Keep the refused path relative to the original root, even if Windows named
+/// the destination instead. Never infer a path from a different source tree.
+fn denied_part<'a>(path: &'a Path, root: &Path, target: &Path) -> Option<&'a Path> {
+    if path.parent().is_none_or(|p| p.as_os_str().is_empty())
+        && root
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(path.as_os_str()))
+    {
+        return Some(Path::new(""));
+    }
+    for prefix in [root, target] {
+        if !iris_core::path::is_within(path, prefix) {
+            continue;
+        }
+        let mut parts = path.components();
+        for wanted in prefix.components() {
+            let found = parts.next()?;
+            if !iris_core::path::same(found.as_ref(), wanted.as_ref()) {
+                return None;
+            }
+        }
+        let rel = parts.as_path();
+        return rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            .then_some(rel);
+    }
+    None
+}
+
+fn matches_denial(op: &FileOp, path: &Path) -> bool {
+    let (FileOp::Copy { sources, dest } | FileOp::Move { sources, dest }) = op else {
+        return false;
+    };
+    let mut matches = sources.iter().filter(|root| {
+        root.file_name()
+            .is_some_and(|leaf| denied_part(path, root, &dest.join(leaf)).is_some())
+    });
+    matches.next().is_some() && matches.next().is_none()
+}
+
+pub(super) fn refused_parts(op: &FileOp, error: &ShellError) -> Vec<FileOp> {
+    let (FileOp::Copy { sources, dest } | FileOp::Move { sources, dest }) = op else {
+        return Vec::new();
+    };
+    let ShellError::Items { failed } = error else {
+        return Vec::new();
+    };
+    let mut groups = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+    for root in sources {
+        let Some(leaf) = root.file_name() else {
+            continue;
+        };
+        let target = dest.join(leaf);
+        let mut parts: Vec<_> = failed
+            .iter()
+            .filter(|f| f.reason == FailReason::AccessDenied)
+            .filter_map(|f| denied_part(&f.path, root, &target))
+            .collect();
+        parts.sort_by_cached_key(|path| iris_core::path::key(path));
+        let mut last: Option<&Path> = None;
+        for rel in parts {
+            if last.is_some_and(|p| p.as_os_str().is_empty() || iris_core::path::is_within(rel, p))
+            {
+                continue;
+            }
+            last = Some(rel);
+            let (source, parent) = if rel.as_os_str().is_empty() {
+                (root.clone(), dest.clone())
+            } else {
+                (
+                    root.join(rel),
+                    target.join(rel.parent().unwrap_or_else(|| Path::new(""))),
+                )
+            };
+            groups.entry(parent).or_default().push(source);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(dest, sources)| match op {
+            FileOp::Copy { .. } => FileOp::Copy { sources, dest },
+            _ => FileOp::Move { sources, dest },
+        })
+        .collect()
 }
 
 /// How many of `op`'s items failed (for any reason): all of them when the whole operation was
@@ -221,8 +315,8 @@ impl Explorer {
     /// destination first, on the job's thread, so nothing lands on a taken name without a
     /// decision; names the user settled before Continue, still as they were, aren't asked again.
     pub(crate) fn continue_admin(&mut self, job: u64, cx: &mut Context<Self>) {
-        if let Some((op, progress, answers)) = OpCenter::continue_admin(cx, job) {
-            self.run_elevated(op, Some((job, progress)), answers, cx);
+        if let Some((op, progress, answers, parts)) = OpCenter::continue_admin(cx, job) {
+            self.run_elevated(op, Some((job, progress)), answers, parts, cx);
         }
         cx.notify();
     }
@@ -231,7 +325,7 @@ impl Explorer {
     /// does: settling names, the engine's run).
     #[cfg(test)]
     pub(crate) fn run_elevated_for_test(&mut self, op: FileOp, cx: &mut Context<Self>) {
-        self.run_elevated(op, None, Vec::new(), cx);
+        self.run_elevated(op, None, Vec::new(), Vec::new(), cx);
     }
 }
 
@@ -255,6 +349,26 @@ mod tests {
     /// sources that were refused (by themselves, inside them, or where they were going), a delete
     /// the selected items holding a refused path. Items in use, gone or with a path too long
     /// aren't offered: permission doesn't fix them.
+    #[cfg(windows)]
+    #[test]
+    fn retries_only_denied_components_in_any_case() {
+        let op = copy(&[r"C:\Data\Work"], r"D:\Dest");
+        let error = ShellError::Items {
+            failed: vec![
+                failure(r"C:\data\work\A.txt", FailReason::AccessDenied),
+                failure(r"D:\DEST\work\b.txt", FailReason::AccessDenied),
+            ],
+        };
+        let retry = super::elevation_of(&op, &error).unwrap();
+        assert_eq!(
+            super::refused_parts(&retry, &error),
+            vec![copy(
+                &[r"C:\Data\Work\A.txt", r"C:\Data\Work\b.txt"],
+                r"D:\Dest\Work"
+            )]
+        );
+    }
+
     #[test]
     fn only_access_denied_is_offered_to_run_as_administrator() {
         let op = copy(
@@ -271,6 +385,14 @@ mod tests {
         assert_eq!(
             elevation_of(&op, &error),
             Some(copy(&[r"C:\s\a.txt", r"C:\s\b"], r"C:\Program Files\X"))
+        );
+        let parts = super::refused_parts(&op, &error);
+        assert_eq!(
+            parts,
+            vec![
+                copy(&[r"C:\s\a.txt"], r"C:\Program Files\X"),
+                copy(&[r"C:\s\b\inner.dll"], r"C:\Program Files\X\b"),
+            ]
         );
         let delete = FileOp::Delete {
             paths: vec![PathBuf::from(r"C:\.cache"), PathBuf::from(r"C:\other")],

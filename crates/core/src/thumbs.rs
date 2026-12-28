@@ -233,6 +233,28 @@ pub fn decode_thumbnail(bytes: &[u8], max_side: u32) -> Result<Thumbnail, Decode
 /// second full-size copy is made. What must be decoded at full size and is big takes turns with
 /// other such decodes (thumbnail threads run side by side).
 pub fn decode_photo(bytes: &[u8], max_side: u32) -> Result<Photo, DecodeError> {
+    decode_sized(bytes, |_, _| max_side)
+}
+
+/// A picture that is to cover `area` (width and height in pixels), cut off where it is longer:
+/// upright, the first frame of an animation, and no larger than that takes. Never enlarged.
+pub fn decode_cover(bytes: &[u8], area: (u32, u32)) -> Result<Thumbnail, DecodeError> {
+    decode_sized(bytes, |w, h| cover_side((w, h), area)).map(|photo| photo.image)
+}
+
+/// The longest side of a picture of `size` made just large enough to cover `area`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "at most the picture's own side"
+)]
+fn cover_side(size: (u32, u32), area: (u32, u32)) -> u32 {
+    let share = |of: u32, side: u32| f64::from(of) / f64::from(side.max(1));
+    let scale = share(area.0, size.0).max(share(area.1, size.1)).min(1.);
+    (f64::from(size.0.max(size.1)) * scale).ceil().max(1.) as u32
+}
+
+fn decode_sized(bytes: &[u8], side: impl FnOnce(u32, u32) -> u32) -> Result<Photo, DecodeError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|source| DecodeError::Sniff { source })?;
@@ -255,6 +277,7 @@ pub fn decode_photo(bytes: &[u8], max_side: u32) -> Result<Photo, DecodeError> {
     } else {
         (raw_width, raw_height)
     };
+    let max_side = side(width, height);
     let scaled = (format == Some(ImageFormat::Jpeg)
         && (raw_width > max_side || raw_height > max_side))
         .then(|| jpeg_scaled(bytes, raw_width, raw_height, max_side))

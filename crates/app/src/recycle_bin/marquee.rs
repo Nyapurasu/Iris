@@ -35,21 +35,40 @@ impl RecycleBin {
         let (width, height) = self.cell_size();
         let col = ((point.x - theme::s_8()) / width).floor() as usize;
         let row = (y / height).floor() as usize;
-        if !event.modifiers.control
-            && point.x >= theme::s_8()
+        let hit = (point.x >= theme::s_8()
             && point.x <= bounds.size.width - theme::s_8()
             && y >= px(0.)
-            && col < self.columns
-            && row * self.columns + col < self.row_count()
+            && col < self.columns)
+            .then(|| self.item_at(row * self.columns + col))
+            .flatten();
+        if let Some(ix) = hit
+            && !event.modifiers.control
         {
-            // Keep the selection intact for a drag starting on an item.
-            return;
+            if self.view == ViewMode::Icons || self.selected.contains(&ix) || event.modifiers.shift
+            {
+                return;
+            }
+            let checks = if self.show_checks {
+                theme::icon() + theme::s_12()
+            } else {
+                px(0.)
+            };
+            let label = crate::explorer::text_width(
+                window,
+                &self.items[ix].name,
+                theme::fs_14(),
+                gpui::FontWeight::NORMAL,
+            );
+            if point.x <= theme::s_8() + theme::s_12() * 3. + self.picture_size() + checks + label {
+                return;
+            }
         }
         let base = if event.modifiers.control {
             self.selected.iter().copied().collect()
         } else {
             self.selected.clear();
             self.selected_bytes.take();
+            self.selection_anchor = None;
             self.cursor = None;
             self.notice = None;
             Vec::new()
@@ -103,6 +122,7 @@ impl RecycleBin {
         }
         self.selected = selected;
         self.selected_bytes.take();
+        self.selection_anchor = cursor;
         self.cursor = cursor;
         self.notice = None;
         cx.notify();

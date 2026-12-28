@@ -1,5 +1,5 @@
 diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
-index c437b42..e9be353 100644
+index c437b42e89d64099009b42c1ff9a81d357d71f30..e9be35361e4dcb80d9d8017ba73b123950c347ce 100644
 --- a/src/directx_renderer.rs
 +++ b/src/directx_renderer.rs
 @@ -3138,7 +3138,6 @@ mod dxgi {
@@ -11,7 +11,7 @@ index c437b42..e9be353 100644
  
      /// A software device, so the tests don't depend on this machine's GPU.
 diff --git a/src/events.rs b/src/events.rs
-index 0684060..dddf518 100644
+index 06840605656e947924fa20f22c14de73a0c19dca..dddf51887aebf93e8b38eaacfdd3d6fbeac231aa 100644
 --- a/src/events.rs
 +++ b/src/events.rs
 @@ -130,7 +130,7 @@ impl WindowsWindowInner {
@@ -80,7 +80,7 @@ index 0684060..dddf518 100644
      hwnd: HWND,
      himc: HIMC,
 diff --git a/src/shaders.hlsl b/src/shaders.hlsl
-index f78c7d5..4bbec89 100644
+index f78c7d5b0d0443ec49736693130096e545d11459..4bbec899c4a1872cf34bbbcbbcd8f3146cba6ce3 100644
 --- a/src/shaders.hlsl
 +++ b/src/shaders.hlsl
 @@ -886,7 +886,7 @@ struct Shadow {
@@ -106,7 +106,7 @@ index f78c7d5..4bbec89 100644
          // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
          alpha = 1.0 - alpha;
 diff --git a/src/virtual_drop.rs b/src/virtual_drop.rs
-index 3b12534..0a3cad0 100644
+index 3b125348f8aa90eeb255f14bb91e5b771e866cfb..0a3cad0158fa433c2c246909815ecb7647f210c9 100644
 --- a/src/virtual_drop.rs
 +++ b/src/virtual_drop.rs
 @@ -14,6 +14,10 @@
@@ -223,7 +223,7 @@ index 3b12534..0a3cad0 100644
  fn standard_format_name(format: u16) -> String {
      match format {
 diff --git a/src/window.rs b/src/window.rs
-index 6bdfb51..86ec6a5 100644
+index 6bdfb51c6d096afb99450dc1ba0ca0974829f807..86ec6a5a9885a6e7235a9bc55f881970a687ab63 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -66,6 +66,9 @@ pub struct WindowsWindowState {

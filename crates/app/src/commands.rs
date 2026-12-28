@@ -351,6 +351,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         "properties",
         LIST,
         ["alt-enter"],
+        also["ctrl-alt-enter"],
         crate::explorer::ShowProperties
     ),
     command!("cut", EXPLORER, ["ctrl-x"], crate::explorer::ops::CutFiles),
@@ -737,6 +738,12 @@ pub(crate) fn bind_defaults(cx: &mut App) {
     crate::palette::bind_keys(cx);
 }
 
+/// What `key` is with the right Alt where that is AltGr, which presses Ctrl as well, if it is to
+/// work there too. Only Alt+Enter does in File Explorer; AltGr with a letter types a character.
+fn with_alt_gr(key: &str) -> Option<&'static str> {
+    (key == "alt-enter").then_some("ctrl-alt-enter")
+}
+
 /// Whether `binding` is one of the default keys of `command`, which new keys replace.
 fn replaces(command: &Command, binding: &KeyBinding) -> bool {
     let [key] = binding.keystrokes() else {
@@ -746,7 +753,8 @@ fn replaces(command: &Command, binding: &KeyBinding) -> bool {
         && command
             .keys
             .iter()
-            .any(|k| canonical(k).is_some_and(|k| k == key.unparse(OS)))
+            .flat_map(|k| [Some(*k), with_alt_gr(k)])
+            .any(|k| k.and_then(canonical).is_some_and(|k| k == key.unparse(OS)))
 }
 
 /// The key map with `overrides` applied: bindings of changed commands are replaced.
@@ -769,15 +777,18 @@ fn rebuild(overrides: &Overrides, cx: &mut App) {
         .collect();
     let mut bindings = Vec::new();
     for command in &changed {
-        for context in command.contexts {
+        let extra = matches!(command.id, "delete" | "delete_permanently").then_some("RecycleBin");
+        for context in command.contexts.iter().copied().chain(extra) {
             let Ok(predicate) = KeyBindingContextPredicate::parse(context) else {
                 continue;
             };
             let predicate = std::rc::Rc::new(predicate);
-            for key in keys_of(command, overrides) {
+            let keys = keys_of(command, overrides);
+            let alt_gr = keys.iter().filter_map(|key| with_alt_gr(key));
+            for key in keys.iter().map(String::as_str).chain(alt_gr) {
                 // `load` maps keys like Shift+2 the way the keyboard produces them.
                 if let Ok(binding) = KeyBinding::load(
-                    &key,
+                    key,
                     command.action(),
                     Some(std::rc::Rc::clone(&predicate)),
                     false,
@@ -806,6 +817,16 @@ impl Global for Applied {}
 pub(crate) fn init(store: &Entity<SettingsStore>, cx: &mut App) {
     apply(store, cx);
     cx.observe(store, |store, cx| apply(&store, cx)).detach();
+    cx.on_keyboard_layout_change(rebind).detach();
+}
+
+/// Another keyboard layout: the same keys bound again. Shift with a digit types another character
+/// there (Shift+6 is `^` on an English keyboard and `:` on a Russian one), and a binding keeps the
+/// character of the layout it was loaded with.
+pub(crate) fn rebind(cx: &mut App) {
+    if let Some(overrides) = cx.try_global::<Applied>().map(|a| a.0.clone()) {
+        rebuild(&overrides, cx);
+    }
 }
 
 fn apply(store: &Entity<SettingsStore>, cx: &mut App) {

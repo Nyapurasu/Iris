@@ -3,24 +3,26 @@ use iris_core::{Entry, EntryKind};
 
 use super::{Result, invalid};
 
+#[cfg(test)]
 pub(super) fn parse(text: &str, modern: bool) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for line in text.lines().filter(|l| !l.is_empty()) {
-        let entry = if modern {
-            mlsd(line)?
-        } else if line.starts_with("total ") {
-            None
-        } else {
-            Some(list(line)?)
-        };
-        if let Some(e) = entry
-            && crate::hub::plain_name(&e.name)
-            && !e.name.contains(char::is_control)
-        {
+        if let Some(e) = parse_line(line, modern)? {
             entries.push(e);
         }
     }
     Ok(entries)
+}
+
+pub(super) fn parse_line(line: &str, modern: bool) -> Result<Option<Entry>> {
+    let entry = if modern {
+        mlsd(line)?
+    } else if line.starts_with("total ") {
+        None
+    } else {
+        Some(list(line)?)
+    };
+    Ok(entry.filter(|e| crate::hub::plain_name(&e.name) && !e.name.contains(char::is_control)))
 }
 
 pub(super) fn mlst(line: &str, expected: &str) -> Option<Entry> {

@@ -1,0 +1,354 @@
+Arke 0.15.1 input fixes adapted for Iris.
+
+diff --git a/src/direct_write.rs b/src/direct_write.rs
+index 2da8a5eb0d7cb12c8af6447983e6638b994a373b..195e0e17d22d91124530f566d46fd0c5e4dcc239 100644
+--- a/src/direct_write.rs
++++ b/src/direct_write.rs
+@@ -72,6 +72,34 @@ struct DirectWriteState {
+     /// Locale text is laid out in. DirectWrite's font fallback picks fonts by it, so Han
+     /// characters take the shapes of that locale (Arke: see `set_locale`).
+     layout_locale: HSTRING,
++    /// Iris: the fallback for CJK punctuation and full-width forms when `layout_locale` is not a
++    /// CJK one (see `symbol_fallback`). `None` when the system's own fallback already serves
++    /// the locale.
++    symbol_fallback: Option<IDWriteFontFallback>,
++}
++
++/// Iris: the ranges of CJK punctuation and full-width forms: `（）：，。「」` in file names.
++/// Han characters are left to the system's fallback, which handles them under any locale.
++const SYMBOL_RANGES: [(u32, u32); 3] = [(0x3000, 0x303F), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF)];
++
++/// Iris: the CJK fonts that carry those characters, in the order tried.
++const SYMBOL_FAMILIES: [&str; 5] = [
++    "Microsoft YaHei UI",
++    "Microsoft JhengHei UI",
++    "Yu Gothic UI",
++    "Malgun Gothic",
++    "MS Gothic",
++];
++
++/// Iris: whether text laid out in `locale` needs [`DirectWriteState::symbol_fallback`]. With a
++/// Chinese, Japanese or Korean locale DirectWrite's own fallback picks a CJK font for these
++/// characters; with another (the English UI on an English system) it can pick a font that
++/// lacks them, and they are drawn as boxes (#2249).
++fn needs_symbol_fallback(locale: &str) -> bool {
++    let language = locale.split(['-', '_']).next().unwrap_or_default();
++    !["zh", "ja", "ko"]
++        .iter()
++        .any(|cjk| language.eq_ignore_ascii_case(cjk))
+ }
+ 
+ impl DirectWriteTextSystem {
+@@ -117,6 +145,10 @@ impl DirectWriteTextSystem {
+         };
+ 
+         let layout_locale = components.locale.clone();
++        let symbol_fallback =
++            DirectWriteState::generate_symbol_fallback(&components.factory, &layout_locale)
++                .log_err()
++                .flatten();
+         Ok(Self {
+             components,
+             state: RwLock::new(DirectWriteState {
+@@ -128,6 +160,7 @@ impl DirectWriteTextSystem {
+                 picked_faces: Vec::new(),
+                 layout_line_scratch: Vec::new(),
+                 layout_locale,
++                symbol_fallback,
+             }),
+         })
+     }
+@@ -218,6 +251,11 @@ impl PlatformTextSystem for DirectWriteTextSystem {
+         if state.layout_locale == wanted {
+             return Ok(false);
+         }
++        // The fallback depends on the locale only through `needs_symbol_fallback`.
++        state.symbol_fallback =
++            DirectWriteState::generate_symbol_fallback(&self.components.factory, &wanted)
++                .log_err()
++                .flatten();
+         state.layout_locale = wanted;
+         Ok(true)
+     }
+@@ -386,6 +424,27 @@ impl DirectWriteState {
+         }
+     }
+ 
++    /// Iris: a fallback that serves [`SYMBOL_RANGES`] from the CJK fonts first and everything else
++    /// as the system does, for a layout locale that is not CJK. Built once per locale change, not
++    /// per layout; text the font itself covers never reaches the fallback.
++    fn generate_symbol_fallback(
++        factory: &IDWriteFactory5,
++        locale: &HSTRING,
++    ) -> Result<Option<IDWriteFontFallback>> {
++        if !needs_symbol_fallback(&locale.to_string()) {
++            return Ok(None);
++        }
++        unsafe {
++            let builder = factory.CreateFontFallbackBuilder()?;
++            let ranges = SYMBOL_RANGES.map(|(first, last)| DWRITE_UNICODE_RANGE { first, last });
++            let families = SYMBOL_FAMILIES.map(HSTRING::from);
++            let family_ptrs = families.each_ref().map(|family| family.as_ptr());
++            builder.AddMapping(&ranges, &family_ptrs, None, None, None, 1.0)?;
++            builder.AddMappings(&factory.GetSystemFontFallback()?)?;
++            Ok(Some(builder.CreateFontFallback()?))
++        }
++    }
++
+     unsafe fn generate_font_features(
+         factory: &IDWriteFactory5,
+         font_features: &FontFeatures,
+@@ -559,6 +618,8 @@ impl DirectWriteState {
+                     .cast()?;
+                 if let Some(ref fallbacks) = font_info.fallbacks {
+                     format.SetFontFallback(fallbacks)?;
++                } else if let Some(ref fallbacks) = self.symbol_fallback {
++                    format.SetFontFallback(fallbacks)?;
+                 }
+ 
+                 let layout = components.factory.CreateTextLayout(
+@@ -1879,6 +1940,25 @@ mod tests {
+     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+     use windows::core::{IUnknown, Interface as _};
+ 
++    #[test]
++    fn symbol_fallback_is_for_non_cjk_locales_only() {
++        use crate::direct_write::needs_symbol_fallback;
++        for locale in ["en-US", "en", "de-DE", "ru-RU", "pt-BR", ""] {
++            assert!(needs_symbol_fallback(locale), "{locale}");
++        }
++        for locale in [
++            "zh-CN",
++            "zh-TW",
++            "zh-Hant-HK",
++            "ja-JP",
++            "ko-KR",
++            "ZH-cn",
++            "ja",
++        ] {
++            assert!(!needs_symbol_fallback(locale), "{locale}");
++        }
++    }
++
+     #[test]
+     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
+         let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
+@@ -2053,7 +2133,11 @@ mod tests {
+                 }
+             }
+         }
+-        assert!(wrong.is_empty(), "{}", wrong[..wrong.len().min(30)].join("\n"));
++        assert!(
++            wrong.is_empty(),
++            "{}",
++            wrong[..wrong.len().min(30)].join("\n")
++        );
+         // An address in the cache is that of a face still held, so no other can come to be there.
+         let state = system.state.read();
+         let held: std::collections::HashSet<usize> = state
+@@ -2325,7 +2409,11 @@ mod tests {
+             )?;
+             assert_eq!(lines.len(), 1, "{text:?}");
+             let line = &lines[0];
+-            assert_eq!(line.wrap_boundaries.len(), 1, "{text:?} is not on two lines");
++            assert_eq!(
++                line.wrap_boundaries.len(),
++                1,
++                "{text:?} is not on two lines"
++            );
+             let layout = &line.unwrapped_layout;
+             let glyphs: Vec<_> = layout
+                 .runs
+@@ -2379,7 +2467,10 @@ mod tests {
+                     assert_eq!(rightmost.index, 0, "{text:?}: row 0 doesn't start the name");
+                 } else {
+                     // The ellipsis ends the second row, at its left.
+-                    assert_eq!(leftmost.index, ellipsis_ix, "{text:?}: the ellipsis isn't last");
++                    assert_eq!(
++                        leftmost.index, ellipsis_ix,
++                        "{text:?}: the ellipsis isn't last"
++                    );
+                 }
+             }
+         }
+diff --git a/src/events.rs b/src/events.rs
+index f619ec6c54dee38efe2ba0310750b0662d946bc7..8f59be270fa2dd83466dfee50abdfefa3953e013 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -1,4 +1,4 @@
+-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
++use std::{cell::Cell, ops::Range, rc::Rc, sync::atomic::Ordering};
+ 
+ use anyhow::Context as _;
+ use gpui_util::ResultExt;
+@@ -483,7 +483,15 @@ impl WindowsWindowInner {
+         Some(0)
+     }
+ 
++    /// Arke: a key was let go. When it is Alt, a character that comes next is the one its keys on
++    /// the number pad stand for (`TranslateMessage` posts it as Alt goes up).
++    fn note_key_up(&self, wparam: WPARAM) {
++        let alt = VIRTUAL_KEY(wparam.loword()) == VK_MENU;
++        self.state.text_is_alt_code.set(alt);
++    }
++
+     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
++        self.note_key_up(wparam);
+         let input = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
+             PlatformInput::KeyUp(KeyUpEvent { keystroke })
+         })?;
+@@ -505,6 +513,7 @@ impl WindowsWindowInner {
+         self.state.last_key_down_repeated.set(
+             VIRTUAL_KEY(wparam.loword()) != VK_PACKET && lparam.0 & (0x1 << 30) != 0,
+         );
++        self.state.text_is_alt_code.set(false);
+         let Some(input) = handle_key_event(
+             wparam,
+             lparam,
+@@ -532,6 +541,7 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_keyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
++        self.note_key_up(wparam);
+         let Some(input) = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
+             PlatformInput::KeyUp(KeyUpEvent { keystroke })
+         }) else {
+@@ -991,6 +1001,9 @@ impl WindowsWindowInner {
+         // says what was set, and a field typed in with no context takes Latin letters only
+         // (D#2075). Asked only when the field changes, so frames cost nothing more.
+         let field_changed = self.state.ime_field.replace(field) != field;
++        if field_changed && ime_enabled && self.state.ime_enabled.get() {
++            cancel_composition(handle);
++        }
+         if ime_enabled == self.state.ime_enabled.get() {
+             if ime_enabled && field_changed && ImeContext::get(handle).is_none() {
+                 unsafe {
+@@ -1035,15 +1048,19 @@ impl WindowsWindowInner {
+             // Japanese IME may send this message with lparam = 0, which indicates that
+             // there is no composition string.
+             self.with_input_handler(|input_handler| {
+-                input_handler.replace_text_in_range(None, "");
++                if changes_field("", input_handler.marked_text_range()) {
++                    input_handler.replace_text_in_range(None, "");
++                }
+             })?;
+             Some(0)
+         } else {
+             if lparam & GCS_RESULTSTR.0 > 0 {
+                 let comp_result = parse_ime_composition_string(ctx, GCS_RESULTSTR)?;
++                let text = String::from_utf16_lossy(&comp_result);
+                 self.with_input_handler(|input_handler| {
+-                    input_handler
+-                        .replace_text_in_range(None, &String::from_utf16_lossy(&comp_result));
++                    if changes_field(&text, input_handler.marked_text_range()) {
++                        input_handler.replace_text_in_range(None, &text);
++                    }
+                 })?;
+             }
+             if lparam & GCS_COMPSTR.0 > 0 {
+@@ -1058,12 +1075,11 @@ impl WindowsWindowInner {
+                         };
+                         pos..pos
+                     });
++                let text = String::from_utf16_lossy(&comp_string);
+                 self.with_input_handler(|input_handler| {
+-                    input_handler.replace_and_mark_text_in_range(
+-                        None,
+-                        &String::from_utf16_lossy(&comp_string),
+-                        caret_pos,
+-                    );
++                    if changes_field(&text, input_handler.marked_text_range()) {
++                        input_handler.replace_and_mark_text_in_range(None, &text, caret_pos);
++                    }
+                 })?;
+             }
+             if lparam & (GCS_RESULTSTR.0 | GCS_COMPSTR.0) > 0 {
+@@ -2283,6 +2299,31 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
+     )
+ }
+ 
++/// Arke: whether an input method's `text` changes a field whose composition is `marked`. With
++/// nothing being composed, empty text (a composition given up that this field never had) would
++/// replace what is selected.
++fn changes_field(text: &str, marked: Option<Range<usize>>) -> bool {
++    !text.is_empty() || marked.is_some()
++}
++
++/// Arke: gives up what the input method is composing in `handle`, if anything: the text belongs
++/// to the field that had the keyboard before. Left alone, the input method would still take the
++/// new field's keys, and put the text there.
++fn cancel_composition(handle: HWND) {
++    // The input context is the thread's: another window's composition stays.
++    if unsafe { GetFocus() } != handle {
++        return;
++    }
++    let Some(ctx) = ImeContext::get(handle) else {
++        return;
++    };
++    if unsafe { ImmGetCompositionStringW(*ctx, GCS_COMPSTR, None, 0) } > 0 {
++        unsafe { ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_CANCEL, 0) }
++            .ok()
++            .log_err();
++    }
++}
++
+ fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u16>> {
+     unsafe {
+         let string_len = ImmGetCompositionStringW(ctx, comp_type, None, 0);
+@@ -2499,7 +2540,7 @@ fn notify_frame_changed(handle: HWND) {
+ #[cfg(test)]
+ mod tests {
+     use super::{
+-        ime_caret_point, ime_physical_rect, in_client_area, is_resize_border,
++        changes_field, ime_caret_point, ime_physical_rect, in_client_area, is_resize_border,
+         mouse_activate_answer, paste_keystroke,
+     };
+     use windows::Win32::Foundation::{POINT, RECT};
+@@ -2604,6 +2645,14 @@ mod tests {
+ 
+     /// The input method is given physical pixels of the client area: the caret's left edge half
+     /// way down for its windows, the character's whole box when it asks where one is (#2140).
++    #[test]
++    fn empty_text_changes_only_a_composition() {
++        assert!(!changes_field("", None));
++        assert!(changes_field("", Some(0..1)));
++        assert!(changes_field("a", None));
++        assert!(changes_field("a", Some(0..1)));
++    }
++
+     #[test]
+     fn ime_positions_are_physical_pixels() {
+         let caret = gpui::Bounds::new(
+diff --git a/src/window.rs b/src/window.rs
+index 6530ab2d0a6cc3c8747482a6bf550119225a2851..6140cc98669b867583a0a474d209582b7cce7599 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -71,6 +71,9 @@ pub struct WindowsWindowState {
+     /// Iris: whether the last `WM_KEYDOWN` or `WM_SYSKEYDOWN` was the keyboard repeating a held
+     /// key. An input method that took the key (`VK_PROCESSKEY`) gives no key event, only its text.
+     pub last_key_down_repeated: Cell<bool>,
++    /// Arke: whether the last key message was Alt let go, so that a character after it is one of
++    /// the number pad's (Alt+0233).
++    pub text_is_alt_code: Cell<bool>,
+     pub hovered: Cell<bool>,
+     pub last_visibility: Cell<Option<WindowVisibility>>,
+     pub direct_manipulation: DirectManipulationHandler,
+@@ -215,6 +218,7 @@ impl WindowsWindowState {
+             last_reported_modifiers: Cell::new(last_reported_modifiers),
+             last_reported_capslock: Cell::new(last_reported_capslock),
+             last_key_down_repeated: Cell::new(false),
++            text_is_alt_code: Cell::new(false),
+             hovered: Cell::new(hovered),
+             last_visibility: Cell::new(None),
+             renderer: RefCell::new(renderer),
+@@ -826,6 +830,10 @@ impl PlatformWindow for WindowsWindow {
+         self.state.last_key_down_repeated.get()
+     }
+ 
++    fn text_is_alt_code(&self) -> bool {
++        self.state.text_is_alt_code.get()
++    }
++
+     fn window_bounds(&self) -> WindowBounds {
+         self.state.window_bounds()
+     }

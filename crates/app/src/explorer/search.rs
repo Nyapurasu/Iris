@@ -31,6 +31,7 @@ fn collect_tags(
             return None;
         }
         if iris_core::fs::is_network_path(&path) || iris_core::remote::is_remote(&path) {
+            errors += 1;
             continue;
         }
         scanned += 1;
@@ -70,6 +71,7 @@ fn collect_tags(
         contents: false,
         index_scope: iris_core::search::IndexScope::Requested,
         read: 0,
+        unread: 0,
         similar: 0,
     })
 }
