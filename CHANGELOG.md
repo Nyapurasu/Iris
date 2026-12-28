@@ -10,71 +10,108 @@ Iris keeps its workspace and split-view design, native Windows folder icons and 
 
 ### Performance and memory
 
-- Windows can appear earlier while large folders are still loading. Context menus, the New menu cache and Recycle Bin initialization now wait until after startup.
-- Debug builds compile DirectX shaders at build time to shorten graphics initialization.
-- The sidebar shares folder names, builds paths one page at a time and releases large lists when collapsed.
-- Large selections share a snapshot and calculate totals in the background. Folder sizes update totals incrementally.
-- Cloud status requests prioritize visible items and nearby rows. Limits on batches, pending work and polling prevent requests from accumulating during rapid scrolling.
-- Network folders reuse metadata during checks and retry less often after connection errors.
-- Background images decode at the size needed by the window. Animated backgrounds retain fewer frames.
+- Windows perform fewer initialization tasks before the first frame.
+- Debug builds compile DirectX shaders at build time for faster graphics startup.
+- Context menus, the New menu cache and Recycle Bin initialization are deferred to reduce competition for resources.
+- Large folder windows can appear before directory enumeration finishes.
+- The sidebar tree shares names to cut path construction and allocations.
+- Paths are built one page at a time. Collapsing a folder releases large lists.
+- Large selections calculate totals in the background to keep the interface responsive.
+- Selection snapshots reduce copying and repeated scans.
+- Folder sizes update selection totals incrementally as results arrive.
+- Cloud status queries prioritize visible and nearby items.
+- Queue, batch and polling limits prevent work from accumulating during rapid navigation.
+- Network folders reuse metadata to reduce repeated scans and memory use.
+- Unavailable network locations are retried less often.
+- Custom backgrounds decode at the size needed by the window.
+- Animated backgrounds retain fewer frames.
 - Long Markdown documents, lists and tables render in sections.
-- Finishing a move requires fewer file system queries. Lists and sidebar controls avoid redundant redraws.
+- Finishing a move requires fewer file system queries.
+- The sidebar and file list avoid unnecessary redraws.
 
 ### Tabs, split views and workspaces
 
-- Pinned tabs restore the correct special pages, locations and splits. Closing one of several windows now preserves and merges distinct pinned tabs.
-- Pinned tabs follow the regular font size. Drag previews keep page icons and workspace names.
-- Scrolling and dragging stay within the tab strip, reducing accidental scrolling near its edges.
-- Split drop indicators account for the preview pane. Narrow details views keep file type information visible where possible and remember column widths.
+- Pinned tabs restore special pages, locations and splits correctly.
+- Closing one of several windows preserves pinned tabs.
+- Distinct pinned tabs are merged across windows without duplicates.
+- Pinned and regular tabs use the same font size.
+- Drag previews retain page icons and workspace names.
+- Scrolling and dragging stay within the tab strip.
+- Wheel input near the edges is less likely to scroll tabs accidentally.
+- Split drop indicators account for the preview pane and available space.
+- Narrow details views keep file types visible where possible and remember column widths.
 - Fixed address bar width oscillation at certain window sizes and display scales.
-- Opening a remote folder in a new window preserves its connection and path.
+- Remote folders retain their connection and path in new windows.
 - Workspace tabs, pill-shaped subtabs, horizontal and vertical layouts and the two-pane limit remain unchanged.
 
 ### Sidebar and navigation
 
-- Browse beyond the first 500 subfolders. The tree sorts asynchronously and shows 200 folders per page.
-- The sidebar follows deep and network paths to the correct page. Scrolling manually or navigating elsewhere cancels outdated positioning requests.
-- The collapsed sidebar shows clearer names for network locations and devices without drive letters. Tooltips show full names.
-- Fixed scroll fades after resizing and enlarged the click targets for expansion arrows.
+- Browse beyond the first 500 subfolders in the sidebar.
+- The tree sorts asynchronously and shows 200 folders per page.
+- The sidebar follows the current folder to the correct page.
+- Improved expansion and scrolling to deep and network paths.
+- Manual scrolling or navigating elsewhere cancels outdated positioning requests.
+- The collapsed sidebar shows clearer names for network locations and devices without drive letters.
+- Network locations have shorter labels and full names in tooltips.
+- Fixed scroll fades after resizing.
+- Expansion arrows are easier to click.
 - Press Tab after a complete folder path to continue into its children.
 - Removing a favorite remains available when the command to add favorites is hidden.
-- Recent locations follow moves and renames while preserving order and removing duplicates.
+- Recent locations follow moves and renames.
+- Duplicate recent locations are removed while keeping the original order.
 - Editing the layout no longer triggers edge scrolling in the list underneath.
 
 ### File lists and interaction
 
-- Details columns use consistent font sizes. Grouping mixed files and folders by size no longer repeats headings.
+- Details columns use consistent font sizes.
+- Grouping mixed files and folders by size no longer repeats headings.
 - Context menus in earlier columns target the folder you clicked.
-- Checkboxes are easier to click. Holding a selection rectangle near an edge continues scrolling.
-- Stale tooltips disappear after navigation, view changes, switching applications or dropping files.
-- Mouse wheel scrolling respects the Windows setting for one page at a time.
-- Long file names leave room for buttons in Properties. Compressed files report their actual size on disk.
-- The status bar clears outdated selection counts and sizes when the selection changes.
-- Deletion notifications using short file names trigger a refresh when needed.
+- File list checkboxes are easier to click.
+- Holding a selection rectangle near an edge continues scrolling.
+- Stale tooltips disappear after navigation, view changes or switching applications.
+- Tooltips no longer interfere with interaction after a drop.
+- Wheel scrolling respects the Windows setting for one page at a time.
+- Long names leave room for buttons in Properties.
+- Improved reporting of compressed files' actual size on disk.
+- The status bar clears outdated counts and sizes when large selections change.
+- Deletion notifications using short names trigger a refresh when needed.
 - Special pages show task progress without duplicating operations.
 
 ### Copying, moving and dragging files
 
-- Administrator retries target failed items that need permission. Differences in path capitalization no longer skip files or cause successful operations to run again.
-- After a partially successful local move, the clipboard retains outstanding items and respects anything copied since the move started.
-- Dragging virtual files from email, messaging and other applications is more reliable. Background requests for delayed data support timeouts and Esc cancellation.
+- Administrator retries target failed items that need permission.
+- Differences in path capitalization no longer skip items during retries.
+- Successful copies and moves are excluded from retries after a partial failure.
+- Fixed clipboard inconsistencies after partially successful moves.
+- The clipboard retains outstanding items and respects anything copied since the move started.
+- Improved support for dragging virtual files from email, messaging and other applications.
+- Waiting for data from external applications is less likely to block the interface.
+- Background requests for delayed drop data support timeouts and Esc cancellation.
 - Dragging from temporary locations defaults to copying to protect the source.
-- Concurrent drops use separate temporary folders. Cleanup leaves active tasks alone.
+- Concurrent drops use separate temporary folders.
+- Cleanup leaves active drag tasks alone.
 - Improved folder copying on virtual cloud drives.
-- Copies preserve modification times where supported. Folder timestamps are restored after their contents.
+- Local and remote copies preserve modification times where supported.
+- Folder timestamps are restored after copying their contents.
 - Shortcut names follow Windows suffix preferences.
 
 ### Recycle Bin
 
-- Mouse, keyboard and checkbox selection now work together more consistently. Shift extends a selection, Ctrl moves focus and Ctrl with a selection rectangle toggles items.
-- Start a selection rectangle in the empty area of an unselected row or drag selected rows as before.
-- Fixed the starting point for keyboard selection after mouse clicks, right-clicks and rectangle selection.
+- Mouse, keyboard and multiple selection now work more like the regular file list.
+- Shift extends a selection across multiple items.
+- Ctrl supports focus movement and toggling items with a selection rectangle.
+- Start a rectangle in the empty area of an unselected row or drag selected rows as before.
+- Fixed the starting point for keyboard selection after mouse clicks.
+- Right-clicks, checkboxes, rectangle selection and the keyboard now keep focus in sync.
 - Type a file name prefix to locate items, including text entered with a Chinese input method.
-- Delete shortcuts retain the permanent deletion prompt. Sorting is available from the View menu.
-- Drag, double-click or use the keyboard to size the original location column. Narrow windows keep space for other columns.
+- Delete shortcuts retain the permanent deletion prompt.
+- Sorting is available from the View menu.
+- Drag, double-click or use the keyboard to size the original location column.
+- The location column leaves space for other information in narrow windows.
 - Checkboxes, icon size, file extensions and row height follow file list preferences.
 - Tooltips show the name, original location, size and deletion time.
-- Improved context menu timing and restored keyboard focus when returning to a regular file list.
+- Improved context menu timing and keyboard focus.
+- Keyboard input returns to the regular file list after leaving the Recycle Bin.
 
 ### Previews and thumbnails
 
@@ -82,82 +119,116 @@ Iris keeps its workspace and split-view design, native Windows folder icons and 
 - Improved startup compatibility for the isolated thumbnail process.
 - Small images open at up to their original resolution by default. Manual zoom remains available.
 - A full-width space can open Quick Look.
-- PDF previews can fall back to a Windows thumbnail if the first page fails to render.
+- PDF previews can use a Windows thumbnail if the first page fails to render.
 - Spreadsheet row numbers stay aligned while scrolling.
-- Text previews avoid blank space at the end after wrapping, zooming or resizing. The scrollbar uses the correct pointer.
-- Long Markdown previews render in sections, keeping list numbering and table headers intact.
-- Improved read limits for large or malformed preview files.
+- Text previews avoid blank space at the end after wrapping, zooming or resizing.
+- The text preview scrollbar uses the correct pointer.
+- Long Markdown previews load and render in sections.
+- Long lists and tables scroll more efficiently while retaining numbering and headers.
+- Read limits reduce memory spikes from large or malformed previews.
 
 ### Search and indexing
 
-- Content search reads large text files in chunks, defers expensive documents and reports files it could not search.
-- Improved text extraction and search for PDFs with character maps.
+- Content search reads large text files in chunks.
+- Expensive document searches are deferred so other results appear earlier.
+- Search reports files it could not read or finish searching.
+- Improved PDF character mapping for text extraction and search.
 - Code filters recognize more scripts, project files and notebooks.
 - Global tag searches account for offline and inaccessible locations.
-- The index service releases disk and journal handles when ejecting external storage, reducing interference with safe removal. Indexing can resume if removal is canceled.
+- Indexing releases disk and journal handles when removal is requested.
+- Fixed indexing locks that could prevent safe removal of external drives.
+- Indexing can resume if removal is canceled.
 
 ### Cloud and network drives
 
 - Files excluded from synchronization no longer show a completed check mark.
-- Large cloud folders avoid duplicate status requests. Switching folders discards stale results and stable states are polled less often.
+- Large cloud folders avoid duplicate status requests.
+- Switching folders discards stale results.
+- Stable sync states are polled less often.
 - Fixed a crash when exiting after visiting some cloud folders.
 - Improved detection and display of mapped drives going offline.
-- Large network folders can be checked again when the window regains focus. The interval adapts to scan time and failures.
-- Interrupted scans preserve entries that have yet to be read and use less temporary memory.
-- Print-only servers open in Windows Explorer without replacing the current page with an empty listing. Address bar and external requests share the same detection logic.
+- Large network folders can be checked again when the window regains focus.
+- The interval adapts to scan time and failures.
+- Interrupted scans preserve entries that have yet to be read.
+- Large network folders use less temporary memory during checks.
+- Print-only servers open in Windows Explorer.
+- Handing off a print server no longer replaces the current page with an empty listing.
+- Address bar and external requests share server detection to reduce network traffic.
 
 ### FTP, SFTP and remote files
 
-- FTP directory listings are parsed as a stream to reduce memory use in very large folders.
-- Improved UTF-8, GBK and legacy encoding support. Reading and operating on names use consistent encoding to prevent garbled, duplicate or misdirected file names.
+- Streaming FTP listings reduces memory use in very large folders.
+- Improved UTF-8, GBK and legacy encoding support.
+- Fixed garbled, misplaced or duplicate Chinese FTP names.
+- Fixed inconsistent decoding that could direct an operation to the wrong file.
+- Listing and operating on FTP names use consistent encoding.
 - Improved compatibility with servers that cannot list subdirectories directly.
 - Overwrite checks account for differences in FTP timestamp precision.
 - FTP and SFTP copies preserve modification times where supported.
-- New windows keep remote connection details. Opening a remote file explains that you are working with a local copy.
+- New windows keep remote connection details.
+- Opening a remote file explains that you are working with a local copy.
 
 ### Context menus and shell extensions
 
 - Empty More options menus are hidden.
-- Pinned commands show clearer names and retain working third-party submenus.
+- Pinned commands show clearer names.
+- Pinned third-party commands retain their submenus and actions.
+- Fixed submenus that could not open or run after pinning.
 - Custom Windows commands receive the current selection.
-- Improved matching for similarly named commands, including commands for different archive formats.
-- Restored compatibility with older pinned menu settings and reduced incorrect matches across extensions.
+- Similar commands for different archive formats remain distinct.
+- Restored compatibility with older pinned menu settings.
+- Improved matching of commands with identical names across extensions.
 - Existing menu caches supply display information with fewer queries.
 
 ### Archives
 
-- RAR errors distinguish unsupported encryption, incorrect passwords and damaged archives. Unsupported files no longer prompt for passwords repeatedly.
-- Improved support for non-English passwords in older ZIP files. Extraction and integrity tests use the same password handling.
+- RAR errors distinguish unsupported encryption, incorrect passwords and damaged archives.
+- Unsupported RAR files no longer prompt for passwords repeatedly.
+- Damaged RAR files no longer report misleading password errors.
+- Improved support for non-English passwords in older ZIP files.
+- ZIP extraction and integrity tests use the same password handling.
 - Improved multi-volume reading and handle management to reduce interference from other processes.
 
 ### Input, shortcuts and renaming
 
 - Dragging to select text during renaming no longer starts a file drag.
-- Esc cancels active input method composition first. Select All can start batch renaming even without a focused row.
+- Esc cancels active input method composition first during renaming.
+- Select All can start batch renaming even without a focused row.
 - Editors support Shift + Backspace.
-- Improved keyboard layout changes, AltGr text entry and shortcuts. Right Alt + Enter opens Properties.
+- Shortcuts adapt to keyboard layout changes while Iris is running.
+- Improved AltGr text entry and shortcut handling.
+- Right Alt + Enter opens Properties.
 - Reduced unexpected system sounds from macro keys and special keyboard input.
 - Improved screen reader descriptions for search shortcuts, controls and tooltips.
 
 ### Shelf
 
-- At the 2,000-item limit, the Shelf displays a message and keeps existing items instead of silently removing the oldest entry.
+- Improved handling of a full Shelf.
+- At the 2,000-item limit, the Shelf displays a message and keeps existing items.
+- Adding to a full Shelf no longer silently removes the oldest entry.
 
 ### Devices and Windows integration
 
-- Phones and other MTP devices show readable fallback names. Devices that deny write access can open in read-only mode.
+- Phones and other MTP devices show readable fallback names.
+- Devices that deny write access can open in read-only mode.
 - External requests for open phone folders are less likely to create duplicate windows.
-- Optical drive detection runs asynchronously. Unreadable discs and unsupported mount points can open in Windows Explorer.
-- Improved Open file location requests during startup and when multiple windows are open. Iris prefers a window already showing the target folder and honors explicit new window requests.
+- Optical drive detection runs asynchronously to keep the window responsive.
+- Unreadable discs and special mount points can open in Windows Explorer.
+- Fixed interception of folders that cannot be enumerated.
+- Improved Open file location requests from other applications.
+- File selection requests survive application startup.
+- Iris prefers a window already showing the target folder.
+- Explicit new window requests retain the requested file selection.
 - Windows Terminal can launch through Windows app activation if its alias is unavailable.
 - The tray icon returns after Windows Explorer restarts.
 - Recovery of folder associations after uninstalling or losing the executable avoids changing other file managers' settings.
 
 ### Updates and stability
 
-- Improved recovery when portable updates encounter locked files or rollback fails.
-- Reduced interference from outdated background tasks after navigation, window closure or application exit.
-- Fixed a benchmark crash caused by pending callbacks after a window closed.
+- Improved recovery when portable updates encounter locked files.
+- Improved rollback to reduce the risk of a missing executable after a failed update.
+- Reduced interference from outdated tasks after navigation, window closure or application exit.
+- Fixed a benchmark crash caused by pending callbacks after window closure.
 - Added regression tests for file name encodings, permission retries, cloud request backlogs, long previews and legacy menu settings.
 
 ## 0.1.18 (2026-12-25)
